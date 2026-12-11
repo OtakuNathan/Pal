@@ -45,3 +45,46 @@ def test_environment_exposes_the_private_builds_only(tmp_path):
     # A missing legacy checkout leaves the oracle variables unset rather than pointing elsewhere.
     assert "PAL_NATIVE_CATALOGUE_LEGACY_ROOT" not in env
     assert "PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT" not in env
+
+
+def test_inherited_build_variables_do_not_reach_the_fixtures(tmp_path, monkeypatch):
+    # Built by concatenation so this test file does not select itself.
+    image = "PAL_NATIVE_INCOMPATIBLE" + "_IMAGE_ROOT"
+    legacy = "PAL_NATIVE_CATALOGUE_" + "LEGACY_ROOT"
+    for variable in ("PAL_NATIVE_HTTP_DRIVER", "PAL_NATIVE_ARCHIVE_REDACTION_DRIVER", image, legacy):
+        monkeypatch.setenv(variable, str(tmp_path / "stale"))
+    live, direct = tmp_path / "live", tmp_path / "direct"
+    live.mkdir()
+    direct.mkdir()
+    # An inherited value is not this run's evidence: only what the run
+    # resolved from its own directories reaches the fixtures.
+    env = regression.environment(live, direct, tmp_path / "missing-legacy", tmp_path / "missing-image")
+    assert not {"PAL_NATIVE_HTTP_DRIVER", "PAL_NATIVE_ARCHIVE_REDACTION_DRIVER", image, legacy} & env.keys()
+    root = tmp_path / "opposite"
+    root.mkdir()
+    legacy_root = tmp_path / "legacy"
+    legacy_root.mkdir()
+    env = regression.environment(live, direct, legacy_root, root)
+    assert env[image] == str(root.resolve())
+    assert env[legacy] == str(legacy_root.resolve())
+
+
+def test_absent_opt_in_artifacts_are_listed_instead_of_counted_as_passed(tmp_path):
+    live, direct = tmp_path / "live", tmp_path / "direct"
+    live.mkdir()
+    direct.mkdir()
+    assert [what for what, _ in regression.absent_opt_in(live, direct, tmp_path / "missing")] == [
+        "native archive calendar driver beside the extension",
+        "native archive redaction driver",
+        "opposite-mode model image build",
+    ]
+    assert [what for what, _ in regression.absent_opt_in(live, direct, None)] == [
+        "native archive calendar driver beside the extension",
+        "native archive redaction driver",
+        "opposite-mode model image build",
+    ]
+    (live / "native_archive_calendar_driver").write_text("", encoding="utf-8")
+    (direct / "native_archive_redaction_driver").write_text("", encoding="utf-8")
+    root = tmp_path / "opposite"
+    root.mkdir()
+    assert regression.absent_opt_in(live, direct, root) == []

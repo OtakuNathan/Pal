@@ -8,6 +8,9 @@ the rest of the session down and every file sees the same environment.
 
 Nothing is built, installed or activated. Point the arguments at existing
 private builds; the runtime root of a live Pal is never touched.
+
+A fixture that skips because an opt-in artifact is missing has not passed.
+The absent artifacts are listed after the run and the exit status is 1.
 """
 from __future__ import annotations
 
@@ -32,7 +35,19 @@ DRIVERS = (
     ("PAL_NATIVE_HTTP_DRIVER", "native_http_port_driver"),
     ("PAL_NATIVE_HTTP_BRIDGE_DRIVER", "native_http_bridge_driver"),
     ("PAL_NATIVE_HTTP_RESIDENT_DRIVER", "native_http_resident_driver"),
+    ("PAL_NATIVE_ARCHIVE_REDACTION_DRIVER", "native_archive_redaction_driver"),
 )
+OPPOSITE_IMAGE = "PAL_NATIVE_INCOMPATIBLE_IMAGE_ROOT"
+
+
+def absent_opt_in(live_dir: Path, direct_dir: Path, incompatible_image_root: Path | None) -> list[tuple[str, Path | None]]:
+    """Opt-in artifacts a fixture skips without, those still missing."""
+    wanted = (
+        ("native archive calendar driver beside the extension", live_dir / "native_archive_calendar_driver"),
+        ("native archive redaction driver", direct_dir / "native_archive_redaction_driver"),
+        ("opposite-mode model image build", incompatible_image_root),
+    )
+    return [(what, path) for what, path in wanted if path is None or not path.exists()]
 
 
 def dependent_tests() -> list[Path]:
@@ -43,16 +58,23 @@ def dependent_tests() -> list[Path]:
     ]
 
 
-def environment(live_dir: Path, direct_dir: Path, legacy_root: Path | None) -> dict[str, str]:
+def environment(live_dir: Path, direct_dir: Path, legacy_root: Path | None,
+               incompatible_image_root: Path | None = None) -> dict[str, str]:
     live_dir, direct_dir = live_dir.resolve(), direct_dir.resolve()
+    # The build variables this run owns are resolved here or left unset: a
+    # driver, root or image inherited from the caller would make files see
+    # different builds than the ones named on the command line.
+    owned = {variable for variable, _ in DRIVERS} | {OPPOSITE_IMAGE, "PAL_NATIVE_CATALOGUE_LEGACY_ROOT", "PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT"}
+    env = {key: value for key, value in os.environ.items() if key not in owned}
     # The extension directory goes on PYTHONPATH: some fixtures import it
     # directly instead of through the fixture that reads PAL_NATIVE_LIVE_DIR.
-    env = {
-        **os.environ,
+    env.update({
         "PYTHONPATH": os.pathsep.join([str(live_dir), str(ROOT / "src"), str(ROOT)]),
         "PAL_NATIVE_LIVE_DIR": str(live_dir),
         "PAL_NATIVE_MODEL_BUILD": str(direct_dir),
-    }
+    })
+    if incompatible_image_root is not None and incompatible_image_root.is_dir():
+        env[OPPOSITE_IMAGE] = str(incompatible_image_root.resolve())
     if legacy_root is not None and legacy_root.is_dir():
         env["PAL_NATIVE_CATALOGUE_LEGACY_ROOT"] = str(legacy_root.resolve())
         env["PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT"] = str(legacy_root.resolve())
@@ -82,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="private independent build with model SOs and test drivers (default: %(default)s)")
     parser.add_argument("--legacy-root", type=Path, default=ROOT / "build/native-cutover-legacy-27874658",
                         help="pinned independent legacy checkout used as an oracle (default: %(default)s)")
+    parser.add_argument("--incompatible-image-root", type=Path, default=ROOT / "build/native-resident-cutover-opposite-image",
+                        help="private model image build whose exception mode is the opposite of the extension's (default: %(default)s)")
     parser.add_argument("--output", type=Path, help="directory for per-file logs and the TSV summary (required unless --list)")
     parser.add_argument("--file-timeout", type=int, default=420, help="seconds allowed per test file (default: %(default)s)")
     parser.add_argument("--list", action="store_true", help="print the selected test files and exit")
@@ -98,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output is None:
         parser.error("--output is required unless --list is given")
     args.output.mkdir(parents=True, exist_ok=True)
-    env = environment(args.live_dir, args.direct_dir, args.legacy_root)
+    env = environment(args.live_dir, args.direct_dir, args.legacy_root, args.incompatible_image_root)
 
     totals: dict[str, int] = {}
     rows: list[str] = []
@@ -131,7 +155,10 @@ def main(argv: list[str] | None = None) -> int:
           + f"  in {time.time() - started:.0f}s")
     for row in unhealthy:
         print(f"UNHEALTHY rc/summary: {row}")
-    return 1 if unhealthy else 0
+    absent = absent_opt_in(args.live_dir, args.direct_dir, args.incompatible_image_root)
+    for what, artifact in absent:
+        print(f"OPT-IN ABSENT, its skips are not passes: {what} at {artifact}")
+    return 1 if unhealthy or absent else 0
 
 
 if __name__ == "__main__":

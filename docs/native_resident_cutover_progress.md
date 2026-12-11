@@ -19371,3 +19371,52 @@ expected seven files differ: the manifest, file-text and file-io fixtures
 fixed in f10c29af and cdda2817, the auxiliary file above, and the archive
 calendar and redaction fixtures, whose drivers were still missing. No other
 file changed.
+
+### The remaining skips: three builds supplied, absence no longer silent
+
+Of the 23 skips in pass 3, 14 were missing builds and 9 are by design. The
+nine stay as they are: eight shape-specific Compact skips (the operation is
+Responses-only) and the portable parameter of a native-only memory review
+test. The other 14 now run.
+
+- Archive calendar (11) and archive redaction (2). Neither
+  `native_archive_calendar_driver` nor `native_archive_redaction_driver` had
+  been built beside the live extension, although both are targets of that
+  build. A four-step ninja build produced them in two seconds and relinked
+  neither the extension nor the model host library. The calendar fixture
+  accepts its driver only next to the extension; the redaction fixture also
+  reads an environment variable.
+- Opposite-mode image (1). `test_native_model_abi` needs a model image built
+  with the other exception mode. The two exception-mode image builds already
+  on this machine date from 12-04 and are refused as `invalid_path`, not as
+  an ABI mismatch, so they cannot stand in. A new private directory,
+  `build/native-resident-cutover-opposite-image`, is configured from f10c29af
+  with the direct build's options and `PAL_NATIVE_MODEL_NOEXCEPT=OFF`
+  (`CMakeCache.txt` there records it) and holds the three images a mount
+  loads: `pal_model_openai_completion`, `pal_model_default_assembly` and
+  `pal_model_common_strategies`. Configure and build took 18 s. With it the
+  fixture passes; against the same-mode direct build it fails with "DID NOT
+  RAISE NativeModelMountError", so it discriminates the mode and not merely
+  a different directory.
+
+`scripts/run_portal_fixture_regression.py` now wires these in and no longer
+calls a missing build a pass. It resolves the redaction driver from the
+direct build like the other drivers, takes `--incompatible-image-root`
+(defaulting to the directory above), lists every absent opt-in artifact after
+the run and exits 1 when one is missing. The build variables the script owns
+(driver paths, legacy roots, the image root) are resolved by the run or left
+unset; one inherited from the caller no longer reaches the fixtures. That
+was not cosmetic: with the six driver variables exported, the existing
+harness test failed on an inherited `PAL_NATIVE_HTTP_DRIVER`.
+
+Pass 4 with the wiring, the same 187 files and environment: 3987 passed, 9
+skipped, every file rc=0, exit 0, in 1208 s. Against pass 3 exactly the three
+files that gained a build differ, and no skip reason naming a missing build
+remains. Evidence under `portal-fixture-regression-evidence/`: `pass3/` and
+`pass4/` (`run.log`, `summary.tsv`, per-file logs),
+`pass3/skip-drivers-build.log`, `pass3/opposite-image-build.log` and the
+`pass3/skip-driver-*.log` runs.
+
+Not run, as before: the four CI batches, TLC with the real jar, and
+whole-process CPython Memcheck. The nine by-design skips are not passes of
+what they skip; each names the configuration it does not apply to.
