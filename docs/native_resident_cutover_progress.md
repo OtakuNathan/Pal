@@ -20417,3 +20417,57 @@ still reads a worker's stdout lines, `AttemptCompletion` has no entry to
 stop, `HarnessBinding` still requires `pal_harness_spec()` exactly, no
 native harness spec exists, and what text a native role gets as its first
 message is still only the pack's instruction.
+
+### The pipeline's glue: a native attempt through the Manager's own stages
+
+- `native_role_harness_spec()` (`harnesses.py`): `pal-native-role`, the
+  sandbox launch kind, the executable installed with the CLI, and in its
+  config the tool providers a role mounts. It outranks the Python worker's
+  harness, so a generation holding both launches every role natively.
+  `HarnessBinding` admits it beside `pal_harness_spec()` (a tuple, since a
+  spec's config does not hash), and a session bound to it is not a foreign
+  harness.
+- `AttemptPublication`: for that harness, `NativeRoleAttempt.start(...)`:
+  the model as the Manager issues it for the pack, the root, the entry, the
+  line. `PublishedRoleAttempt.native` says which kind of attempt it is.
+- `WorkerExecution`: a native attempt is driven, not read. `_drive_native`:
+  the resident's `ready` on stdout (anything else, or nothing left to read,
+  is the attempt's `worker_error`, with the exit code); then one turn through
+  the driver, every event delivered through the stage's own path, bound to
+  the concrete attempt as any worker's; then the dialogue's own `/quit`. The
+  owner's `control_route` is the driver's `cancel`, and `WorkerProcesses.
+  send_control` takes a route before the process's stdin: the Manager's
+  control path reaches the channel as the interrupt. The entry is closed
+  with the stage, in a `finally`, whatever else happened.
+- `invocation_text(pack)`: what a native role is asked first, the pack's
+  instruction, else its goal, with the resident's own system instructions
+  behind it. That is the open prompt-scaffold decision's interim, named.
+
+Found on the way: a stand-in for the process shell that never enters the
+owner leaves it without a stdout pipe (`WorkerProcessReapError`), and a stage
+that ends before its model is asked for must be surfaced, not waited for.
+
+Verified, `tests/test_native_bunshin_native_role.py` (10 tests): the stage
+itself, with the real process owner, the real line and the real registry:
+the attempt's turn stopped by `processes.send_control(run_id, cancel)` while
+its model request was held, published and collected as the same events,
+`killed` in the worker's cancel shape with the cancel's reason, the binding
+as the reporter writes it, the first request carrying the pack's
+instruction, the registry empty and the entry stopped afterwards; a line
+that is not `ready` is the attempt's `worker_error` with its exit code and
+no events; the native harness: id, launch kind, absolute executable, the
+providers in its config, equality with itself, selected for every role in a
+generation holding both, and today's built-in generation still the Python
+worker's. The three role files, three consecutive runs: 54 passed.
+`test_bunshin_failure_diagnostics.py`, `test_bunshin_producer_tool_
+diagnostics.py`, `test_bunshin_harnesses.py`, `test_bunshin_package_
+migration.py`, the architecture boundaries and `test_bunshin_process_
+lifecycle.py`: 253 passed (three publication stand-ins there now say
+`native=None`, the stage's contract). mypy strict on the touched modules,
+and the CI contracts config: clean.
+
+Not switched: `builtin_harness_generation()` still holds the Python
+worker's harness alone. The switch is one line there, and it is the last
+step's, not this one's: every pipeline fixture's runtime root would then
+have to be short enough to hold a resident (29 bytes; today's are not), and
+a role's tools would be the facet's alone.

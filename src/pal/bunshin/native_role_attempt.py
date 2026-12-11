@@ -17,8 +17,19 @@ from pal.bunshin.native_role import NativeRoleDriver, RoleChannel, RoleIdentity,
 from pal.bunshin.role_model_front import ModelFront
 from pal.bunshin.role_root import RoleModel, RoleRoot, build_role_root
 from pal.bunshin.sandbox import NativeRoleSandbox, build_sandboxed_runner_invocation
+from pal.foundation.persistence import utc_now
 from pal.foundation.sidecar import python_subprocess_env
 from pal.shared import BunshinInvocationPack
+
+
+def invocation_text(pack: BunshinInvocationPack) -> str:
+    """What a native role is asked first: the pack's instruction, else its goal.
+
+    The resident's own system instructions stand behind it. Whether a role's
+    prompt scaffold should be more than that is the decision still open.
+    """
+    instruction = str(pack.instruction or "").strip()
+    return instruction if instruction else str(pack.goal or "").strip()
 
 
 @dataclass(frozen=True)
@@ -30,6 +41,7 @@ class NativeRoleAttempt:
     driver: NativeRoleDriver
     argv: tuple[str, ...]
     env: Mapping[str, str]
+    request_id: str
 
     @classmethod
     def start(
@@ -73,7 +85,10 @@ class NativeRoleAttempt:
             bunshin_id=invocation_id, run_id=run_id, invocation_id=str(pack.invocation_id),
             workflow_id=str(binding.get("workflow_id") or ""), bunshin_profile=str(pack.bunshin_profile),
         )
-        return cls(root=root, entry=entry, driver=NativeRoleDriver(RoleChannel(root.channel_socket), identity), argv=tuple(argv), env=env)
+        return cls(
+            root=root, entry=entry, driver=NativeRoleDriver(RoleChannel(root.channel_socket), identity), argv=tuple(argv), env=env,
+            request_id=f"{invocation_id}-{utc_now()}",
+        )
 
     def close(self) -> None:
         """Stop the model entry.

@@ -118,7 +118,7 @@ def test_real_parse_and_process_result_preserve_metadata_in_failure_artifact(mon
     command = SimpleNamespace(effect={"effect_key": "diagnostic-effect"}, fencing_token=1, invocation_id="i", lease_resource="l", snapshot=MagicMock())
     admission = SimpleNamespace(assignment_lease=SimpleNamespace(fencing_token=1),
                                 assignment_lease_resource="a", attempt={"assignment_id": "assignment-a", "attempt_id": "a"})
-    publication = SimpleNamespace(argv=[], env={}, pack=SimpleNamespace(workspace={}))
+    publication = SimpleNamespace(argv=[], env={}, pack=SimpleNamespace(workspace={}), native=None)
     exited = asyncio.run(execution.execute(command, admission, publication,
                                             SimpleNamespace(role="coder", run_id="r")))
     checkpoints = MagicMock()
@@ -252,7 +252,7 @@ def test_nonzero_cleanup_preserves_terminal_policy_and_diagnostics(
         assignment_lease=SimpleNamespace(fencing_token=1),
         assignment_lease_resource="a", attempt={"assignment_id": "assignment-a", "attempt_id": "a"},
     )
-    publication = SimpleNamespace(argv=[], env={}, pack=SimpleNamespace(workspace={}))
+    publication = SimpleNamespace(argv=[], env={}, pack=SimpleNamespace(workspace={}), native=None)
     exited = asyncio.run(execution.execute(
         command, admission, publication, SimpleNamespace(role="verifier", run_id="r"),
     ))

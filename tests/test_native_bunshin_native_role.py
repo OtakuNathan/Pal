@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -11,8 +12,14 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+
+from pal.bunshin.harnesses import BunshinHarnessRegistryGeneration
+from pal.shared import BunshinInvocationPack
 
 from pal.bunshin.native_role import TERMINAL_FRAMES, NativeRoleProcess, RoleIdentity, role_command, role_events
 from pal.bunshin.role_model_front import ModelFront
@@ -459,3 +466,155 @@ def test_an_attempt_the_manager_owns_is_started_driven_cancelled_and_closed_from
         assert str(named) in bound
     assert str(manager / "pal.sqlite3") not in " ".join(argv) and str(manager / "secrets.json") not in " ".join(argv)
     assert kept
+
+
+def _stage_execution(published: list[dict], processes: Any) -> Any:
+    """`WorkerExecution` as the Manager composes it, with the process registry real and the rest stood in."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from unittest.mock import MagicMock
+
+    from pal.bunshin.semantic_orchestration.attempt_worker_execution import WorkerExecution
+
+    @asynccontextmanager
+    async def shell(owner: Any, *, run_id: str) -> Any:
+        # The real shell also holds a coroutine-run permit; this one only starts and stops the process.
+        async with owner:
+            yield
+
+    async def publish(event: dict) -> None:
+        published.append(event)
+
+    async def beat(*_args: Any) -> None:
+        await asyncio.sleep(3600)
+
+    leases = SimpleNamespace(lease_heartbeat=lambda *_args: beat())
+    return WorkerExecution(processes, publish, None, MagicMock(), leases, SimpleNamespace(process_shell=shell), None, MagicMock())
+
+
+_STAGE_COMMAND = SimpleNamespace(effect={"effect_key": "native-effect"}, fencing_token=1, invocation_id="inv-1", lease_resource="l", snapshot=MagicMock())
+_STAGE_ADMISSION = SimpleNamespace(
+    assignment_lease=SimpleNamespace(fencing_token=1), assignment_lease_resource="a", attempt={"assignment_id": "assignment-a", "attempt_id": "attempt-a"},
+)
+
+
+def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers_cancel_to_the_channel(monkeypatch, tmp_path):
+    """The pipeline's own stage: the events it collects and publishes, the control route it registers, the entry it puts away."""
+    import asyncio
+    import threading
+
+    from pal.bunshin import sandbox
+    from pal.bunshin.native_role_attempt import NativeRoleAttempt
+    from pal.bunshin.worker_processes import WorkerProcesses
+    from pal.shared import BunshinInvocationPack
+
+    monkeypatch.delenv("FIXTURE_KEY", raising=False)
+    monkeypatch.setenv("PAL_BUNSHIN_SANDBOX", "1")
+    monkeypatch.setenv("PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT", str(tmp_path / "scratch"))
+    requests: list[dict] = []
+    held, release = threading.Event(), threading.Event()
+
+    def handle_model(req: dict):
+        # The attempt's one turn, its model request held when the cancel arrives.
+        requests.append(req)
+        held.set()
+        release.wait(30)
+        return _text_reply("r1", "Too late.")
+
+    server, url = _start_model_server(handle_model)
+    manager, database = _manager_root()
+    try:
+        LLMEndpointRepository().upsert(
+            provider="openai", model_id="coder", wire_shape="openai_completion", base_url=url, auth_kind="api_key_ref", credential_ref="FIXTURE_KEY",
+            thinking_levels_blob=["off"], default_thinking_level="off", capabilities_blob=DECLARATION,
+        )
+        RuntimeSettingRepository().set_active_llm_endpoint_id("openai-coder")
+        EncryptedFileSecretStore(manager / "secrets.json").set_secret(SecretRef("FIXTURE_KEY"), "the managers key")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        # The attempt's pack: its instruction is what the role is asked first.
+        pack = sandbox.with_bunshin_sandbox_metadata(
+            manager,
+            BunshinInvocationPack(invocation_id="inv-1", goal="ship it", instruction="Do the thing.", workspace={"repo_path": str(repo)}),
+            run_id="run-1",
+        )
+        attempt = NativeRoleAttempt.start(
+            runtime_root=manager, invocation_id="inv-1", run_id="run-1", pack=pack, model=issue_role_model(manager, pack.metadata),
+            native_binary=_build() / "pal-native", manager_database=manager / "pal.sqlite3", python=Path(sys.executable), language_paths=_language_paths(),
+        )
+        published: list[dict] = []
+        processes = WorkerProcesses()
+        execution = _stage_execution(published, processes)
+        publication = SimpleNamespace(argv=list(attempt.argv), env=dict(attempt.env), pack=pack, native=attempt)
+
+        async def scenario() -> Any:
+            running = asyncio.create_task(
+                execution.execute(_STAGE_COMMAND, _STAGE_ADMISSION, publication, SimpleNamespace(role="implementation", run_id="run-1")),
+            )
+            while not held.is_set() and not running.done():
+                await asyncio.sleep(0.05)
+            # The stage ending before its model was asked for is the stage's own answer: surface it.
+            if running.done():
+                release.set()
+                return await running
+            # The Manager's own control path, by run id, while the attempt's turn is in flight.
+            assert await processes.send_control("run-1", {"type": "cancel", "reason": "the workflow was paused"}) is True
+            release.set()
+            return await running
+
+        exited = asyncio.run(scenario())
+    finally:
+        database.close()
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(manager)
+
+    # One run of the stage, one turn, stopped by the Manager's cancel: the worker's own cancel shape, bound to the attempt.
+    assert exited.worker_error == "" and exited.owner.returncode == 0
+    assert [(event["event_kind"], event["payload"].get("status")) for event in exited.events] == [("terminal", "killed")], exited.events
+    assert {event["_attempt_id"] for event in exited.events} == {"attempt-a"}
+    stopped = exited.events[-1]["payload"]
+    assert (stopped["reason"], stopped["cooperative_cancel"], stopped["summary"]) == ("the workflow was paused", True, "the workflow was paused")
+    # The binding is the pack's, as the worker's reporter writes it; the cancel carried no workflow of its own.
+    assert (exited.events[-1]["workflow_id"], exited.events[-1]["bunshin_profile"], exited.events[-1]["invocation_id"]) == ("", "generic", "inv-1")
+    assert "workflow_id" not in stopped
+    # The event was published as it arrived, and nothing else was.
+    assert published == exited.events
+    # What the role was asked first is the pack's instruction, with the resident's own instructions behind it.
+    first_request = _message_texts(requests[0])
+    assert "Do the thing." in first_request and len(requests) == 1
+    # The registry let the attempt go, and the entry is stopped.
+    assert processes.materialized_count == 0 and attempt.entry.closing is True
+
+
+def test_a_native_resident_that_does_not_start_is_the_attempts_worker_error():
+    """A line that answers anything but `ready` is reported, not read as a turn."""
+    import asyncio
+
+    published: list[dict] = []
+    processes = SimpleNamespace(register=lambda owner: None, unregister=lambda owner, **_: None)
+    execution = _stage_execution(published, processes)
+    native = SimpleNamespace(driver=SimpleNamespace(cancel=None, close=None), close=lambda: None)
+    publication = SimpleNamespace(
+        argv=[sys.executable, "-c", "import json; print(json.dumps({'event': 'error', 'stage': 'x', 'code': 1})); raise SystemExit(1)"],
+        env={**os.environ}, pack=BunshinInvocationPack(invocation_id="inv-1", goal="g"), native=native,
+    )
+    exited = asyncio.run(execution.execute(_STAGE_COMMAND, _STAGE_ADMISSION, publication, SimpleNamespace(role="implementation", run_id="run-1")))
+    assert exited.events == [] and published == [] and exited.owner.returncode == 1
+    assert "the role resident did not start: " in exited.worker_error and "'stage': 'x'" in exited.worker_error
+
+
+def test_the_native_role_harness_outranks_the_python_workers_and_selects_for_every_role():
+    from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID, builtin_harness_generation, native_role_harness_spec, pal_harness_spec
+    from pal.bunshin.semantic_orchestration.attempt_harness_binding import HarnessBinding
+
+    spec = native_role_harness_spec()
+    assert spec.harness_id == NATIVE_ROLE_HARNESS_ID and spec.launch_kind == pal_harness_spec().launch_kind
+    assert Path(spec.worker_argv[0]).is_absolute() and spec.worker_argv[1] == "dialogue-configured-socket"
+    assert spec.config == {"tool_providers": ["pal.plugins_builtin.skill.native_tools"]}
+    assert native_role_harness_spec() == spec
+    # A generation holding both launches every role natively; today's built-in generation still holds one.
+    both = BunshinHarnessRegistryGeneration("g", (pal_harness_spec(), spec))
+    assert {both.select(role).harness_id for role in spec.supported_roles} == {NATIVE_ROLE_HARNESS_ID}
+    assert {item.harness_id for item in builtin_harness_generation().specs} == {pal_harness_spec().harness_id}
+    assert HarnessBinding is not None

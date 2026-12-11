@@ -1,5 +1,6 @@
 from __future__ import annotations
 from pal.bunshin.failure_diagnostics import append_failure_diagnostic
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pal.bunshin.storage.role_assignments import semantic_business_lease
 from pathlib import Path
@@ -14,10 +15,13 @@ import contextlib
 from pal.bunshin.contracts import LeaseConflict, StaleFencingToken
 from pal.bunshin.workspace_resources import WorkspaceLockRegistry, process_group_birth
 from pal.bunshin.worker_processes import WorkerProcesses
-from pal.bunshin.process_lifecycle import WorkerProcessOwner
+from pal.bunshin.process_lifecycle import WorkerProcessOwner, WorkerProcessReapError
 from pal.memory.storage import MemoryStorage
 from pal.bunshin.semantic_orchestration.role_leases import RoleLeases
+from pal.bunshin.native_role_attempt import invocation_text
+from pal.bunshin.native_role_attempt import NativeRoleAttempt, invocation_text
 from pal.bunshin.semantic_orchestration.attempt_models import ClaimedRoleAttempt, ExitedRoleProcess, PreparedRoleWorkspace, PublishedRoleAttempt, RoleAttemptRequest
+from pal.shared import BunshinInvocationPack
 
 
 @dataclass
@@ -36,6 +40,7 @@ class WorkerExecution:
         stage_attempt_publication: PublishedRoleAttempt, stage_workspace_preparation: PreparedRoleWorkspace,
     ) -> ExitedRoleProcess:
         argv = stage_attempt_publication.argv
+        native = stage_attempt_publication.native
         assignment_lease = stage_attempt_admission.assignment_lease
         assignment_lease_resource = stage_attempt_admission.assignment_lease_resource
         attempt = stage_attempt_admission.attempt
@@ -130,37 +135,74 @@ class WorkerExecution:
             memory_read_lease_factory=(
                 lambda: memory_storage.worker_read_lease(snapshot.workflow_id)
             ) if memory_storage.catalog_path.exists() else None,
+            control_route=native.driver.cancel if native is not None else None,
         )
         events: list[dict[str, Any]] = []
         worker_error = ""
+
+        async def deliver(event: dict[str, Any]) -> None:
+            # A logical role session reuses its invocation id across
+            # attempts.  Keep the concrete attempt identity available
+            # to Manager delivery deduplication without changing the
+            # worker's public payload contract.
+            event["_attempt_id"] = str(attempt["attempt_id"])
+            if event.get("event_kind") == "producer_tool_diagnostic":
+                # Bind new operational records to this owned process,
+                # never a different run named by worker output.
+                event["_owner_run_id"] = run_id
+            events.append(event)
+            if self.publish_worker_event is not None:
+                await self.publish_worker_event(event)
+
         shell = self.supervisor.process_shell(
             owner,
             run_id=run_id,
         )
-        async with shell:
-            async for raw_line in owner.stdout_lines():
-                try:
-                    item = json.loads(raw_line.decode("utf-8", errors="replace"))
-                except json.JSONDecodeError:
-                    continue
-                if str(item.get("kind") or "") == "event" and isinstance(item.get("event"), dict):
-                    event = dict(item["event"])
-                    # A logical role session reuses its invocation id across
-                    # attempts.  Keep the concrete attempt identity available
-                    # to Manager delivery deduplication without changing the
-                    # worker's public payload contract.
-                    event["_attempt_id"] = str(attempt["attempt_id"])
-                    if event.get("event_kind") == "producer_tool_diagnostic":
-                        # Bind new operational records to this owned process,
-                        # never a different run named by worker output.
-                        event["_owner_run_id"] = run_id
-                    events.append(event)
-                    if self.publish_worker_event is not None:
-                        await self.publish_worker_event(event)
-                elif str(item.get("kind") or "") == "worker_error":
-                    error = append_failure_diagnostic(
-                        str(item.get("error") or ""), item.get("failure_diagnostic"),
-                    )
-                    worker_error = "\n".join(filter(None, (worker_error, error)))
-            await owner.wait()
+        try:
+            async with shell:
+                if native is not None:
+                    worker_error = await self._drive_native(owner, native, pack, deliver)
+                else:
+                    async for raw_line in owner.stdout_lines():
+                        try:
+                            item = json.loads(raw_line.decode("utf-8", errors="replace"))
+                        except json.JSONDecodeError:
+                            continue
+                        if str(item.get("kind") or "") == "event" and isinstance(item.get("event"), dict):
+                            await deliver(dict(item["event"]))
+                        elif str(item.get("kind") or "") == "worker_error":
+                            error = append_failure_diagnostic(
+                                str(item.get("error") or ""), item.get("failure_diagnostic"),
+                            )
+                            worker_error = "\n".join(filter(None, (worker_error, error)))
+                await owner.wait()
+        finally:
+            # The model entry was this attempt's; the resident is gone with its process.
+            if native is not None:
+                native.close()
         return ExitedRoleProcess(events=events, owner=owner, worker_error=worker_error)
+
+    @staticmethod
+    async def _drive_native(
+        owner: WorkerProcessOwner, native: NativeRoleAttempt, pack: BunshinInvocationPack,
+        deliver: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> str:
+        """Run one native attempt: the resident's ready, its turn, and the dialogue's own close.
+
+        Returns the worker error, empty when the resident started. What the
+        turn ended as is the terminal event, as for any worker.
+        """
+        try:
+            ready = json.loads(await anext(owner.stdout_lines()))
+        except (StopAsyncIteration, json.JSONDecodeError, ValueError, WorkerProcessReapError):
+            # Nothing to read, or nothing left to read from: the resident is already gone.
+            ready = None
+        if not isinstance(ready, dict) or ready.get("event") != "ready":
+            gone = f" (exit {owner.returncode})" if ready is None and owner.returncode is not None else ""
+            return f"the role resident did not start{gone}: {ready if ready is not None else 'no ready line'}"
+        try:
+            async for event in native.driver.events(invocation_text(pack), request_id=native.request_id):
+                await deliver(event)
+        finally:
+            await native.driver.close()
+        return ""

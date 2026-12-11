@@ -2,7 +2,7 @@ from __future__ import annotations
 from pal.bunshin.artifacts import ArtifactRef
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from pal.bunshin.contracts import AggregateSnapshot
 from pal.bunshin.role_contracts import RoleActivation
 from typing import Mapping
@@ -10,6 +10,9 @@ from pal.shared import BunshinInvocationPack
 from pal.bunshin.process_lifecycle import WorkerProcessOwner
 from pal.bunshin.harnesses import BunshinHarnessRegistryGeneration, BunshinHarnessSpec
 from pal.bunshin.contracts import LeaseGrant
+
+if TYPE_CHECKING:
+    from pal.bunshin.native_role_attempt import NativeRoleAttempt
 
 
 AttemptResult = tuple[dict[str, Any], ArtifactRef, ArtifactRef]
@@ -139,6 +142,8 @@ class PublishedRoleAttempt:
     env: dict[str, str]
     pack: BunshinInvocationPack
     prompt_ref: ArtifactRef
+    # Set when the attempt is a native role: what was made for it, and how it is driven.
+    native: NativeRoleAttempt | None = None
 
 
 @dataclass(frozen=True)

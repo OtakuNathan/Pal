@@ -52,6 +52,9 @@ class WorkerProcessOwner:
     on_reserved: WorkerOwnerCallback | None = None
     reap_timeout_seconds: float = 5.0
     memory_read_lease_factory: Callable[[], contextlib.AbstractContextManager[None]] | None = None
+    # Where the Manager's control messages go, when not to the process's stdin:
+    # a native role takes its cancel on its channel, as the interrupt.
+    control_route: Callable[[Mapping[str, object]], Awaitable[bool]] | None = None
     on_closed: Callable[[], Awaitable[None]] | None = field(default=None, init=False, repr=False)
     _memory_read_lease: contextlib.AbstractContextManager[None] | None = field(default=None, init=False, repr=False)
     _process: asyncio.subprocess.Process | None = field(default=None, init=False, repr=False)

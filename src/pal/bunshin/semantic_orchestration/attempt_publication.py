@@ -8,7 +8,11 @@ from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.submission_drafts import AUTHORING_CONTRACT_VERSION
 from pal.bunshin.semantic_orchestration.role_environment import _bind_role_attempt_sandbox
 import json
+from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID
 from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV, python_subprocess_env
+from pal.bunshin.native_role_attempt import NativeRoleAttempt
+from pal.bunshin.role_root import issue_role_model
+from pal.native_launch import installed_language_location
 from pal.bunshin.sandbox import build_sandboxed_runner_invocation
 from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
 from pal.foundation.bwrap_permissions import ReadOnlyBind
@@ -108,26 +112,41 @@ class AttemptPublication:
         attempt_dir.mkdir(parents=True, exist_ok=True)
         pack_path = attempt_dir / "pack.json"
         pack_path.write_text(json.dumps(pack.to_dict(), ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        argv = [
-            *harness_spec.worker_argv,
-            "--runtime-root",
-            str(self.runtime_root),
-            "--pack-json",
-            str(pack_path),
-            "--bunshin-id",
-            invocation_id,
-            "--run-id",
-            run_id,
-        ]
-        runner_env = python_subprocess_env()
-        runner_env[ROLE_GATEWAY_TOKEN_ENV] = assignment_access_token
-        if self.runtime_db_path is not None:
-            runner_env[BUNSHIN_RUNTIME_DB_PATH_ENV] = str(self.runtime_db_path)
-        argv, env = build_sandboxed_runner_invocation(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            argv=argv,
-            env=runner_env,
-            runtime_mounts=self.runtime_mounts,
-        )
-        return PublishedRoleAttempt(argv=argv, env=env, pack=pack, prompt_ref=prompt_ref)
+        native: NativeRoleAttempt | None = None
+        if harness_spec.harness_id == NATIVE_ROLE_HARNESS_ID:
+            # A native role: the Manager makes its root and its model entry, and the
+            # launch line is the resident's own under the same sandbox.
+            native = NativeRoleAttempt.start(
+                runtime_root=self.runtime_root, invocation_id=invocation_id, run_id=run_id, pack=pack,
+                model=issue_role_model(self.runtime_root, pack.metadata),
+                native_binary=Path(harness_spec.worker_argv[0]),
+                manager_database=self.runtime_db_path if self.runtime_db_path is not None else self.runtime_root / "pal.sqlite3",
+                python=Path(installed_language_location()[0]),
+                language_paths=(Path(installed_language_location()[1]),),
+                tool_providers=tuple(harness_spec.config.get("tool_providers") or ()),
+            )
+            argv, env = list(native.argv), dict(native.env)
+        else:
+            argv = [
+                *harness_spec.worker_argv,
+                "--runtime-root",
+                str(self.runtime_root),
+                "--pack-json",
+                str(pack_path),
+                "--bunshin-id",
+                invocation_id,
+                "--run-id",
+                run_id,
+            ]
+            runner_env = python_subprocess_env()
+            runner_env[ROLE_GATEWAY_TOKEN_ENV] = assignment_access_token
+            if self.runtime_db_path is not None:
+                runner_env[BUNSHIN_RUNTIME_DB_PATH_ENV] = str(self.runtime_db_path)
+            argv, env = build_sandboxed_runner_invocation(
+                runtime_root=self.runtime_root,
+                pack=pack,
+                argv=argv,
+                env=runner_env,
+                runtime_mounts=self.runtime_mounts,
+            )
+        return PublishedRoleAttempt(argv=argv, env=env, pack=pack, prompt_ref=prompt_ref, native=native)

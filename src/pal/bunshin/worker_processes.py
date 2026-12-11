@@ -50,6 +50,9 @@ class WorkerProcesses:
         owner = self._owners.get(invocation_id)
         if owner is None:
             return False
+        route = owner.control_route
+        if route is not None:
+            return await route(message)
         payload = (json.dumps(dict(message), ensure_ascii=False) + '\n').encode('utf-8')
         return await owner.write_control(payload)
 

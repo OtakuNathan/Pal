@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 HARNESS_PROTOCOL_VERSION = "bunshin_harness.v1"
 PAL_HARNESS_ID = "pal"
+NATIVE_ROLE_HARNESS_ID = "pal-native-role"
 HARNESS_LAUNCH_PAL_SANDBOX = "pal_sandbox"
 HARNESS_LAUNCH_HOST = "host"
 
@@ -162,6 +163,32 @@ def pal_harness_spec() -> BunshinHarnessSpec:
             "pal.bunshin.worker_main",
         ),
         config={},
+    )
+
+
+def native_role_harness_spec() -> BunshinHarnessSpec:
+    """The harness of a role that is a `pal-native` child process on a root the Manager built.
+
+    The executable is the one installed with the CLI. Its launch line is made
+    per attempt (`NativeRoleAttempt`); what the spec carries for every attempt
+    is the tool providers a role mounts. It outranks the Python worker's
+    harness, so a generation holding both launches a role natively.
+    """
+    from pal.native_launch import installed_executable
+
+    return BunshinHarnessSpec(
+        harness_id=NATIVE_ROLE_HARNESS_ID,
+        protocol_version=HARNESS_PROTOCOL_VERSION,
+        supported_roles=(
+            "architect",
+            "reviewer",
+            "implementation",
+            "verifier",
+        ),
+        priority=10,
+        launch_kind=HARNESS_LAUNCH_PAL_SANDBOX,
+        worker_argv=(str(installed_executable()), "dialogue-configured-socket"),
+        config={"tool_providers": ["pal.plugins_builtin.skill.native_tools"]},
     )
 
 

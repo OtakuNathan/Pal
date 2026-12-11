@@ -465,7 +465,7 @@ def test_process_owner_binds_producer_identity_despite_forged_worker_run(tmp_pat
             lease_resource="lease", snapshot=MagicMock())
         admission = SimpleNamespace(assignment_lease=SimpleNamespace(fencing_token=1),
             assignment_lease_resource="assignment", attempt={"assignment_id": "assignment", "attempt_id": ATTEMPT})
-        publication = SimpleNamespace(argv=[], env={}, pack=SimpleNamespace(workspace={}))
+        publication = SimpleNamespace(argv=[], env={}, pack=SimpleNamespace(workspace={}), native=None)
         exited = await execution.execute(command, admission, publication,
             SimpleNamespace(role=owner_role, run_id="source-run"))
         assert exited.events[0]["_owner_run_id"] == "source-run"
