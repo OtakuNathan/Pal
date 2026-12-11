@@ -10,7 +10,7 @@ from typing import Any, Protocol, TypeAlias
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_state import file_commit_port, FileContentChangedError, _mutation_lock_bucket, file_cache_key
 from pal.execution.native_file_commit import NativeFileCommit, CommitRequest, CommitResult
-from pal.execution.file_edit_contracts import Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges
+from pal.execution.file_edit_contracts import Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges, EDIT_ERROR_MESSAGES
 from pal.execution.native_file_io import IoRequest
 from pal.execution.file_tool_contracts import NativeLogicalError, _status, file_write_error_result as _err
 from pal.execution.file_edit_contracts import (
@@ -207,7 +207,12 @@ def present_mutation(path: Path, value: MutationReply, *, edits: list[Any] | Non
             return _err(RuntimeStatus.ERROR, 'WRITE_FAILED', file_path=name, details=str(exc), commit_uncertain=bool(effect[6]),
                 effect_receipt=EffectReceipt(outcome=EffectOutcome.UNKNOWN if effect[6] else EffectOutcome.NOT_STARTED))
     if failure in (3, 4, 5):
-        return _err(RuntimeStatus.FORBIDDEN, {3: 'NOT_READ', 4: 'STALE_FILE', 5: 'PARTIAL_READ'}[failure], file_path=name)
+        # An edit reports with the edit contract's wording, as the portable
+        # editor does; a write keeps the write contract.
+        code = {3: 'NOT_READ', 4: 'STALE_FILE', 5: 'PARTIAL_READ'}[failure]
+        if edits is not None:
+            return _edit_err(RuntimeStatus.FORBIDDEN, EDIT_ERROR_MESSAGES[code], error_code=code, file_path=name)
+        return _err(RuntimeStatus.FORBIDDEN, code, file_path=name)
     if failure == 2 and io_stage == 4:
         return _err(RuntimeStatus.ERROR, 'NOT_A_FILE', file_path=name)
     if failure == 2:

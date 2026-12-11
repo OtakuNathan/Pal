@@ -19284,3 +19284,41 @@ extent=not_applied)" while the same manager without the flag listens; the
 staged-manager fixture seeds its root first and passes. No new orphaned
 manager process was left behind. Evidence:
 build/native-resident-cutover-direct/portal-fixture-regression-evidence/.
+
+### Portal regression: two failures fixed, one located
+
+The manifest fixture was stale, not the kernel. Commit ce961635 (12-09)
+added the identity rule "readable is codec compatibility, not identity" and
+asserted it in `resident_manifest_driver.cpp`: an upgraded envelope that
+still records the legacy schema version must be recaptured by its owner, not
+re-admitted as if those versions had changed. `test_native_resident_manifest`
+predates that commit. It now asserts the same contract: the upgraded value
+relabelled with today's hash is refused, and the recaptured value with
+`memory.schema_version` "6" is admitted exactly. The Python wrapper maps a
+hash mismatch in exact mode to the same `ResidentCheckpointError` as in
+upgrade mode instead of a generic `ValueError`. Verified through Portal:
+125 passed over the manifest, bundle deployment and compact install fixtures,
+and the authoritative `native_resident_manifest_test` passes.
+
+The file-text parity divergence was wording. Seeded case 69 does a windowed
+read then edits; both registries forbid the edit, but the native mutation
+path reported it with the write contract ("Read the complete file first
+before overwriting it") while the portable editor uses the edit contract
+("Read it first before editing"). `native_file_mutation` now reports
+NOT_READ, STALE_FILE and PARTIAL_READ for an edit through
+`edit_error_result`; writes are unchanged. Verified through Portal: 156
+passed over the twelve file fixtures.
+
+Located, not fixed: `test_native_auxiliary_stream_poll_and_cancellation_join`
+passes only as the first model-host user in a process. Preceded by any other
+host test (`test_pinned_compact_preambles_match_python_after_shutdown`,
+`test_compact_admission_limits_and_submission_receipts` or
+`test_runtime_native_provider_count_uses_ff_program`) it fails in
+`finish_compact`, where the Portal converter turns a `FailureDisposition`
+of `invalid` into "Compact admission could not settle the failed attempt",
+`host.close()` then refuses with `bound_with_work`, and the process ends with
+"terminate called without an active exception". That is the abort the
+per-file harness isolates; it is a process-global assumption in the native
+model host's auxiliary stream path, in the owner's domain. The attempt store
+itself is per host; which global the second host violates is not yet known.
+With this one file excluded the full-environment pass has no other failure.

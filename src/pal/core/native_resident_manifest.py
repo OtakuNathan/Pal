@@ -251,6 +251,11 @@ class NativeResidentManifest:
                  missing: tuple[str, ...], extra: tuple[str, ...], duplicates: tuple[str, ...]) -> None:
         if code is ManifestCode.DUPLICATE_MODULE:
             raise ValueError("duplicate runtime-state port module_id: " + ", ".join(duplicates))
+        if code is ManifestCode.HASH_MISMATCH:
+            # The same fact in both modes: the recorded schema versions do not
+            # authenticate against the stored spec hash. A readable legacy
+            # payload relabelled with today's hash is refused, not upgraded.
+            raise ResidentCheckpointError("resident checkpoint runtime spec does not match this runtime")
         if mode is ManifestMode.UPGRADE:
             if code is ManifestCode.MODULE_SET:
                 raise ResidentCheckpointError("resident checkpoint module set does not match this runtime")
@@ -258,8 +263,6 @@ class NativeResidentManifest:
                 raise ResidentCheckpointError("resident checkpoint module record is invalid")
             if code is ManifestCode.UNSUPPORTED_SCHEMA:
                 raise ResidentCheckpointError(f"resident checkpoint schema is unsupported for {module}")
-            if code is ManifestCode.HASH_MISMATCH:
-                raise ResidentCheckpointError("resident checkpoint runtime spec does not match this runtime")
             raise ResidentCheckpointError(f"native resident manifest {code.name.lower()}")
         if code is ManifestCode.MODULE_SET:
             raise ValueError(f"runtime snapshot module set mismatch: missing={list(missing)}, extra={list(extra)}")

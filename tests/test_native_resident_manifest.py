@@ -362,7 +362,14 @@ def test_native_recovery_owns_exact_and_upgrade_envelopes(native):
     upgraded = native.admit_recovery(reg, wire(snapshot))
     assert upgraded == {**snapshot, "runtime_spec_hash": digest,
                         "modules": {**snapshot["modules"], "checklist": {"schema_version": "1", "payload": {"plan": None}}}}
-    assert native.admit_recovery(reg, wire(upgraded)) == upgraded
+    # A readable historical payload is not a current-schema envelope. The
+    # upgraded value must be recaptured by its owner; relabelled with today's
+    # hash it is refused, exactly as the native driver asserts.
+    with pytest.raises(ResidentCheckpointError, match="runtime spec does not match"):
+        native.admit_recovery(reg, wire(upgraded))
+    recaptured = deepcopy(upgraded)
+    recaptured["modules"]["memory"]["schema_version"] = "6"
+    assert native.admit_recovery(reg, wire(recaptured)) == recaptured
     assert snapshot["modules"].keys() == {"memory"}
     for wrong in (wire(snapshot, sequence=3), wire(snapshot, stored="different")):
         with pytest.raises(ResidentCheckpointError, match="identity does not match"):
