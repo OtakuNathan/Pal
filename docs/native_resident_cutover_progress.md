@@ -19660,3 +19660,48 @@ What the other plugins wait for is unchanged: an event loop on the facet
 (artifact's search and info), delivery custody for non-idempotent writes,
 settlement for external effects (web_fetch), targeted capabilities
 (proactive), and context-message delivery, which `inject_skill` shares.
+
+### Role mode: where a role plugs into the resident
+
+Established before writing it. Two native runners exist today:
+
+- `pal-native dialogue` drives `DialogueOwner` over envelopes read from stdin
+  (`run_dialogue`, `bootstrap/dialogue_main.cpp:455`). No tool facet and no
+  language adapters: `--enable-tools` is not even parsed for it.
+- `pal-native dialogue-configured-socket` runs the full common resident
+  (`CommonTextService`, `bootstrap/resident_bootstrap.cpp`): History, Memory
+  and Execution owners, the tool facet through
+  `config/native_tool_providers.json`, language adapters, and channels
+  mounted from the `channel_endpoints` table.
+
+A channel kind is a `HumanPhysicalTransport` (`bootstrap/local_socket.hpp:66`):
+start, take inbound messages, deliver replies and preview deltas, report
+delivery receipts, resolve routes, close. An external kind is created by an
+`ExternalChannelFactoryPort`, one `create` per
+`channel::ExternalChannelDeclaration`, which is also how Python channel
+providers and test fixtures enter the resident.
+
+So a role is the common resident with one different channel kind. Nothing in
+the turn, tool or memory graph is specific to it:
+
+1. A `role` channel kind. The invocation pack is the first inbound envelope
+   (`USER_MESSAGE`, source bunshin, endpoint `role:<id>`). Lines on stdin are
+   control decisions (cancel, restart) arriving as immediate requests.
+   `deliver` and `present_delta` become role events on stdout. No interaction,
+   confirmation or control-panel capability.
+2. `pal-native role --runtime-root <private root> --pack-json <file>` with the
+   same language options and `--enable-tools`: `run_common_resident` in
+   configured mode with a factory for the `role` kind. The role root's
+   `channel_endpoints` carries the role endpoint, written by whoever prepares
+   that root: the harness today, the Manager later.
+3. Data source: the role's private root, its own History and Memory tables and
+   result snapshots; shared data through the plugin's own read-only
+   repositories, as skill does now.
+4. Model: the first slice keeps the endpoint the role root configures, today's
+   HTTP port. Routing it through the Manager proxy is the second slice.
+5. Sandbox unchanged: the harness launches `pal-native role` where it
+   launches `python -m pal.bunshin.worker_main` today.
+
+Not decided here: whether the role events keep today's worker event schema
+byte for byte, which the Manager parses, or are versioned. The first slice can
+emit the existing dialogue events and let the harness adapt.
