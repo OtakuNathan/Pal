@@ -1,0 +1,39 @@
+"""Native Portal tool facet provider for the real builtin checklist plugin.
+
+The checklist cursor stays process-local to the facet session. Carrying it in
+the native resident checkpoint is not part of this provider.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from pal.checklist.capabilities import ChecklistIntrospectionProvider
+from pal.checklist.service import ChecklistService
+from pal.core.module_registry import MODULE_TIER_DETACHABLE
+from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolDescriptor, FacetToolHandler
+from pal.plugins_builtin.native_tool_support import mount_native_tool_provider
+
+
+def _deny_approval(descriptor: FacetToolDescriptor, args: dict[str, Any], ctx: dict[str, Any]) -> bool:
+    # No admitted checklist action is approval-gated. If one is ever declared
+    # so, it fails closed instead of running on an unset policy.
+    return False
+
+
+def register_native_tools(
+    register: Callable[[FacetToolDescriptor, FacetToolHandler], None],
+    runtime_root: Path,
+    set_approval_policy: Callable[[FacetApprovalPolicy], None],
+) -> Callable[[], None]:
+    """Mount the real builtin checklist tools for one private runtime root."""
+    del runtime_root  # the cursor is not stored under the runtime root
+    set_approval_policy(_deny_approval)
+    return mount_native_tool_provider(
+        register,
+        ChecklistIntrospectionProvider(service=ChecklistService()),
+        module_id="checklist",
+        lifecycle_scope=MODULE_TIER_DETACHABLE,
+        detachable=True,
+    )

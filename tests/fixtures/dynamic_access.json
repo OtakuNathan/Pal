@@ -1143,6 +1143,10 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/execution/capability_compiler.py:declared_asynchronous_actions:getattr(provider, blueprint.handler_name)": {
+    "count": 1,
+    "reason": "Resolve each declared action blueprint's handler on its provider so the native tool facet can refuse asynchronous plugin tools at mount."
+  },
   "src/pal/execution/extensions.py:ExecutionSlot.__getattr__:getattr(self._current, name)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

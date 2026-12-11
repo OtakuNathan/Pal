@@ -18966,3 +18966,73 @@ migration of the tool host is complete, and it does not certify
 whole-process CPython Memcheck, the production composition or any
 release gate. Evidence:
 build/native-resident-cutover-direct/tool-worker-lane-evidence/.
+
+### Real builtin plugin tools through the Portal tool facet
+
+A runtime root can now mount real builtin plugin tools instead of fixture
+providers. `pal/plugins_builtin/native_tool_support.py` compiles a plugin's
+capability provider with the legacy compilers (`compile_provider_subtree`
+and `compile_registry_generation`) and projects each compiled record onto
+the facet contract: the legacy compiled description, input schema, direct
+or indirect mode, search-record domain and discovery terms, and the
+`builtin:<module>` source as provider id. The handler validates arguments
+with the record's own input model and returns the same rejection text as
+the legacy runtime, then calls the real bound capability and projects its
+model text through the generation's alias translation. No MainContext or
+LLMRuntime is constructed. `pal/plugins_builtin/checklist/native_tools.py`
+is the first shipped provider: the real checklist plugin with
+`upsert_checklist`, `complete_checklist_step`, `close_checklist` (direct)
+and `read_checklist` (indirect).
+
+A provider is refused when it is mounted and nothing is registered if an
+action needs what the facet cannot carry: an asynchronous handler (a new
+read-only `declared_asynchronous_actions` view in the capability compiler),
+a non-singleton target, an MCP or untyped contract, or an effect without a
+settlement owner (external read/write, control, or a non-idempotent local
+write). The admitted provider installs a fail-closed approval policy.
+Skill, artifact, proactive, emotion and the remaining builtin plugins are
+not admitted yet: their actions are async, need `execution_runtime` call
+metadata, address targeted nodes, carry external effects, or deliver
+through context and channel events.
+
+Verification (evidence in
+build/native-resident-cutover-direct/builtin-plugin-tools-evidence/):
+
+- pal-native active-tool pytest: 5/5 passed in 3.24s, no skips. The new
+  case writes no fixture provider: the root manifest names the shipped
+  module, the model fixture sees exactly `call_tool, close_checklist,
+  complete_checklist_step, man_tool, read_result_snapshot, search_tools,
+  upsert_checklist` with the real compiled description, and a six-round
+  turn runs upsert, step check, search, man, indirect read and close
+  through the real service before a clean SIGINT shutdown.
+- `tests/test_native_builtin_tool_provider.py`: 7/7 passed (legacy surface
+  parity, the real service through the facet session, typed rejections for
+  invalid arguments and unknown tools, mount-time refusal of async,
+  external, targeted and empty providers).
+- Checklist, alias-routing, import-boundary and port-contract regressions:
+  58 passed. Focused native CTest 2/2; no C++ source changed here.
+- `mypy --config-file mypy-contracts.ini` on the adapter, the provider and
+  the facet module: 0 issues. Formal-model inventory unchanged; the source
+  gate still reports the same 17 legacy owner sites.
+
+Findings recorded as open work, not fixed here:
+
+- Native `search_tools` in the tool execution host matches the whole query
+  as a substring of the alias or search document. On the real catalog
+  `checklist` returned all four tools, but `checklist progress` returned
+  zero while the legacy runtime ranks `read_checklist` first for the same
+  query. The ported `execution/search_rank.hpp` is not wired for facet
+  tools; `NativeSearchRank` already builds its manifest as
+n  `(generation, _POLICY, records)` from the generation's search records, so
+  carrying that tuple through `describe_tool_facet` is the direct route.
+  The end-to-end case therefore searches by the single term.
+- The checklist cursor lives in the facet session and is not carried by the
+  native checkpoint; checklist echo and clear channel events have no native
+  channel owner. No production writer for `config/native_tool_providers.json`
+  exists yet.
+- `tests/test_dynamic_access.py` fails on this branch independently of this
+  change: 27 accesses were already undeclared before it, including the
+  facet loader's own `getattr(mod, 'register_native_tools', None)`. This
+  change declares its one new access and does not vouch for the others.
+- `capability_compiler.py` has pre-existing strict-mypy errors on
+  untouched lines; it is not part of the contracts file list.

@@ -369,3 +369,89 @@ def test_pal_native_enable_tools_without_python_providers_stays_pure_native(tmp_
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _message_texts(req: dict) -> str:
+    # Tool results arrive as typed content parts; join every text part raw.
+    parts: list[str] = []
+    for message in req.get("messages", []):
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            parts.extend(str(item.get("text") or "") for item in content if isinstance(item, dict))
+    return "\n".join(parts)
+
+
+def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
+    """The real builtin checklist plugin runs through the Portal tool facet.
+
+    No fixture provider is written: the root manifest names the shipped
+    provider module, so every tool definition, description and result comes
+    from the real plugin capability compiled by the legacy tool compiler.
+    """
+    root = tmp_path / "runtime"
+    state = {"round": 0}
+
+    def handle_model(req: dict):
+        state["round"] += 1
+        round_index = state["round"]
+        text = _message_texts(req)
+        if round_index == 1:
+            tools = req.get("tools", [])
+            names = [tool["function"]["name"] for tool in tools]
+            assert names == ["call_tool", "close_checklist", "complete_checklist_step", "man_tool",
+                             "read_result_snapshot", "search_tools", "upsert_checklist"], names
+            descriptions = {tool["function"]["name"]: tool["function"]["description"] for tool in tools}
+            assert descriptions["upsert_checklist"].startswith("Purpose: Create or replace Pal's full checklist")
+            return _tool_calls_reply("b1", [
+                ("b-upsert", "upsert_checklist", {"plan": [{"step": "alpha"}, {"step": "beta"}]}),
+                ("b-check", "complete_checklist_step", {"step": "alpha"}),
+            ])
+        if round_index == 2:
+            state["upsert"] = "Checklist upserted:" in text and '"total":2' in text
+            state["checked"] = "Checklist step checked:" in text and '"step":"alpha"' in text
+            return _tool_calls_reply("b2", [("b-search", "search_tools", {"query": "checklist"})])
+        if round_index == 3:
+            state["search"] = "read_checklist" in text and '"mode":"indirect"' in text
+            return _tool_calls_reply("b3", [("b-man", "man_tool", {"alias": "read_checklist"})])
+        if round_index == 4:
+            state["man"] = "op_checklist_show" in text and "active checklist" in text
+            return _tool_calls_reply("b4", [("b-read", "call_tool", {"alias": "read_checklist", "arguments": {}})])
+        if round_index == 5:
+            state["read"] = "Checklist snapshot:" in text and "beta" in text and "alpha" in text
+            return _tool_calls_reply("b5", [("b-close", "close_checklist", {})])
+        state["closed"] = "Checklist cleared:" in text
+        return _text_reply("b6", "Builtin plugin tools succeeded.")
+
+    server, url = _start_model_server(handle_model)
+    try:
+        db = _seed(root, url)
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute(
+                "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            )
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        (root / "config" / "native_tool_providers.json").write_text(
+            json.dumps({"modules": ["pal.plugins_builtin.checklist.native_tools"]}), encoding="utf-8"
+        )
+
+        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        try:
+            _read_ready_event(proc)
+            frames = _send_socket_turn(root / "pal.sock", "track the work with your checklist")
+            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+            assert "Builtin plugin tools succeeded." in joined_text, frames
+        finally:
+            proc.send_signal(signal.SIGINT)
+            stdout_rest, stderr_text = proc.communicate(timeout=20)
+        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        assert state == {"round": 6, "upsert": True, "checked": True, "search": True, "man": True, "read": True, "closed": True}, state
+    finally:
+        server.shutdown()
+        server.server_close()

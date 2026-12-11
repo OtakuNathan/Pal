@@ -1,0 +1,196 @@
+"""Real builtin plugin tools mounted through the native Portal tool facet."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from pal.checklist.capabilities import ChecklistIntrospectionProvider
+from pal.checklist.service import ChecklistService
+from pal.core.module_registry import MODULE_TIER_DETACHABLE
+from pal.execution import native_tool_facet as facet
+from pal.execution.capability_compiler import compile_provider_subtree
+from pal.execution.contracts import CapabilityResult
+from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolHandler
+from pal.execution.tool_facade import EmptyToolInput, StructuredToolOutput, ToolGuidance
+from pal.execution.tool_registry import compile_registry_generation
+from pal.execution.tool_semantics import DIRECT_EXTERNAL_WRITE, DIRECT_NONE
+from pal.plugins_builtin.checklist import native_tools as checklist_native_tools
+from pal.plugins_builtin.native_tool_support import NativeToolMountError, mount_native_tool_provider
+from pal.shared import OPERATION_NAMESPACE, RuntimeStatus, capability_action, capability_node
+
+
+PROVIDER_MODULE = "pal.plugins_builtin.checklist.native_tools"
+CHECKLIST_ALIASES = ["close_checklist", "complete_checklist_step", "read_checklist", "upsert_checklist"]
+
+
+def _legacy_generation():
+    subtree = compile_provider_subtree(
+        ChecklistIntrospectionProvider(service=ChecklistService()),
+        module_id="checklist", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
+    )
+    return compile_registry_generation(generation_id=1, mounted_subtrees={"checklist": subtree})
+
+
+def _open_facet_root(root: Path) -> dict[str, dict]:
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "native_tool_providers.json").write_text(
+        json.dumps({"modules": [PROVIDER_MODULE]}), encoding="utf-8",
+    )
+    assert facet.open_tool_facet(str(root)) == 0
+    described = json.loads(facet.describe_tool_facet(str(root)))
+    return {tool["alias"]: tool for tool in described["tools"]}
+
+
+def _invoke(root: Path, tool: dict, arguments: dict):
+    mode = "indirect" if tool["mode"] == "indirect" else "direct"
+    return facet.invoke_tool_facet(
+        str(root), ("turn-1", f"call-{tool['alias']}", tool["alias"], tool["canonical"], json.dumps(arguments), mode, 0, 0, 1),
+    )
+
+
+def test_facet_tools_are_the_legacy_compiled_checklist_surface(tmp_path):
+    legacy = _legacy_generation()
+    registered: dict[str, tuple[FacetToolDescriptor, FacetToolHandler]] = {}
+    policies: list = []
+    unmount = checklist_native_tools.register_native_tools(
+        lambda descriptor, handler: registered.__setitem__(descriptor.alias, (descriptor, handler)), tmp_path, policies.append,
+    )
+
+    expected = {**legacy.direct_aliases, **legacy.indirect_aliases}
+    assert sorted(registered) == sorted(expected) == CHECKLIST_ALIASES
+    for alias, (descriptor, _handler) in registered.items():
+        record = expected[alias]
+        assert descriptor.canonical == record.canonical_path == f"op_checklist_{ {'close_checklist': 'clear', 'complete_checklist_step': 'check', 'read_checklist': 'show', 'upsert_checklist': 'upsert'}[alias] }"
+        assert descriptor.mode == record.execution.invocation_mode.value
+        assert json.loads(json.dumps(descriptor.input_schema)) == json.loads(json.dumps(record.input_schema))
+        assert descriptor.description == record.compiled_description
+        assert descriptor.domain == legacy.search_records[alias]["domain"] == "checklist"
+        assert descriptor.summary == record.guidance.purpose
+        assert descriptor.provider_id == record.source == "builtin:checklist"
+        assert not descriptor.requires_approval
+    assert {alias for alias, (descriptor, _h) in registered.items() if descriptor.mode == "direct"} == {
+        "upsert_checklist", "complete_checklist_step", "close_checklist",
+    }
+    # The admitted provider installs a fail-closed approval policy.
+    assert len(policies) == 1 and policies[0](registered["upsert_checklist"][0], {}, {}) is False
+    unmount()
+    unmount()
+
+
+def test_real_checklist_service_runs_through_the_facet_session(tmp_path):
+    tools = _open_facet_root(tmp_path)
+    assert sorted(tools) == CHECKLIST_ALIASES
+
+    upsert = _invoke(tmp_path, tools["upsert_checklist"], {"plan": [{"step": "alpha"}, {"step": "beta"}]})
+    assert upsert[0:3] == (True, True, "ok")
+    assert upsert[3].startswith("Checklist upserted:")
+    assert upsert[5] == "builtin:checklist" and upsert[11] is None
+    assert json.loads(upsert[4])["total"] == 2
+
+    checked = _invoke(tmp_path, tools["complete_checklist_step"], {"step": "alpha"})
+    assert checked[1] is True and checked[3].startswith("Checklist step checked:")
+
+    shown = _invoke(tmp_path, tools["read_checklist"], {})
+    assert shown[1] is True and shown[3].startswith("Checklist snapshot:")
+    assert "alpha" in shown[3] and "beta" in shown[3]
+
+    closed = _invoke(tmp_path, tools["close_checklist"], {})
+    assert closed[3].startswith("Checklist cleared:")
+    assert _invoke(tmp_path, tools["read_checklist"], {})[3] == "No active checklist."
+
+    assert facet.close_tool_facet(str(tmp_path)) == 0
+    assert json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"] is False
+
+
+def test_invalid_arguments_and_unknown_tools_are_typed_rejections(tmp_path):
+    tools = _open_facet_root(tmp_path)
+    rejected = _invoke(tmp_path, tools["upsert_checklist"], {"plan": []})
+    assert rejected[0:3] == (True, False, "error")
+    assert rejected[3].startswith("Invalid arguments for upsert_checklist:")
+    assert json.loads(rejected[4]) == {"error": {"code": "invalid_arguments", "retry": "correct_input"}}
+    # The rejected call changed nothing.
+    assert _invoke(tmp_path, tools["read_checklist"], {})[3] == "No active checklist."
+    mismatched = facet.invoke_tool_facet(
+        str(tmp_path), ("turn-1", "call-x", "upsert_checklist", "op_checklist_clear", "{}", "direct", 0, 0, 1),
+    )
+    assert mismatched[0:3] == (True, False, "error")
+    assert json.loads(mismatched[3])["error"]["code"] == "unknown_tool"
+    assert facet.close_tool_facet(str(tmp_path)) == 0
+
+
+def _guidance() -> ToolGuidance:
+    return ToolGuidance(purpose="purpose", use_when="use", do_not_use_when="not")
+
+
+@capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module", source="test:native", target_kind="module")
+class _AsyncProvider:
+    module_id = "test"
+
+    @capability_action(
+        namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="slow",
+        guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
+        aliases=("slow_tool",), execution=DIRECT_NONE,
+    )
+    async def slow(self, call):
+        raise AssertionError("must not run")
+
+
+@capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module", source="test:native", target_kind="module")
+class _ExternalProvider:
+    module_id = "test"
+
+    @capability_action(
+        namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="send",
+        guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
+        aliases=("send_tool",), execution=DIRECT_EXTERNAL_WRITE,
+    )
+    def send(self, call):
+        return CapabilityResult(status=RuntimeStatus.OK, llm_text="sent")
+
+
+@capability_node(
+    namespace=OPERATION_NAMESPACE, scope="module", kind="thing", source="test:native", target_kind="thing",
+    path_module_id="test", iterable_resolver="things", target_id_resolver="thing_id", target_label_resolver="thing_id",
+)
+class _TargetedProvider:
+    module_id = "test"
+
+    def things(self):
+        return [{"thing_id": "one"}]
+
+    def thing_id(self, item):
+        return item["thing_id"]
+
+    @capability_action(
+        namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="poke",
+        guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
+        aliases=("poke_thing",), execution=DIRECT_NONE,
+    )
+    def poke(self, call):
+        return CapabilityResult(status=RuntimeStatus.OK, llm_text="poked")
+
+
+@capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module", source="test:native", target_kind="module")
+class _EmptyProvider:
+    module_id = "test"
+
+
+@pytest.mark.parametrize(
+    "provider, refusal",
+    [
+        (_AsyncProvider(), "asynchronous actions are not mountable: slow"),
+        (_ExternalProvider(), "effect external_write has no native facet settlement owner"),
+        (_TargetedProvider(), "targeted capabilities are not mountable"),
+        (_EmptyProvider(), "declares no mountable tool actions"),
+    ],
+)
+def test_unsettled_providers_are_refused_before_anything_is_registered(provider, refusal):
+    registered: list[FacetToolDescriptor] = []
+    with pytest.raises(NativeToolMountError, match=refusal):
+        mount_native_tool_provider(
+            lambda descriptor, _handler: registered.append(descriptor),
+            provider, module_id="test", lifecycle_scope="runtime", detachable=False,
+        )
+    assert registered == []

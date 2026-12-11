@@ -194,6 +194,16 @@ def _collect_action_blueprints(provider: Any) -> list[CapabilityActionBlueprint]
     return collected
 
 
+def declared_asynchronous_actions(provider: Any) -> frozenset[str]:
+    """Action names whose declared handler needs an event loop to run."""
+    return frozenset(
+        blueprint.action_name
+        for blueprint in _collect_action_blueprints(provider)
+        if blueprint.async_handler_name is not None
+        or inspect.iscoroutinefunction(getattr(provider, blueprint.handler_name))
+    )
+
+
 def _hydrate_targets(provider: Any, blueprint: CapabilityNodeBlueprint, *, module_id: str) -> Iterable[HydrationTarget]:
     if blueprint.iterable_resolver is None:
         yield HydrationTarget(target_id=SINGLETON_TARGET, target_label=module_id, payload=None)
