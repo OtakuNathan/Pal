@@ -19943,3 +19943,19 @@ Open, in order:
    native role. It belongs with the missing per-round telemetry.
 4. One upstream connection per request. Pooling and TLS session reuse are a
    measured optimization, not done.
+
+### Closing a role by the dialogue's own `/quit`
+
+`close()` sent SIGINT. Unsandboxed and idle, that was a clean close (status
+0). Under a sandbox it is not: bubblewrap 0.12 is itself terminated by the
+signal (`-2`), and the resident inside goes with its namespace, no clean
+close and no checkpoint. The dialogue has its own way out, the one a person
+types: `/quit` ("Closing native dialogue."), after which the resident prints
+its `closed` event and exits 0.
+
+`close()` now sends that over the channel first. A resident still up after
+the timeout, or one with no channel left to leave by, gets the operator's
+SIGINT, then a kill. Verified in `tests/test_native_bunshin_native_role.py`:
+for the cancel case the texts the bridge sent are exactly `take your time`,
+`/interrupt`, `/interrupt`, `after the cancel`, `/quit`, and the close is
+`(0, "")`. The proof under a sandbox is in the next section.

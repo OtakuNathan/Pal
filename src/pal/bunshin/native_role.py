@@ -37,6 +37,8 @@ CANCEL_MESSAGES = frozenset({"cancel", "cancel_requested"})
 INTERRUPT_TEXT = "/interrupt"
 INTERRUPT_ADMITTED = "Interrupt requested"
 INTERRUPT_IDLE = "No active turn"
+# What a person types to leave the dialogue: the resident's own clean close.
+QUIT_TEXT = "/quit"
 # How the resident closes a turn stopped that way: the abort, then the end.
 INTERRUPTED = "interrupted"
 
@@ -261,19 +263,36 @@ class NativeRoleProcess:
             time.sleep(0.1)
 
     def close(self, *, timeout_seconds: float = 30.0) -> tuple[int, str]:
-        """Stop the resident the way an operator does and return its exit status with stderr."""
+        """Stop the resident the way a person leaves a dialogue, and return its exit status with stderr.
+
+        ``/quit`` on the channel is the resident's own clean close, and the
+        one that reaches it under a sandbox owning its process: a signal to
+        the sandbox need not come out the other side. A resident still up
+        after it, or beyond its channel, gets the operator's SIGINT.
+        """
         process = self._process
         if process is None:
             return 0, ""
         self._process = None
         if process.poll() is None:
-            process.send_signal(signal.SIGINT)
+            try:
+                with self._lock:
+                    self._controls += 1
+                    request_id = f"quit-{self._controls}"
+                self._turn(QUIT_TEXT, request_id=request_id, timeout_seconds=timeout_seconds)
+            except (OSError, EOFError, ValueError):
+                # No channel to leave by: the signal below is what remains.
+                pass
         try:
             _stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
-            process.kill()
-            _stdout, stderr = process.communicate()
-            raise RuntimeError("the role resident did not stop on SIGINT") from None
+            process.send_signal(signal.SIGINT)
+            try:
+                _stdout, stderr = process.communicate(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                _stdout, stderr = process.communicate()
+                raise RuntimeError("the role resident did not stop on /quit or SIGINT") from None
         return process.returncode, stderr
 
     def _abort(self, message: str) -> None:

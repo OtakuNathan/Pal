@@ -148,6 +148,18 @@ def test_channel_frames_become_the_worker_events_the_manager_already_reads():
         role_events(stopped + [{"type": "done"}], IDENTITY)
 
 
+class _Recording(NativeRoleProcess):
+    """The bridge with the texts it sent kept, to see which control words it used."""
+
+    def __init__(self, command, *, environment=None) -> None:
+        super().__init__(command, environment=environment)
+        self.sent: list[str] = []
+
+    def _turn(self, text: str, *, request_id: str, timeout_seconds: float) -> list[dict]:
+        self.sent.append(text)
+        return super()._turn(text, request_id=request_id, timeout_seconds=timeout_seconds)
+
+
 def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_path):
     entered, release = threading.Event(), threading.Event()
 
@@ -160,7 +172,7 @@ def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_p
     try:
         root, socket_path = _role_root(tmp_path, url)
         command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
-        role = NativeRoleProcess(command, environment=_edge_environment())
+        role = _Recording(command, environment=_edge_environment())
         role.start()
         with ThreadPoolExecutor(max_workers=1) as pool:
             submitting = pool.submit(role.submit, "take your time", request_id="role-1")
@@ -184,12 +196,13 @@ def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_p
             "status": "killed", "summary": "operator", "reason": "operator", "cooperative_cancel": True, "task_lessons": [], "system_lessons": [],
         }
         # A stopped turn is not a stopped resident: with nothing in flight a cancel has nothing to stop,
-        # the next turn is served, and the close is the clean one.
+        # the next turn is served, and the close is the dialogue's own /quit, the one a sandbox lets through.
         assert role.control({"type": "cancel"}) is False
         served = role_events(role.submit("after the cancel", request_id="role-3"), IDENTITY)
         assert served[-1]["payload"]["status"] == "completed" and served[-1]["payload"]["user_feedback"] == "too late"
         status, stderr = role.close()
         assert (status, stderr) == (0, "")
+        assert role.sent == ["take your time", "/interrupt", "/interrupt", "after the cancel", "/quit"]
     finally:
         release.set()
         server.shutdown()
