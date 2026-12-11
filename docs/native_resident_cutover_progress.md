@@ -19034,5 +19034,19 @@ n  `(generation, _POLICY, records)` from the generation's search records, so
   change: 27 accesses were already undeclared before it, including the
   facet loader's own `getattr(mod, 'register_native_tools', None)`. This
   change declares its one new access and does not vouch for the others.
+  The remaining 27 are declared in the next subsection.
 - `capability_compiler.py` has pre-existing strict-mypy errors on
   untouched lines; it is not part of the contracts file list.
+
+### Dynamic-access baseline brought current
+
+The 27 accesses above were added with the native file-registry, model-host
+and facet owners without a baseline entry. They are declared now with
+their actual reasons; no access changed. They are required
+`file_registry_*` binding capabilities that refuse with a typed error when
+absent, errno symbol lookups with an explicit EIO fallback, optional
+model-generation flags on the binding module, endpoint and
+recovery-attempt defaults on legacy catalogue inputs, an optional
+`reload_module` capability, a finalizer guard, and the facet's declared
+`register_native_tools` lookup. `tests/test_dynamic_access.py` passes
+again: with the import-boundary and port-contract tests, 6 passed.

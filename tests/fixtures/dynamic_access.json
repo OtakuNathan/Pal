@@ -903,6 +903,10 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/core/native_module_lifecycle.py:NativeLifecycleDirectory.perform:getattr(observed, 'reload_module', None)": {
+    "count": 1,
+    "reason": "Optional reload_module capability on an observed plugin module; absence keeps the module mounted without reload."
+  },
   "src/pal/core/prompt_debug_log.py:summarize_last_provider_payload:getattr(invoker, 'last_payload_summary', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -1178,6 +1182,62 @@
   "src/pal/execution/file_tool_contracts.py:_requested_blocks:getattr(item, 'offset', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "src/pal/execution/native_file_async.py:NativeFilePending.__del__:getattr(self, '_socket', None)": {
+    "count": 1,
+    "reason": "Finalizer guard for a channel that may never have been constructed."
+  },
+  "src/pal/execution/native_file_commit.py:NativeFileCommit.__init__:getattr(binding, 'file_registry_commit', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_commit.py:NativeFileCommit.check:getattr(errno, symbol, errno.EIO)": {
+    "count": 1,
+    "reason": "errno symbol lookup for a typed native error code with an explicit EIO fallback."
+  },
+  "src/pal/execution/native_file_io.py:NativeFileIo.__init__:getattr(binding, 'file_registry_io', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_io.py:NativeFileIo._request:getattr(errno, symbol, errno.EIO)": {
+    "count": 1,
+    "reason": "errno symbol lookup for a typed native error code with an explicit EIO fallback."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_cancel', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_read_view', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_scope', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_text', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, capability, None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_read.py:present_read:getattr(errno, symbol, errno.EIO)": {
+    "count": 1,
+    "reason": "errno symbol lookup for a typed native error code with an explicit EIO fallback."
+  },
+  "src/pal/execution/native_file_registry.py:NativeFileRegistry.__init__:getattr(binding, 'file_registry_scope', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_logical_state.py:NativeLogicalState.ainvoke_file_tool:getattr(self._binding, 'file_registry_submit', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_tool_facet.py:_load_declared_providers:getattr(mod, 'register_native_tools', None)": {
+    "count": 1,
+    "reason": "Declared provider module contract lookup (register_native_tools); a module without it is refused at open."
   },
   "src/pal/execution/runtime.py:ExecutionRuntime._budget_invocation_result:getattr(result, 'context_delivery', None)": {
     "count": 1,
@@ -1491,6 +1551,26 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(binding_module, 'MODEL_GENERATION_CALL_ENABLED', 0)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(binding_module, 'MODEL_GENERATION_LOGICAL_LEDGER_ENABLED', 0)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(binding_module, 'MODEL_GENERATION_USAGE_OWNER_ENABLED', 0)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(self._binding, 'advance_compact_program', None)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(self._binding, 'finish_catalogue_generation', None)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
   "src/pal/llm/output_recovery.py:endpoint_output_upper_limit:getattr(endpoint, 'capabilities_blob', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -1535,13 +1615,25 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/llm/runtime.py:LLMRuntime._catalogue_generation_program:getattr(exc, 'llm_attempt_recorded', False)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
   "src/pal/llm/runtime.py:LLMRuntime._compile_request:getattr(endpoint, key)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/llm/runtime.py:LLMRuntime._default_recovery_attempts:getattr(self.config, 'llm_max_output_recovery_attempts', 3)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
   "src/pal/llm/runtime.py:LLMRuntime._effective_thinking_level:getattr(endpoint, 'default_thinking_level', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._effort_declaration:getattr(endpoint, 'default_thinking_level', None)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
   },
   "src/pal/llm/runtime.py:LLMRuntime._endpoint_identity_fields:getattr(endpoint, 'capabilities_blob', None)": {
     "count": 1,
@@ -1566,6 +1658,22 @@
   "src/pal/llm/runtime.py:LLMRuntime._endpoint_identity_fields:getattr(endpoint, 'thinking_levels_blob', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'display_name', None)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'enabled', True)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'priority', 0)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'transport', 'http')": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
   },
   "src/pal/llm/runtime.py:LLMRuntime._projection_binding:getattr(endpoint, 'endpoint_spec_revision', '')": {
     "count": 1,
