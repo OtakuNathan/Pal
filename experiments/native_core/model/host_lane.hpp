@@ -24,6 +24,7 @@
 #endif
 #include <uv.h>
 #include <atomic>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <deque>
@@ -60,6 +61,17 @@ inline Failure request_failure(ir::Error error) {
   auto result = host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(error.diagnostic));
   result.ir_error = error.kind;
   return result;
+}
+// The file a role's model HTTP is carried over, named once by the bridge that
+// launched the resident (PAL_NATIVE_MODEL_ENTRY_SOCKET): an unshared network
+// has no loopback in common with its host, so the Manager's model entry is a
+// socket inside the role root. Unset or empty is ordinary TCP. Whatever is set
+// reaches http::Pool::create as is; an unusable path refuses the mount there
+// and never falls back to the host a URL names.
+inline std::optional<std::string> model_entry_socket() {
+  auto const* value = std::getenv("PAL_NATIVE_MODEL_ENTRY_SOCKET");
+  if(value == nullptr || *value == '\0') return std::nullopt;
+  return std::string(value);
 }
 inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {},
                                                                  ir::FrozenInput input = {}, std::vector<replay::MessageSlot> slots = {},
@@ -1462,7 +1474,7 @@ public:
     if(!transport) {
       if(pools_.read([](PoolIndex const& index) { return index.size(); }) >= capacity_) return {{RegistryCode::capacity}};
       auto initialized = http::Pool::create(loop_, capacity_, input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca),
-                                            input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment);
+                                            input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment, model_entry_socket());
       if(!initialized) return {{RegistryCode::bind_refused}, initialized.status};
       transport = std::make_shared<HostHttp>(std::move(initialized.pool));
       pools_.write([&](PoolIndex& index) { index.insert_or_assign(input.scope, PoolBinding{input.direct, input.ca, transport}); });

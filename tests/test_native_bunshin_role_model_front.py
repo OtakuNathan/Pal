@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import json
 from pathlib import Path
+import shutil
 import socket
 import sys
 import threading
@@ -13,8 +14,10 @@ from typing import Any, cast
 
 import pytest
 
-from pal.bunshin.native_role import NativeRoleProcess, role_command, role_events
+from pal.bunshin.native_role import NativeRoleCommand, NativeRoleProcess, role_command, role_events
 from pal.bunshin.role_model_front import ModelFront, Upstream
+from pal.bunshin.sandbox import _python_runtime_paths, _python_sandbox
+from pal.foundation.bwrap_permissions import append_bind_path
 from tests.isolated_demo.developer.test_native_active_tools import _text_reply, _tool_calls_reply
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment
@@ -304,6 +307,124 @@ def test_the_roles_tool_round_goes_through_the_entry_on_its_kept_connection(tmp_
     second = upstream.seen[1]["body"].decode()
     assert "Skill search:" in second and "deploy-checks" in second
     assert [seen["headers"]["authorization"] for seen in upstream.seen] == ["Bearer the managers own"] * 2
+
+
+def test_the_roles_resident_carries_its_model_http_over_a_socket_file(tmp_path):
+    # The sandbox shares no loopback with its host: the entry is a file inside the role root, and the
+    # resident's dumb transport is told so once, by the bridge that launches it. The URL's host is only a name.
+    upstream, url = _provider()
+    answer = json.dumps(_text_reply("c-5", "Answered over the socket file.")).encode()
+    upstream.replies.append((200, JSON_HEADERS, [answer], 0.0))
+    root, socket_path = _role_root(tmp_path, "http://pal-model-entry")
+    entry = root / "model-entry.sock"
+    front = ModelFront(Upstream(url, headers={"Authorization": "Bearer the managers own"}), socket_path=entry)
+    front.start()
+    try:
+        command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
+        role = NativeRoleProcess(command, environment={
+            **_edge_environment(), "PAL_SYNTHETIC_HOST_KEY": front.token, "PAL_NATIVE_MODEL_ENTRY_SOCKET": str(entry),
+        })
+        role.start()
+        frames = role.submit("say it over the file", request_id="role-1")
+        status, stderr = role.close()
+        assert (status, stderr) == (0, ""), (status, stderr)
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    events = role_events(frames, IDENTITY)
+    assert events[-1]["payload"]["status"] == "completed" and events[-1]["payload"]["user_feedback"] == "Answered over the socket file."
+    assert [(exchange.path, exchange.status, exchange.peer) for exchange in front.exchanges] == [("/chat/completions", 200, "socket")]
+    assert upstream.seen[0]["path"] == "/v1/chat/completions" and upstream.seen[0]["headers"]["authorization"] == "Bearer the managers own"
+
+
+def test_a_resident_told_a_socket_that_cannot_be_dialed_refuses_the_model(tmp_path):
+    upstream, url = _provider()
+    front = ModelFront(Upstream(url))
+    front.start()
+    try:
+        root, socket_path = _role_root(tmp_path, front.url)
+        command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
+        # A relative path is not a socket anyone can dial: the mount is refused, the URL's host is not tried.
+        role = NativeRoleProcess(command, environment={**_edge_environment(), "PAL_SYNTHETIC_HOST_KEY": front.token, "PAL_NATIVE_MODEL_ENTRY_SOCKET": "relative.sock"})
+        role.start()
+        frames = role.submit("say it anywhere", request_id="role-1")
+        status, stderr = role.close()
+        assert (status, stderr) == (0, ""), (status, stderr)
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert frames[-1]["type"] == "error", frames
+    assert role_events(frames, IDENTITY)[-1]["payload"]["status"] == "failed"
+    # Neither the entry nor the upstream was reached: there was no pool to fall back with.
+    assert front.exchanges == [] and upstream.seen == []
+
+
+def _sandboxed(command: NativeRoleCommand, root: Path) -> NativeRoleCommand:
+    """The launch line under the Bunshin sandbox's own network-less base: the role root bound in, nothing else writable."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        pytest.skip("bubblewrap is required for a sandboxed role")
+    checkout = Path(__file__).resolve().parents[1]
+    args = _python_sandbox(bwrap, ["--tmpfs", "/tmp"])
+    append_bind_path(args, root, read_only=False)
+    append_bind_path(args, checkout, read_only=True)
+    for path in _python_runtime_paths():
+        append_bind_path(args, path, read_only=True)
+    # The base already starts with the bwrap executable itself.
+    return NativeRoleCommand(argv=(*args, "--", *command.argv), socket_path=command.socket_path)
+
+
+def test_a_sandboxed_role_has_no_loopback_in_common_and_reaches_its_entry_as_a_file(tmp_path):
+    upstream, url = _provider()
+    upstream.replies.append((200, JSON_HEADERS, [json.dumps(_text_reply("c-6", "From inside the sandbox.")).encode()], 0.0))
+    root, socket_path = _role_root(tmp_path, "http://pal-model-entry")
+    entry = root / "model-entry.sock"
+    # The entry is placed after the root exists, as the harness that prepares a role root would.
+    front = ModelFront(Upstream(url), socket_path=entry)
+    front.start()
+    try:
+        role = NativeRoleProcess(
+            _sandboxed(role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path), root),
+            environment={**_edge_environment(), "PAL_SYNTHETIC_HOST_KEY": front.token, "PAL_NATIVE_MODEL_ENTRY_SOCKET": str(entry)},
+        )
+        role.start()
+        frames = role.submit("from inside the sandbox", request_id="role-1")
+        assert role.close() == (0, "")
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    events = role_events(frames, IDENTITY)
+    assert events[-1]["payload"]["status"] == "completed" and events[-1]["payload"]["user_feedback"] == "From inside the sandbox."
+    assert [(exchange.path, exchange.status, exchange.peer) for exchange in front.exchanges] == [("/chat/completions", 200, "socket")]
+
+
+def test_a_sandboxed_role_without_its_entry_cannot_reach_the_hosts_loopback(tmp_path):
+    upstream, url = _provider()
+    loopback = ModelFront(Upstream(url))
+    loopback.start()
+    try:
+        # A socket address holds 107 bytes: the root stays short enough for the resident's own control socket.
+        (tmp_path / "lo").mkdir()
+        root, socket_path = _role_root(tmp_path / "lo", loopback.url)
+        environment = {**_edge_environment(), "PAL_SYNTHETIC_HOST_KEY": loopback.token}
+        environment.pop("PAL_NATIVE_MODEL_ENTRY_SOCKET", None)
+        role = NativeRoleProcess(
+            _sandboxed(role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path), root),
+            environment=environment,
+        )
+        role.start()
+        frames = role.submit("to the host's loopback", request_id="role-1")
+        assert role.close() == (0, "")
+    finally:
+        loopback.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert frames[-1]["type"] == "error", frames
+    # The host's entry never heard of it, and the provider behind it neither.
+    assert loopback.exchanges == [] and upstream.seen == []
 
 
 def test_the_roles_resident_with_another_credential_never_reaches_the_upstream(tmp_path):

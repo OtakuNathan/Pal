@@ -19959,3 +19959,67 @@ SIGINT, then a kill. Verified in `tests/test_native_bunshin_native_role.py`:
 for the cancel case the texts the bridge sent are exactly `take your time`,
 `/interrupt`, `/interrupt`, `after the cancel`, `/quit`, and the close is
 `(0, "")`. The proof under a sandbox is in the next section.
+
+### The resident's model HTTP over a socket file, and under the sandbox
+
+The transport side. `http::Pool::create` takes a `unix_socket` beside
+`ca_bundle` and `ProxyPolicy`: the file every URL of that pool is carried
+over in place of its host (`CURLOPT_UNIX_SOCKET_PATH`); the URL keeps its
+scheme, path and query. It must be absolute and fit a socket address (107
+bytes); anything else refuses the pool (`PoolInitCode::socket`, a new code).
+An https URL over a socket is refused at submission (`invalid_request`,
+`not_connected`). Nothing falls back to the host a URL names.
+
+Who names it: the model lane, at its pool creation, from
+`PAL_NATIVE_MODEL_ENTRY_SOCKET` (`model_entry_socket()` in `host_lane.hpp`).
+Unset or empty is ordinary TCP; whatever is set reaches `Pool::create` as is,
+so an unusable path refuses the endpoint's mount (`bind_refused`, with that
+status). It is scoped to the model transport by construction: the Portal HTTP
+bridge creates its pools untouched. The typed chain was not taken, a
+declaration field through `ColdDeclaredTransport`, the catalogue facts and
+`MountInput`: it touches the model port's public ABI and the catalogue's
+formal facts for one launch-time value.
+
+Verified:
+
+- `native_http_port_driver` over a socket file: `echo`, `sse`, and `reuse` as
+  two requests on one connection; a relative path and a path longer than a
+  socket address refuse the pool with no pool to fall back with.
+  `tests/isolated_demo/developer/test_native_http_port.py`: 44 passed, 5 of
+  them new.
+- The direct build rebuilt (122 steps), both `-fno-exceptions` HTTP drivers
+  included; CTest 131/131.
+- The resident (`tests/test_native_bunshin_role_model_front.py`): a turn
+  answered through a socket-file entry inside the role root, the URL's host
+  `pal-model-entry` only a name; a resident told `relative.sock` refuses the
+  model at its mount, and the loopback entry its endpoint named was never
+  contacted.
+- The sandbox: under the Bunshin sandbox's own base (`_python_sandbox`: user,
+  pid, ipc, uts and net unshared; `/usr`, `/etc`, `/lib64` and the Python
+  runtime read-only), the role root bound in read-write at its own path and
+  the checkout read-only. A role whose entry is a file inside its root
+  completes a turn and closes 0 through `/quit`. The same role pointed at the
+  host's loopback entry fails its turn, and neither that entry nor the
+  provider behind it heard of it.
+- Memcheck (Valgrind 3.24.0, `--errors-for-leak-kinds=definite,indirect`,
+  nothing suppressed) on the driver, served by the test file's own server: 22
+  runs, each `All heap blocks were freed` and `ERROR SUMMARY: 0 errors from 0
+  contexts`, the socket-file cases among them. Under the slowdown one
+  timing-sensitive TCP case, `upload_cancel`, read past its expected
+  1024-byte prefix; it passes unsuppressed (44/44 above).
+
+Found on the way:
+
+- A socket address holds 107 bytes. The resident's own control socket is
+  `<root>/data/control/config.sock`, and a role root one pytest directory
+  deeper could not start under it (`common_configuration_socket_start`). The
+  entry's path has to be short, and so has a role root's; where the harness
+  keeps role roots is still open (the shared data source).
+- One false lead, kept so it is not repeated: a launch line that prefixed the
+  base's own `/usr/bin/bwrap` with a second one made bwrap read the mount
+  options as payload arguments and exec an empty root (`execvp /usr/bin/bwrap:
+  No such file or directory`). The base already starts with its executable.
+
+Not done: the harness composition for a real role (which directories the
+sandbox binds, the environment that names the entry) and a forced stop
+through the sandbox. The test composes them by hand from the product's base.

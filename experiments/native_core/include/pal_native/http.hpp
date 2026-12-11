@@ -133,7 +133,7 @@ template <class F> ReceiverPin owned_receiver(F callback) noexcept {
 // permanently retires; handles already issued may still drain. Destruction
 // cancels and joins its uv handles asynchronously via self-owned state;
 // the loop must continue to run until those handles close. No blocking wait.
-enum class PoolInitCode { ok, invalid_capacity, curl_global, backend, multi, timer, wake, options, allocation };
+enum class PoolInitCode { ok, invalid_capacity, curl_global, backend, multi, timer, wake, options, allocation, socket };
 struct PoolInitStatus {
   PoolInitCode code = PoolInitCode::ok;
   int system = 0;
@@ -142,8 +142,12 @@ struct PoolInitStatus {
 struct PoolInit;
 class Pool final {
 public:
+  // A unix_socket, when set, is the file every URL of this pool is carried
+  // over in place of its host: the host is then only a name, and an https URL
+  // is refused at submission. It must be absolute and fit a socket address;
+  // anything else refuses the pool (PoolInitCode::socket), never a fallback.
   [[nodiscard]] static PoolInit create(uv_loop_s&, std::size_t capacity = 8, std::optional<std::string> ca_bundle = {},
-                                       ProxyPolicy proxy = ProxyPolicy::environment) noexcept;
+                                       ProxyPolicy proxy = ProxyPolicy::environment, std::optional<std::string> unix_socket = {}) noexcept;
   ~Pool();
   Pool(Pool const&) = delete;
   Pool& operator=(Pool const&) = delete;

@@ -170,11 +170,21 @@ struct Consumer final : Receiver {
 };
 int main(int argc, char** argv) {
   check(argc >= 3);
+  std::optional<std::string> socket;
+  if(auto const* named = std::getenv("PAL_HTTP_DRIVER_SOCKET"); named && *named) socket = std::string(named);
   uv_loop_t loop{};
   check(uv_loop_init(&loop) == 0);
+  if(std::string_view(argv[2]) == "socket_refused") {
+    // A path that cannot be dialed refuses the pool itself: no pool exists to fall back with.
+    auto refused = Pool::create(loop, 2, std::nullopt, ProxyPolicy::direct, socket);
+    check(!refused && refused.status.code == PoolInitCode::socket && !refused.pool);
+    check(uv_loop_close(&loop) == 0);
+    std::cout << "passed\n";
+    return 0;
+  }
   {
     flux_foundry::uv_executor ff(&loop, 32);
-    auto created = Pool::create(loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt, ProxyPolicy::direct);
+    auto created = Pool::create(loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt, ProxyPolicy::direct, socket);
     check(bool(created));
     auto pool = std::move(created.pool);
     auto consumer = std::make_shared<Consumer>(*pool, ff, loop, argv[2]);
