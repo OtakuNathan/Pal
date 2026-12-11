@@ -20172,3 +20172,46 @@ root built from an issued model, the resident's turn answered, the provider
 seeing the Manager's key and never the role's token. Three consecutive runs
 of the three files: 38 passed. Architecture boundaries: 23 passed. mypy strict
 on the three modules, and the CI contracts config: clean.
+
+### Where a role's root lives
+
+Nathan's decisions on the harness brief's four points (12-11):
+
+- **The root** is under the runtime root the `pal` CLI resolved when it was
+  installed (`default_runtime_root`: `~/.pal` when it exists, else `PAL_HOME`,
+  else `~/.pal`), as for any other runtime state; not `$XDG_RUNTIME_DIR`, and
+  not a second base of its own.
+- **Persistence and the shared rows**: as the portable worker's logic.
+- **The entry's credential**: the portable resolver on the Manager side (the
+  previous section); a native-only key stays open.
+- **The prompt scaffold**: still open. Today the pack's instruction is the
+  first user message and the resident's own system instructions stand behind it.
+
+`role_runtime_root(runtime_root, invocation_id)` in `paths.py` places it at
+`<runtime root>/data/bunshin/runtime/role-roots/run_<session>`, under the run
+id the role workspace already uses, so it is per session: a later attempt of
+the session starts on the same root, where the resident restores its own
+checkpoint. It goes with the spool's own rules: `cleanup_role_runtime` removes
+it with a terminal session's other scratch, and `reconcile_role_runtime_spool`
+keeps it only for a resumable session.
+
+The length rule is checked where the path is resolved. A socket address holds
+107 bytes and the resident binds `<root>/data/control/config.sock` when it
+starts: a root past 82 bytes is refused by name (`ValueError`), never placed
+somewhere else for a later step to discover. With the longest session id that
+is a runtime root past 29 bytes; on this machine (`/home/nathan/.pal`) the
+root is 70, and its three sockets 95, 88 and 81 bytes with their terminator.
+The cleanup spells the candidate out itself: a root too long to hold a
+resident was never built, and must not fail the session's cleanup.
+
+Verified: `tests/test_native_bunshin_role_root.py` (the per-session path, the
+same session resolving to the same root, the control socket fitting, nothing
+placed by resolving; a long runtime root refused by name, nothing left behind,
+and its cleanup a no-op) and `tests/test_bunshin_role_protocol.py`, 23 passed,
+where reconciliation now keeps a resumable session's root and sweeps an
+orphaned one, and a completed workflow's session loses its root with its
+invocation directory and workspace. mypy strict on `paths.py`: clean.
+
+Not done: building the root (`init-storage`, the endpoint, the channel, the
+config, the tool providers, the borrowed rows), which is the test fixture's
+hand-written `_role_root` today.

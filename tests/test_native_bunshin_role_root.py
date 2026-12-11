@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
 
+from pal.bunshin.paths import RESIDENT_CONTROL_SOCKET, SOCKET_ADDRESS_LIMIT, cleanup_role_runtime, role_runtime_root
 from pal.bunshin.role_model_front import CREDENTIAL_CARRIERS, Upstream, upstream_for
 from pal.bunshin.role_root import (
     ACTIVE_ENDPOINT_SETTING, ENDPOINT_COLUMNS, JSON_COLUMNS, RoleModelRefused, issue_role_model, role_endpoint_row, write_role_endpoint,
@@ -166,3 +170,29 @@ def test_an_issued_model_readdresses_into_a_role_root_without_the_providers_addr
     assert (row["base_url"], row["credential_ref"], row["model_id"]) == ("http://pal-model-entry", "PAL_ROLE_MODEL_TOKEN", "preferred")
     stored = json.dumps(row)
     assert "example.invalid" not in stored and "FIXTURE_KEY" not in stored and "the managers key" not in stored
+
+
+def test_a_roles_root_is_per_session_under_the_runtime_spool():
+    # A short base, as an installed runtime root is: a socket address holds 107 bytes.
+    manager = Path(tempfile.mkdtemp(prefix="pal-rr-"))
+    try:
+        root = role_runtime_root(manager, "inv_228d70bb62b0abcd")
+        assert root == manager / "data" / "bunshin" / "runtime" / "role-roots" / "run_228d70bb62b0abcd"
+        # A later attempt of the session starts on the same root; another session has its own.
+        assert role_runtime_root(manager, "inv_228d70bb62b0abcd") == root
+        assert role_runtime_root(manager, "inv_other") != root
+        # The resident's own control socket, the longest one it binds, fits under it.
+        assert len(str(root / RESIDENT_CONTROL_SOCKET).encode("utf-8")) + 1 <= SOCKET_ADDRESS_LIMIT
+        # Resolving the path places nothing: the root is built when an attempt needs it.
+        assert not root.exists()
+    finally:
+        shutil.rmtree(manager)
+
+
+def test_a_runtime_root_too_long_for_the_residents_sockets_is_refused_by_name(tmp_path):
+    long_root = tmp_path / ("x" * 80)
+    with pytest.raises(ValueError, match="cannot hold the resident's sockets"):
+        role_runtime_root(long_root, "inv_228d70bb62b0abcd")
+    # Nothing was placed elsewhere, and the session's cleanup does not fail on a root never built.
+    assert not long_root.exists()
+    assert cleanup_role_runtime(long_root, invocation_id="inv_228d70bb62b0abcd") == ()
