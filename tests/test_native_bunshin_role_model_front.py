@@ -15,13 +15,15 @@ from typing import Any, cast
 import pytest
 
 from pal.bunshin.native_role import NativeRoleCommand, NativeRoleProcess, role_command, role_events
-from pal.bunshin.role_model_front import ModelFront, Upstream
+from pal.bunshin.role_model_front import ModelFront, Upstream, upstream_for
 from pal.bunshin.sandbox import _python_runtime_paths, _python_sandbox
 from pal.foundation.bwrap_permissions import append_bind_path
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from tests.isolated_demo.developer.test_native_active_tools import _text_reply, _tool_calls_reply
-from tests.isolated_demo.developer.test_native_bundle_deployment import _build
+from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION, _build
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment
 from tests.test_native_bunshin_native_role import IDENTITY, _language_paths, _role_root
+from tests.test_native_bunshin_role_root import WIRE_SHAPES, _spec
 
 
 class _ProviderServer(ThreadingHTTPServer):
@@ -246,9 +248,9 @@ def test_a_file_that_is_not_a_socket_is_never_removed(tmp_path):
     assert (tmp_path / "model.sock").read_text(encoding="utf-8") == "not a socket"
 
 
-def _role_on(front: ModelFront, tmp_path: Path, *, credential: str) -> NativeRoleProcess:
+def _role_on(front: ModelFront, tmp_path: Path, *, credential: str, endpoint: LLMEndpointSpec | None = None) -> NativeRoleProcess:
     """The role resident on a private root whose only model is the entry, holding ``credential``."""
-    root, socket_path = _role_root(tmp_path, front.url)
+    root, socket_path = _role_root(tmp_path, front.url, endpoint=endpoint)
     command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
     role = NativeRoleProcess(command, environment={**_edge_environment(), "PAL_SYNTHETIC_HOST_KEY": credential})
     role.start()
@@ -425,6 +427,54 @@ def test_a_sandboxed_role_without_its_entry_cannot_reach_the_hosts_loopback(tmp_
     assert frames[-1]["type"] == "error", frames
     # The host's entry never heard of it, and the provider behind it neither.
     assert loopback.exchanges == [] and upstream.seen == []
+
+
+# What each shape's provider answers with, the smallest reply the shape decodes (the retry-policy fixture's own).
+ANSWERS = {
+    "openai_completion": {"id": "fixture", "model": "openai_completion", "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                          "usage": {"prompt_tokens": 10, "completion_tokens": 1}},
+    "openai_response": {"id": "fixture", "model": "openai_response", "status": "completed", "output": [{"type": "message", "role": "assistant",
+                          "content": [{"type": "output_text", "text": "ok"}]}], "usage": {"input_tokens": 10, "output_tokens": 1}},
+    "anthropic_messages": {"id": "fixture", "model": "anthropic_messages", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "ok"}],
+                           "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 1}},
+    "gemini_interactions": {"id": "fixture", "model": "gemini_interactions", "status": "completed", "steps": [{"type": "model_output",
+                            "content": [{"type": "text", "text": "ok"}]}], "usage": {"total_input_tokens": 10, "total_output_tokens": 1}},
+}
+# The header each shape's provider takes its key in.
+CARRIERS = {"openai_completion": "authorization", "openai_response": "authorization", "anthropic_messages": "x-api-key", "gemini_interactions": "x-goog-api-key"}
+# The capabilities a shape's endpoint carries beside the fixture's model declaration.
+CAPABILITIES = {"gemini_interactions": {**DECLARATION, "continuation_mode": "full"}}
+
+
+@pytest.mark.parametrize("wire_shape", WIRE_SHAPES)
+def test_the_roles_endpoint_is_one_of_the_managers_readdressed_to_the_entry(tmp_path, wire_shape):
+    upstream, url = _provider()
+    upstream.replies.append((200, JSON_HEADERS, [json.dumps(ANSWERS[wire_shape]).encode()], 0.0))
+    # The Manager's endpoint is the fixture provider, addressed where it is. A Gemini endpoint declares
+    # its continuation whole; without that, the binding policy wants a continuation image the fixture
+    # declaration does not mount, and refuses the endpoint.
+    spec = _spec(wire_shape, base_url=url, capabilities_blob=CAPABILITIES.get(wire_shape, DECLARATION))
+    front = ModelFront(upstream_for(spec, "the managers key"))
+    front.start()
+    try:
+        role = _role_on(front, tmp_path, credential=front.token, endpoint=spec)
+        frames = role.submit(f"say it for {wire_shape}", request_id="role-1")
+        status, stderr = role.close()
+        assert (status, stderr) == (0, ""), (status, stderr)
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    events = role_events(frames, IDENTITY)
+    assert events[-1]["payload"]["status"] == "completed" and events[-1]["payload"]["user_feedback"] == "ok", frames
+    assert [(exchange.method, exchange.status, exchange.failure) for exchange in front.exchanges] == [("POST", 200, "")]
+    assert len(upstream.seen) == 1
+    seen = upstream.seen[0]
+    # The provider sees the Manager's key in the carrier its shape uses; the role's token never leaves the entry.
+    expected = "Bearer the managers key" if CARRIERS[wire_shape] == "authorization" else "the managers key"
+    assert seen["headers"][CARRIERS[wire_shape]] == expected
+    assert front.token not in json.dumps({**seen, "body": seen["body"].decode("utf-8")})
+    assert f"say it for {wire_shape}" in seen["body"].decode("utf-8")
 
 
 def test_the_roles_resident_with_another_credential_never_reaches_the_upstream(tmp_path):

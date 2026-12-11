@@ -20090,3 +20090,54 @@ and four of its points are Nathan's to settle. The facts, as read:
 
 Also carried: per-round telemetry and usage are still absent for a native
 role, and a forced stop through the sandbox is untested.
+
+### The role's endpoint is the Manager's, re-addressed to the entry
+
+Two pieces of that composition, the ones that needed no decision
+(`role_root.py`, and `upstream_for` in `role_model_front.py`):
+
+- `role_endpoint_row(endpoint, base_url, credential_ref)`: one of the
+  Manager's endpoints (`LLMEndpointSpec`) as a role's root stores it, by the
+  native schema's own columns. The base URL becomes the entry's origin and the
+  credential the name of the variable holding the entry's token, always as an
+  API key reference, so a role never holds a provider's address or key.
+  Everything else is the Manager's row: flags as integers, blobs as JSON text.
+  A websocket or OAuth endpoint has no row. `write_role_endpoint` stores the
+  row and makes it the role's active endpoint.
+- `upstream_for(endpoint, api_key)`: where the entry sends a role's model
+  traffic for that endpoint, with the key in the carrier its shape's access
+  uses (`Authorization: Bearer`, `x-api-key`, `x-goog-api-key`: the binding
+  policy's own table, pinned to the Python model service's copy by test). A
+  local provider's endpoint goes up with no credential; websocket, OAuth, or
+  an API-key endpoint without its key is refused.
+
+Verified:
+
+- `tests/test_native_bunshin_role_root.py`, 10 tests: the row (re-addressed,
+  the rest the Manager's, in the schema's types, the spec itself untouched),
+  every shape's row, the three refusals, a local provider keeping its access,
+  the upstream for each carrier, the timeout, the refusals, and the carriers
+  equal to `native_model_invocation._AUTH`. With the direct build, on a root
+  the resident's own `init-storage` created: `PRAGMA table_info(llm_endpoints)`
+  is these columns, column for column; the row goes in and reads back whole;
+  the active-endpoint setting names it.
+- With the resident, all four shapes end to end
+  (`tests/test_native_bunshin_role_model_front.py`): a role root whose
+  endpoint is the Manager's, re-addressed to the entry; the turn completes on
+  the shape's smallest reply; the provider sees the Manager's key in its own
+  carrier and never the role's token; one exchange each, 200.
+- Three consecutive runs of the three files: 33 passed. Architecture
+  boundaries: 23 passed. mypy strict on the three modules, and the CI
+  contracts config: clean.
+
+Found on the way: a Gemini endpoint declares its continuation whole
+(`continuation_mode: full`), or the binding policy wants a continuation image
+the fixture declaration does not mount and refuses the endpoint at the
+catalogue (`native endpoint access or continuation policy refused`). Declaring
+tool support needs nothing of the kind: the OpenAI shape completed with tools
+declared. One false start of mine, in the same place: the test's endpoint kept
+the address of a provider that does not exist, so the entry answered 502
+(`gaierror`) for it, correctly.
+
+Not done: who chooses the endpoint for a run and resolves its key on the
+Manager side (the brief above), and the rest of a role root.

@@ -28,6 +28,9 @@ import time
 from typing import Any, cast
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 
+from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.ir import WireShape
+
 # The host a role's endpoint names when the entry is a socket file. A URL
 # still needs one; the socket decides where the request goes.
 SOCKET_HOST = "pal-model-entry"
@@ -44,6 +47,14 @@ HOP_BY_HOP_HEADERS = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "trailers", "transfer-encoding", "upgrade",
 })
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
+# Where each wire shape's access puts an API key, header and prefix: the native
+# binding policy's own (model/assembly/builtin_binding_policy.hpp).
+CREDENTIAL_CARRIERS: Mapping[WireShape, tuple[str, str]] = {
+    WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
+    WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
+    WireShape.ANTHROPIC_MESSAGES: ("x-api-key", ""),
+    WireShape.GEMINI_INTERACTIONS: ("x-goog-api-key", ""),
+}
 
 
 @dataclass(frozen=True)
@@ -298,3 +309,22 @@ class ModelFront:
         if parts.scheme == "https":
             return http.client.HTTPSConnection(parts.netloc, timeout=timeout)
         return http.client.HTTPConnection(parts.netloc, timeout=timeout)
+
+
+def upstream_for(endpoint: LLMEndpointSpec, api_key: str | None, *, timeout_seconds: float = 3900.0) -> Upstream:
+    """The upstream for one of the Manager's endpoints: where it is, and its key where its shape's access puts it.
+
+    The key is resolved by the Manager side. An endpoint that speaks websocket,
+    or whose access is OAuth, has no relay here; neither has an API-key
+    endpoint without its key. A local provider's endpoint goes up with no
+    credential at all.
+    """
+    if endpoint.transport != "http":
+        raise ValueError(f"the entry relays http, not {endpoint.transport!r}")
+    if endpoint.auth_kind == "oauth":
+        raise ValueError("the entry does not relay OAuth access")
+    key = api_key if endpoint.auth_kind == "api_key_ref" else None
+    if endpoint.auth_kind == "api_key_ref" and not key:
+        raise ValueError(f"no credential for endpoint {endpoint.endpoint_id!r}")
+    header, prefix = CREDENTIAL_CARRIERS[WireShape(endpoint.wire_shape)]
+    return Upstream(endpoint.base_url, {header: prefix + key} if key else {}, timeout_seconds)

@@ -13,7 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from pal.bunshin.native_role import TERMINAL_FRAMES, NativeRoleProcess, RoleIdentity, role_command, role_events
+from pal.bunshin.role_root import write_role_endpoint
 from pal.foundation import PalV2Database
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.skill.contracts import SkillDescriptor
 from pal.skill.models import SkillModel
 from pal.skill.repository import SkillRepository
@@ -27,25 +29,32 @@ def _language_paths() -> tuple[Path, ...]:
     return (checkout / "src", checkout)
 
 
-def _role_root(path: Path, url: str) -> tuple[Path, Path]:
-    """A role's private runtime root: native storage, the model endpoint, its channel and its tools."""
+def _role_root(path: Path, url: str, *, endpoint: LLMEndpointSpec | None = None) -> tuple[Path, Path]:
+    """A role's private runtime root: native storage, the model endpoint, its channel and its tools.
+
+    Without ``endpoint`` the storage takes the fixture's own hand-written row; with it, the row
+    ``role_root`` writes for one of the Manager's endpoints, re-addressed to ``url``.
+    """
     root = path / "role-root"
     root.mkdir(mode=0o700)
     completed = subprocess.run([str(_build() / "pal-native"), "init-storage", "--runtime-root", str(root)], capture_output=True, text=True, timeout=60)
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
     database = root / "pal.sqlite3"
     with sqlite3.connect(database) as connection:
-        # The native storage schema: the same columns the endpoint writer declares today.
-        connection.execute(
-            "INSERT INTO llm_endpoints(endpoint_id,provider,model_id,display_name,wire_shape,transport,base_url,auth_kind,credential_ref,"
-            "context_window,max_output_tokens,thinking_levels_blob,default_thinking_level,supports_tools,supports_streaming,supports_vision,"
-            "input_modalities_blob,output_modalities_blob,priority,enabled,capabilities_blob,notes,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            ("fixture-offline", "fixture", "offline", None, "openai_completion", "http", url, "api_key_ref", "PAL_SYNTHETIC_HOST_KEY", 4096, 64,
-             '["off","low","high"]', "off", 0, 0, 0, '["text"]', '["text"]', 0, 1, json.dumps(DECLARATION), None, "fixture", "fixture"),
-        )
-        connection.execute("DELETE FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'")
-        connection.execute("INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','fixture-offline','fixture')")
+        if endpoint is None:
+            # The native storage schema: the same columns the endpoint writer declares today.
+            connection.execute(
+                "INSERT INTO llm_endpoints(endpoint_id,provider,model_id,display_name,wire_shape,transport,base_url,auth_kind,credential_ref,"
+                "context_window,max_output_tokens,thinking_levels_blob,default_thinking_level,supports_tools,supports_streaming,supports_vision,"
+                "input_modalities_blob,output_modalities_blob,priority,enabled,capabilities_blob,notes,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-offline", "fixture", "offline", None, "openai_completion", "http", url, "api_key_ref", "PAL_SYNTHETIC_HOST_KEY", 4096, 64,
+                 '["off","low","high"]', "off", 0, 0, 0, '["text"]', '["text"]', 0, 1, json.dumps(DECLARATION), None, "fixture", "fixture"),
+            )
+            connection.execute("DELETE FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'")
+            connection.execute("INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','fixture-offline','fixture')")
+        else:
+            write_role_endpoint(connection, endpoint, base_url=url, credential_ref="PAL_SYNTHETIC_HOST_KEY")
         connection.execute("DELETE FROM channel_endpoints")
         connection.execute(
             "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
