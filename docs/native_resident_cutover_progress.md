@@ -19530,3 +19530,54 @@ surface parity); compiler, registry and introspection regressions 379
 passed; the dynamic-access baseline entry moved to the shared helper, with
 `tests/test_dynamic_access.py` and the import boundaries passing; mypy
 strict on the adapter and the facet module clean. No C++ changed.
+
+### A native skill read owner, and where the facet cannot reach it
+
+The first of the remaining plugins is skill. Its four read actions compile
+and project as the legacy surface, but they read `behavior_skills` through
+peewee, and the native process opens no Python database. A reader needs the
+artifact pattern.
+
+Built: `experiments/native_core/skill/read_repository.hpp`, a read-only
+owner of `behavior_skills` in the shape of the artifact reader. It opens with
+`SQLITE_OPEN_READONLY` and `PRAGMA query_only=ON`, inventories the schema at
+construction, and returns typed receipts: a missing table is `schema`, a
+missing file `storage`, a wrong contract version `invalid`, and a missing
+skill an empty read. It reuses the artifact reader's receipt, code and row
+vocabulary. `native_skill_read_repository_test` covers it; 132/132 CTest in
+the direct build.
+
+Tried and withdrawn in the same session:
+
+- `SkillReadRepository` as a Portal class in `_pal_native_resident.so`, a
+  Python facade `NativeReadOnlySkillRepository`, and
+  `plugins_builtin/skill/native_tools.py`. In a Python process that loads
+  the extension all of it worked: a facet session with the real checklist
+  and skill providers side by side, 33 pytest passed.
+- It cannot run where the facet actually lives. `pal-native` starts its
+  embedded interpreter on `--installed-language-path`. In this checkout that
+  is `src` and the repository root, where the extension is not importable:
+  `load_native_extension()` fails and the resident refuses at
+  `native_tool_facet_open`, which is exactly where the new end-to-end case
+  stopped. In an installed tree the package root is also where the `.so`
+  sits, so the same provider would import it and load a second image of the
+  kernel beside the one the executable already links. One behaviour per
+  layout and a double image are each unacceptable, and the class would have
+  widened the extension's Portal surface, which the decision above rules
+  out. All of it was reverted and the live extension was rebuilt from the
+  reverted sources.
+
+So the open question is narrower than "mount skill": how does a Python tool
+provider inside `pal-native` read plugin-table data through the one kernel
+it runs in? Two answers keep the constraint:
+
+1. The language-adapter facet contract hands providers a typed reader,
+   backed by the owner above and compiled into `pal-native`. No Python
+   database and one kernel image; the facet contract gains a read item.
+2. The provider reads its own table through its legacy repository over a
+   read-only Python connection. No contract change, but a Python database
+   handle exists in the native process, against the direction the role
+   readers already took.
+
+The first is the recommendation: the same owner serves a native role, which
+needs `search_skills` and `read_skill` too. Nothing was chosen here.
