@@ -19581,3 +19581,30 @@ it runs in? Two answers keep the constraint:
 
 The first is the recommendation: the same owner serves a native role, which
 needs `search_skills` and `read_skill` too. Nothing was chosen here.
+
+### The core acts; modules implement. Skill reads its own table
+
+Nathan's decision, 12-11, on what the core is: lean. It provides actions,
+context management, the LLM call and tool dispatch, not the way those
+actions are carried out. Implementations live in their modules. The context
+is stored by Memory; only the LLM module knows how to send what the model
+understands and how to read what Pal understands. Tool calls are the same:
+the kernel parses the model response and hands "call this tool" to
+execution. A skill is context management; as a plugin it uses the kernel's
+action to put its content into the model context, and the kernel does not
+learn what a skill is.
+
+Three consequences, applied from here:
+
+1. Skill is the second way, and the recommendation above is overruled. The
+   plugin reads its own table through its own repository over a read-only
+   connection. No skill-specific reader goes into `pal-native` or into the
+   facet contract, and a plugin never imports `_pal_native_resident`. The
+   owner built in the previous section is withdrawn in the next commit:
+   it is a skill-specific reader in the core tree, which this excludes. The
+   record above stays as the reason it is not there.
+2. `inject_skill` and the other context injections reach the model context
+   through the kernel's generic context-injection action once that exists.
+   The kernel does not learn "skill".
+3. With the boundary settled: mount what can be mounted, then the
+   `pal-native` role mode and the `run` entry, without waiting for the rest.

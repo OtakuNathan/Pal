@@ -1324,13 +1324,6 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_options(native_artifact_read_repository_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_artifact_read_repository_driver PRIVATE JSON_NOEXCEPTION PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
             add_test(NAME native_artifact_read_repository_test COMMAND native_artifact_read_repository_driver)
-            add_executable(native_skill_read_repository_driver
-                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/skill_read_repository_driver.cpp)
-            target_include_directories(native_skill_read_repository_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/skill)
-            target_link_libraries(native_skill_read_repository_driver PRIVATE pal_native_ir SQLite::SQLite3)
-            target_compile_options(native_skill_read_repository_driver PRIVATE -UNDEBUG -fno-exceptions)
-            target_compile_definitions(native_skill_read_repository_driver PRIVATE JSON_NOEXCEPTION PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
-            add_test(NAME native_skill_read_repository_test COMMAND native_skill_read_repository_driver)
         endif()
         if(TARGET pal_native_ir AND TARGET pal_native_runtime_key AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             add_executable(native_role_checkpoint_auth_driver
