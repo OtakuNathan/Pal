@@ -98,6 +98,19 @@ Keep existing live runtimes on the stable legacy release until acceptance.
 See the
 [native build and verification guide](experiments/native_core/live/README.md).
 
+For a local, platform-specific candidate, set `PAL_NATIVE_RELEASE_BUILD`
+to the configured Release build directory and run `bash scripts/build_package.sh`.
+Use the same Python ABI as the build. The resulting
+`dist/pal_v2-install-bundle.tar.gz` includes the CLI wheel, channel providers,
+the independent executable and its matching shared libraries. Extract the
+whole archive. The installer checks file hashes, platform, Python ABI and
+the executable before replacing a virtual environment. The hashes detect
+accidental changes. Use a trusted archive.
+
+Without that variable the build remains wheel-only and needs a separate
+`NativeBootstrap` install. The transitional `PAL_BUILD_NATIVE=1` wheel is
+reserved for differential testing. Packaging does not activate a service.
+
 ## Explore the Documentation
 
 | Topic | Guide |

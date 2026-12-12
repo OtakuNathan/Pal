@@ -85,6 +85,17 @@ def test_public_launcher_runs_full_native_resident_dialogue_and_tools_end_to_end
     assert installed.returncode == 0, (installed.stdout, installed.stderr)
     binary = prefix / "bin" / "pal-native"
 
+    _exercise_installed_tools(tmp_path, binary, source)
+
+
+def test_release_prefix_runs_installed_cli_with_native_tools(tmp_path):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("private wheel and NativeBootstrap release prefix not supplied")
+    _exercise_installed_tools(tmp_path, Path(prefix).resolve() / "bin/pal-native", None)
+
+
+def _exercise_installed_tools(tmp_path, binary, source):
     work = Path(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))
     root = work / "rt"
     root.mkdir(mode=0o700)
@@ -152,8 +163,14 @@ raise SystemExit(main())
         env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
         for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
             env.pop(key, None)
+        if source is None:
+            env.pop("PYTHONPATH", None)
+            env.pop("PYTHONHOME", None)
+            command = [str(binary.with_name("pal")), "run", "--runtime-root", str(root)]
+        else:
+            command = [sys.executable, "-I", "-c", launcher, str(source), str(binary), str(root)]
         proc = subprocess.Popen(
-            [sys.executable, "-I", "-c", launcher, str(source), str(binary), str(root)],
+            command,
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
