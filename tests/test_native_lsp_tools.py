@@ -86,7 +86,9 @@ def test_service_owner_is_not_a_delivery_reader(monkeypatch):
             assert reply[:3] == (True, True, "ok")
             assert reply[-1] == ("complete", "applied", None)
             other = dict(client.health_sync(), manager_pid=os.getpid(), status="ok", errors=[])
-            monkeypatch.setattr(LspManagerClient, "rescan_sync", lambda self: other)
+            # Patch the currently mounted generation, even after a prior reload.
+            from pal.lsp.ipc import LspManagerClient as MountedClient
+            monkeypatch.setattr(MountedClient, "rescan_sync", lambda self: other)
             reply = facet.invoke_tool_facet(d, ("turn", "other", tool["alias"], tool["canonical"], "{}", "indirect", 0, 0, 1))
             assert reply[:3] == (True, False, "error")
             assert reply[-1] == ("failed", "unknown", "reconcile_first")

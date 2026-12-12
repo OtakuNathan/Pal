@@ -317,7 +317,9 @@ def test_installed_mcp_uses_artifact_after_manager_reload():
 
 
 def test_mcp_old_snapshot_cannot_dispatch_to_identical_replacement():
-    from pal.mcp.ipc import McpManagerRpcError
+    # A previous plugin reload can retire the class collected at module import.
+    # Catch the error from the same IPC generation as this client.
+    from pal.mcp.ipc import McpManagerClient, McpManagerRpcError
 
     with tempfile.TemporaryDirectory(dir="/tmp") as d:
         root = Path(d)
