@@ -24396,3 +24396,45 @@ against 27874658. Another 96 plugin control, Bunshin, skill and MCP
 cases passed. The three installed rescan cases passed separately with
 the expanded source-change and management-absent checks. These private
 Linux runs used the installed binary and an offline model. No rollout.
+
+### Package job journal, bounded wait and completion receipts
+
+The exception-disabled job owner accepts typed install, prepare and
+uninstall values. The initial durable receipt releases a launch. A timer
+can request a running handle. Worker completion during that write joins
+before terminal publication. The terminal record precedes any notification,
+and delivery failure preserves the result of the operation. A stale disk
+predecessor, wrong ID or duplicate receipt cannot authorize a new launch.
+Unconfirmed writes have an explicit error and publication extent.
+
+Manifest reads and package writes share a constexpr FF/libuv submission
+path. Each caller owns a stable typed completion slot. A duplicate submit
+while the slot is occupied is refused. The worker receives owning data
+and the receiver holds a loop-local Lease. This replaces the heap callback
+transfer in the plugin inventory path.
+
+Evidence under build/cutover-ci-659cf5c3/check-c4c46a5e includes job-tlc267
+(generated relation, both TLC models, eight expected counterexamples),
+iso271/focus.log (29 focused cases), iso271/job272.log (24 reruns) and
+jobtest272.log (native CTest). The independent comparison exercises ten
+legacy cases and sixteen native schedules. It checks terminal fields,
+excluding generated identity and timestamps and normalizing Python
+tracebacks to failure messages. The commands use controlled operation
+results and notification receipts. The physical journal, FF worker,
+thread join, directory checks and duplicate admission are real.
+
+The initial FF Memcheck run job-vg271.log reported 1,304 definite and
+13,710 indirect bytes lost, including worker-local EVP_RAND_CTX_new
+allocations from temporary file naming. Replacing that call with
+uv_random in the worker gave zero lost bytes and zero memory errors
+in job-vg272.log. Checked Lease retained 200 reachable bytes. No
+suppressions were used.
+
+The resident still needs the single active job admission, package
+execution backend, live waiters, completion observation and public
+operation bindings. No new action is advertised by this step.
+
+Both resident inventory variants passed under Memcheck after the FF
+change (iso271/vginspect272.log and inspect-{0,1}.memcheck). Neither
+reported lost bytes or memory access errors. These runs exercised
+inventory and shutdown, without a live package mutation.

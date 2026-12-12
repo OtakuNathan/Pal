@@ -92,6 +92,11 @@ class CommonTextService final : public LoopService {
       owner->review_finished(std::move(run), std::move(done), std::move(result));
     }
     void scan(ToolCallRequest req, NativeToolDone done) const { owner->scan(std::move(req), std::move(done)); }
+    void inspected(InstalledRegistryObservation value) const {
+      auto ticket = *owner->ticket_;
+      auto reply = owner->host_->finish_text_plugin_inspection(ticket, std::move(value));
+      owner->finish_configuration(std::move(reply));
+    }
     void scanned(InstalledRegistryObservation value) const { owner->scanned(std::move(value)); }
     void attached(plugin_rescan::batch::Step step, ToolPluginReceipt receipt) const {
       auto joined = owner->scan_attempt_->settled(std::move(step), receipt.ok && receipt.attached, "Plugin attachment failed; inspect the plugin lifecycle.");
@@ -191,6 +196,8 @@ class CommonTextService final : public LoopService {
   NativeToolExecutionHost::MembershipView memberships_;
   NativeToolExecutionHost::DiscoverPlugins discover_plugins_;
   NativeToolExecutionHost::AttachPlugin attach_plugin_;
+  plugin_inventory_work::InventorySlot inventory_slot_;
+  plugin_inventory_work::Port<InstalledRegistryObservation> inventory_port_ = lease::access::make_ro(std::as_const(inventory_slot_));
   plugin_rescan::Catalogue scan_catalogue_;
   std::optional<plugin_rescan::Attempt> scan_attempt_;
   void scan(ToolCallRequest req, NativeToolDone done) {
@@ -201,8 +208,8 @@ class CommonTextService final : public LoopService {
       return;
     }
     scan_attempt_.emplace(std::move(*request));
-    auto code =
-        plugin_inventory_work::submit(*configuration_loop_, root_, [port = callback_](InstalledRegistryObservation value) { port->scanned(std::move(value)); });
+    auto code = plugin_inventory_work::submit(*configuration_loop_, inventory_port_, root_,
+                                              [port = callback_](InstalledRegistryObservation value) { port->scanned(std::move(value)); });
     if(code != Enqueue::queued) scanned(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
   }
   void finish_scan(bool committed) {
@@ -987,8 +994,8 @@ class CommonTextService final : public LoopService {
         finish_configuration(std::move(*refusal));
         return Enqueue::queued;
       }
-      auto joined = [this](InstalledRegistryObservation value) { finish_configuration(host_->finish_text_plugin_inspection(*ticket_, std::move(value))); };
-      auto admitted = plugin_inventory_work::submit(*configuration_loop_, root_, joined);
+      auto joined = [port = callback_](InstalledRegistryObservation value) { port->inspected(std::move(value)); };
+      auto admitted = plugin_inventory_work::submit(*configuration_loop_, inventory_port_, root_, joined);
       if(admitted != Enqueue::queued) joined(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
       return Enqueue::queued;
     }

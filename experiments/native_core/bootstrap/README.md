@@ -3293,6 +3293,32 @@ regular files no larger than 1 MiB and reject symlink traversal.
 The reader has no active package producer yet. Waiting for a live job
 and notifying its requester require that producer's completion receipt.
 
+### Package operation receipts
+
+`config/package_job_phase.inc` defines the per-job Jacquard authority.
+The owner emits an initial write, then a launch only after that write
+is durable. The caller's deadline can request a running handle. If the
+worker finishes before that handle's write joins, the owner retains the
+result and waits for the outstanding write. Worker completion never
+opens a second write against the same predecessor. A scheduled notice
+requires a committed terminal result. Its own receipt updates only the
+notification fields. An unconfirmed publication carries an explicit
+storage failure. The owner rejects stale IDs and revisions.
+
+The resident must retain its runtime lease and the FF receipt slot until
+all accepted work joins. Each write owns its record bytes, checks the
+last published predecessor, stages a private file and synchronizes the
+directory. The same FF submission code serves manifest observation and
+job writes with separate typed completion slots. An occupied slot
+rejects the next submit. The loop consumes the callback before delivery.
+
+Use `spec/check_package_job.py` with the pinned Jacquard checkout,
+TLC jar and a private output directory. The generated relation and
+business model cover one attempt, one worker and at most one notice.
+`native_package_job_test` exercises real file operations. The independent
+legacy comparison uses deterministic operation stubs. Neither test
+establishes resident activation or a working package installer.
+
 ### Plugin lifecycle boundary
 
 The independent executable creates the tool facet and dispatch index
