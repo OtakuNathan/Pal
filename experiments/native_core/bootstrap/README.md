@@ -3575,3 +3575,11 @@ This internal entry expects a trusted caller with a captured catalogue
 binding. Plugin scope authorization and translating a bound plugin
 request into this call belong at the service boundary. A plugin must not
 supply its own digest as proof or access the resident implementation.
+
+Use DialogueOwner::capture_text_endpoint on the owner lane before a run.
+The read uses the existing asynchronous control operation without replacing
+pending human switch or reset advice. ModelHost resolves either the active
+endpoint or an exact named endpoint in its committed catalogue. Keep the
+returned binding on the resident side and expose only public presentation
+facts to the plugin. A stale generation or foreign owner cannot authorize
+measurement or generation. An unavailable declaration fails the capture.

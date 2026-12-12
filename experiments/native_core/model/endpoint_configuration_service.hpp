@@ -361,6 +361,15 @@ public:
     if(!row.mount || !row.access) return {HostCatalogCode::invalid};
     return {HostCatalogCode::ok, replay::CatalogBinding{owner_, generation_, row.endpoint, row.digest}, row.compact_route, row.supports_streaming};
   }
+  [[nodiscard]] HostTextEndpointReceipt capture_text_endpoint(HostTextEndpointQuery query, std::optional<std::string> active) const {
+    auto route = select_route({generation_, std::move(query.preferred), false}, std::move(active));
+    if(route.code != HostCatalogCode::ok) return {route.code};
+    if(!route.endpoint) return {HostCatalogCode::invalid};
+    auto const& row = entries_.find(*route.endpoint)->second;
+    if(row.stub || !row.mount || !row.access || !row.generation_rules || !row.budget_rules || !row.public_metadata || !row.public_summary)
+      return {HostCatalogCode::invalid};
+    return {HostCatalogCode::ok, HostTextEndpoint{{owner_, generation_, row.endpoint, row.digest}, *row.public_metadata}};
+  }
   [[nodiscard]] HostCatalogueMetadataReceipt metadata_snapshot(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
     if(query.requires_vision) return {HostCatalogCode::invalid};
     auto route = select_route(std::move(query), active);

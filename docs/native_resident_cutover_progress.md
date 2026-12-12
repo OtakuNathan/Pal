@@ -23018,3 +23018,19 @@ typed request and receipt delivery to the facet loop, and installed
 Dreaming scheduling and maintenance still need composition. The isolated
 test covers the completion shape only. The other shapes ran ordinary
 dialogue stream regressions.
+
+### Read-only isolated endpoint capture (iso183)
+
+DialogueOwner now obtains a typed binding and public metadata together
+from ModelHost. The existing control path carries the asynchronous read
+without invalidating a pending human selection. The isolated completion
+fixture obtains both the selected and a different named endpoint, refuses
+unknown and incomplete declarations, checks stale and foreign bindings,
+and completes an intervening human switch confirmation.
+
+The full dialogue relation and TLC suite passed, including its negative
+controls. 90 focused pytest cases passed with three dependency warnings
+and five continuity CTests passed. Valgrind reported zero errors and no
+lost bytes, with 656 bytes still reachable. Native SHA-256
+a5c81ed510c74ebf4e164535c6820b42c3a9888d5e21079c45c4ccd972d01d14.
+Source gate no_known_blockers, release_ready=false. No activation.

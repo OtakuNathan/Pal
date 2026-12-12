@@ -9,6 +9,7 @@ namespace pal::native_v1::prompt {
 class TransientProjection {
   model::HostCataloguePreparation preparation_;
   model::CountProjection layout_;
+  std::optional<std::uint64_t> captured_owner_{};
   TransientProjection(model::HostCataloguePreparation preparation, model::CountProjection layout)
       : preparation_(std::move(preparation)), layout_(std::move(layout)) {}
 
@@ -58,9 +59,11 @@ public:
     policy.persist = false;
     return text(std::move(scope), std::move(instruction), std::move(source), temperature, std::move(policy), limits, true);
   }
-  [[nodiscard]] static Result isolated(std::string scope, std::string instruction, std::string source, model::HostGenerationPolicyQuery policy,
-                                       model::budget::Limits limits) {
-    return text(std::move(scope), std::move(instruction), std::move(source), 0.0, std::move(policy), limits, false);
+  [[nodiscard]] static Result isolated(std::string scope, std::string instruction, std::string source, std::uint64_t owner,
+                                       model::HostGenerationPolicyQuery policy, model::budget::Limits limits) {
+    auto result = text(std::move(scope), std::move(instruction), std::move(source), 0.0, std::move(policy), limits, false);
+    if(auto* projection = std::get_if<TransientProjection>(&result)) projection->captured_owner_ = owner;
+    return result;
   }
 
 private:
@@ -114,7 +117,11 @@ public:
   // after the main turn publishes another record. Model binding is checked
   // against the exact measured input and actual selected catalogue.
   [[nodiscard]] ModelProjection::BoundBinding bind(model::HostCataloguePrepared receipt, std::uint32_t timeout, bool poll) const {
-    return ModelProjection::bind_receipt(preparation_.policy, layout_.active_input, layout_, std::move(receipt), timeout, poll);
+    auto bound = ModelProjection::bind_receipt(preparation_.policy, layout_.active_input, layout_, std::move(receipt), timeout, poll);
+    if(auto* opening = std::get_if<model::BoundGenerateOpening>(&bound);
+       opening && captured_owner_ && (!opening->seed.catalog || opening->seed.catalog->owner != *captured_owner_))
+      return model::host_failure(model::FailureKind::invalid_request, model::Extent::not_submitted, "isolated endpoint owner changed");
+    return bound;
   }
 };
 }

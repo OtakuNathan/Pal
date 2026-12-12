@@ -998,6 +998,10 @@ public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
       : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)),
         recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
+  HostTextEndpointReceipt capture_text_endpoint(HostTextEndpointQuery value) const {
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.capture_text_endpoint(std::move(value), selection_.active());
+  }
   HostCatalogueBindingReceipt read_catalogue_binding(HostCatalogueRouteQuery value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     return endpoint_configuration_.catalogue_binding(std::move(value), selection_.active());
@@ -4442,6 +4446,7 @@ private:
           if constexpr(std::is_same_v<Input, settings::Configure>) done(ModelControlResult(state.apply_settings(settings::Command(std::move(value)))));
           else if constexpr(std::is_same_v<Input, HostCatalogueSettingsQuery>) done(ModelControlResult(state.capture_catalogue_settings(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueViewQuery>) done(ModelControlResult(state.read_catalogue_view(std::move(value))));
+          else if constexpr(std::is_same_v<Input, HostTextEndpointQuery>) done(ModelControlResult(state.capture_text_endpoint(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueRouteQuery>) done(ModelControlResult(state.read_catalogue_binding(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortRead>) done(ModelControlResult(state.read_catalogue_effort(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortCommit>) done(ModelControlResult(state.write_catalogue_effort(std::move(value))));

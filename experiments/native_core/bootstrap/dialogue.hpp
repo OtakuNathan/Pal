@@ -303,8 +303,9 @@ struct DialoguePaidCancelTaken {
 };
 // Detached text only. No history, tool, interactive selection or cache authority.
 struct IsolatedText {
-  std::string id, scope, system, user, endpoint, digest;
-  std::uint64_t generation, output;
+  std::string id, scope, system, user;
+  model::replay::CatalogBinding binding;
+  std::uint64_t output;
   std::optional<ir::Thinking> effort;
   std::uint32_t timeout_ms;
 };
@@ -360,6 +361,7 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] DialogueStep capture_text_endpoint(model::HostTextEndpointQuery);
   [[nodiscard]] DialogueStep isolated_text(IsolatedText, TextOperation);
   [[nodiscard]] DialogueStep transform(DialogueTicket, std::string call_id, ToolTransform);
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);

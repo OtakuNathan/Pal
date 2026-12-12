@@ -203,6 +203,19 @@ struct HostCatalogReceipt {
   bool keepalive_cleared = false, transports_retired = false;
   std::optional<Failure> failure;
 };
+// Passive capture on the catalogue owner. Only the public snapshot may
+// cross the plugin boundary. The service retains the exact binding.
+struct HostTextEndpointQuery {
+  std::optional<std::string> preferred;
+};
+struct HostTextEndpoint {
+  replay::CatalogBinding binding;
+  std::string public_metadata;
+};
+struct HostTextEndpointReceipt {
+  HostCatalogCode code;
+  std::optional<HostTextEndpoint> endpoint{};
+};
 struct HostCatalogueRouteQuery {
   std::uint64_t generation;
   std::optional<std::string> preferred;
@@ -1250,10 +1263,10 @@ struct PaidHeartbeatCancelReceipt {
 // No arbitrary repository write or model-generated control invocation.
 using ModelControlInput = std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead,
                                        HostCatalogueEffortCommit, HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit,
-                                       HostCatalogueRouteQuery, HostCatalogueRefreshQuery, cache_configuration::Command>;
-using ModelControlResult =
-    std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
-                 HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt, HostCacheConfigurationObservation>;
+                                       HostCatalogueRouteQuery, HostCatalogueRefreshQuery, cache_configuration::Command, HostTextEndpointQuery>;
+using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
+                                        HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt,
+                                        HostCatalogueRefreshReceipt, HostCacheConfigurationObservation, HostTextEndpointReceipt>;
 using ModelAsyncInput =
     std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput, BoundRetainedGenerate,
                  BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount, PaidHeartbeat, PaidHeartbeatCancel>;

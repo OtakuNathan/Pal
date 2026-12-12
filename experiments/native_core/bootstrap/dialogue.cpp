@@ -2127,23 +2127,33 @@ public:
     }
     return std::move(result.value);
   }
+  DialogueStep capture_text_endpoint(m::HostTextEndpointQuery query) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_ || turn_ || paid_cancel_ || side_.busy() || side_.faulted()) return fault(DialogueCode::busy);
+    if(!settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
+    if(query.preferred && !valid_identity(*query.preferred)) return fault(DialogueCode::invalid);
+    // A plugin observation does not supersede pending human switch/reset advice.
+    auto operation = model_operation<E::Control>(DialogueOperation::control, m::ModelControlInput(std::move(query)));
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return std::move(*error);
+    return std::get<DialogueWait>(std::move(operation));
+  }
   DialogueStep isolated_text(IsolatedText input, TextOperation operation) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!side_available() || side_.busy()) return fault(DialogueCode::busy);
     if(!settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
     if((operation != TextOperation::measure && operation != TextOperation::generate) || !valid_identity(input.id) || !valid_identity(input.scope) ||
-       input.scope == "pal:resident" || !valid_identity(input.endpoint) || !valid_identity(input.digest) || !input.generation || !input.timeout_ms ||
-       !input.output || !valid_identity(input.system) || input.user.empty() || !ir::valid_utf8(input.user))
+       input.scope == "pal:resident" || !valid_identity(input.binding.endpoint) || !valid_identity(input.binding.digest) || !input.binding.owner ||
+       !input.binding.generation || !input.timeout_ms || !input.output || !valid_identity(input.system) || input.user.empty() || !ir::valid_utf8(input.user))
       return fault(DialogueCode::invalid);
-    m::HostGenerationPolicyQuery policy{std::move(input.endpoint),
-                                        std::move(input.digest),
-                                        input.generation,
+    m::HostGenerationPolicyQuery policy{std::move(input.binding.endpoint),
+                                        std::move(input.binding.digest),
+                                        input.binding.generation,
                                         {input.output, input.effort, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
                                         {},
                                         false,
                                         {}};
-    auto captured = pr::TransientProjection::isolated(std::move(input.scope), std::move(input.system), std::move(input.user), std::move(policy),
-                                                      {0, 0, 0, 16, 0, 0, false, false, false, true});
+    auto captured = pr::TransientProjection::isolated(std::move(input.scope), std::move(input.system), std::move(input.user), input.binding.owner,
+                                                      std::move(policy), {0, 0, 0, 16, 0, 0, false, false, false, true});
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
     if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);
     auto response = input.id + ":answer";
@@ -2996,6 +3006,7 @@ std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() { r
 std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_->cancel_reset_offer(); }
 DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }
 std::optional<bool> DialogueOwner::prompt_log(std::optional<bool> setting) { return impl_->prompt_log(setting); }
+DialogueStep DialogueOwner::capture_text_endpoint(model::HostTextEndpointQuery query) { return impl_->capture_text_endpoint(std::move(query)); }
 DialogueStep DialogueOwner::isolated_text(IsolatedText input, TextOperation operation) { return impl_->isolated_text(std::move(input), operation); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) { return impl_->checkpoint_opening(ticket); }

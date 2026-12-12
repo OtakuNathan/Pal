@@ -342,6 +342,29 @@ m::HostEndpointFacts facts(std::string id, std::string model, std::string shape,
   endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, false};
   endpoint.supports_vision = false;
   endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+  if(model == "offline-b") {
+    auto const& bindings = endpoint.replay_policy->accepted;
+    endpoint.public_declaration = m::HostPublicMetadataDeclaration{{},
+                                                                   true,
+                                                                   {bindings.begin(), bindings.end()},
+                                                                   ir::Json{{"context_window", "4096"},
+                                                                            {"max_output_tokens", "64"},
+                                                                            {"max_output_tokens_upper_limit", nullptr},
+                                                                            {"supports_streaming", false},
+                                                                            {"supports_tools", false},
+                                                                            {"supports_vision", false},
+                                                                            {"input_modalities", ir::Json::array({"text"})},
+                                                                            {"output_modalities", ir::Json::array({"text"})},
+                                                                            {"capabilities_wire", R"({"wide":1267650600228229401496703205376})"},
+                                                                            {"thinking_levels", endpoint.declared_levels},
+                                                                            {"default_thinking_level", "off"},
+                                                                            {"direct_projection", true},
+                                                                            {"display_name", nullptr},
+                                                                            {"provider", "offline"},
+                                                                            {"priority", "0"},
+                                                                            {"enabled", true},
+                                                                            {"transport", "http"}}};
+  }
   return endpoint;
 }
 m::HostCatalogUpdate control_catalog(m::MountInput config, std::uint64_t generation) {
@@ -808,8 +831,21 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
     auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
     check(captured.code == m::HostCatalogCode::ok && captured.setting.storage && captured.setting.view && captured.setting.view->active == "endpoint-a" &&
           captured.setting.view->observed == "endpoint-a");
+    auto capture = [&](std::optional<std::string> preferred) {
+      auto result = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.capture_text_endpoint({std::move(preferred)})));
+      check(!result.confirmable && !result.compact_confirmable);
+      return take<m::HostTextEndpointReceipt>(std::move(result.value));
+    };
     auto cold = advice(consumer, owner, generation, 'b', "low", true);
     check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
+    if(isolated) {
+      auto missing = capture("missing");
+      check(missing.code == m::HostCatalogCode::invalid && !missing.endpoint);
+      auto unavailable = capture({});
+      check(unavailable.code == m::HostCatalogCode::invalid && !unavailable.endpoint);
+      check(take<b::DialogueFault>(owner.capture_text_endpoint({""})).code == b::DialogueCode::invalid);
+      check(capture("endpoint-c").code == m::HostCatalogCode::ok);
+    }
     auto wrong = cold.ticket;
     ++wrong.sequence;
     check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{wrong, std::string(when)})).code == b::DialogueCode::advice_required);
@@ -822,11 +858,15 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
                "private first answer");
     if(isolated) {
       using Op = b::TextOperation;
-      b::IsolatedText request{"proposal",           "memory:dreaming:fixture",
-                              "Merge instructions", R"({"clusters":[]})",
-                              "endpoint-b",         std::string(64, 'b'),
-                              generation,           48,
-                              ir::Thinking::low,    3000};
+      auto active = capture({});
+      check(active.code == m::HostCatalogCode::ok && active.endpoint && active.endpoint->binding.endpoint == "endpoint-b");
+      auto facts = ir::Json::parse(active.endpoint->public_metadata, nullptr, false);
+      check(facts.is_object() && facts["endpoint_id"] == "endpoint-b" && facts["max_output_tokens"] == "64" &&
+            facts["thinking_levels"] == ir::Json::array({"off", "low", "high"}) &&
+            facts["capabilities_wire"] == R"({"wide":1267650600228229401496703205376})" && !facts.contains("base_url") && !facts.contains("headers") &&
+            !facts.contains("credential_ref"));
+      b::IsolatedText request{
+          "proposal", "memory:dreaming:fixture", "Merge instructions", R"({"clusters":[]})", active.endpoint->binding, 48, ir::Thinking::low, 3000};
       auto invalid = request;
       invalid.scope = "pal:resident";
       check(take<b::DialogueFault>(owner.isolated_text(invalid, Op::generate)).code == b::DialogueCode::invalid);
@@ -839,7 +879,11 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
         return report;
       };
       auto stale = request;
-      ++stale.generation;
+      ++stale.binding.owner;
+      auto foreign = invoke(stale, Op::measure);
+      check(foreign.failure && foreign.extent == m::Extent::not_submitted && !foreign.measured_input);
+      stale = request;
+      ++stale.binding.generation;
       auto rejected = invoke(stale, Op::generate);
       check(rejected.failure && rejected.extent == m::Extent::not_submitted && !rejected.response && !rejected.measured_input);
       for(bool review : {false, true}) {
@@ -847,8 +891,9 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
           request.id = "review";
           request.system = "Review instructions";
           request.user = R"({"candidate":"merged"})";
-          request.endpoint = "endpoint-c";
-          request.digest = std::string(64, 'c');
+          auto target = capture("endpoint-c");
+          check(target.code == m::HostCatalogCode::ok && target.endpoint && target.endpoint->binding.endpoint == "endpoint-c");
+          request.binding = std::move(target.endpoint->binding);
           request.output = 32;
           request.effort = ir::Thinking::off;
         }
