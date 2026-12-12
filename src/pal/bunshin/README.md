@@ -885,3 +885,19 @@ External products can use the waiting node or plan revision without a
 private workflow ID. The Manager still verifies ownership and generation.
 The resident can rebind to the current reply target. A different endpoint
 requires a live channel default route, currently unavailable on this mount.
+
+### Public native workflow queries
+
+The native tool facade asks the attached Manager for task searches,
+actor-scoped selectors, external product ownership and artifact aliases.
+The Manager advertises `pal.bunshin.queries.v1` in its health receipt.
+An older Manager may drain through its original lifecycle contract.
+A native mount requires the query protocol before publishing tools.
+The worker gateway does not expose these methods.
+
+The facade uses the same Manager for task status and result polling.
+A rejected selector is an input failure. A lost or malformed lookup
+prevents submission. Once a write is submitted, an uncertain reply still
+requires reconciliation. The resident never creates a local workflow
+service to retry either operation. Workflow projections, including any
+rebuild during ledger search, stay with the Manager.

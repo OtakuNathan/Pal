@@ -1,9 +1,10 @@
 """Public workflow writes shared by the legacy provider and the resident Manager."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-from pal.bunshin.service import BunshinWorkflowService
+if TYPE_CHECKING:
+    from pal.bunshin.service import BunshinWorkflowService
 
 
 WORKFLOW_WRITES = frozenset({

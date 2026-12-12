@@ -17,6 +17,7 @@ from pal.foundation.service_logging import current_service_log_sink_description
 from pal.foundation.sidecar import dispatch_sidecar_request, pack_sidecar_message, read_sidecar_message
 from pal.foundation.fd_lease import fd_lease_snapshot
 from pydantic import ValidationError
+from pal.bunshin.workflow_queries import WORKFLOW_QUERIES, apply_workflow_query
 from pal.bunshin.workflow_operations import WORKFLOW_WRITES, apply_workflow_write
 from pal.bunshin.verifier_tool_diagnostics import VerifierToolDiagnostic, is_verifier_pack
 from pal.bunshin.producer_tool_diagnostics import (
@@ -29,6 +30,7 @@ from pal.bunshin.event_delivery import BunshinEventDelivery
 from pal.bunshin.event_contracts import channel_result_requested, terminal_has_user_actions
 from pal.bunshin.ipc import (
     NATIVE_ROLE_MODEL_SERVICE,
+    WORKFLOW_QUERY_PROTOCOL,
     cleanup_manager_endpoint,
     cleanup_role_gateway_endpoint,
     start_manager_server,
@@ -462,6 +464,9 @@ class BunshinManager:
                 return {"status": "rejected", "error": str(exc)}
             self._wake_event.set()
             return result
+        if method in WORKFLOW_QUERIES:
+            from pal.foundation.workers import run_worker
+            return await run_worker(lambda: apply_workflow_query(self.workflow_service, method, params))
         if method in WORKFLOW_WRITES:
             from pal.foundation.workers import run_worker
             result = await run_worker(lambda: apply_workflow_write(self.workflow_service, method, params))
@@ -1323,6 +1328,7 @@ class BunshinManager:
             "lifecycle_protocol": "plugin_raii.v1",
             "manager_pid": os.getpid(),
             "llm_model_service": NATIVE_ROLE_MODEL_SERVICE,
+            "workflow_query_protocol": WORKFLOW_QUERY_PROTOCOL,
             "native_memory_checks": self.native_model_service,
             "started_at": self.started_at,
             "run_count": len(self.runs),

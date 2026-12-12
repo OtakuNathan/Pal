@@ -21,6 +21,7 @@ from pal.foundation.sidecar import (
 ROLE_GATEWAY_TOKEN_ENV = "PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN"
 BUNSHIN_RUNTIME_DB_PATH_ENV = "PAL_BUNSHIN_RUNTIME_DB_PATH"
 NATIVE_ROLE_MODEL_SERVICE = "native_role_v1"
+WORKFLOW_QUERY_PROTOCOL = "pal.bunshin.queries.v1"
 # What the Manager puts in a native role's environment for its model: the entry's
 # token, and the socket file the entry listens on for that role (the resident
 # reads the second, model/host_lane.hpp).

@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from pal.bunshin.capabilities import BunshinManagerProvider
 from pal.bunshin.ipc import BunshinManagerClient
+from pal.bunshin.workflow_queries import ManagerWorkflowQueries
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider, _public_result
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt
@@ -163,7 +164,7 @@ def _mount_tools(
     capture_delivery: _DeliveryReader | None = None,
 ) -> FacetToolSession:
     provider = BunshinPublicProvider(runtime_root, manager_request=client.request_sync, capture_delivery=capture_delivery,
-                                     capture_destination=capture_delivery)
+                                     capture_destination=capture_delivery, manager_queries=ManagerWorkflowQueries(client.request_sync))
     actions: tuple[str, ...] = QUERY_ALIASES
     custody = {}
     if capture_delivery is not None:

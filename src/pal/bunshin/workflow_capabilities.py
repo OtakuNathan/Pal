@@ -29,7 +29,7 @@ from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.tool_facade import StrictToolModel, ToolGuidance
 from pal.execution.tool_semantics import DIRECT_CONTROL
 from pal.bunshin.workflow_operations import apply_workflow_write
-from pal.bunshin.service import BunshinWorkflowService
+from pal.bunshin.workflow_queries import ManagerWorkflowQueries
 from pal.foundation.diagnostics import exception_reason
 from pal.foundation.sidecar import SidecarRpcError
 from pal.shared import (
@@ -44,6 +44,7 @@ from pal.shared import (
 from pal.shared.result_rendering import render_diagnostic_record_for_llm, render_titled_structured_for_llm
 
 if TYPE_CHECKING:
+    from pal.bunshin.service import BunshinWorkflowService
     from pal.core.main_context import MainContext
 
 
@@ -330,6 +331,7 @@ class BunshinPublicProvider:
     capture_destination: Callable[[str, str], dict[str, Any]] | None = None
     submit_workflow: Callable[[dict[str, Any]], CapabilityResult] | None = None
     submit_operation: Callable[[str, dict[str, Any], str], CapabilityResult] | None = None
+    manager_queries: ManagerWorkflowQueries | None = None
 
     def _write_failure(self, title: str, exc: Exception) -> CapabilityResult:
         invalid = isinstance(exc, ValueError)
@@ -344,6 +346,8 @@ class BunshinPublicProvider:
     def _write(self, method: str, request: dict[str, Any], title: str) -> CapabilityResult:
         if self.submit_operation is not None:
             return self.submit_operation(method, request, title)
+        if isinstance(self.service, ManagerWorkflowQueries):
+            raise RuntimeError("Manager write port is unavailable")
         payload = apply_workflow_write(self.service, method, request)
         if method not in {"archive_workflow", "submit_artifact"}:
             self._wake()
@@ -353,7 +357,12 @@ class BunshinPublicProvider:
         return result
 
     def __post_init__(self) -> None:
-        self.service = BunshinWorkflowService(Path(self.runtime_root))
+        self.service: BunshinWorkflowService | ManagerWorkflowQueries
+        if self.manager_queries is not None:
+            self.service = self.manager_queries
+        else:
+            from pal.bunshin.service import BunshinWorkflowService
+            self.service = BunshinWorkflowService(Path(self.runtime_root))
 
     @capability_action(
         namespace=INTROSPECTION_NAMESPACE,

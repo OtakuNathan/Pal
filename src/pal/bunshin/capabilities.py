@@ -27,6 +27,7 @@ from pal.bunshin.ipc import (
     open_manager_connection,
     python_subprocess_env,
     NATIVE_ROLE_MODEL_SERVICE,
+    WORKFLOW_QUERY_PROTOCOL,
 )
 from pal.bunshin.paths import BunshinRuntimeBusy, bunshin_runtime_ownership
 from pal.bunshin.repository import BunshinRepository
@@ -34,7 +35,6 @@ from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.source import BunshinControlEventHandler, BunshinEventSource
 from pal.bunshin.event_contracts import channel_result_requested, scheduled_terminal_presentation, terminal_has_user_actions, terminal_is_control_only
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
-from pal.bunshin.service import BunshinWorkflowService
 from pal.shared import EventKind
 
 if TYPE_CHECKING:
@@ -549,6 +549,7 @@ class BunshinManagerProvider:
             ).strip():
                 return "Reply with the exact architecture edit instruction, then submit it with submit_bunshin_human_decision."
             try:
+                from pal.bunshin.service import BunshinWorkflowService
                 result = await asyncio.to_thread(
                     BunshinWorkflowService(self.runtime_root).submit_human_decision,
                     {
@@ -750,6 +751,8 @@ class BunshinManagerProvider:
             or checked.get("native_memory_checks") is not True
         ):
             raise RuntimeError("bunshin manager did not publish the required native role service")
+        if native and checked.get("workflow_query_protocol") != WORKFLOW_QUERY_PROTOCOL:
+            raise RuntimeError("bunshin manager workflow query protocol is incompatible")
         return checked
 
     @staticmethod

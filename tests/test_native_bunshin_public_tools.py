@@ -11,6 +11,7 @@ import socket
 import time
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -32,7 +33,7 @@ def _declare(root):
     )
 
 
-@pytest.mark.parametrize("case", ["disabled", "role", "removed", "incompatible", "missing"])
+@pytest.mark.parametrize("case", ["disabled", "role", "removed", "incompatible", "old_queries", "missing"])
 def test_public_discovery_cannot_start_a_manager(tmp_path, monkeypatch, case):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -50,11 +51,11 @@ def test_public_discovery_cannot_start_a_manager(tmp_path, monkeypatch, case):
         if case == "missing":
             raise FileNotFoundError()
         return {"ok": True, "health_source": "bunshin_manager", "lifecycle_protocol": "plugin_raii.v1",
-                "native_memory_checks": False, "llm_model_service": "native_role_v1"}
+                "native_memory_checks": case == "old_queries", "llm_model_service": "native_role_v1"}
 
     monkeypatch.setattr(BunshinManagerClient, "health_sync", health)
     assert facet.open_tool_facet(str(tmp_path)) == 1
-    assert probes == ([tmp_path] if case in {"incompatible", "missing"} else [])
+    assert probes == ([tmp_path] if case in {"incompatible", "old_queries", "missing"} else [])
     assert not (tmp_path / "data").exists()
     assert not json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"]
 
@@ -160,6 +161,7 @@ def test_exclusive_manager_registration_preserves_foreign_owner(tmp_path, monkey
     monkeypatch.setattr(BunshinManagerClient, "health_sync", lambda self: {
         "ok": True, "health_source": "bunshin_manager", "lifecycle_protocol": "plugin_raii.v1",
         "native_memory_checks": True, "llm_model_service": "native_role_v1", "manager_pid": 9001,
+        "workflow_query_protocol": "pal.bunshin.queries.v1",
     })
     monkeypatch.setattr(BunshinManagerClient, "shutdown_sync", lambda *a, **kw: pytest.fail("foreign shutdown"))
     provider = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
@@ -998,11 +1000,11 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
     "pause", "cancel", "resume", "archive", "restart_execution", "resolve_triage",
     "submit_human_decision", "answer_question", "submit_artifact", "submit_external_product",
     "rebind_task_delivery", "lost", "unbound", "mismatch", "bad_target",
+    "missing_task", "lookup_lost", "malformed_lookup",
 ])
 def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
     from pal.bunshin.capabilities import BunshinManagerProvider
     from pal.bunshin.ipc import BunshinManagerClient
-    from pal.bunshin.service import BunshinWorkflowService
 
     _declare(tmp_path)
     PluginSettings(tmp_path).set("plugin.enabled:bunshin", True)
@@ -1010,11 +1012,19 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
     workflow = "private-workflow"
     actor_tasks = []
 
-    def select(self, **kwargs):
-        actor_tasks.append(kwargs)
-        return "private-task", workflow
-
     def request(self, method, params=None):
+        if method == "resolve_task_workflow_selector":
+            actor_tasks.append(params)
+            if case == "missing_task":
+                return {"status": "rejected", "error": "private-task"}
+            if case == "lookup_lost":
+                raise TimeoutError("private-route")
+            if case == "malformed_lookup":
+                return {"status": "resolved", "result": {"workflow_id": workflow}}
+            return {"status": "resolved", "result": {"task_id": "private-task", "workflow_id": workflow}}
+        if method == "resolve_task_selector":
+            assert params == {"actor": "pal", "selector": "Quartz"}
+            return {"status": "resolved", "result": {"task_id": "private-task"}}
         calls.append((method, params))
         if case == "lost":
             raise TimeoutError("private-route")
@@ -1037,8 +1047,6 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
     monkeypatch.setattr(BunshinManagerProvider, "attach_manager", lambda self: None)
     monkeypatch.setattr(BunshinManagerProvider, "detach_manager", lambda self: None)
     monkeypatch.setattr(BunshinManagerClient, "request_sync", request)
-    monkeypatch.setattr(BunshinWorkflowService, "resolve_task_workflow_selector", select)
-    monkeypatch.setattr(BunshinWorkflowService, "resolve_task_selector", lambda self, **kwargs: "private-task")
     root = str(tmp_path)
     assert facet.open_tool_facet(root, "pal.plugins_builtin.bunshin.native_tools") == 0
     try:
@@ -1063,6 +1071,10 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
             "turn", "call", alias, "op_bunshin_" + method, json.dumps(args), "indirect", 0, 0, 1,
         ))
         assert reply[0] and "private-" not in str(reply), reply
+        if case in {"lookup_lost", "malformed_lookup", "missing_task"}:
+            assert len(actor_tasks) == 1 and not calls
+            assert reply[-1][1] == "not_started", reply
+            return
         if case in {"unbound", "bad_target"}:
             assert not calls and reply[-1][:2] == ("rejected", "not_started"), reply
             return
@@ -1072,6 +1084,7 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
                        "answer_question": "answer_workflow_question"}.get(case, method)
         if actor_tasks:
             assert actor_tasks[0]["actor"] == "pal" and actor_tasks[0]["selector"] == "Quartz"
+            assert actor_tasks[0]["include_restarting"] == (case == "cancel")
             assert params["workflow_id"] == workflow
         if case in {"lost", "mismatch"}:
             assert reply[-1] == ("failed", "unknown", "reconcile_first"), reply
@@ -1080,3 +1093,66 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
             assert reply[-1] == ("complete", effect, None), reply
     finally:
         assert facet.close_tool_facet(root) == 0
+
+
+def test_native_bunshin_mount_has_no_local_workflow_service(tmp_path):
+    subprocess.run([sys.executable, "-c", """
+from pathlib import Path
+import sys
+from pal.bunshin.ipc import BunshinManagerClient
+from pal.plugins_builtin.bunshin.native_tools import _mount_tools
+
+root = Path(sys.argv[1])
+for owned in (False, True):
+    tools = []
+    session = _mount_tools(lambda descriptor, handler: tools.append(descriptor),
+                           root, BunshinManagerClient(root), (lambda *_: {}) if owned else None)
+    assert tools
+    if session.close:
+        session.close()
+assert not list(root.iterdir())
+assert "pal.bunshin.service" not in sys.modules
+assert "pal.bunshin.workflow_catalog" not in sys.modules
+assert "pal.llm.repository" not in sys.modules
+""", str(tmp_path)], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "src")
+
+
+def test_manager_query_contract_preserves_actor_and_selector_results(tmp_path):
+    from pal.bunshin.service import BunshinWorkflowService
+    from pal.bunshin.workflow_queries import ManagerWorkflowQueries, apply_workflow_query
+
+    service = BunshinWorkflowService(tmp_path)
+    for actor in ("pal", "other"):
+        service.create_task(dict(title="Quartz", objective="Observe weather", profile="software_engineering.v2_coder",
+                                 workspace={"kind": "new_project", "project_name": actor}, actor=actor, source_channel="local"))
+    queries = ManagerWorkflowQueries(lambda method, data: apply_workflow_query(service, method, data))
+    owners = set()
+    for actor in ("pal", "other"):
+        task = queries.resolve_task_selector(selector="Quartz", actor=actor)
+        assert task == service.resolve_task_selector(selector="Quartz", actor=actor)
+        owners.add(task)
+        assert queries.resolve_task_workflow_selector(
+            selector="Quartz", actor=actor, include_terminal=True,
+        ) == (task, "")
+        assert [row["task_id"] for row in queries.search_task_ledger({"actor": actor})["tasks"]] == [task]
+    assert len(owners) == 2
+    with pytest.raises(ValueError, match="No active"):
+        queries.resolve_task_selector(selector="Quartz", actor="third")
+    with pytest.raises(ValueError, match="actor"):
+        queries.search_task_ledger({})
+    with pytest.raises(ValueError, match="Unknown external"):
+        queries.external_product_workflow(target="node", node_run_id="missing", actor="pal")
+    with pytest.raises(ValueError, match="No submitted artifact"):
+        queries.resolve_artifact_name(name="missing", actor="pal")
+
+
+def test_manager_query_receipts_must_identify_the_requested_workflow():
+    from pal.bunshin.workflow_queries import ManagerWorkflowQueries
+
+    queries = ManagerWorkflowQueries(lambda *_: {"status": "ok", "task": {},
+                                                "workflow": {"workflow_id": "other"}})
+    with pytest.raises(RuntimeError, match="task status"):
+        queries.task_status("task", workflow_id="expected")
+    queries = ManagerWorkflowQueries(lambda *_: {"status": "resolved", "result": {"sha256": "invalid"}})
+    with pytest.raises(RuntimeError, match="artifact reference"):
+        queries.resolve_artifact_name(name="guide", actor="pal")
