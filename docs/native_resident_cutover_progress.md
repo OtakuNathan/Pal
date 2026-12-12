@@ -23773,3 +23773,48 @@ allocation stacks at a constant image relocation, plus an unrelated
 baseline. No suppressions were added. The full plugin process remains
 red under the strict leak criterion. See vg-fresh.log, vg-fresh-test.log
 and vg-baseline.log. No live runtime changes.
+
+### Stage 6 — local batch results and focused recheck
+
+The four local batches (Debian, Python 3.13, explicit Native inputs)
+recorded the following first-run counts in check-c4c46a5e.
+
+| Batch | Passed | Skipped | Failed | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| core-a | 4429 | 7 | 0 | 0 |
+| core-b | 4836 | 1 | 5 | 0 |
+| bunshin-a | 2744 | 18 | 1 | 2 |
+| bunshin-b | 2166 | 3 | 13 | 0 |
+
+The focused rerun passed 48/48 with no skips (combined.log). This covers
+the browser manager tests following provider replacement, the stream
+fixture flush race, the independent CLI comparisons with the clean
+c4c46a5e mixed build and the TLC runner tests. The two setup errors
+were from the mixed build's clean-source requirement. The separate
+export changes stayed in place. The 29 skips and the 13 strict demo
+differences remain on the original batch record. The installed iso228
+executable passed the source probe (source-latest.log).
+
+The 13 pinned 27874658 observable reports each identified only the
+first provider system prompt in incarnation one. The comparator reports
+one value mismatch per incarnation and lane and continues checking
+other lanes and counts. The additional audit (audit_all.py and
+audit-all.log in the local results directory) checked every incarnation,
+including the empty provider lane after restart. All 83 requests agreed
+on logical turn, round, decoded body, prefix and route after accounting
+for the two prompt edits above, private conversation-history path and
+validated request IDs. This leaves the raw internal trace differences
+and the limitations of the observable projection intact.
+
+Three Release native_round_benchmark runs with 50,000 updates each
+reported mean update times of 0.888–1.137 µs at prefix 100 and
+0.718–0.901 µs at prefix 10,000. All six reported stable_batch=1.
+The measured executable had 7,704,639 bytes in .text. Cachegrind
+simulated a 0.70% I1 miss rate (round-cache.log). These are local
+microbenchmark observations without an equivalent legacy baseline.
+
+The aggregate scripts/run_native_tlc.py rerun with five workers exited
+zero. formal-232/summary.json records 367 unique configurations, 348
+safety reports including ResidentPhase, 1040 expected mutants, 23
+verified file cases and 18 expected file counterexamples. No release
+or production activation was performed.
