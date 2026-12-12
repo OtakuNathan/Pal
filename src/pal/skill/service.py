@@ -1,5 +1,4 @@
 from __future__ import annotations
-from pal.llm.contracts import collect_generation
 
 import hashlib
 import json
@@ -12,9 +11,7 @@ from pydantic import ValidationError
 
 from pal.foundation.diagnostics import diagnostic_text
 from pal.foundation.persistence import utc_now
-from pal.llm.contracts import LLMService
 from pal.execution.contracts import ExecutionProjectionPort
-from pal.llm.conversions import request_ir_from_prompt
 from pal.shared import LLMFinishReason
 from pal.shared.text_search import jieba_search_terms
 from pal.skill.contracts import (
@@ -35,6 +32,7 @@ from pal.skill.decorators import SkillBlueprint, descriptor_from_skill_blueprint
 
 if TYPE_CHECKING:
     from pal.core.module_registry import ModuleHandle
+    from pal.llm.contracts import LLMService
 
 
 class SkillInputError(ValueError):
@@ -200,6 +198,11 @@ class SkillService:
                 desired_skill_id=desired_skill_id,
                 risk_hints=risk_hints,
             )
+        # ResidentSkills receives the sanitizer response via the native facet.
+        # Only the standalone Python sanitizer needs Python generation codecs.
+        from pal.llm.contracts import collect_generation
+        from pal.llm.conversions import request_ir_from_prompt
+
         request = request_ir_from_prompt(
             messages=[
                 {"role": "system", "content": _SANITIZER_SYSTEM_PROMPT},

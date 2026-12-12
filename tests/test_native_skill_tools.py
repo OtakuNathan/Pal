@@ -2,6 +2,8 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 import peewee
 import pytest
@@ -21,6 +23,17 @@ from pal.skill.contracts import SkillDescriptor
 from pal.skill.models import SkillModel
 from pal.skill.repository import SkillRepository
 from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+def test_native_skill_mount_does_not_load_python_generation_codecs():
+    # Collection already imported the legacy oracle in this interpreter.
+    subprocess.run([sys.executable, "-c", """
+import sys
+import pal.plugins_builtin.skill.native_tools
+loaded = sorted(name for name in sys.modules
+                if name == "pal.llm.contracts" or name.startswith("pal.llm.shapes"))
+assert not loaded, loaded
+"""], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "src")
 
 
 SKILL_ALIASES = ["inject_skill", "inspect_skill_state", "read_skill", "search_skills"]
@@ -335,6 +348,8 @@ def test_skill_write_outputs_against_legacy(resident_skills, monkeypatch):
     script = """
 import json, sys
 from pathlib import Path
+import subprocess
+import sys
 sys.path.insert(0, sys.argv[1])
 from pal.execution.contracts import CapabilityCall
 from pal.foundation import PalV2Database
@@ -495,6 +510,8 @@ def test_sanitizer_material_and_candidate_against_legacy(resident_skills, monkey
     script = """
 import asyncio, json, sys
 from pathlib import Path
+import subprocess
+import sys
 sys.path[:0] = [str(Path(sys.argv[1]) / 'src'), sys.argv[1]]
 from pal.execution.contracts import CapabilityCall
 from pal.foundation import PalV2Database
