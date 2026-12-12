@@ -174,11 +174,6 @@ public:
       return journal.save_history(std::move(shell), std::move(history), rebase);
     });
   }
-  [[nodiscard]] Admission submit_history_metadata(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase) noexcept {
-    return submit([shell = std::move(shell), history = std::move(history), metadata = std::move(metadata), rebase](Journal& journal) mutable {
-      return journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
-    });
-  }
   using InboxCommit = background::Acknowledgement (*)(std::string, std::vector<std::string>) noexcept;
   [[nodiscard]] Admission submit_history_metadata(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase,
                                                   InboxCommit commit = nullptr) noexcept {

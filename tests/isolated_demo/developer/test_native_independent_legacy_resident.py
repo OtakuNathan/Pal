@@ -234,8 +234,11 @@ def native_checkout(request, legacy_root):
         cli = Path(prefix).resolve() / "bin/pal"
         assert cli.is_file() and cli.with_name("pal-native").is_file()
         return legacy_root, cli
-    if not (build := os.environ.get("PAL_NATIVE_MODEL_BUILD")):
-        pytest.skip("actual native model build not supplied")
+    # The transitional subprocess imports _pal_native_resident. A direct
+    # bootstrap build may contain the model DSOs but no Python extension.
+    build = os.environ.get("PAL_NATIVE_LIVE_DIR") or os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build:
+        pytest.skip("mixed native extension build not supplied")
     source = Path(os.environ.get("PAL_NATIVE_ORACLE_SOURCE", Path(__file__).resolve().parents[3])).resolve()
     artifact = Path(build).resolve()
     cache = (artifact / "CMakeCache.txt").read_text()
