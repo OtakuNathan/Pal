@@ -65,12 +65,51 @@ struct NativeToolExecutionHost::Management {
     std::string database{};
     std::map<std::string, Transaction> unconfirmed{};
     std::vector<std::string> order{};
+    struct Grant {
+      std::uint64_t mount, binding;
+    };
+    std::map<std::string, Grant> controls{};
+    PublishPluginCommands publish_controls{};
+    ResolvePluginAction resolve_action{};
+    PluginControlDone control_done{};
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
   explicit Management(lease::access::exclusive_access<NativeToolExecutionHost> host, std::uint64_t generation)
       : state(new(std::nothrow) State{std::move(host), {}, generation, {}}) {}
 
+  struct ControlWork {
+    std::uint64_t generation;
+    std::string wire;
+  };
+  void control_finish(PluginControlReply reply) const {
+    auto done = std::exchange(state->control_done, {});
+    done(std::move(reply));
+  }
+  void parsed_control(PluginCommandCall call, std::string wire) const {
+    auto action = ir::Json::parse(wire, nullptr, false);
+    if(!action.is_object() || !action.contains("kind") || !action["kind"].is_string() || !action.contains("scope") || !action["scope"].is_string() ||
+       !action.contains("args") || !action["args"].is_object())
+      return control_finish({false, "Plugin command parsing failed."});
+    auto result = state->resolve_action({call, action["scope"].get<std::string>(), action["kind"].get<std::string>()});
+    auto* grant = std::get_if<PluginActionDeclaration>(&result);
+    if(!grant) return control_finish({false, "Plugin action admission refused."});
+    ir::Json request{
+        {"operation", "execute"}, {"owner", call.owner}, {"binding", call.binding_generation}, {"slot", grant->slot}, {"action", std::move(action)}};
+    auto admitted = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {
+      auto response = ir::Json::parse(wire, nullptr, false);
+      if(!response.is_object() || !response.contains("replies") || !response["replies"].is_array())
+        return port->control_finish({false, "Plugin action failed."});
+      std::string text;
+      for(auto const& row : response["replies"]) {
+        if(!row.is_string() || row.get_ref<std::string const&>().find('\0') != std::string::npos) return port->control_finish({false, "Invalid plugin reply."});
+        if(!text.empty()) text += '\n';
+        text += row.get_ref<std::string const&>();
+      }
+      port->control_finish({true, std::move(text)});
+    });
+    if(admitted != Enqueue::queued) control_finish({false, "Plugin action was not submitted."});
+  }
   std::vector<graph::Node> nodes() const {
     std::vector<graph::Node> values;
     for(auto const& [id, e] : state->entries)
@@ -447,7 +486,7 @@ struct NativeToolExecutionHost::Management {
   Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
     auto found = state->entries.find(id);
     if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
-    if(state->current) return Enqueue::full;
+    if(state->current || state->control_done) return Enqueue::full;
     if(found == state->entries.end()) return Enqueue::invalid;
     bool channel = !found->second.channel_version.empty();
     if(channel) {

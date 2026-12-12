@@ -230,6 +230,7 @@ class LocalResidentTextChannel::Impl {
   bool configuration_background_copy_ = false;
   std::optional<std::pair<HumanReplyRoute, std::function<void(bool)>>> configuration_notice_;
   LocalCataloguePort catalogue_;
+  LocalPluginControl plugin_control_;
   LocalCacheReminderPort cache_;
   std::optional<channel::HumanFrames> catalogue_stage_;
   LocalReviewPort review_;
@@ -670,6 +671,18 @@ class LocalResidentTextChannel::Impl {
       frames = error_reply("Usage: /memory_review [batch_id]");
     } else if(command.route == HumanControlRoute::review_open) {
       return begin_review(std::move(value), {std::move(command.text), {}});
+    } else if(command.route == HumanControlRoute::plugin) {
+      if(!plugin_control_ || !command.plugin || !retire_advice_(route.scope)) frames = error_reply("Plugin control unavailable.");
+      else {
+        control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
+        auto code = plugin_control_(std::move(*command.plugin), std::move(command.text), [this, route](PluginControlReply reply) {
+          if(!reply.ok) return catalogue_reply(route, error_reply(std::move(reply.text)));
+          if(reply.text.empty()) return catalogue_reply(route, {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}});
+          catalogue_reply(route, control_reply(std::move(reply.text)));
+        });
+        if(code != Enqueue::queued) catalogue_reply(route, error_reply("Plugin command admission refused."));
+        return;
+      }
     } else if(command.route == HumanControlRoute::catalogue) {
       return begin_catalogue(std::move(value), HumanLine{std::move(command.text),
                                                          route.scope,
@@ -921,6 +934,7 @@ class LocalResidentTextChannel::Impl {
     configuration_.reset();
     ingress_.reset();
     catalogue_ = {};
+    plugin_control_ = {};
     review_ = {};
     catalogue_stage_.reset();
     review_bindings_.clear();
@@ -1034,6 +1048,7 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
+  void bind_plugin_control(LocalPluginControl port) { plugin_control_ = std::move(port); }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) {
     if(!on_owner() || !socket_ || phase_.state() != S::Serving || report_.system || event_job_ || notice_ || staging_notice_ || task_selection_ ||
        notice_binding_)
@@ -1041,6 +1056,7 @@ public:
     socket_->change_provider(std::move(id), action, std::move(finish));
     wake();
   }
+  bool refresh_menu(channel::CommandMenu menu) noexcept { return on_owner() && socket_ && socket_->refresh_menu(std::move(menu)); }
   int change_events(std::unique_ptr<TaskEventSource> source) noexcept {
     if(!on_owner() || phase_.state() != S::Serving || report_.system) return UV_ECANCELED;
     if(source) {
@@ -1365,10 +1381,12 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
+void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) { impl_->bind_plugin_control(std::move(port)); }
 void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) const {
   impl_->change_provider(std::move(id), action, std::move(finish));
 }
-int LocalResidentTextChannel::change_events(std::unique_ptr<TaskEventSource> source) noexcept { return impl_->change_events(std::move(source)); }
+bool LocalResidentTextChannel::refresh_menu(channel::CommandMenu menu) const noexcept { return impl_->refresh_menu(std::move(menu)); }
+int LocalResidentTextChannel::change_events(std::unique_ptr<TaskEventSource> source) const noexcept { return impl_->change_events(std::move(source)); }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
   return impl_->take_opening_context(binding, message);

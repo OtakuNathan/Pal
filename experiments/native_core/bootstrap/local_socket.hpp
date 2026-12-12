@@ -114,6 +114,7 @@ class ExternalChannelFactoryPort {
 public:
   virtual std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s&, channel::ExternalChannelDeclaration, std::uint64_t scope_prefix) noexcept = 0;
   virtual std::optional<ChannelGeneration> generation(std::string) const noexcept { return {}; }
+  virtual bool refresh_menu(channel::CommandMenu) noexcept { return false; }
   virtual ChannelRelease release(std::string, ChannelGeneration) noexcept { return ChannelRelease::unsupported; }
   // Called once on the owner lane after every physical slot has joined.
   // A language owner may only finalize if exact physical cleanup succeeded.
@@ -147,6 +148,7 @@ public:
   [[nodiscard]] bool cache_notice_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool cache_hot_result_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
+  [[nodiscard]] bool refresh_menu(channel::CommandMenu) noexcept;
   void change_provider(std::string, ToolPluginAction, PluginChangeDone);
   [[nodiscard]] bool poll_provider_change();
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;

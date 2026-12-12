@@ -51,6 +51,20 @@ public:
     if(!ports_ || it == generations_.end()) return {};
     return it->second;
   }
+  bool refresh_menu(channel::CommandMenu menu) noexcept override {
+    if(!ports_) return false;
+    menu_ = std::move(menu);
+    bool ok = true;
+    for(auto const& [provider, generation] : generations_) {
+      auto entry = std::ranges::find(registrations_, provider, &PythonProviderRegistration::provider);
+      if(entry == registrations_.end()) {
+        ok = false;
+        continue;
+      }
+      if(entry->module == "pal.channel.native_installed_provider" && !(*ports_)->refresh_channel_menu(generation, menu_)) ok = false;
+    }
+    return ok;
+  }
   ChannelRelease release(std::string provider, ChannelGeneration expected) noexcept override {
     auto it = generations_.find(provider);
     if(!ports_ || it == generations_.end() || it->second != expected) return ChannelRelease::stale;

@@ -107,7 +107,7 @@ public:
   // The retained human controller is reachable only through the exact
   // owner-loop graph loan; no second command registry is constructed.
   [[nodiscard]] AutoProfileResult text_auto_profile(std::uint64_t ticket, AutoProfileInput);
-  [[nodiscard]] PluginCommandReceipt publish_text_commands(std::uint64_t ticket, PluginCommands);
+  [[nodiscard]] PluginCommandReceipt publish_text_commands(std::uint64_t ticket, PluginCommands, PluginPublishBarrier = {});
   [[nodiscard]] PluginActionResolution resolve_text_action(std::uint64_t ticket, PluginActionQuery) const;
   [[nodiscard]] std::optional<channel::CommandMenu> text_command_menu(std::uint64_t ticket);
   [[nodiscard]] HumanControlPlan classify_text_control(std::uint64_t ticket, std::string) const;

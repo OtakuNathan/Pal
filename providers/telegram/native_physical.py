@@ -17,7 +17,7 @@ from typing import Any, cast
 
 from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
 from pal.channel.native_endpoint_record import read_physical_endpoint
-from pal.channel.native_physical_provider import IngressOffer, PhysicalBinding, PhysicalProvider, PhysicalRegistration
+from pal.channel.native_physical_provider import CommandMenu, IngressOffer, PhysicalBinding, PhysicalProvider, PhysicalRegistration
 from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
 from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
@@ -256,6 +256,12 @@ class TelegramPhysical(NativeEndpointAdapter):
                               for name, description in self._command_menu]}
             )
 
+    async def refresh_menu(self, menu: CommandMenu) -> None:
+        self._command_menu = menu
+        await self._telegram._apply_control_catalog_async(
+            {"commands": [{"command": name, "description": text} for name, text in menu]}
+        )
+
     def _default_task_route(self) -> tuple[str, dict[str, Any]] | None:
         binding = self._telegram.binding
         actor = _safe_int(binding.user_id)
@@ -415,6 +421,10 @@ def _task_destination(provider: PhysicalProvider) -> tuple[str, str] | None:
     return scope, json.dumps(target, separators=(",", ":"))
 
 
+async def _refresh_menu(provider: PhysicalProvider, menu: CommandMenu) -> None:
+    await cast(TelegramPhysical, provider).refresh_menu(menu)
+
+
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
-                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True, task_card=True, task_destination=_task_destination)
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True, task_card=True, task_destination=_task_destination, menu_update=_refresh_menu)

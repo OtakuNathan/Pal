@@ -104,6 +104,11 @@ def _load_package(directory: Path, provider: str, version: str, kinds: tuple[str
         raise
 
 
+def refresh_channel_menu(generation: str, menu: CommandMenu) -> int:
+    package = _packages.get(generation)
+    return -1 if package is None else package.registry.refresh_menu(menu)
+
+
 def release_channel_generation(generation: str) -> int:
     """Only the native factory retires code after joining its exact mounts."""
     package = _packages.get(generation)

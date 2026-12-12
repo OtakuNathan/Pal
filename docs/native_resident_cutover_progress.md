@@ -22083,7 +22083,7 @@ release gates remain open.
 
 <a id="cutover-status-20261212"></a>
 
-### 2026-12-12 — Stage reconciliation through physical language ABI 52
+### 2026-12-12 — Stage reconciliation through physical language ABI 53
 
 The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
 still apply. This updates the earlier registration checkpoint. The
@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Native control publication now covers commands and actions. Connect installed callbacks, live channel menus and remaining non-tool lifecycles |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Verify interaction and confirmation policies, remaining non-tool lifecycles and general dependency retirement |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22395,3 +22395,38 @@ dynamic publication checks run in the C++ session driver. The installed
 language facet still needs callback registration and invocation, lifecycle
 access enforcement and physical command-menu refresh. The source probe
 reported no known blockers and release_ready=false. No deployment.
+
+### 2026-12-12 — Stage 5, installed slash callbacks and live channel menus
+
+Physical language ABI 53. Installed facets declaring core:control can
+contribute commands and actions without registering a model tool. Native
+code retains the human route, reserves the idle callback lane, checks the
+current grant again between parsing and execution and delivers the reply.
+The Python facade collects text only during that specific invocation.
+A plugin command and task-event change share a publication barrier.
+
+The installed socket fixture covered quoted aliases, built-in conflicts,
+wrong scopes, rejected confirmation, redacted handler failure, sibling
+reload, detach, reattach, two live provider menus and provider replacement.
+The offline model emitted slash-shaped text. The handler did not receive it.
+The tool list remained fixed and human command arguments stayed out of the
+model requests. A separate callback test rejected foreign and delayed
+replies. This covers the local provider fixture and offline Telegram
+adapter. There is no live SDK delivery claim.
+
+The iso139 selection passed 224 cases with four missing browser fixture
+skips. All four passed separately on iso140 with PAL_TEST_BROWSER_ASSETS.
+The native dialogue selection passed four cases. The final owner
+thread check precedes callback state access in iso140. The two plugin
+control tests and 13 selected CTests passed on the rebuilt code. Domain
+mypy checked 148 files. Actual TLC and generated relation checks ran
+under registry-tlc-Hgw2qc. No new state machine was added. Unsuppressed
+Memcheck on native_tool_execution_driver reported zero errors and zero
+lost bytes, with 912 bytes still reachable. The installed binary SHA-256
+was 353ddb7099f4092e1d3fd5130d2dd3c364a644cbd7941b40518a0b8a4fb5a967.
+The source probe returned no_known_blockers and release_ready=false.
+
+Custom interaction and confirmation policies remain unsupported here.
+Check oversized public menus against provider limits before publication.
+Remaining non-tool lifecycles and Stage 6 composition still need evidence
+on the same installation. No production activation.

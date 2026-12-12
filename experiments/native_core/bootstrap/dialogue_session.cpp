@@ -577,7 +577,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   std::map<std::uint64_t, PluginCommands> plugin_commands_;
 
 public:
-  PluginCommandReceipt publish_plugin_commands(PluginCommands update) {
+  PluginCommandReceipt publish_plugin_commands(PluginCommands update, PluginPublishBarrier barrier) {
     using Code = execution::GateCode;
     if(!on_owner()) return {Code::wrong_worker};
     if(!controls_mounted() || phase_.state() != S::Ready) return {Code::wrong_phase};
@@ -589,8 +589,13 @@ public:
     } else if(std::ranges::any_of(plugin_commands_, [&](auto const& row) { return row.second.owner == update.owner; })) return {Code::conflict};
     if(update.declarations.empty() && update.actions.empty()) {
       if(!update.previous_mount) return {Code::invalid};
-      auto result = routes_.withdraw(update.previous_mount);
-      if(result.code == Code::ok) plugin_commands_.erase(old);
+      auto candidate = routes_;
+      auto result = candidate.withdraw(update.previous_mount);
+      if(result.code == Code::ok) {
+        if(barrier && !barrier()) return {Code::io_error};
+        routes_ = std::move(candidate);
+        plugin_commands_.erase(old);
+      }
       return {result.code};
     }
     if(!update.binding_generation) return {Code::invalid};
@@ -632,11 +637,17 @@ public:
     if(update.previous_mount) retired.push_back({update.previous_mount});
     std::vector<control::Contribution> batch;
     batch.push_back(std::move(contribution));
-    auto result = routes_.replace_batch(std::move(retired), std::move(batch));
+    auto candidate = routes_;
+    auto result = candidate.replace_batch(std::move(retired), std::move(batch));
     if(result.code != Code::ok) return {result.code};
     auto mount = result.mounts.front().value;
-    plugin_commands_.erase(update.previous_mount);
-    plugin_commands_.emplace(mount, std::move(update));
+    std::map<std::uint64_t, PluginCommands> pending;
+    auto previous = update.previous_mount;
+    pending.emplace(mount, std::move(update));
+    if(barrier && !barrier()) return {Code::io_error};
+    routes_ = std::move(candidate);
+    plugin_commands_.erase(previous);
+    plugin_commands_.merge(pending);
     return {Code::ok, mount};
   }
   PluginActionResolution resolve_plugin_action(PluginActionQuery query) const {
@@ -1347,7 +1358,10 @@ public:
     channel::CommandMenu result;
     result.entries.reserve(catalogue->commands.size());
     for(auto& row : catalogue->commands)
-      if(row.public_menu) result.entries.push_back({std::move(row.name), std::move(row.description)});
+      if(row.public_menu) {
+        auto description = control::trim(std::move(row.description));
+        if(!description.empty()) result.entries.push_back({std::move(row.name), std::move(description)});
+      }
     return result;
   }
   HumanPanelSelection select_panel(HumanMenuChoice input, std::uint64_t scope) {
@@ -1897,7 +1911,9 @@ bool HumanDialogueSession::configure_identity(std::string database, std::optiona
 }
 bool HumanDialogueSession::initialize_identity(bool cold, IdentityReceiptJoiner& joiner) { return impl_->initialize_identity(cold, joiner); }
 bool HumanDialogueSession::configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) { return impl_->configure_refresh(std::move(source)); }
-PluginCommandReceipt HumanDialogueSession::publish_plugin_commands(PluginCommands update) { return impl_->publish_plugin_commands(std::move(update)); }
+PluginCommandReceipt HumanDialogueSession::publish_plugin_commands(PluginCommands update, PluginPublishBarrier barrier) {
+  return impl_->publish_plugin_commands(std::move(update), std::move(barrier));
+}
 bool HumanDialogueSession::admits_plugin_command(PluginCommandCall call) const { return impl_->admits_plugin_command(std::move(call)); }
 PluginActionResolution HumanDialogueSession::resolve_plugin_action(PluginActionQuery query) const { return impl_->resolve_plugin_action(std::move(query)); }
 bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->activate(generation); }

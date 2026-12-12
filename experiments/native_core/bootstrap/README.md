@@ -3440,5 +3440,21 @@ The caller still has to enforce maintenance, confirmation and lifecycle
 access before invoking the callback. No control declaration enters the
 model tool surface.
 
-This is the host contract. Installed plugin callback submission and
-refreshing physical channel menus after publication are separate steps.
+The installed language facet publishes callback slots only for modules
+declaring `core:control`. Cold activation and replacement share the same
+session registry. The task event publication barrier runs after candidate
+validation and before the registry swap. An unrelated tool table rebuild
+keeps the module's callback identity. The resident reserves the idle lane
+through parsing and execution, then returns text on the original human
+route. Parser and action submissions cross Portal separately. The Python
+adapter holds callable objects and never receives the channel reply target.
+Custom interaction keys and confirmation requests are currently rejected.
+
+Physical language ABI 53 adds live menu refresh. Rebuild the loader and
+image together. Startup projects the catalogue after plugin publication.
+On replacement the factory retains the snapshot for future starts and
+submits it to each live installed provider generation. Providers may
+register an asynchronous menu update callback. Each provider serializes
+updates and coalesces pending snapshots. Enqueue success only acknowledges
+local acceptance. It cannot certify that an external SDK applied a menu.
+The installed socket fixture is in `tests/test_native_plugin_controls.py`.

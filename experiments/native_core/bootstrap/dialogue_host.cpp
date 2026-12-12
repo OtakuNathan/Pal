@@ -328,9 +328,9 @@ AutoProfileResult HumanDialogueHost::text_auto_profile(std::uint64_t ticket, Aut
   if(!impl_->text_admitted(ticket)) return DialogueFault{DialogueCode::stale};
   return impl_->human->auto_profile(std::move(input));
 }
-PluginCommandReceipt HumanDialogueHost::publish_text_commands(std::uint64_t ticket, PluginCommands update) {
+PluginCommandReceipt HumanDialogueHost::publish_text_commands(std::uint64_t ticket, PluginCommands update, PluginPublishBarrier barrier) {
   if(!impl_->text_admitted(ticket)) return {execution::GateCode::wrong_ticket};
-  return impl_->human->publish_plugin_commands(std::move(update));
+  return impl_->human->publish_plugin_commands(std::move(update), std::move(barrier));
 }
 PluginActionResolution HumanDialogueHost::resolve_text_action(std::uint64_t ticket, PluginActionQuery query) const {
   if(!impl_->text_admitted(ticket)) return execution::GateCode::wrong_ticket;

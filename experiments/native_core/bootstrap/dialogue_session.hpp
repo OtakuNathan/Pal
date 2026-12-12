@@ -1,4 +1,5 @@
 #pragma once
+#include "plugin_control.hpp"
 #include "configuration_directory_values.hpp"
 #include "../history/l3_inventory_values.hpp"
 #include "dialogue.hpp"
@@ -54,46 +55,6 @@ struct HumanLogRequest {
 struct HumanLogState {
   bool enabled;
 };
-struct HumanCommandInfo {
-  std::string name, usage, description;
-  bool public_menu = true;
-};
-struct HumanCommandCatalog {
-  std::vector<HumanCommandInfo> commands;
-};
-// The facet retains the handler. A publication replaces one exact grant.
-struct PluginCommandDeclaration {
-  HumanCommandInfo info;
-  std::vector<std::string> aliases;
-  std::uint64_t slot;
-  std::string panel_label{};
-};
-struct PluginActionDeclaration {
-  std::string kind;
-  std::uint64_t slot;
-  execution::GateMode access = execution::GateMode::shared;
-  bool allow_during_maintenance = false;
-};
-struct PluginCommands {
-  std::string owner;
-  std::uint64_t previous_mount, binding_generation;
-  std::vector<PluginCommandDeclaration> declarations;
-  std::vector<PluginActionDeclaration> actions{};
-};
-struct PluginCommandReceipt {
-  execution::GateCode code;
-  std::uint64_t mount = 0;
-};
-struct PluginCommandCall {
-  std::string owner, name;
-  std::uint64_t mount, binding_generation, slot;
-  std::vector<std::string> arguments;
-};
-struct PluginActionQuery {
-  PluginCommandCall source;
-  std::string target_scope, kind;
-};
-using PluginActionResolution = std::variant<execution::GateCode, PluginActionDeclaration>;
 // Only a normalized, trusted human input may enter this control path.
 enum class HumanImmediateControl { interrupt, status, side_question };
 // Owning result of the committed human command registry's classification.
@@ -366,7 +327,7 @@ public:
   [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner&);
   [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
-  [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands);
+  [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands, PluginPublishBarrier = {});
   [[nodiscard]] bool admits_plugin_command(PluginCommandCall) const;
   [[nodiscard]] PluginActionResolution resolve_plugin_action(PluginActionQuery) const;
   [[nodiscard]] bool close();

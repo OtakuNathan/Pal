@@ -329,3 +329,20 @@ runtime's activation boundary. Independently restarted sidecars load
 updated process code in their replacement interpreter, not by evicting
 all of their package's imports from the resident. The Bunshin manifest
 is an example of a scoped resident-facade declaration.
+
+### Human controls in an installed native facet
+
+Declare `core:control` and return a `FacetToolSession` from
+`register_native_tools`. A command-only plugin can leave the tool list
+empty. Supply a tuple of `ControlCommandSpec` in `control_commands` and
+a dictionary from action kind to `ControlActionSpec` in
+`control_action_handlers`. The synchronous parser receives the canonical
+name, arguments and raw text. Return a `ControlAction` scoped to your
+module with JSON-compatible arguments. The native registry resolves the
+action against the original mount before calling the async handler.
+
+Use `await pal.plugins.native_controls.reply(action, text)` inside the
+handler with the exact action received. The handler returns None.
+The resident owns reply routing. Custom confirmation policies and
+interaction keys are unsupported on this path. See the installed example
+in `tests/test_native_plugin_controls.py`.

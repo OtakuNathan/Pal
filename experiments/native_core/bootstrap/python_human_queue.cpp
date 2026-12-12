@@ -682,9 +682,9 @@ template <> struct py_backend::converter<b::ToolServiceProviders> {
     if(!items) return nullptr;
     Py_ssize_t index = 0;
     for(auto& candidate : services.candidates) {
-      auto* item = Py_BuildValue("(NNON)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
+      auto* item = Py_BuildValue("(NNONO)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
                                  Backend::converter<std::string>::to(ctx, std::move(candidate.version)), candidate.enabled ? Py_True : Py_False,
-                                 string_tuple(ctx, std::move(candidate.dependencies)));
+                                 string_tuple(ctx, std::move(candidate.dependencies)), candidate.controls ? Py_True : Py_False);
       if(!item) return nullptr;
       PyTuple_SET_ITEM(items.get(), index++, item);
     }
@@ -1225,6 +1225,39 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
   if(!doc.contains("generation") || !doc["generation"].is_number_unsigned() || !doc["generation"].get<std::uint64_t>())
     return std::string("invalid tool facet generation");
   manifest.generation = doc["generation"].get<std::uint64_t>();
+  if(doc.contains("controls")) {
+    if(!doc["controls"].is_array()) return std::string("invalid controls");
+    for(auto const& group : doc["controls"]) {
+      if(!group.is_object() || !group.contains("owner") || !group["owner"].is_string() || !group.contains("binding") ||
+         !group["binding"].is_number_unsigned() || !group.contains("commands") || !group["commands"].is_array() || !group.contains("actions") ||
+         !group["actions"].is_array())
+        return std::string("invalid plugin controls");
+      PluginCommands controls{group["owner"].get<std::string>(), 0, group["binding"].get<std::uint64_t>(), {}};
+      for(auto const& row : group["commands"]) {
+        for(auto key : {"name", "usage", "description", "label"})
+          if(!row.contains(key) || !row[key].is_string()) return std::string("invalid plugin command");
+        if(!row.contains("public") || !row["public"].is_boolean() || !row.contains("aliases") || !row["aliases"].is_array() ||
+           !std::ranges::all_of(row["aliases"], [](auto const& alias) { return alias.is_string(); }))
+          return std::string("invalid plugin command flags");
+        controls.declarations.push_back(
+            {{row["name"].get<std::string>(), row["usage"].get<std::string>(), row["description"].get<std::string>(), row["public"].get<bool>()},
+             row["aliases"].get<std::vector<std::string>>(),
+             controls.declarations.size() + 1,
+             row["label"].get<std::string>()});
+      }
+      for(auto const& row : group["actions"]) {
+        if(!row.contains("kind") || !row["kind"].is_string() || !row.contains("maintenance") || !row["maintenance"].is_boolean() || !row.contains("access") ||
+           (row["access"] != "shared" && row["access"] != "exclusive"))
+          return std::string("invalid plugin action");
+        controls.actions.push_back({row["kind"].get<std::string>(), controls.actions.size() + 1,
+                                    row["access"] == "shared" ? execution::GateMode::shared : execution::GateMode::exclusive, row["maintenance"].get<bool>()});
+      }
+      if(controls.owner.empty() || !controls.binding_generation || controls.binding_generation > manifest.generation ||
+         (controls.declarations.empty() && controls.actions.empty()))
+        return std::string("invalid control generation");
+      manifest.controls.push_back(std::move(controls));
+    }
+  }
   if(doc.contains("dormant")) {
     if(!doc["dormant"].is_array()) return std::string("invalid dormant declarations");
     for(auto const& row : doc["dormant"]) {
@@ -1443,6 +1476,12 @@ public:
     if(auto* error = std::get_if<std::string>(&parsed)) return std::move(*error);
     return std::string("staged tool generation mismatch");
   }
+  std::string control(std::uint64_t generation, std::string wire) noexcept override {
+    return checked(std::string{}, [&] {
+      auto port = portal::import_from<portal::import_symbols::invoke_control_generation, Backend::context_t>(tool_facet_module);
+      return portal::call_invoke_control_generation(port, root_, ToolGeneration{generation}, std::move(wire));
+    });
+  }
   ToolFacetInvokeReply invoke(ToolFacetInvokeRequest request) noexcept override {
     ToolFacetInvokeReply fallback;
     fallback.transport_ok = false;
@@ -1538,6 +1577,14 @@ public:
   std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
     if(!initialize()) return {};
     return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket), std::move(menu), std::move(generation)));
+  }
+  bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept override {
+    if(generation.first_ticket.empty() || !Py_IsInitialized()) return false;
+    return checked(false, [&] {
+      auto module = installed_channel_adapter.data();
+      auto port = portal::import_from<portal::import_symbols::refresh_channel_menu, Backend::context_t>(module);
+      return portal::call_refresh_channel_menu(port, std::move(generation.first_ticket), std::move(menu)) == 0;
+    });
   }
   ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept override {
     if(module != installed_channel_adapter) return ChannelRelease::unsupported;

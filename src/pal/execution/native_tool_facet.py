@@ -30,6 +30,9 @@ from pal.plugins.native_imports import registration_imports
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 if TYPE_CHECKING:
+    from pal.control.contracts import ControlCommandSpec
+    from pal.core.control_action_registry import ControlActionSpec
+    from pal.plugins.native_controls import Callbacks
     from pal.execution.contracts import CapabilityResult
     from pal.foundation.artifact import StoredArtifact
     from pal.shared.result_snapshot import ResultSnapshotRef
@@ -212,6 +215,8 @@ class FacetToolSession:
     events: FacetTaskEvents | None = None
     artifacts: FacetArtifactPort | None = None
     artifact_consumer: tuple[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] | None = None
+    control_commands: tuple[ControlCommandSpec, ...] = ()
+    control_action_handlers: Mapping[str, ControlActionSpec] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -238,14 +243,17 @@ class _ToolBindings:
     artifacts: FacetArtifactPort | None
     events: _EventRegistration | None
     reader: str
+    controls: dict[str, Callbacks]
 
 
 @dataclass
 class _RootToolSession:
+    controls: dict[str, Callbacks] = field(default_factory=dict, kw_only=True)
     root: Path
     owned_provider: str = ""
     service_providers: dict[str, _InstalledService] = field(default_factory=dict)
-    installed_candidates: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    installed_candidates: tuple[tuple[str, str, tuple[str, ...], bool], ...] = ()
+    control_providers: set[str] = field(default_factory=set)
     disabled_modules: frozenset[str] = frozenset()
     dormant: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     reload_scopes: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -291,7 +299,7 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
     """
     services: dict[str, _InstalledService] = {}
     seen: set[str] = set()
-    for plugin_id, version, dependencies in owner.installed_candidates:
+    for plugin_id, version, dependencies, controls in owner.installed_candidates:
         if not plugin_id or plugin_id in seen or not version:
             raise ValueError("invalid installed plugin identity")
         seen.add(plugin_id)
@@ -307,7 +315,8 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
         if (record.get("plugin_id") != plugin_id or record.get("module_id") != plugin_id
                 or record.get("version") != version or record.get("lifecycle_protocol") != "raii.v1"
                 or record.get("requires_plugins", []) != list(dependencies)
-                or record.get("requires_ports", []) != (["core:control"] if producer else [])
+                or (producer and not controls)
+                or record.get("requires_ports", []) != (["core:control"] if controls else [])
                 or "channel" in record or "native_memory" in record):
             raise ValueError("incompatible installed tool service")
         # The resident supplies dependency order. Never add a missing
@@ -325,6 +334,8 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
                 not isinstance(prefix, str) or not any(prefix == name or prefix.startswith(name + ".") for name in owned)
                 or any(not part.isidentifier() for part in prefix.split(".")) for prefix in scope):
             raise ValueError("invalid installed reload scope")
+        if controls:
+            owner.control_providers.add(module)
         owner.reload_scopes[module] = (package, *scope)
         if "native_tools" not in record:
             continue
@@ -383,7 +394,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         session.service_providers = _installed_services(session, set(modules))
         if session.owned_provider in session.service_providers:
             raise ValueError("conflicting tool service owners")
-        if any(deps for _, _, deps in session.installed_candidates):
+        if any(deps for _, _, deps, _ in session.installed_candidates):
             ordered = iter(session.reload_scopes)
             modules = [next(ordered) if entry in session.reload_scopes else entry for entry in modules]
     for entry in modules:
@@ -519,6 +530,12 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         raise ValueError("duplicate tool alias across providers")
     consumer = None
     if isinstance(result, FacetToolSession):
+        if result.control_commands or result.control_action_handlers:
+            if entry not in session.control_providers:
+                raise ValueError("human controls require the installed core:control port")
+            from pal.plugins.native_controls import Callbacks
+            session.controls[entry] = Callbacks(session.generation, tuple(result.control_commands),
+                                                tuple(result.control_action_handlers.items()))
         consumer = result.artifact_consumer
         if consumer is not None and (
             entry not in session.service_providers or consumer[0] not in pending or not callable(consumer[1])
@@ -576,15 +593,19 @@ def open_tool_facet(root: str, owned_provider: str = "") -> int:
 
 
 def open_installed_tool_facet(
-    root: str, owned_provider: str, candidates: tuple[tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, tuple[str, ...]], ...],
+    root: str, owned_provider: str, candidates: tuple[tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, tuple[str, ...]]
+                                                | tuple[str, str, bool, tuple[str, ...], bool], ...],
 ) -> int:
     if (type(candidates) is not tuple or any(
-            type(row) is not tuple or len(row) not in (2, 3, 4) or type(row[0]) is not str or type(row[1]) is not str
+            type(row) is not tuple or len(row) not in (2, 3, 4, 5) or type(row[0]) is not str or type(row[1]) is not str
             or (len(row) >= 3 and type(row[2]) is not bool)
-            or (len(row) == 4 and (type(row[3]) is not tuple or any(type(dep) is not str or not dep for dep in row[3])))
+            or (len(row) == 5 and type(row[4]) is not bool)
+            or (len(row) >= 4 and (type(row[3]) is not tuple or any(type(dep) is not str or not dep for dep in row[3])))
             for row in candidates)):
         return 1
-    declarations = tuple((row[0], row[1], row[3] if len(row) == 4 else ()) for row in candidates)
+    declarations = tuple((row[0], row[1], row[3] if len(row) >= 4 else (),
+                          row[4] if len(row) == 5 else (row[0] == "bunshin" and owned_provider == "pal.plugins_builtin.bunshin.native_tools"))
+                         for row in candidates)
     disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) >= 3 and not row[2])
     key = _canonical_root(root)
     with _LOCK:
@@ -606,7 +627,8 @@ def open_installed_tool_facet(
             return 1
         session.detachable = frozenset(
             entry for entry, aliases in session.aliases.items()
-            if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None)) and aliases
+            if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None))
+            and (aliases or entry in session.controls)
             and all(_detachable_tool(session.tools[alias]) for alias in aliases)
         ) | frozenset(session.dormant)
         session.bindings[1] = _bindings(session)
@@ -617,6 +639,7 @@ def open_installed_tool_facet(
         session.original_direct.update({
             entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
         })
+        session.controls = {}
         session.artifacts = None  # The generation owns the producer.
         session.events = None
         session.reader = ""
@@ -633,7 +656,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
-                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader)
+                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls)
 
 
 def _refusal(reason: str) -> str:
@@ -684,6 +707,8 @@ def _describe(session: _ToolBindings) -> str:
         "manageable": session.manageable,
         "dormant": session.dormant,
     }
+    if session.controls:
+        described["controls"] = [table.describe(entry.split(".")[2]) for entry, table in session.controls.items()]
     if session.search_records:
         # Same (generation, policy, records) tuple the native rank binding
         # receives from the legacy runtime, as JSON arrays.
@@ -728,9 +753,10 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
     staged = _RootToolSession(
         root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
         events=previous.events, reader=previous.reader, scope=owner.scope, owned_provider=owner.owned_provider,
-        aliases=dict(previous.aliases), search_records=dict(previous.search_records),
+        aliases=dict(previous.aliases), controls=dict(previous.controls), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
+        control_providers=owner.control_providers,
     )
     try:
         if attach:
@@ -747,7 +773,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 _mount_provider(staged, entry, register)
             aliases = staged.aliases[entry]
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
-            if not aliases or direct != owner.original_direct[entry] or any(not _detachable_tool(staged.tools[a]) for a in aliases):
+            if ((not aliases and entry not in staged.controls) or direct != owner.original_direct[entry]
+                    or any(not _detachable_tool(staged.tools[a]) for a in aliases)):
                 raise ValueError("service registration changed scope")
             if entry == owner.owned_provider and staged.events is None:
                 raise ValueError("missing event producer")
@@ -759,6 +786,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 staged.reader = ""
             if entry == _ARTIFACT_PROVIDER:
                 staged.artifacts = None
+            staged.controls.pop(entry, None)
             for alias in staged.aliases.pop(entry):
                 staged.tools.pop(alias)
                 staged.search_records.pop(alias, None)
@@ -807,6 +835,26 @@ def release_tool_generation(root: str, generation: int) -> int:
         if not _close_registration(owner, entry, closer):
             ok = False
     return 0 if ok else 1
+
+
+def invoke_control_generation(root: str, generation: int, wire: str) -> str:
+    """Invoke a single owner-selected callback. Never resolve a command by name."""
+    try:
+        request = json.loads(wire)
+        with _LOCK:
+            table = _SESSIONS[_canonical_root(root)].bindings[generation]
+            callbacks = table.controls["pal.plugins_builtin." + request["owner"] + ".native_tools"]
+        slot = request["slot"]
+        if callbacks.generation != request["binding"] or type(slot) is not int or slot < 1:
+            raise ValueError("invalid control callback binding")
+        if request["operation"] == "parse":
+            return callbacks.parse(slot, request)
+        if request["operation"] == "execute":
+            return str(run_on_facet_loop(root, callbacks.execute(slot, request["action"])))
+        raise ValueError("invalid control callback operation")
+    except (Exception, asyncio.CancelledError) as error:
+        logging.getLogger(__name__).error("Plugin control callback failed (%s)", type(error).__name__)
+        return ""
 
 
 def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:

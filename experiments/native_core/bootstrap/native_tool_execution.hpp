@@ -50,16 +50,19 @@ struct NativeToolHostOptions {
   std::string preference_database{};
   TaskEventPort task_events{};
   ChannelPluginPort channel_plugins{};
+  PublishPluginCommands publish_controls{};
+  ResolvePluginAction resolve_action{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };
 
 class NativeToolExecutionHost final : public ToolExecutionPort {
   struct Management;
+  [[nodiscard]] Enqueue submit_control(PluginCommandCall, std::string, PluginControlDone) const noexcept;
   [[nodiscard]] bool reserve_channel_change() noexcept;
   void settle_channel_change(PluginChangeDone, ToolPluginReceipt) noexcept;
   struct Impl;
-  template <class Work, class Result> Enqueue submit_lane(Work, std::function<void(Result)>) noexcept;
+  template <class Work, class Result> Enqueue submit_lane(Work, std::function<void(Result)>) const noexcept;
   std::unique_ptr<Impl> impl_;
   std::unique_ptr<Management> management_;
   explicit NativeToolExecutionHost(std::unique_ptr<Impl>) noexcept;
@@ -69,6 +72,7 @@ public:
 
   [[nodiscard]] static CreateResult create(uv_loop_s* loop, NativeToolHostOptions options) noexcept;
   ~NativeToolExecutionHost() override;
+  [[nodiscard]] std::function<Enqueue(PluginCommandCall, std::string, PluginControlDone)> control_port() const;
 
   NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;
   NativeToolExecutionHost& operator=(NativeToolExecutionHost const&) = delete;

@@ -1210,13 +1210,13 @@ public:
            m.requires_plugins.empty() && m.requires_ports == std::vector<std::string>{"core:control"} && m.channel_types.empty() && !m.native_memory) {
           bunshin_installed_ = true;
           bunshin_declared_ = row.enabled;
-          tool_services_.candidates.push_back({m.id, m.version, row.enabled});
+          tool_services_.candidates.push_back({m.id, m.version, row.enabled, {}, true});
           continue;
         }
-        if(row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_ports.empty() ||
-           !m.channel_types.empty() || m.native_memory)
+        if(row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module ||
+           (!m.requires_ports.empty() && m.requires_ports != std::vector<std::string>{"core:control"}) || !m.channel_types.empty() || m.native_memory)
           continue;
-        tool_services_.candidates.push_back({m.id, m.version, row.enabled, m.requires_plugins});
+        tool_services_.candidates.push_back({m.id, m.version, row.enabled, m.requires_plugins, !m.requires_ports.empty()});
       }
       // The roster already validated cycles and produced a dependency-first order.
       auto const& order = owners->declarations.dependency_order;
@@ -1337,16 +1337,6 @@ public:
         }
       }
     }
-    if(language_ && !language_->registrations.empty()) {
-      auto menu = host_->cold_command_menu();
-      if(!menu) {
-        report({{"event", "error"}, {"stage", "native_control_catalogue"}});
-        return false;
-      }
-      external_factory_.port =
-          make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports), std::move(*menu));
-      if(!external_factory_.port) return false;
-    }
     channel::ConfiguredChannelPlan declarations;
     if(mount_mode_ == channel::LocalMountMode::configured) {
       if(!ready.configured_channel) return false;
@@ -1416,11 +1406,32 @@ public:
                                  [&](auto const& kind) { return kind.provider == binding.provider && kind.module == "pal.channel.native_installed_provider"; }))
             ids.try_emplace(binding.provider, ChannelProvider{binding.version, binding.enabled});
         }
+        auto target = lease::access::make_ro(std::as_const(*socket));
         if(!tool_options.channel_plugins.providers.empty())
-          tool_options.channel_plugins.change = [target = lease::access::make_ro(std::as_const(*socket))](std::string name, ToolPluginAction action,
-                                                                                                          PluginChangeDone finish) {
+          tool_options.channel_plugins.change = [target](std::string name, ToolPluginAction action, PluginChangeDone finish) {
             target->change_provider(std::move(name), action, std::move(finish));
           };
+        tool_options.publish_controls = [this, target](PluginCommands group, PluginPublishBarrier barrier) {
+          if(!host_ || !ticket_) return PluginCommandReceipt{execution::GateCode::closed};
+          auto published = host_->publish_text_commands(*ticket_, std::move(group), std::move(barrier));
+          // Startup passes the completed snapshot to the factory below. A live
+          // menu notification is a presentation effect after route commit.
+          if(published.code == execution::GateCode::ok && configuration_loop_) {
+            auto menu = host_->text_command_menu(*ticket_);
+            if(!menu || !target->refresh_menu(std::move(*menu))) report({{"event", "channel_menu_refresh_refused"}, {"routes_committed", true}});
+          }
+          return published;
+        };
+        tool_options.resolve_action = [this](PluginActionQuery query) -> PluginActionResolution {
+          if(!host_ || !ticket_ || !resident_view_) return execution::GateCode::closed;
+          auto view = resident_view_();
+          if(!view.serving || view.quiescing) return execution::GateCode::closed;
+          auto result = host_->resolve_text_action(*ticket_, std::move(query));
+          if(auto* action = std::get_if<PluginActionDeclaration>(&result);
+             action && view.barriers.contains("memory_maintenance") && !action->allow_during_maintenance)
+            return execution::GateCode::busy;
+          return result;
+        };
         tool_options.preference_database = (std::filesystem::path(root_) / "pal.sqlite3").string();
         tool_options.default_disabled_tool_plugins = std::move(default_disabled_tool_plugins_);
         std::set<std::string> available;
@@ -1436,7 +1447,7 @@ public:
         if(bunshin_installed_) {
           struct EventSink final : TaskEventSink {
             lease::access::exclusive_access<CommonTextService> app;
-            lease::access::exclusive_access<LocalResidentTextChannel> channel;
+            lease::access::shared_access<LocalResidentTextChannel const> channel;
             EventSink(decltype(app) owner, decltype(channel) target) : app(std::move(owner)), channel(std::move(target)) {}
             int change(std::unique_ptr<TaskEventSource> source) noexcept override {
               if(app->review_active_) return UV_EBUSY;
@@ -1447,7 +1458,7 @@ public:
             }
           };
           tool_options.task_events.plugin = "bunshin";
-          tool_options.task_events.sink.reset(new(std::nothrow) EventSink(lease::access::make_rw(*this), lease::access::make_rw(*socket)));
+          tool_options.task_events.sink.reset(new(std::nothrow) EventSink(lease::access::make_rw(*this), target));
           if(!tool_options.task_events.sink) {
             report({{"event", "error"}, {"stage", "native_event_sink_allocation"}});
             return false;
@@ -1493,10 +1504,21 @@ public:
         return false;
       }
       auto tool_host = std::get<std::unique_ptr<NativeToolExecutionHost>>(std::move(created_tools));
+      if(tool_host->has_tools()) socket->bind_plugin_control(tool_host->control_port());
       if(tool_host->has_tools() && !effects_.bind_tool_port(std::move(tool_host))) {
         report({{"event", "error"}, {"stage", "native_tool_bind"}});
         return false;
       }
+    }
+    if(language_ && !language_->registrations.empty()) {
+      auto menu = host_->text_command_menu(*ticket_);
+      if(!menu) {
+        report({{"event", "error"}, {"stage", "native_control_catalogue"}});
+        return false;
+      }
+      external_factory_.port =
+          make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports), std::move(*menu));
+      if(!external_factory_.port) return false;
     }
     configuration_loop_ = &loop;
     swap_background_ = std::make_unique<swap_work::Background>(

@@ -1,4 +1,5 @@
 #pragma once
+#include "plugin_control.hpp"
 #include "tool_execution_port.hpp"
 #include "task_event.hpp"
 #include "../execution/discovery_catalog.hpp"
@@ -41,6 +42,7 @@ struct ToolFacetManifest {
     TransformPolicy policy;
   };
   std::vector<TransformRoute> transform_routes{};
+  std::vector<PluginCommands> controls{};
 };
 
 struct ToolFacetInvokeRequest {
@@ -109,6 +111,7 @@ class ToolFacet {
 public:
   virtual std::variant<ToolFacetManifest, std::string> describe() noexcept = 0;
   virtual ToolBindingOutcome bindings(ToolBindingWork) noexcept { return std::string("tool generation changes unavailable"); }
+  virtual std::string control(std::uint64_t, std::string) noexcept { return {}; }
   virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept = 0;
   virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept = 0;
   virtual bool settle_delivery(std::string token, ToolFacetDeliveryAction) noexcept = 0;

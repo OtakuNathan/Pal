@@ -1068,6 +1068,8 @@ NativeToolExecutionHost::~NativeToolExecutionHost() {
 
 NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) noexcept {
   if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
+  auto publisher = std::move(options.publish_controls);
+  auto resolver = std::move(options.resolve_action);
   auto installed = std::move(options.installed_tool_plugins);
   auto task_events = std::move(options.task_events);
   auto channels = std::move(options.channel_plugins);
@@ -1093,6 +1095,9 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
       return ToolHostError{ToolHostCode::invalid_manifest, "invalid disabled provider declarations"};
     merged.provider_tools.push_back(std::move(slot.tool));
   }
+  auto controls = std::move(merged.controls);
+  if(!controls.empty() && (!publisher || !resolver || merged.manageable.empty()))
+    return ToolHostError{ToolHostCode::invalid_manifest, "unbound human control owner"};
   installed = merged.manageable;
   auto assembled = Impl::assemble(std::move(merged), std::move(options), false);
   if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
@@ -1121,6 +1126,8 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     for(auto const& [id, info] : channels.providers)
       if(info.version.empty() || !channels.change || id.empty() || std::ranges::find(installed, id) != installed.end())
         return ToolHostError{ToolHostCode::invalid_manifest, "ambiguous channel management target"};
+    host->management_->state->publish_controls = std::move(publisher);
+    host->management_->state->resolve_action = std::move(resolver);
     host->management_->state->channels = std::move(channels);
     host->management_->state->task_events = std::move(task_events);
     host->management_->state->database = std::move(database);
@@ -1134,6 +1141,16 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
     }
     if(!host->management_->configure_dependencies()) return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool dependency graph"};
+    auto& registry = *host->management_->state;
+    for(auto& group : controls) {
+      auto id = group.owner;
+      auto found = registry.entries.find(id);
+      if(found == registry.entries.end() || !found->second.attached || group.binding_generation != host->generation() || registry.controls.contains(id))
+        return ToolHostError{ToolHostCode::invalid_manifest, "invalid human control owner"};
+      auto published = registry.publish_controls(std::move(group), {});
+      if(published.code != execution::GateCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "plugin command registration refused"};
+      registry.controls.emplace(id, Management::State::Grant{published.mount, host->generation()});
+    }
     for(auto const& [id, info] : host->management_->state->channels.providers)
       host->management_->state->entries.try_emplace(id, Management::Registration{info.enabled, info.enabled, {}, true, {}, {}, info.version});
   }
@@ -1338,7 +1355,7 @@ auto NativeToolExecutionHost::Management::Preference::apply() const -> Preferenc
   return {status, std::get<config::plugins::Preference>(read).enabled.value_or(default_enabled)};
 }
 
-template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane(Work work, std::function<void(Result)> finish) noexcept {
+template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane(Work work, std::function<void(Result)> finish) const noexcept {
   auto state = impl_->shared_facet_;
   if(!state->worker || state->calls.closing()) return Enqueue::closed;
   struct Job {
@@ -1387,6 +1404,8 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane
       auto writer = std::move(access);
       writer.write([&](Job& value) {
         if constexpr(std::is_same_v<Work, ToolBindingWork>) value.result = value.owner->facet->bindings(std::move(value.work));
+        else if constexpr(std::is_same_v<Work, Management::ControlWork>)
+          value.result = value.owner->facet->control(value.work.generation, std::move(value.work.wire));
         else value.result = value.work.apply();
         signal = &value.async;
       });
@@ -1426,6 +1445,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   options.max_inline_chars = impl_->max_inline_chars_;
   options.snapshot_root = impl_->snapshot_root_;
   options.native_tools = impl_->native_specs_;
+  auto controls = std::move(candidate.controls);
   auto assembled = Impl::assemble(std::move(candidate), std::move(options), true);
   if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
   auto next = std::get<std::unique_ptr<Impl>>(std::move(assembled));
@@ -1447,13 +1467,46 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
 
   // All validation precedes libuv publication. No other callback can
   // enter this loop before the matching dispatch table is installed.
-  if(events) {
-    if(!management_ || !management_->state->current || management_->state->current->target != management_->state->task_events.plugin ||
-       management_->state->current->candidate != next->generation_ || !management_->state->task_events.sink)
-      return ToolHostError{ToolHostCode::invalid_manifest, "unbound task event publication"};
-    if(auto rc = management_->state->task_events.sink->change(std::move(*events)))
-      return ToolHostError{ToolHostCode::facet_error, std::string("task event publication refused: ") + uv_strerror(rc)};
-  }
+  auto* registry = management_ ? management_->state.get() : nullptr;
+  if(registry && registry->control_done) return ToolHostError{ToolHostCode::invalid_manifest, "plugin callback active"};
+  if(events && (!registry || !registry->current || registry->current->target != registry->task_events.plugin ||
+                registry->current->candidate != next->generation_ || !registry->task_events.sink))
+    return ToolHostError{ToolHostCode::invalid_manifest, "unbound task event publication"};
+  int event_error = 0;
+  auto commit_events = [&] {
+    if(events) event_error = registry->task_events.sink->change(std::move(*events));
+    return event_error == 0;
+  };
+  if(!controls.empty() || (registry && !registry->controls.empty())) {
+    if(!registry || !registry->current || !registry->publish_controls || !registry->resolve_action || registry->current->candidate != next->generation_)
+      return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin control update"};
+    auto id = registry->current->target;
+    auto prior = registry->controls.find(id);
+    std::set<std::string> seen;
+    PluginCommands update{id, 0, 0, {}};
+    for(auto& group : controls) {
+      auto existing = registry->controls.find(group.owner);
+      if(!seen.insert(group.owner).second) return ToolHostError{ToolHostCode::invalid_manifest, "duplicate plugin control owner"};
+      if(group.owner == id) {
+        if(prior != registry->controls.end() || group.binding_generation != next->generation_)
+          return ToolHostError{ToolHostCode::invalid_manifest, "unexpected plugin control generation"};
+        update = std::move(group);
+      } else if(existing == registry->controls.end() || existing->second.binding != group.binding_generation)
+        return ToolHostError{ToolHostCode::invalid_manifest, "unrelated plugin control changed"};
+    }
+    for(auto const& [name, _] : registry->controls)
+      if(name != id && !seen.contains(name)) return ToolHostError{ToolHostCode::invalid_manifest, "unrelated plugin control missing"};
+    if(prior != registry->controls.end()) update.previous_mount = prior->second.mount;
+    if(update.previous_mount || update.binding_generation) {
+      auto receipt = registry->publish_controls(std::move(update), commit_events);
+      if(receipt.code != execution::GateCode::ok && !event_error) return ToolHostError{ToolHostCode::facet_error, "plugin command publication refused"};
+      if(!event_error) {
+        if(receipt.mount) registry->controls.emplace(id, Management::State::Grant{receipt.mount, next->generation_});
+        else registry->controls.erase(id);
+      }
+    } else commit_events();
+  } else commit_events();
+  if(event_error) return ToolHostError{ToolHostCode::facet_error, std::string("task event publication refused: ") + uv_strerror(event_error)};
   // Only no-fail moves from here. Keep the original frozen IR, service
   // callbacks, physical worker and resident handlers (including their state).
   next->loop_ = impl_->loop_;
@@ -1495,8 +1548,38 @@ void NativeToolExecutionHost::end_turn(std::string const& turn_id) noexcept {
   state->discard_transforms(turn_id);
 }
 
+std::function<Enqueue(PluginCommandCall, std::string, PluginControlDone)> NativeToolExecutionHost::control_port() const {
+  if(!management_) return {};
+  return [port = management_->continuation](PluginCommandCall call, std::string text, PluginControlDone done) {
+    return port->state->host->submit_control(std::move(call), std::move(text), std::move(done));
+  };
+}
+Enqueue NativeToolExecutionHost::submit_control(PluginCommandCall call, std::string text, PluginControlDone done) const noexcept {
+  auto caller = uv_thread_self();
+  if(!management_ || !done || !uv_thread_equal(&caller, &impl_->owner_)) return Enqueue::invalid;
+  auto& registry = *management_->state;
+  auto grant = registry.controls.find(call.owner);
+  if(grant == registry.controls.end() || grant->second.binding != call.binding_generation || grant->second.mount != call.mount || !call.slot)
+    return Enqueue::invalid;
+  // Human control ingress already owns the idle route. Keep exclusive
+  // access from parse through terminal delivery, even for shared handlers.
+  if(registry.current || registry.control_done || std::ranges::any_of(impl_->shared_facet_->pins, [](auto const& row) { return row.second.count != 0; }))
+    return Enqueue::full;
+  registry.control_done = std::move(done);
+  ir::Json request{{"operation", "parse"},   {"owner", call.owner}, {"binding", call.binding_generation},
+                   {"slot", call.slot},      {"name", call.name},   {"argv", std::move(call.arguments)},
+                   {"text", std::move(text)}};
+  auto code = submit_lane<Management::ControlWork, std::string>(
+      {generation(), request.dump()},
+      [port = management_->continuation, call = std::move(call)](std::string value) mutable { port->parsed_control(std::move(call), std::move(value)); });
+  if(code != Enqueue::queued) registry.control_done = {};
+  return code;
+}
 Enqueue NativeToolExecutionHost::submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept {
   if(!impl_) return Enqueue::closed;
+  auto caller = uv_thread_self();
+  if(!uv_thread_equal(&caller, &impl_->owner_)) return Enqueue::invalid;
+  if(management_ && management_->state->control_done) return Enqueue::full;
   return impl_->submit(std::move(request), std::move(finish), management_ ? std::optional{management_->continuation} : std::nullopt);
 }
 

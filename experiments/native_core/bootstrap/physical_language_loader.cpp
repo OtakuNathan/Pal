@@ -188,6 +188,9 @@ public:
     if(!initialize()) return {};
     return ports_->create(std::move(module), std::move(ticket), std::move(menu), std::move(generation));
   }
+  bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept override {
+    return ports_ && ports_->refresh_channel_menu(std::move(generation), std::move(menu));
+  }
   ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept override {
     return ports_ ? ports_->release_channel(std::move(module), std::move(generation)) : ChannelRelease::failed;
   }

@@ -46,6 +46,7 @@ struct ReviewResponse {
 };
 using LocalReviewDone = std::function<void(ReviewResponse)>;
 using LocalReviewPort = std::function<Enqueue(ReviewRequest, channel::UserRoute, LocalReviewDone)>;
+using LocalPluginControl = std::function<Enqueue(PluginCommandCall, std::string, PluginControlDone)>;
 using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
 using LocalPanelResult = std::variant<HumanControlPlan, channel::HumanFrames>;
 using LocalPanelResolver = std::function<LocalPanelResult(HumanMenuChoice, std::uint64_t)>;
@@ -92,8 +93,10 @@ public:
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
   // A null source requests withdrawal at the route publication boundary.
+  void bind_plugin_control(LocalPluginControl);
   void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
-  [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) noexcept;
+  [[nodiscard]] bool refresh_menu(channel::CommandMenu) const noexcept;
+  [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) const noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;

@@ -1435,6 +1435,10 @@ public:
     else complete_provider(false);
     return !changing_;
   }
+  bool refresh_menu(channel::CommandMenu menu) noexcept {
+    if(!on_owner() || changing_) return false;
+    return !external_factory_ || !external_factory_->port || external_factory_->port->refresh_menu(std::move(menu));
+  }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone done) {
     if(!done) return;
     if(!on_owner()) return done({false, false, false, false, 0, "Channel provider requires its owner loop"});
@@ -1689,6 +1693,7 @@ bool LocalHumanSocket::close_wakeup(std::function<void()> wake) noexcept {
     if(slot->transport) slot->transport->close_wakeup(impl_->close_wake_);
   return true;
 }
+bool LocalHumanSocket::refresh_menu(channel::CommandMenu menu) noexcept { return impl_->refresh_menu(std::move(menu)); }
 void LocalHumanSocket::change_provider(std::string id, ToolPluginAction action, PluginChangeDone done) {
   impl_->change_provider(std::move(id), action, std::move(done));
 }

@@ -7,7 +7,7 @@ event loop and normalized queue. No Python core/runtime/turn is assembled.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -49,6 +49,26 @@ class PhysicalProvider(Protocol):
     async def stop(self) -> None: ...
 
 
+MenuUpdate = Callable[[PhysicalProvider, CommandMenu], Awaitable[None]]
+
+
+def _valid_menu(command_menu: CommandMenu) -> bool:
+    if type(command_menu) is not tuple or len(command_menu) > 100:
+        return False
+    names: set[str] = set()
+    for row in command_menu:
+        if type(row) is not tuple or len(row) != 2:
+            return False
+        name, description = row
+        if (type(name) is not str or not 1 <= len(name) <= 32 or name in names
+                or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in name)
+                or type(description) is not str or not 1 <= len(description) <= 256
+                or description != description.strip() or "\0" in description):
+            return False
+        names.add(name)
+    return True
+
+
 ProviderFactory = Callable[[PhysicalBinding, IngressOffer], PhysicalProvider]
 # Ordered exact capability receipt shared by the installed edge and registry.
 TaskDestination = tuple[str, str]  # private scope, opaque reply target JSON
@@ -74,6 +94,7 @@ class PhysicalRegistration:
     task_attachment: bool = False
     task_card: bool = False
     task_destination: Callable[[PhysicalProvider], TaskDestination | None] | None = None
+    menu_update: MenuUpdate | None = None
 
 
 class PhysicalProviderRuntime:
@@ -82,7 +103,11 @@ class PhysicalProviderRuntime:
     def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False,
                  model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
                  task_notice: bool = False, task_attachment: bool = False, task_card: bool = False,
-                 task_destination: Callable[[PhysicalProvider], TaskDestination | None] | None = None) -> None:
+                 task_destination: Callable[[PhysicalProvider], TaskDestination | None] | None = None,
+                 menu_update: MenuUpdate | None = None) -> None:
+        self._menu_update = menu_update
+        self._menu_task: asyncio.Task[None] | None = None
+        self._pending_menu: CommandMenu | None = None
         self._task_destination = task_destination
         self.destination: TaskDestination | None = None
         self.binding = binding
@@ -102,6 +127,38 @@ class PhysicalProviderRuntime:
                                          task_attachment=task_attachment, task_card=task_card)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
+
+    def refresh_menu(self, menu: CommandMenu) -> bool:
+        if self._menu_update is None:
+            return True
+        loop = self._loop
+        if loop is None or self._stop.is_set() or not self._startup_ok:
+            return False
+        try:
+            loop.call_soon_threadsafe(self._schedule_menu, menu)
+            return True
+        except RuntimeError:
+            return False
+
+    def _schedule_menu(self, menu: CommandMenu) -> None:
+        if self._stop.is_set() or self._provider is None:
+            return
+        self._pending_menu = menu
+        if self._menu_task is None or self._menu_task.done():
+            self._menu_task = asyncio.create_task(self._refresh_menu())
+
+    async def _refresh_menu(self) -> None:
+        # Serialize presentation effects and coalesce pending snapshots.
+        # A slow older update must never overwrite its successor.
+        while self._pending_menu is not None and not self._stop.is_set():
+            menu, self._pending_menu = self._pending_menu, None
+            if self._provider is None or self._menu_update is None:
+                return
+            try:
+                async with asyncio.timeout(self._timeout):
+                    await self._menu_update(self._provider, menu)
+            except Exception as error:
+                logger.error("Channel menu update failed: %s", type(error).__name__)
 
     def _notify_output(self) -> None:
         loop, event = self._loop, self._output_ready
@@ -182,6 +239,13 @@ class PhysicalProviderRuntime:
             if self._startup_ok:
                 self.queue.provider_failed()
         finally:
+            self._stop.set()
+            if self._menu_task is not None:
+                self._menu_task.cancel()
+                try:
+                    await self._menu_task
+                except asyncio.CancelledError:
+                    pass
             if self._provider is not None:
                 # Stop even after failed startup/quiesce: the provider may
                 # own a partially constructed physical resource.
@@ -220,7 +284,8 @@ class PhysicalProviderRegistry:
         kinds: set[str] = set()
         for registration in registrations:
             if (
-                not registration.provider or not registration.version or not registration.kinds
+                (registration.menu_update is not None and not callable(registration.menu_update))
+                or not registration.provider or not registration.version or not registration.kinds
                 or (registration.task_destination is not None and
                     (not registration.task_notice or not callable(registration.task_destination)))
                 or type(registration.task_notice) is not bool
@@ -265,21 +330,13 @@ class PhysicalProviderRegistry:
             or registration is None or registration.version != version or kind not in registration.kinds
         ):
             return -1
-        # Detached display data, never a command parser or authority. Reject
-        # an invalid catalogue instead of truncating or substituting one.
-        if (not isinstance(command_menu, tuple) or len(command_menu) > 100
-                or any(not isinstance(row, tuple) or len(row) != 2
-                       or not isinstance(row[0], str) or not 1 <= len(row[0]) <= 32
-                       or not row[0].isascii() or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in row[0])
-                       or not isinstance(row[1], str) or not 1 <= len(row[1]) <= 256 or row[1] != row[1].strip()
-                       or "\0" in row[1] for row in command_menu)
-                or len({row[0] for row in command_menu}) != len(command_menu)):
+        if not _valid_menu(command_menu):
             return -1
         binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket, command_menu)
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
                                         cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu, control_panel=registration.control_panel, task_notice=registration.task_notice,
-                                        task_attachment=registration.task_attachment, task_card=registration.task_card, task_destination=registration.task_destination)
+                                        task_attachment=registration.task_attachment, task_card=registration.task_card, task_destination=registration.task_destination, menu_update=registration.menu_update)
         self._instances[ticket] = owner
         fd = owner.open()
         if fd >= 0 and registration.task_notice:
@@ -302,6 +359,15 @@ class PhysicalProviderRegistry:
         if fd >= 0 and registration.sleep_notice:
             return (fd, registration.interactive, True)
         return (fd, True) if fd >= 0 and registration.interactive else fd
+
+    def refresh_menu(self, menu: CommandMenu) -> int:
+        if not _valid_menu(menu):
+            return -1
+        refused = 0
+        for owner in self._instances.values():
+            if not owner.refresh_menu(menu):
+                refused += 1
+        return refused
 
     def take_input(self, ticket: str) -> NativeInput | None:
         return self._instances[ticket].queue.take_input()
