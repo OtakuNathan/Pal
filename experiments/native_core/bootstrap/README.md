@@ -3102,3 +3102,26 @@ The installed regression in `tests/test_native_lsp_tools.py` uses
 `PAL_NATIVE_RELEASE_TEST_PREFIX`, a private root, a local socket and an
 offline model peer. It verifies that the same Manager handles the turn
 and that its endpoint disappears on shutdown.
+
+### Browser service
+
+An enabled first-party web_fetch 0.2.0 declaration plus
+`pal.plugins_builtin.web_fetch.native_tools` in the provider list mounts
+the existing browser service lazily. Only `read_browser_page` is direct.
+The other 22 aliases use discovery. The browser profile follows the facet
+lifetime across admitted turns. A role root and ordinary tool evaluation
+cannot own this attachment. The plugin keeps the existing browser sidecar
+protocol and dependency installation remains separate.
+
+If `pal.plugins_builtin.artifact.native_tools` is also mounted, the facet
+binds its stored-file import and delivery callbacks after both providers
+register. Without that owner the screenshot reports a saved file with
+registration unavailable. Aborting a registered screenshot retires its
+artifact. Aborting a document result removes its unpublished captures.
+Neither action repeats an interaction with the page.
+
+To repeat the Linux browser test set `PAL_NATIVE_RELEASE_TEST_PREFIX` and
+`PAL_TEST_BROWSER_ASSETS`. The latter names a staging directory with
+`tooling/current` and `browsers` from the provisioned plugin. The test
+copies these two directories into an empty root. It uses a loopback web
+page, a loopback model fixture and a real Chromium process.

@@ -3,9 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import sys
-import sqlite3
 import subprocess
 import tempfile
 
@@ -16,9 +14,9 @@ from pal.lsp.ipc import LspManagerClient
 from pal.lsp.plugin import LspManagerPluginProvider
 from pal.plugins.settings import PluginSettings
 from tests.isolated_demo.developer.test_native_active_tools import (
-    _message_texts, _read_ready_event, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
-from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
+from tests.native_service_fixture import installed_services
 
 
 LSP = "pal.plugins_builtin.lsp.native_tools"
@@ -128,17 +126,6 @@ def test_bad_server_config_does_not_disable_the_resident():
 def test_installed_lsp_resident(workspace):
     if workspace and (sys.platform != "linux" or not shutil.which("clangd")):
         pytest.skip("requires Linux procfs and clangd for child lifetime checks")
-    location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
-    if not location:
-        pytest.skip("requires an isolated installation")
-    prefix = Path(location).absolute()
-    python = prefix / "bin/python"
-    site = Path(subprocess.check_output(
-        [python, "-I", "-c", "import pal, pathlib; print(pathlib.Path(pal.__file__).parents[1])"], text=True,
-    ).strip())
-    assert site.is_relative_to(prefix)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PAL_NATIVE_") and k not in {"PYTHONPATH", "PYTHONHOME"}}
-    env.update(PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
     requests = []
     actions = [("inspect_lsp_status", {}), ("rescan_lsp_servers", {})]
 
@@ -164,21 +151,7 @@ def test_installed_lsp_resident(workspace):
                     ("prepare_lsp_workspace", {"workspace_root": str(project), "primary_language": "cpp"}),
                     ("list_lsp_document_symbols", {"workspace_root": str(project), "file": "sample.cpp"}),
                 ])
-            with sqlite3.connect(_seed(root, url)) as conn:
-                conn.execute("UPDATE llm_endpoints SET context_window=65536")
-                conn.execute("DELETE FROM channel_endpoints")
-                conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                             ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
-                              "{}", "{}", "created", "original", None))
-            _declare(root)
-            manifest = root / "plugins/_builtin/lsp/plugin.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_bytes((site / "pal/plugins_builtin/lsp/plugin.toml").read_bytes())
-            cmd = [prefix / "bin/pal-native", "run", "--runtime-root", root,
-                   "--installed-language-python", python, "--installed-language-path", site]
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
-            try:
-                _read_ready_event(proc)
+            with installed_services(root, url, "lsp") as proc:
                 client = LspManagerClient(root, request_timeout_seconds=5)
                 pid = client.health_sync()["manager_pid"]
                 assert pid != proc.pid
@@ -193,10 +166,6 @@ def test_installed_lsp_resident(workspace):
                     children = [Path("/proc") / child for f in (manager / "task").glob("*/children")
                                 for child in f.read_text().split()]
                     clangd, = [child for child in children if (child / "exe").resolve().name == "clangd"]
-            finally:
-                proc.send_signal(signal.SIGINT)
-                out, err = proc.communicate(timeout=25)
-            assert proc.returncode == 0, (out, err)
             if workspace:
                 assert not manager.exists() and not clangd.exists()
             assert not client.socket_path.exists() and not client.port_path.exists()

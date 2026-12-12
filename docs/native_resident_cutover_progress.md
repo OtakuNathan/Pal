@@ -21799,3 +21799,22 @@ C++ project with a compile database. One Manager prepared the workspace,
 attached one server, and returned the declared function name through the
 socket turn. Both observed child PIDs disappeared on resident shutdown.
 All eleven LSP checks passed, including the offline model peer.
+
+### 2026-12-12 — Browser service and typed handler failures
+
+Three new failures reproduced the loss of typed ToolExecutionError
+outcomes before dbee1980. The facet now uses the compiled result rules
+for handler errors and retains the effect, explicit retry, details and
+public reason. 64 checks and a strict type check passed.
+
+The installed resident mounted web_fetch with its existing 23 aliases
+and Artifact in a private runtime. Playwright CLI 0.1.19 and Chromium
+revision 1243 were staged without profiles. Two separate socket turns
+read a loopback page, supplying a URL only once. Both individual read
+receipts included the preview and excluded a tail marker found in both
+complete files. A screenshot registered with Artifact. The model was
+offline. Separate tests verified either plugin order, no Artifact,
+aborted screenshot and document delivery, and uncertain interaction
+receipts. 178 focused checks and 11 native CTests passed. No production
+activation. Long-term retirement of acknowledged files still requires
+the snapshot references to reach native history.

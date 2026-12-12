@@ -20,10 +20,14 @@ from pathlib import Path
 import stat
 import threading
 import uuid
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
+
+if TYPE_CHECKING:
+    from pal.execution.contracts import CapabilityResult
+    from pal.foundation.artifact import StoredArtifact
 
 # Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
 # (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,
@@ -157,6 +161,12 @@ class FacetTaskEvents:
 
 
 @dataclass(frozen=True)
+class FacetArtifactPort:
+    import_stored: Callable[[StoredArtifact, str, str], Awaitable[CapabilityResult]]
+    custody: Callable[[CapabilityResult], FacetDeliveryHandle | None]
+
+
+@dataclass(frozen=True)
 class FacetToolSession:
     """Optional provider return value: teardown plus compiled discovery facts.
 
@@ -168,6 +178,8 @@ class FacetToolSession:
     close: Callable[[], None] | None = None
     search_records: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     events: FacetTaskEvents | None = None
+    artifacts: FacetArtifactPort | None = None
+    bind_artifacts: Callable[[FacetArtifactPort], None] | None = None
 
 
 @dataclass
@@ -185,6 +197,8 @@ class _RootToolSession:
     task_destinations: dict[str, dict[str, tuple[str, str, str, str]]] = field(default_factory=dict)
     delivery_reader: bool = False
     events: FacetTaskEvents | None = None
+    artifacts: FacetArtifactPort | None = None
+    bind_artifacts: Callable[[FacetArtifactPort], None] | None = None
     scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
     loop: asyncio.AbstractEventLoop | None = None
@@ -245,6 +259,8 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} has an invalid registration function")
         _mount_provider(session, entry, fn)
+    if session.bind_artifacts is not None and session.artifacts is not None:
+        session.bind_artifacts(session.artifacts)
 
 
 def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any]) -> None:
@@ -336,6 +352,14 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
     if pending.keys() & session.tools.keys():
         raise ValueError("duplicate tool alias across providers")
     if isinstance(result, FacetToolSession):
+        if result.bind_artifacts is not None:
+            if entry not in session.service_providers or session.bind_artifacts is not None:
+                raise ValueError("invalid artifact consumer attachment")
+            session.bind_artifacts = result.bind_artifacts
+        if result.artifacts is not None:
+            if entry != "pal.plugins_builtin.artifact.native_tools" or session.artifacts is not None:
+                raise ValueError("invalid artifact owner attachment")
+            session.artifacts = result.artifacts
         if result.events is not None:
             if entry != session.owned_provider or session.events is not None or result.events.descriptor < 0:
                 raise ValueError("invalid event producer attachment")

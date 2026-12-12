@@ -1208,9 +1208,11 @@ public:
       });
       for(auto const& row : owners->declarations.rows) {
         auto const& m = row.manifest;
-        if(row.enabled && !row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "lsp" && m.module == "lsp" &&
-           m.version == "0.1.0" && m.requires_plugins.empty() && m.requires_ports.empty() && m.channel_types.empty() && !m.native_memory)
-          tool_services_.modules.emplace_back("pal.plugins_builtin.lsp.native_tools");
+        if(!row.enabled || row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_plugins.empty() ||
+           !m.requires_ports.empty() || !m.channel_types.empty() || m.native_memory)
+          continue;
+        if(m.id == "lsp" && m.version == "0.1.0") tool_services_.modules.emplace_back("pal.plugins_builtin.lsp.native_tools");
+        if(m.id == "web_fetch" && m.version == "0.2.0") tool_services_.modules.emplace_back("pal.plugins_builtin.web_fetch.native_tools");
       }
       if(ready.language) {
         language_.emplace(std::move(*ready.language));

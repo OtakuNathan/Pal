@@ -14,6 +14,7 @@ handler is a coroutine, as the two reads are, and runs on the facet's loop.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from pal.artifact.capabilities import ArtifactIntrospectionProvider
@@ -26,6 +27,7 @@ from pal.execution.contracts import CapabilityResult
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeliveryHandle, FacetToolDescriptor, FacetToolHandler, FacetToolSession
 from pal.execution.tool_facade import EffectOutcome
 from pal.foundation import PalV2Database
+from pal.foundation.artifact import StoredArtifact
 from pal.plugins_builtin.native_tool_support import FacetCustodyFactory, NativeToolMountError, mount_native_tool_provider
 
 
@@ -76,11 +78,23 @@ def register_native_tools(
         service.recover_lifecycle()
     except BaseException as error:
         raise NativeToolMountError(f"artifact: its tables are not usable under {runtime_root}: {error}") from error
-    provider = ArtifactIntrospectionProvider(service=service, execution_runtime=_TurnHost(str(root)))
-    return mount_native_tool_provider(
+    host = _TurnHost(str(root))
+    provider = ArtifactIntrospectionProvider(service=service, execution_runtime=host)
+    custody = _import_custody(service)
+
+    async def import_stored(stored: StoredArtifact, turn_id: str, channel: str) -> CapabilityResult:
+        if not host.artifact_scope_for_turn(turn_id):
+            raise RuntimeError("artifact import outside active turn")
+        result = await service.import_local_for_turn(stored, runtime=host, turn_id=turn_id, source_channel=channel)
+        if not isinstance(result, CapabilityResult):
+            raise NativeToolMountError("artifact: invalid stored import result")
+        return result
+
+    session = mount_native_tool_provider(
         register, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
-        actions=NATIVE_ARTIFACT_ALIASES, run_coroutines=True, custody={"import_artifact": _import_custody(service)},
+        actions=NATIVE_ARTIFACT_ALIASES, run_coroutines=True, custody={"import_artifact": custody},
     )
+    return replace(session, artifacts=native_tool_facet.FacetArtifactPort(import_stored, custody))
 
 
 def _prepare_tables(path: Path) -> None:

@@ -1863,10 +1863,6 @@
     "count": 1,
     "reason": "Subprocess exception boundary: TimeoutExpired can carry captured stdout/stderr; ordinary launch exceptions do not. Preserve streams when supplied."
   },
-  "src/pal/web_fetch/capabilities.py:WebFetchIntrospectionProvider._document_result:getattr(call.meta.get('tool_call'), 'call_id', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/web_fetch/tool_models.py:BrowserExtensionManageInput.validate_operation:getattr(self, field)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
