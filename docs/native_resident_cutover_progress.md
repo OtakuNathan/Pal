@@ -23350,3 +23350,36 @@ and cross-provider migration and Dreaming controls. Formal inventory
 passed. Source gate no_known_blockers, release_ready=false. Binary SHA-256
 631b3f31ab11ccee66572541bf7b959dccc310d4d99e61099bd1b482cc761915.
 No production activation.
+
+### Manual installed Dreaming publication (iso207)
+
+The public installed pal run route now accepts /dreaming start and
+/dreaming resume [run_id]. Endpoint observations precede reservation.
+The native control delivers started only after background queue admission.
+The idle claim follows human route release. A separate continuation pins
+plugin publication through the private model exchange and generation
+handoff. Human replies, reservations and review evidence have separate
+wire fields. Only the installed Dreaming control on a matching registered
+SQLite L3 mount receives the review capability. Model tools do not receive it.
+
+The host supplies the captured embedding profile and active generation.
+The existing native publisher verifies, mounts, releases and hands off
+index work. Failures before publication can retire only the matching
+attempt. An old error cannot retire a resumed run, and a committed report
+survives a late failure. Service review callbacks and the Bunshin event
+sink borrow one loop-local service port.
+
+The isolated public socket test injected a model failure, confirmed the
+initial generation remained current, resumed the same run, observed
+the new committed head and queried the completed report. A repeated
+resume made no fourth request. Only loopback model and embedding
+fixtures were used. The fixture with four identical vectors in iso206
+correctly merged three times. The final test seeds exactly two documents
+and checks a single merge. No native state topology changed.
+
+76 focused tests passed, plus an additional exact failure-attempt case
+and a repeat of the installed publication test. Native execution CTest
+and contract mypy passed. Automatic scheduling and final release checks
+remain open. Source gate no_known_blockers, release_ready=false. SHA-256
+59ea8d90a8699b6a20630b62119f31e4d629317243eb023f74027528ff1b6655.
+No activation.

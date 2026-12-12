@@ -1062,7 +1062,10 @@ def invoke_control_generation(root: str, generation: int, wire: str) -> str:
         if request["operation"] == "parse":
             return callbacks.parse(slot, request)
         if request["operation"] == "execute":
-            return str(run_on_facet_loop(root, callbacks.execute(slot, request["action"], request.get("captures"), request.get("text_loan"))))
+            return str(run_on_facet_loop(root, callbacks.execute(
+                slot, request["action"], request.get("captures"), request.get("text_loan"),
+                reservation=request.get("reservation"), review_profile=request.get("review_profile"),
+                review_failure=request.get("review_failure"))))
         raise ValueError("invalid control callback operation")
     except (Exception, asyncio.CancelledError) as error:
         logging.getLogger(__name__).error("Plugin control callback failed (%s)", type(error).__name__)

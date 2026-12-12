@@ -1111,6 +1111,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   auto resolver = std::move(options.resolve_action);
   auto captures = std::move(options.control_captures);
   auto text = std::move(options.control_text);
+  auto reviews = std::move(options.control_reviews);
   auto installed = std::move(options.installed_tool_plugins);
   auto task_events = std::move(options.task_events);
   auto channels = std::move(options.channel_plugins);
@@ -1171,6 +1172,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     host->management_->state->resolve_action = std::move(resolver);
     host->management_->state->control_captures = std::move(captures);
     host->management_->state->control_text = std::move(text);
+    host->management_->state->control_reviews = std::move(reviews);
     host->management_->state->channels = std::move(channels);
     host->management_->state->task_events = std::move(task_events);
     host->management_->state->database = std::move(database);
@@ -1524,7 +1526,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   // All validation precedes libuv publication. No other callback can
   // enter this loop before the matching dispatch table is installed.
   auto* registry = management_ ? management_->state.get() : nullptr;
-  if(registry && registry->control_done) return ToolHostError{ToolHostCode::invalid_manifest, "plugin callback active"};
+  if(registry && (registry->control_done || registry->review_pending)) return ToolHostError{ToolHostCode::invalid_manifest, "plugin callback active"};
   if(events && (!registry || !registry->current || registry->current->target != registry->task_events.plugin ||
                 registry->current->candidate != next->generation_ || !registry->task_events.sink))
     return ToolHostError{ToolHostCode::invalid_manifest, "unbound task event publication"};

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import asdict
 import json
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeadline, 
 from pal.memory.dreaming.catalog import DreamingCatalog, DreamingConfigurationError
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
-from pal.plugins.native_controls import TextControlAction, reply
+from pal.plugins.native_controls import TextControlAction, reply, review_receipt
 from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER, SilentOnceSchedulerPort
@@ -30,13 +31,14 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
     def command(invocation: ControlCommandInvocation) -> ControlAction:
         argv = list(invocation.argv) or ["status"]
         args: dict[str, object] = {"argv": argv}
-        if argv == ["start", "--dry-run"]:
+        manual = argv == ["start"] or (argv[0] == "resume" and len(argv) <= 2)
+        if manual or argv == ["start", "--dry-run"]:
             config = catalog.inspect("config")
             args["config"] = config
             endpoints = (config["endpoint_id"] or None,)
             if config["review_endpoint_id"] and config["review_endpoint_id"] != endpoints[0]:
                 endpoints += (config["review_endpoint_id"],)
-            return TextControlAction("memory_dreaming", "dreaming", args=args, text_endpoints=endpoints, text_run=True)
+            return TextControlAction("memory_dreaming", "dreaming", args=args, text_endpoints=endpoints, text_run=not manual, review_request=manual)
         if argv[0] == "configure":
             raw = invocation.raw_text.split(None, 2)
             material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
@@ -52,6 +54,29 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
     async def execute(action: ControlAction) -> None:
         argv = action.args["argv"] or ["status"]
         operation = argv[0]
+        if isinstance(action, TextControlAction) and action.review_request:
+            if action.reservation is None:
+                if action.args["config"] != catalog.inspect("config"):
+                    raise RuntimeError("Dreaming configuration changed during admission")
+                result = catalog.reserve_manual(resume=operation == "resume", run_id=argv[1] if len(argv) > 1 else None)
+                if result["status"] != "reserved":
+                    await reply(action, json.dumps(result, ensure_ascii=False, indent=2))
+                    return
+                attempt = catalog.scheduled_input(result["run_id"])
+                review_receipt(action, {"run": attempt.run_id, "source": attempt.source, "stamp": attempt.updated_at})
+                return
+            run, source, stamp = (action.reservation[key] for key in ("run", "source", "stamp"))
+            if action.review_failure is not None:
+                catalog.handoff_failed(run, source, stamp, action.review_failure)
+                return
+            if action.model is None or not action.review_profile:
+                raise RuntimeError("missing Dreaming review authority")
+            from pal.plugins_builtin.dreaming.candidate import prepare
+            profile = json.loads(action.review_profile)
+            profile[5] = tuple(profile[5])
+            reviewed = await prepare(root, run, action.model, action.session, tuple(profile), expected=(source, stamp))
+            review_receipt(action, asdict(reviewed) if reviewed else None)
+            return
         if argv == ["start", "--dry-run"]:
             if not isinstance(action, TextControlAction) or action.model is None:
                 raise RuntimeError("missing isolated model session")
@@ -90,6 +115,6 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
         deadline=FacetDeadline(SILENT_ONCE_SCHEDULER, reconcile, nullcontext),
         control_commands=(ControlCommandSpec(name="dreaming", handler=command,
             description="Inspect or configure memory duplicate consolidation.",
-            usage="/dreaming status | report [run_id] | start --dry-run | config | configure <JSON> | enable | disable"),),
+            usage="/dreaming status | report [run_id] | start [--dry-run] | resume [run_id] | config | configure <JSON> | enable | disable"),),
         control_action_handlers={"memory_dreaming": ControlActionSpec(execute, allow_during_maintenance=True)},
     )

@@ -72,7 +72,31 @@ public:
   void wait() noexcept { done_.wait(false, std::memory_order_acquire); }
 };
 class CommonTextService final : public LoopService {
+  // One service write lineage. Facet callbacks borrow the same stable
+  // loop-local port until their shutdown continuations have joined.
+  struct ServicePort {
+    mutable lease::access::exclusive_access<CommonTextService> owner;
+    Enqueue schedule(std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) const {
+      return owner->schedule_review(std::move(run), std::move(source), std::move(start), std::move(done));
+    }
+    void reviewed(std::uint64_t ticket, std::string run, swap_work::GenerationBackground::ReviewReply reply) const {
+      if(owner->generation_background_->reviewed(ticket, std::move(reply)) != Enqueue::queued)
+        owner->report({{"event", "memory_review_stale_reply"}, {"run", run}});
+    }
+    void finish(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) const {
+      owner->review_finished(std::move(run), std::move(done), std::move(result));
+    }
+    int change(lease::access::shared_access<LocalResidentTextChannel const> channel, std::unique_ptr<TaskEventSource> source) const noexcept {
+      if(owner->review_active_) return UV_EBUSY;
+      bool attached = bool(source);
+      int rc = channel->change_events(std::move(source));
+      if(!rc) owner->bunshin_declared_ = attached;
+      return rc;
+    }
+  };
   DialogueTextEffects effects_;
+  ServicePort service_port_{lease::access::make_rw(*this)};
+  lease::access::shared_access<ServicePort const> callback_ = lease::access::make_ro(std::as_const(service_port_));
   DiagnosticSink output_;
   std::string root_;
   std::optional<std::string> deployment_;
@@ -571,6 +595,48 @@ class CommonTextService final : public LoopService {
         },
         std::move(handoff));
     if(admitted != Enqueue::queued) report({{"event", "memory_swap_generation_index_refused"}, {"job_id", id}});
+  }
+  Enqueue schedule_review(std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
+    using Background = swap_work::GenerationBackground;
+    if(!review_bound() || !generation_background_ || swap_busy() || review_selection_->provider != "sqlite_vec_l3" || source != review_selection_->generation ||
+       !start || !done)
+      return Enqueue::invalid;
+    auto facet = generation_facet(review_selection_->provider);
+    if(!facet) return Enqueue::invalid;
+    auto const& e = review_selection_->embedding;
+    auto profile =
+        ir::Json::array({e.model, e.revision, e.processing, e.keep_alive, e.local_url, e.remote_urls, e.local_timeout, e.remote_timeout, e.cooldown}).dump();
+    auto launch = [port = callback_, run, start = std::move(start), profile = std::move(profile)](std::uint64_t ticket) mutable {
+      return start(std::move(profile), [port, run, ticket](ControlReviewReply result) {
+        Background::ReviewReply reply = Background::Unchanged{};
+        if(auto* failure = std::get_if<ControlTextFault>(&result)) reply = Background::ReviewFailure{std::move(failure->diagnostic)};
+        if(auto* item = std::get_if<ControlReviewEvidence>(&result))
+          reply =
+              Background::Candidate{std::move(item->generation), {run, std::move(item->report), std::move(item->before), std::move(item->after), item->cursor}};
+        port->reviewed(ticket, run, std::move(reply));
+      });
+    };
+    auto finish = [port = callback_, run, done = std::move(done)](Background::ReviewResult result) mutable {
+      port->finish(std::move(run), std::move(done), std::move(result));
+    };
+    return generation_background_->schedule_review({std::move(run), std::move(source), std::move(facet), std::move(launch), std::move(finish)});
+  }
+  void review_finished(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) {
+    using Background = swap_work::GenerationBackground;
+    std::optional<ControlTextFault> failure;
+    if(auto* fault = std::get_if<Background::ReviewFailure>(&result.outcome)) failure = ControlTextFault{std::move(fault->diagnostic)};
+    if(auto* published = std::get_if<memory::swap_generation::Result>(&result.outcome)) {
+      auto job = memory::swap::detail::decode_job(published->job);
+      if(!result.mounted || !result.released || !job || result.work_error)
+        failure = ControlTextFault{"Review publication not confirmed. " + published->diagnostic};
+      generation_final(job ? job->id : std::string{}, std::move(*published), result.mounted, result.released, false);
+    }
+    if(result.claimed && !result.released) {
+      if(!failure) failure = ControlTextFault{"Review maintenance release not confirmed."};
+      if(stop_) stop_();
+    }
+    if(failure) report({{"event", "memory_review_failed"}, {"run", run}, {"work_error", result.work_error}, {"released", result.released}});
+    done(std::move(failure));
   }
   void start_generation(ConfigurationQuery query, swap_work::Command command, std::string id = {}) {
     auto admitted = generation_background_
@@ -1515,9 +1581,13 @@ public:
           if(registration && registration->plugin == "sqlite_vec_l3" && registration->module == "pal.plugins.l3.native_review_facade" &&
              registration->version == "0.1.1" && registration->index_refresh) {
             tool_services_.candidates.push_back({"dreaming", "1.0.0", *dreaming_enabled, {}, true});
+            tool_options.control_reviews.emplace("dreaming",
+                                                 [port = callback_](std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
+                                                   return port->schedule(std::move(run), std::move(source), std::move(start), std::move(done));
+                                                 });
             tool_options.control_text.emplace("dreaming", [this](ControlTextAccess input, ControlTextJoin joined) -> int {
-              if(!configuration_loop_ || !language_ || !language_->ports || !review_bound() || swap_busy() || review_selection_->provider != "sqlite_vec_l3" ||
-                 input.endpoints.empty() || input.endpoints.size() > 2)
+              if(!configuration_loop_ || !language_ || !language_->ports || !review_bound() || (swap_busy() && !input.maintenance) ||
+                 review_selection_->provider != "sqlite_vec_l3" || input.endpoints.empty() || input.endpoints.size() > 2)
                 return UV_EBUSY;
               auto port = language_->ports->create_text(input.token);
               auto scope = "memory:dreaming:" + input.token;
@@ -1559,19 +1629,13 @@ public:
         }
         if(bunshin_installed_) {
           struct EventSink final : TaskEventSink {
-            lease::access::exclusive_access<CommonTextService> app;
+            lease::access::shared_access<ServicePort const> app;
             lease::access::shared_access<LocalResidentTextChannel const> channel;
             EventSink(decltype(app) owner, decltype(channel) target) : app(std::move(owner)), channel(std::move(target)) {}
-            int change(std::unique_ptr<TaskEventSource> source) noexcept override {
-              if(app->review_active_) return UV_EBUSY;
-              bool attached = bool(source);
-              int rc = channel->change_events(std::move(source));
-              if(!rc) app->bunshin_declared_ = attached;
-              return rc;
-            }
+            int change(std::unique_ptr<TaskEventSource> source) noexcept override { return app->change(channel, std::move(source)); }
           };
           tool_options.task_events.plugin = "bunshin";
-          tool_options.task_events.sink.reset(new(std::nothrow) EventSink(lease::access::make_rw(*this), target));
+          tool_options.task_events.sink.reset(new(std::nothrow) EventSink(callback_, target));
           if(!tool_options.task_events.sink) {
             report({{"event", "error"}, {"stage", "native_event_sink_allocation"}});
             return false;

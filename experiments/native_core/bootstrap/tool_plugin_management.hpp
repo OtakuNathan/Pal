@@ -94,6 +94,9 @@ struct NativeToolExecutionHost::Management {
     std::vector<model::replay::CatalogBinding> captured{};
     std::map<std::string, ControlTextOpen> control_text{};
     std::optional<TextLoan> loan{};
+    std::map<std::string, ControlReviewSchedule> control_reviews{};
+    bool review_pending = false;
+    std::optional<ControlReviewReply> review_reply{};
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
@@ -188,7 +191,7 @@ struct NativeToolExecutionHost::Management {
   }
   void captured_control(ir::Json request, std::vector<std::optional<std::string>> names, std::optional<std::string> expected, ControlTextResult result) const {
     if(auto* fault = std::get_if<ControlTextFault>(&result)) return control_finish({false, std::move(fault->diagnostic)});
-    if(std::holds_alternative<ControlTextMissing>(result) && request["action"].contains("text_run"))
+    if(std::holds_alternative<ControlTextMissing>(result) && (request["action"].contains("text_run") || request["action"].contains("review_request")))
       return control_finish({false, "Requested model endpoint unavailable. No generation was submitted."});
     if(auto* value = std::get_if<ControlTextEndpoint>(&result)) {
       auto binding = std::move(value->binding);
@@ -200,7 +203,63 @@ struct NativeToolExecutionHost::Management {
     }
     capture_control(std::move(request), std::move(names));
   }
+  void end_review(ir::Json request, std::optional<ControlTextFault> failure) const {
+    if(!failure) {
+      state->review_pending = false;
+      return state->host->release_continuation();
+    }
+    request["review_failure"] = std::move(failure->diagnostic);
+    auto queued = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {
+      if(wire.empty()) std::fputs("Review failure recording unconfirmed.\n", stderr);
+      port->state->review_pending = false;
+      port->state->host->release_continuation();
+    });
+    if(queued != Enqueue::queued) {
+      std::fputs("Review failure recording unavailable.\n", stderr);
+      state->review_pending = false;
+      state->host->release_continuation();
+    }
+  }
+  void schedule_review(ir::Json request, ir::Json reservation) const {
+    auto schedule = state->control_reviews.find(request["owner"].get<std::string>());
+    if(schedule == state->control_reviews.end() || state->review_pending || !reservation.is_object())
+      return control_finish({false, "Review reservation refused."});
+    for(auto key : {"run", "source", "stamp"})
+      if(!reservation.contains(key) || !reservation[key].is_string() || reservation[key].get_ref<std::string const&>().empty())
+        return control_finish({false, "Invalid review reservation."});
+    if(!state->host->reserve_continuation()) return control_finish({false, "Review host closing."});
+    state->review_pending = true;
+    request["reservation"] = reservation;
+    auto run = reservation["run"].get<std::string>();
+    auto settle = [port = continuation, request](std::optional<ControlTextFault> failure) mutable { port->end_review(std::move(request), std::move(failure)); };
+    auto code = schedule->second(
+        run, reservation["source"].get<std::string>(),
+        [port = continuation, request = std::move(request), bindings = std::move(state->captured)](std::string profile, ControlReviewReturn send) mutable {
+          auto& slot = *port->state;
+          if(slot.control_done || slot.loan || !slot.review_pending) return Enqueue::full;
+          slot.captured = std::move(bindings);
+          request["action"]["text_run"] = true;
+          request["review_profile"] = std::move(profile);
+          slot.control_done = [port, send = std::move(send)](PluginControlReply result) mutable {
+            auto value = std::exchange(port->state->review_reply, {});
+            if(!result.ok || !value) return send(ControlTextFault{result.text.empty() ? "Review receipt unavailable" : std::move(result.text)});
+            send(std::move(*value));
+          };
+          port->execute_control(std::move(request));
+          return Enqueue::queued;
+        },
+        settle);
+    if(code != Enqueue::queued) {
+      settle(ControlTextFault{"Review maintenance was not scheduled."});
+      return control_finish({false, "Review maintenance was not scheduled."});
+    }
+    control_finish({true, ir::Json{{"status", "started"}, {"run_id", run}}.dump()});
+  }
   void execute_control(ir::Json request) const {
+    const bool reserve = request["action"].contains("review_request") && !request.contains("reservation");
+    if(reserve && (state->review_pending || state->captured.empty() || !state->control_reviews.contains(request["owner"].get<std::string>()) ||
+                   request["action"].contains("text_run")))
+      return control_finish({false, "Review scheduling unavailable."});
     if(request["action"].contains("text_run")) {
       auto open = state->control_text.find(request["owner"].get<std::string>());
       if(request["action"]["text_run"] != true || open == state->control_text.end() || state->captured.empty() || state->loan)
@@ -220,7 +279,7 @@ struct NativeToolExecutionHost::Management {
       if(!state->host->reserve_continuation()) return control_finish({false, "Text session closed."});
       request["text_loan"] = ir::Json::array({token, loan.reader.get(), loan.writer.get()});
       state->loan.emplace(std::move(loan));
-      auto code = open->second({state->loan->reader.get(), std::move(token), std::move(state->captured)},
+      auto code = open->second({state->loan->reader.get(), std::move(token), std::move(state->captured), request.contains("review_profile")},
                                [port = continuation](std::optional<ControlTextFault> failure) {
                                  port->state->loan->failure = std::move(failure);
                                  port->join_control<Join::Event::Watcher>();
@@ -232,28 +291,48 @@ struct NativeToolExecutionHost::Management {
         return;
       }
     }
-    auto admitted = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {
-      auto response = ir::Json::parse(wire, nullptr, false);
-      if(response.is_object() && response.contains("text_failure")) {
-        auto& failure = response["text_failure"];
-        if(!failure.is_object() || !failure.contains("submission") || !failure.contains("kind") || !failure.contains("diagnostic") ||
-           !failure["submission"].is_string() || !failure["kind"].is_string() || !failure["diagnostic"].is_string())
-          return port->control_finish({false, "Invalid plugin text failure receipt."});
-        auto text = "Plugin text invocation failed (" + failure["submission"].get<std::string>() + ", " + failure["kind"].get<std::string>() +
-                    "): " + failure["diagnostic"].get<std::string>();
-        if(text.find('\0') != std::string::npos) return port->control_finish({false, "Invalid plugin text failure diagnostic."});
-        return port->control_finish({false, std::move(text)});
-      }
-      if(!response.is_object() || !response.contains("replies") || !response["replies"].is_array())
-        return port->control_finish({false, "Plugin action failed."});
-      std::string text;
-      for(auto const& row : response["replies"]) {
-        if(!row.is_string() || row.get_ref<std::string const&>().find('\0') != std::string::npos) return port->control_finish({false, "Invalid plugin reply."});
-        if(!text.empty()) text += '\n';
-        text += row.get_ref<std::string const&>();
-      }
-      port->control_finish({true, std::move(text)});
-    });
+    auto input = request.dump();
+    auto admitted = state->host->submit_lane<ControlWork, std::string>(
+        {state->host->generation(), std::move(input)}, [port = continuation, reserve, review = request.contains("review_profile"),
+                                                        request = reserve ? std::move(request) : ir::Json{}](std::string wire) mutable {
+          auto response = ir::Json::parse(wire, nullptr, false);
+          if(response.is_object() && response.contains("text_failure")) {
+            auto& failure = response["text_failure"];
+            if(!failure.is_object() || !failure.contains("submission") || !failure.contains("kind") || !failure.contains("diagnostic") ||
+               !failure["submission"].is_string() || !failure["kind"].is_string() || !failure["diagnostic"].is_string())
+              return port->control_finish({false, "Invalid plugin text failure receipt."});
+            auto text = "Plugin text invocation failed (" + failure["submission"].get<std::string>() + ", " + failure["kind"].get<std::string>() +
+                        "): " + failure["diagnostic"].get<std::string>();
+            if(text.find('\0') != std::string::npos) return port->control_finish({false, "Invalid plugin text failure diagnostic."});
+            return port->control_finish({false, std::move(text)});
+          }
+          if(reserve && response.is_object() && response.contains("reservation"))
+            return port->schedule_review(std::move(request), std::move(response["reservation"]));
+          if(review && response.is_object() && response.contains("evidence")) {
+            auto& evidence = response["evidence"];
+            if(evidence.is_null()) port->state->review_reply = ControlReviewUnchanged{};
+            else {
+              if(!evidence.is_object() || !evidence.contains("cursor") || !evidence["cursor"].is_number_unsigned())
+                return port->control_finish({false, "Invalid review evidence."});
+              for(auto key : {"candidate", "report", "before", "after"})
+                if(!evidence.contains(key) || !evidence[key].is_string()) return port->control_finish({false, "Malformed review evidence."});
+              port->state->review_reply =
+                  ControlReviewEvidence{evidence["candidate"].get<std::string>(), evidence["report"].get<std::string>(), evidence["before"].get<std::string>(),
+                                        evidence["after"].get<std::string>(), evidence["cursor"].get<std::uint64_t>()};
+            }
+            return port->control_finish({true, {}});
+          }
+          if(!response.is_object() || !response.contains("replies") || !response["replies"].is_array())
+            return port->control_finish({false, "Plugin action failed."});
+          std::string text;
+          for(auto const& row : response["replies"]) {
+            if(!row.is_string() || row.get_ref<std::string const&>().find('\0') != std::string::npos)
+              return port->control_finish({false, "Invalid plugin reply."});
+            if(!text.empty()) text += '\n';
+            text += row.get_ref<std::string const&>();
+          }
+          port->control_finish({true, std::move(text)});
+        });
     if(admitted != Enqueue::queued) control_finish({false, "Plugin action was not submitted."});
   }
   std::vector<graph::Node> nodes() const {
@@ -661,7 +740,7 @@ struct NativeToolExecutionHost::Management {
   // Publish with the same validation and generation drain as a new mount.
   void refresh(std::string id, std::uint64_t base, Finish done) const {
     auto found = state->entries.find(id);
-    if(state->current || state->control_done || base != state->host->generation() || !available(id) || !found->second.attached ||
+    if(state->current || state->review_pending || state->control_done || base != state->host->generation() || !available(id) || !found->second.attached ||
        !found->second.channel_version.empty()) {
       ToolPluginReceipt refused{};
       refused.diagnostic = "tool catalogue refresh unavailable or stale";
@@ -678,7 +757,7 @@ struct NativeToolExecutionHost::Management {
   Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
     auto found = state->entries.find(id);
     if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
-    if(state->current || state->control_done) return Enqueue::full;
+    if(state->current || state->review_pending || state->control_done) return Enqueue::full;
     if(found == state->entries.end()) return Enqueue::invalid;
     bool channel = !found->second.channel_version.empty();
     if(channel) {

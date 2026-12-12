@@ -28,6 +28,10 @@ class TextControlAction(ControlAction):
     text_run: bool = False
     model: IsolatedTextModel | None = None
     session: str = ""
+    review_request: bool = False
+    reservation: dict[str, str] | None = None
+    review_profile: str | None = None
+    review_failure: str | None = None
 
 
 @dataclass
@@ -35,6 +39,7 @@ class _Delivery:
     action: ControlAction
     replies: list[str]
     active: bool = True
+    review: dict[str, Any] | None = None
 
 
 _delivery: ContextVar[_Delivery | None] = ContextVar("pal_plugin_delivery", default=None)
@@ -48,6 +53,15 @@ async def reply(action: ControlAction, text: str) -> None:
     if type(text) is not str or not text or "\0" in text:
         raise ValueError("invalid plugin control reply")
     delivery.replies.append(text)
+
+
+def review_receipt(action: TextControlAction, value: dict[str, Any] | None) -> None:
+    """Record a machine receipt separately from the text returned to a human."""
+    delivery = _delivery.get()
+    if (delivery is None or delivery.action is not action or not delivery.active or delivery.review is not None
+            or not action.review_request or action.review_failure is not None or delivery.replies):
+        raise RuntimeError("invalid review delivery")
+    delivery.review = {"evidence" if action.reservation else "reservation": value}
 
 
 @dataclass(frozen=True)
@@ -110,17 +124,26 @@ class Callbacks:
             ):
                 raise ValueError("invalid endpoint observation request")
             wire["text_endpoints"] = action.text_endpoints
+            if action.review_request:
+                if action.text_run or action.reservation or action.review_profile or action.review_failure:
+                    raise ValueError("invalid review parser request")
+                wire["review_request"] = True
             if action.text_run:
                 wire["text_run"] = True
         return json.dumps(wire, allow_nan=False)
 
     async def execute(self, slot: int, payload: dict[str, Any], captures: list[list[str]] | None = None,
-                      text_loan: list[Any] | None = None) -> str:
+                      text_loan: list[Any] | None = None, *, reservation: dict[str, str] | None = None,
+                      review_profile: str | None = None, review_failure: str | None = None) -> str:
         kind, spec = self.actions[slot - 1]
         if kind != payload["kind"]:
             raise ValueError("action binding mismatch")
         action = ControlAction(kind, payload["scope"], target_id=payload["target"],
                                args=payload["args"], notes=payload["notes"], requires_user_confirmation=payload["confirm"])
+        if reservation is not None and (payload.get("review_request") is not True or not captures
+                                        or (review_profile is None) == (review_failure is None)
+                                        or (review_profile is None) != (text_loan is None)):
+            raise ValueError("invalid review continuation")
         mailbox = None
         if text_loan is not None and (not captures or type(text_loan) is not list or len(text_loan) != 3 or payload.get("text_run") is not True):
             raise ValueError("invalid text loan")
@@ -140,12 +163,17 @@ class Callbacks:
             action = TextControlAction(kind, payload["scope"], target_id=payload["target"], args=payload["args"],
                                        notes=payload["notes"], requires_user_confirmation=payload["confirm"], captures=facts,
                                        text_run=mailbox is not None, model=mailbox.model if mailbox else None,
-                                       session=mailbox.token if mailbox else "")
+                                       session=mailbox.token if mailbox else "", review_request=payload.get("review_request") is True,
+                                       reservation=reservation, review_profile=review_profile, review_failure=review_failure)
         delivery = _Delivery(action, [])
         token = _delivery.set(delivery)
         try:
             if await spec.handler(action) is not None:
                 raise ValueError("unexpected plugin action result")
+            if delivery.review is not None:
+                if delivery.replies:
+                    raise RuntimeError("mixed review and human delivery")
+                return json.dumps(delivery.review, allow_nan=False)
             return json.dumps({"replies": delivery.replies})
         except TextInvocationError as error:
             if mailbox is None:

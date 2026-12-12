@@ -57,7 +57,7 @@ def test_dreaming_installed_controls():
                 for command, value in zip(("status", "report missing", "config"), expected, strict=True):
                     actual = send(command)
                     assert actual == json.dumps(value, indent=2, ensure_ascii=False), actual
-                assert "No run was started" in send("start")
+                assert json.loads(send("resume missing")) == {"status": "not_found", "run_id": "missing"}
                 assert "Invalid dreaming configuration" in send('configure {"retention_days": 1}')
                 assert "Unknown or disabled" in send('configure {"endpoint_id": "missing"}')
                 assert "Invalid dreaming configuration" in send('configure [1]')
@@ -217,8 +217,24 @@ def test_dreaming_failure_projection_keeps_durable_catalogue(tmp_path):
     assert catalog.inspect("status") == status
 
 
-def test_installed_dreaming_preview():
+def _merge_reply(req, number):
     from tests.isolated_demo.developer.test_native_active_tools import _message_texts
+
+    payload = json.loads(_message_texts({"messages": req["messages"][-1:]}))
+    if "candidate" in payload:
+        result = {"approved": True, "issues": []}
+    else:
+        result = {"clusters": []}
+        for cluster in payload["clusters"]:
+            refs = [doc["document_id"] for doc in cluster["members"]]
+            result["clusters"].append({"cluster_id": cluster["cluster_id"], "keep_refs": [], "notes": [],
+                "merges": [{"source_refs": refs, "reason": "Same preference and scope", "entry": {
+                    "title": "Explicit APIs", "summary": "Prefer explicit APIs",
+                    "topics": ["API"], "search_text": "explicit API interfaces"}}]})
+    return _text_reply("preview-" + str(number), json.dumps(result))
+
+
+def test_installed_dreaming_preview():
     from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED, _index_rows
 
     requests = []
@@ -227,18 +243,7 @@ def test_installed_dreaming_preview():
         requests.append(req)
         if len(requests) > 2:
             return {"error": {"message": "preview fixture failed", "type": "server_error"}}
-        payload = json.loads(_message_texts({"messages": req["messages"][-1:]}))
-        if "candidate" in payload:
-            result = {"approved": True, "issues": []}
-        else:
-            result = {"clusters": []}
-            for cluster in payload["clusters"]:
-                refs = [doc["document_id"] for doc in cluster["members"]]
-                result["clusters"].append({"cluster_id": cluster["cluster_id"], "keep_refs": [], "notes": [],
-                    "merges": [{"source_refs": refs, "reason": "Same preference and scope", "entry": {
-                        "title": "Explicit APIs", "summary": "Prefer explicit APIs",
-                        "topics": ["API"], "search_text": "explicit API interfaces"}}]})
-        return _text_reply("preview-" + str(len(requests)), json.dumps(result))
+        return _merge_reply(req, len(requests))
 
     server, url = _start_model_server(respond)
     try:
@@ -311,3 +316,83 @@ def test_dreaming_manual_reservation_and_resume(tmp_path):
     catalog.preparation_failed(first, RuntimeError("stale failure"))
     assert catalog.reserve_manual(resume=True, run_id=run)["status"] == "completed"
     assert catalog.reserve_manual()["run_id"] != run
+
+
+def test_installed_dreaming_publication():
+    import time
+    from pal.memory.storage import MemoryStorage
+
+    calls = []
+
+    def respond(req):
+        if "input" in req:
+            return {"embeddings": [[1., 2., 3.] for _ in req["input"]]}
+        calls.append(req)
+        if len(calls) == 1:
+            return {"error": {"message": "review fixture failed", "type": "server_error"}}
+        return _merge_reply(req, len(calls))
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+
+            def endpoints(root, db):
+                with (root / "config.toml").open("a") as stream:
+                    stream.write(f'\n[memory]\nembedding_ollama_local_base_url="http://127.0.0.1:{server.server_port}"\n')
+                db.execute("UPDATE llm_endpoints SET context_window=65536, max_output_tokens=16384")
+
+            with installed_services(root, url, "dreaming", memory=True, public_cli=True, channel_fixture=endpoints) as proc:
+                storage = MemoryStorage(root, read_only=True)
+
+                def send(command):
+                    frames = _send_socket_turn(root / "pal.sock", "/dreaming " + command, command.replace(" ", "-"))
+                    body = "".join(f.get("text", "") for f in frames)
+                    assert body.startswith("{"), (frames, proc.poll())
+                    return json.loads(body)
+
+                def terminal(run):
+                    deadline = time.monotonic() + 12
+                    while time.monotonic() < deadline:
+                        with storage.connection() as db:
+                            row = db.execute("SELECT status,report_json FROM dreaming_runs WHERE run_id=?", (run,)).fetchone()
+                        if row and row[0] in ("failed", "completed"):
+                            return row[0], json.loads(row[1])
+                        time.sleep(.05)
+                    raise AssertionError((tuple(row) if row else None, len(calls), proc.poll()))
+
+                launched = send("start")
+                assert launched["status"] == "started"
+                run = launched["run_id"]
+                status, report = terminal(run)
+                assert status == "failed" and len(calls) == 1, report
+                assert storage.current() == "initial"
+                assert send("resume " + run) == launched
+                status, report = terminal(run)
+                assert status == "completed" and report["merged_groups"] == 1, report
+                assert storage.current() == report["generation_id"] != "initial"
+                assert send("report " + run)["status"] == "completed"
+                assert send("resume")["status"] == "completed"
+                assert len(calls) == 3 and all(not req.get("tools") for req in calls)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_dreaming_handoff_failure_matches_exact_attempt(tmp_path):
+    from pal.memory.dreaming.catalog import DreamingCatalog
+    from pal.memory.storage import MemoryStorage
+
+    MemoryStorage(tmp_path).create_initial()
+    catalog = DreamingCatalog(tmp_path)
+    run = catalog.reserve_manual()["run_id"]
+    first = catalog.scheduled_input(run)
+    catalog.handoff_failed(run, first.source, first.updated_at, "admission refused")
+    assert catalog.inspect("status", run)["report"]["error"] == "admission refused"
+    assert catalog.reserve_manual(resume=True)["run_id"] == run
+    current = catalog.scheduled_input(run)
+    catalog.record_review(current, json.dumps({"outcome": "merged", "review_attempt": current.updated_at}))
+    catalog.handoff_failed(run, first.source, first.updated_at, "stale")
+    assert catalog.inspect("status", run)["status"] == "publishing"
+    catalog.handoff_failed(run, current.source, current.updated_at, "publication refused")
+    assert catalog.inspect("status", run)["report"]["error"] == "publication refused"

@@ -29,10 +29,12 @@ class ReviewedGeneration:
 
 
 async def prepare(root: Path, run_id: str, model: IsolatedTextModel, session: str,
-                  embedding: EmbeddingValues) -> ReviewedGeneration | None:
+                  embedding: EmbeddingValues, *, expected: tuple[str, str] | None = None) -> ReviewedGeneration | None:
     """The caller holds exclusive maintenance admission until the resident settles."""
     catalog = DreamingCatalog(root)
     attempt = catalog.scheduled_input(run_id)
+    if expected is not None and (attempt.source, attempt.updated_at) != expected:
+        raise RuntimeError("Dreaming reservation changed")
     try:
         return await _review(root, attempt, model, session, embedding, catalog)
     except BaseException as exc:
@@ -66,7 +68,7 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
                       input_records=sum(len(group.members) for group in clusters), groups=len(clusters))
         if replacements:
             verify_candidate(storage, provider, clusters, replacements)
-            report.update(replacements=replacements, generation_id=repo.generation_id)
+            report.update(replacements=replacements, generation_id=repo.generation_id, review_attempt=attempt.updated_at)
         pipeline.assert_configuration()
         raw = json.dumps(report, allow_nan=False)
         receipt = ReviewedGeneration(attempt.run_id, source, repo.generation_id, raw, before,

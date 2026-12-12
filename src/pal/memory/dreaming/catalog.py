@@ -229,10 +229,18 @@ class DreamingCatalog:
     def preparation_failed(self, attempt: ReviewAttempt, error: BaseException) -> None:
         self._failure(attempt, exception_report(error))
 
-    def _failure(self, target: ReviewAttempt | None, error: str) -> None:
+    def handoff_failed(self, run_id: str, source: str, stamp: str, diagnostic: str) -> None:
+        self._failure(ReviewAttempt(run_id, source, "", stamp), diagnostic, publication=True)
+
+    def _failure(self, target: ReviewAttempt | None, error: str, *, publication: bool = False) -> None:
         with self.connection(write=True) as db:
             if target is None:
                 row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
+            elif publication:
+                row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE run_id=? AND source_generation=? "
+                                 "AND ((status='scheduled' AND updated_at=?) OR "
+                                 "(status='publishing' AND json_extract(report_json,'$.review_attempt')=?))",
+                                 (target.run_id, target.source, target.updated_at, target.updated_at)).fetchone()
             else:
                 row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE run_id=? AND status='scheduled' "
                                  "AND updated_at=?", (target.run_id, target.updated_at)).fetchone()
