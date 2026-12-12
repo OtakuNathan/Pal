@@ -14,7 +14,6 @@ import pytest
 from pal.execution import native_tool_facet as facet
 from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
 from pal.plugins.settings import PluginSettings
-from pal.web_fetch.browser_service import BrowserServiceError, BrowserServiceManager
 from tests.isolated_demo.developer.test_native_active_tools import (
     _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
@@ -47,6 +46,11 @@ def test_browser_refuses_nonresident_root(tmp_path, case):
 
 
 def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
+    # Collection may precede a plugin reload. Patch the manager the
+    # mounted provider uses and raise its matching service exception.
+    from pal.plugins_builtin.web_fetch.native_tools import BrowserServiceManager
+    from pal.web_fetch import BrowserServiceError
+
     _declare(tmp_path)
     root = str(tmp_path)
     assert facet.open_tool_facet(root) == 1
@@ -241,6 +245,8 @@ def test_screenshot_uses_only_mounted_owner_and_retires_on_abort(tmp_path, monke
     if order != "no_artifact":
         modules.insert(int(order == "browser_first"), "pal.plugins_builtin.artifact.native_tools")
     (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
+    from pal.plugins_builtin.web_fetch.native_tools import BrowserServiceManager
+
     monkeypatch.setattr(BrowserServiceManager, "execute", screenshot)
     assert facet.open_installed_tool_facet(root, "", (("web_fetch", "0.2.0"),)) == 0
     try:
@@ -278,6 +284,8 @@ def test_staging_artifact_withdrawal_does_not_rebind_old_browser_calls(tmp_path,
     root = str(tmp_path)
     artifact = "pal.plugins_builtin.artifact.native_tools"
     (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [MODULE, artifact]}))
+    from pal.plugins_builtin.web_fetch.native_tools import BrowserServiceManager
+
     monkeypatch.setattr(BrowserServiceManager, "execute", screenshot)
     assert facet.open_installed_tool_facet(root, "", (("web_fetch", "0.2.0"), ("artifact", "1.0.0"))) == 0
     try:
