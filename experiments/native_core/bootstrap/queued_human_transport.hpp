@@ -61,6 +61,7 @@ struct QueuedHumanReceipt {
 using QueuedHumanDelivery = std::variant<QueueRead, QueuedHumanReceipt>;
 class HumanQueuePort {
 public:
+  virtual IngressFence fence(bool) noexcept { return IngressFence::unsupported; }
   virtual bool open(std::string root, channel::ExternalChannelDeclaration) noexcept = 0;
   virtual bool interaction_capable() const noexcept { return false; }
   virtual bool model_confirmation_capable() const noexcept { return false; }

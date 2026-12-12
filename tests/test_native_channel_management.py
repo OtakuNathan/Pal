@@ -1,0 +1,193 @@
+"""Live provider replacement through installed Pal, its socket and a local model."""
+import json
+from pathlib import Path
+import tempfile
+import time
+
+from tests.isolated_demo.developer.test_native_active_tools import (
+    _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+)
+from tests.isolated_demo.developer.test_native_python_channel import _runtime_provider_manifest
+from tests.native_service_fixture import installed_services
+
+
+def _providers(root, conn):
+    folder = _runtime_provider_manifest(root, module="pal.channel.native_installed_provider").parent
+    for name in ("first", "second"):
+        conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (name, "fixture_provider", "binding-" + name, 1, None, None, 0, 1, 0, 0,
+                      0, '{}', '{}', "created", "original", None))
+    (folder / "revision.py").write_text('revision = "old"\n')
+    (folder / "native_physical.py").write_text('''import asyncio
+from pal.channel.native_physical_provider import PhysicalRegistration
+from pal.foundation import EventEnvelope
+from pal.shared.agent_io import ChannelEnvelope, EndpointConfig, ResponseHandle
+from pal.shared.enums import EventKind, SourceKind
+from .revision import revision
+
+
+class Provider:
+    def __init__(self, binding, offer):
+        self.binding = binding
+        self.root = binding.runtime_root
+        self.offer = offer
+
+    def trace(self, event):
+        with (self.root / "trace").open("a") as log:
+            print(event, self.binding.endpoint, revision, file=log)
+
+    async def start(self):
+        self.trace("start")
+        name = self.binding.endpoint
+        if name == "second" and (self.root / "reject").exists():
+            raise ValueError("registration rejected")
+        if name == "second" and (self.root / "self").exists():
+            self.ask("Please reload")
+        if name == "first" and (self.root / "emit").exists():
+            self.ask((self.root / "emit").read_text())
+        if name == "first" and (self.root / "self").exists():
+            self.later = asyncio.create_task(self.followup())
+
+    async def followup(self):
+        while not (self.root / "ask").exists():
+            await asyncio.sleep(.01)
+        self.ask("/status")
+
+    def ask(self, text):
+        name = self.binding.endpoint
+        envelope = ChannelEnvelope(
+            event=EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind=SourceKind.CHANNEL,
+                                payload={"text":text}, correlation_id="same-request"),
+            endpoint=EndpointConfig(name, "fixture_provider", "binding-" + name),
+            response_handle=ResponseHandle(name, {"peer":"private-target"}))
+        assert self.offer(envelope, "actor", text)
+
+    async def render(self, handle, frames, kind):
+        if kind == "terminal":
+            assert handle.reply_target == {"peer":"private-target"}
+            (self.root / "reply").write_text("".join(f[1] for f in frames if f[0] == "text"))
+            self.trace("reply")
+
+    async def quiesce(self):
+        pass
+
+    async def stop(self):
+        self.trace("stop")
+
+def native_registration():
+    return PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider)
+''')
+
+
+def test_installed_live_channel_management():
+    requests = []
+    pending = []
+
+    def respond(req):
+        n = len(requests)
+        requests.append(req)
+        if pending:
+            return _tool_calls_reply(f"op{n}", [(f"call{n}", "call_tool", {
+                "alias": "manage_plugin", "arguments": pending.pop(),
+            })])
+        return _text_reply(f"done{n}", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            trace = root / "trace"
+
+            def manage(operation, *, ok=True, name="fixture-provider"):
+                n = len(requests)
+                pending.append(dict(name=name, operation=operation))
+                frames = _send_socket_turn(root / "pal.sock", "Change provider", f"change-{n}")
+                assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
+                result = next(m for m in requests[n+1]["messages"] if m.get("tool_call_id") == f"call{n}")
+                text = _message_texts({"messages": [result]})
+                assert ('"status":"ok"' if ok else '"status":"error"') in text, text
+                return text
+
+            def check(*events):
+                assert sorted(trace.read_text().splitlines()) == sorted(
+                    f"{action} {name} {version}" for action, version in events for name in ("first", "second"))
+                trace.write_text("")
+
+            with installed_services(root, url, "checklist", management=True, channel_fixture=_providers):
+                check(("start", "old"))
+                revision = root / "channel/providers/fixture-provider/revision.py"
+                revision.write_text('revision = "new"\n')
+                assert '"attached":true' in manage("attach")
+                check()
+                assert '"logical_unload_committed":true' in manage("reload")
+                check(("stop", "old"), ("start", "new"))
+                assert '"attached":false' in manage("detach")
+                check(("stop", "new"))
+                manage("detach")
+                check()
+                manage("attach")
+                check(("start", "new"))
+                (root / "reject").touch()
+                failure = manage("reload", ok=False)
+                assert '"attached":false' in failure and '"logical_unload_committed":true' in failure, failure
+                check(("stop", "new"), ("start", "new"), ("stop", "new"))
+                (root / "reject").unlink()
+                # This fails before a queue or a libuv poll handle exists.
+                revision.write_text('raise ValueError("invalid provider")\n')
+                failed = manage("attach", ok=False)
+                assert '"attached":false' in failed and "startup failed" in failed, failed
+                check()
+                revision.write_text('revision = "new"\n')
+                (root / "emit").write_text("/status")
+                manage("attach")
+                deadline = time.monotonic() + 5
+                while "reply first new" not in trace.read_text() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                assert "Usage" in (root / "reply").read_text()
+                assert len(requests) == 16
+                assert "private-target" not in json.dumps(requests)
+                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_channel_cannot_retire_own_reply_and_sibling_ingress_resumes():
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("request", [("hold", "call_tool", {
+                "alias": "manage_plugin", "arguments": {"name": "fixture-provider", "operation": "reload"},
+            })])
+        return _text_reply("answer", "Still connected.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            (root / "self").touch()
+            with installed_services(root, url, "checklist", management=True, channel_fixture=_providers):
+                def wait_for(name):
+                    deadline = time.monotonic() + 5
+                    trace = root / "trace"
+                    while f"reply {name} old" not in trace.read_text() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    assert f"reply {name} old" in trace.read_text(), trace.read_text()
+
+                wait_for("second")
+                assert "Still connected." in (root / "reply").read_text()
+                result = _message_texts({"messages": [next(
+                    m for m in requests[1]["messages"] if m.get("tool_call_id") == "hold"
+                )]})
+                assert '"status":"error"' in result and '"logical_unload_committed":false' in result, result
+                assert '"attached":true' in result and "busy" in result, result
+                (root / "ask").touch()
+                wait_for("first")
+                assert "Usage" in (root / "reply").read_text()
+                assert "stop" not in (root / "trace").read_text()
+                assert len(requests) == 2
+    finally:
+        server.shutdown()
+        server.server_close()

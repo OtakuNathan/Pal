@@ -1,4 +1,5 @@
 #pragma once
+#include "plugin_change.hpp"
 #include "dialogue_host.hpp"
 #include "task_event.hpp"
 #include "../persistence/background_inbox.hpp"
@@ -67,6 +68,7 @@ inline constexpr std::uint64_t human_scope_mask = (std::uint64_t{1} << human_sco
 struct HumanRouteFacts {
   std::string reply_target, scope;
 };
+enum class IngressFence { ready, busy, failed, unsupported };
 class HumanPhysicalTransport {
 public:
   virtual bool start(std::string root, std::optional<std::string> binding) noexcept = 0;
@@ -78,6 +80,7 @@ public:
   virtual bool cache_notice_capable() const noexcept { return false; }
   virtual bool cache_hot_result_capable() const noexcept { return false; }
   virtual bool ready() const noexcept = 0;
+  virtual IngressFence fence(bool) noexcept { return IngressFence::unsupported; }
   virtual bool reserved() const noexcept = 0;
   virtual std::size_t buffered_messages() const noexcept = 0;
   virtual LocalSocketInput take() noexcept = 0;
@@ -144,6 +147,8 @@ public:
   [[nodiscard]] bool cache_notice_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool cache_hot_result_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
+  void change_provider(std::string, ToolPluginAction, PluginChangeDone);
+  [[nodiscard]] bool poll_provider_change();
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;
   [[nodiscard]] LocalSocketInput take();

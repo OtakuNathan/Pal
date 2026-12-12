@@ -1408,6 +1408,18 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});
           return false;
         }
+        for(auto const& binding : declarations.external) {
+          auto& ids = tool_options.channel_plugins.providers;
+          if(std::ranges::find(ids, binding.provider) == ids.end() && std::ranges::any_of(external_factory_.kinds, [&](auto const& kind) {
+               return kind.provider == binding.provider && kind.module == "pal.channel.native_installed_provider";
+             }))
+            ids.push_back(binding.provider);
+        }
+        if(!tool_options.channel_plugins.providers.empty())
+          tool_options.channel_plugins.change = [target = lease::access::make_ro(std::as_const(*socket))](std::string name, ToolPluginAction action,
+                                                                                                          PluginChangeDone finish) {
+            target->change_provider(std::move(name), action, std::move(finish));
+          };
         tool_options.preference_database = (std::filesystem::path(root_) / "pal.sqlite3").string();
         tool_options.default_disabled_tool_plugins = std::move(default_disabled_tool_plugins_);
         std::set<std::string> available;

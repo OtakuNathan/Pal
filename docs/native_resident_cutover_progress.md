@@ -22083,7 +22083,7 @@ release gates remain open.
 
 <a id="cutover-status-20261212"></a>
 
-### 2026-12-12 — Stage reconciliation through physical language ABI 51
+### 2026-12-12 — Stage reconciliation through physical language ABI 52
 
 The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
 still apply. This updates the earlier registration checkpoint. The
@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Physical channel package generations have driver coverage. Connect live hub replacement and control publication, then verify in-flight replies through public management and remaining non-tool lifecycles |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement and active-route refusal now have public management coverage. Complete dynamic plugin controls, provider preferences and remaining non-tool lifecycles |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22295,3 +22295,36 @@ not prove arbitrary Python callback or libuv behavior.
 The public resident currently releases provider code at group retirement.
 Live manage_plugin withdrawal/replacement of hub slots and publication
 of plugin controls still need integration. No deployment.
+
+### 2026-12-12 — Stage 5, live channel replacement via manage_plugin
+
+Physical language ABI 52 adds a Portal queue fence. The C++ channel owner
+uses the existing Jacquard Hub lifecycle to retain logical slots and join
+physical registrations before releasing code. Reconnection issues fresh
+route prefixes. Channel effects return through the existing single-call
+management receipt with an outstanding execution claim. The model keeps
+the frozen tool surface. An active reply prevents withdrawal, including
+when the requesting turn originated at the target.
+
+Linux private iso124 executable SHA-256
+197c616f51eb3889c0788db37dd5a310a2bc75079d983c5f08a89b39e5776c0f.
+Language image SHA-256
+dbc6405acba839aa47e3d2f07356ea89c67c6a658619a1fd97533da60e1eb5ec.
+134 focused pytest cases passed with three jieba warnings, no skips.
+The two installed management tests passed again with an additional bad
+import before poll creation. They exercised two private channel endpoints,
+a socket, offline tool calls, failed replacement, fresh attach, refusal
+from the originating channel and a subsequent sibling /status. 11 focused
+CTests passed. Scoped mypy with skipped imports passed on three adapters.
+Channel TLC channel-tlc-iZoxbH passed generated checks and all 33 reports.
+The bounded live replacement model explored 93 distinct states and detected
+four mutants covering outstanding replies, a busy peer, route reuse and
+stale delivery. No Jacquard topology change.
+
+This covers temporary attach, detach and same-version reload for configured
+installed providers. Startup enable/disable and changes to the roster are
+still separate work. Physical startup/stop have bounded waits on the owner
+loop. General plugin commands and dynamic menus remain open. The earlier
+Telegram cleanup observation remains on the final regression list.
+The source probe reports no known blockers and release_ready=false.
+No deployment.

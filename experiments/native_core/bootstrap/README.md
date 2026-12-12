@@ -3373,5 +3373,23 @@ The native_python_channel_driver --channel-generations check mounts two
 endpoints, reconnects after editing a package, releases the old code,
 mounts fresh code and rejects stale release in one interpreter. The
 installed run test covers real dialogue, human control and clean shutdown.
-Neither test exercises live management of a provider through the public
-resident. That path needs the hub and control publication transaction.
+The ABI 52 live provider path uses the same exclusive management call
+and the same resident loop. Bootstrap grants the channel port only for
+configured installed providers. An ambiguous tool/provider name refuses
+startup. The default socket and passive sinks have no management entry.
+The loop acquires an ingress fence for every affected queue, observes
+physical closure through the existing libuv wake and joins the exact
+generation before remounting. It does not run a nested event loop.
+The host keeps the management receipt outstanding until settlement.
+Physical language startup and stop still use the existing bounded provider
+thread waits. These waits can delay other callbacks on the resident loop.
+
+PhysicalHubMount reuses the generated withdrawal, detach and reconnect
+edges while retaining its directory pin. A new transport gets a fresh
+scope prefix. The per-process prefix space is finite and exhaustion
+refuses replacement before withdrawal. An unsuccessful multi-endpoint
+mount joins its attempted registrations before reporting failure.
+The installed management test covers provider-originated busy refusal,
+sibling ingress recovery, same-version code edits, failed imports and
+second-endpoint startup failure. The reload operation preserves the cold
+command menu. Dynamic plugin controls require independent publication.

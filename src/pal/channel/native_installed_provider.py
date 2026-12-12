@@ -185,6 +185,13 @@ def take_receipt(ticket: str) -> NativeReceipt | None:
     return _attempts[ticket].registry.take_receipt(ticket)
 
 
+def fence_channel_queue(ticket: str, pause: int) -> int:
+    package = _attempts.get(ticket)
+    if package is None or type(pause) is not int or pause not in (0, 1):
+        return -1
+    return package.registry.fence(ticket, bool(pause))
+
+
 def close_queue(ticket: str) -> int:
     package = _attempts.get(ticket)
     if package is None:

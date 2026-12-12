@@ -357,9 +357,24 @@ The factory checks the expected generation on release. A stale request
 cannot evict a successor. An attempted queue, including one still awaiting
 cleanup after startup failure, prevents release. The next mount after
 successful release loads fresh code at the same installed version. This
-provides the physical operation for replacement. Publishing a replacement
-through live plugin management also requires the resident to drain and
-rebind hub slots, reply routes and control contributions.
+provides the physical operation for replacement.
+
+In ABI 52 an installed provider with configured live endpoints can be
+managed through the resident's existing indirect manage_plugin declaration.
+Attach preserves live instances. Detach and reload first check all affected
+endpoints. An admitted reply, outstanding delivery, cache card or pending
+ingress prevents withdrawal. The adapter fences each empty queue until
+the resident either resumes it after a sibling refusal or closes it.
+A request that arrived through the target provider must get its reply
+before that provider can be withdrawn. Use another channel for the reload.
+
+The native Hub keeps its directory entry while detached. Successful release
+permits fresh same-version code and a new reply namespace. Failed replacement
+leaves the provider detached and reports committed withdrawal. A successful
+cleanup permits a subsequent explicit attach. Failed physical cleanup
+prevents reuse. The configured socket remains available. Provider startup
+preferences, changes to the installed roster and hot plugin command menus
+are separate operations outside this contract.
 
 The actual Telegram 0.3.6 provider implements the installed Native
 human text/image contribution. Physical settings are read only for

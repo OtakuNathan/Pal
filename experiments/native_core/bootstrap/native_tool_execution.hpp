@@ -1,4 +1,5 @@
 #pragma once
+#include "plugin_change.hpp"
 #include "../history/memory_mutation_facet.hpp"
 #include "tool_execution_port.hpp"
 #include "tool_facet.hpp"
@@ -27,14 +28,6 @@ struct RecallBinding {
   std::unique_ptr<memory::recall::Operation> operation;
 };
 using BindRecall = std::function<RecallBinding()>;
-enum class ToolPluginAction { attach, detach, reload, enable, disable };
-struct ToolPluginReceipt {
-  bool ok, changed, logical_unload_committed, attached;
-  std::uint64_t generation;
-  std::string diagnostic;
-  bool enabled = true, preference_unknown = false, reconciliation_only = false;
-};
-
 struct TaskEventSink {
   virtual ~TaskEventSink() = default;
   virtual int change(std::unique_ptr<TaskEventSource>) noexcept = 0;
@@ -56,12 +49,15 @@ struct NativeToolHostOptions {
   std::vector<std::string> default_disabled_tool_plugins{};
   std::string preference_database{};
   TaskEventPort task_events{};
+  ChannelPluginPort channel_plugins{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };
 
 class NativeToolExecutionHost final : public ToolExecutionPort {
   struct Management;
+  [[nodiscard]] bool reserve_channel_change() noexcept;
+  void settle_channel_change(PluginChangeDone, ToolPluginReceipt) noexcept;
   struct Impl;
   template <class Work, class Result> Enqueue submit_lane(Work, std::function<void(Result)>) noexcept;
   std::unique_ptr<Impl> impl_;

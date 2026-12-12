@@ -92,6 +92,7 @@ public:
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
   // A null source requests withdrawal at the route publication boundary.
+  void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
   [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;

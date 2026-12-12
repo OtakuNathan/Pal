@@ -328,6 +328,10 @@ class PhysicalProviderRegistry:
     def take_receipt(self, ticket: str) -> NativeReceipt | None:
         return self._instances[ticket].queue.take_receipt()
 
+    def fence(self, ticket: str, pause: bool) -> int:
+        owner = self._instances.get(ticket)
+        return -1 if owner is None else owner.queue.fence(pause)
+
     def close_queue(self, ticket: str) -> int:
         owner = self._instances.get(ticket)
         if owner is None:

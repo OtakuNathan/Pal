@@ -79,6 +79,25 @@ public:
     if(!admitted(directory)) return MountFailure{MountStage::publish, C::unavailable};
     return {};
   }
+  // Temporary withdrawal preserves the directory pin. Only permanent
+  // shutdown uses BeginRemove and erases the logical endpoint.
+  [[nodiscard]] std::optional<MountFailure> detach(HubDirectoryAccess& directory, bool joined) {
+    if(!joined || failure_) {
+      if(!joined) retain_failure({MountStage::transport_cleanup});
+      return failure_;
+    }
+    auto current = lifecycle(directory);
+    if(current.code != C::ok || current.ticket) return MountFailure{MountStage::withdraw, C::stale};
+    if(current.value.state != S::Transitioning)
+      if(auto fault = step(directory, MountStage::transition, A::BeginTransition, true)) return fault;
+    if(current.value.transport)
+      if(auto fault = step(directory, MountStage::retire, A::TransportRemoved, true)) return fault;
+    return step(directory, MountStage::retire, A::DetachComplete, true);
+  }
+  [[nodiscard]] std::optional<MountFailure> reconnect(HubDirectoryAccess& directory) {
+    if(closed_ || failure_ || lifecycle(directory).value.state != S::Detached) return MountFailure{MountStage::transition, C::stale};
+    return step(directory, MountStage::transition, A::BeginTransition, true);
+  }
   void begin_close(HubDirectoryAccess& directory, bool drained) {
     if(closed_) return;
     auto observed = lifecycle(directory);

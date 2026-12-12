@@ -302,6 +302,11 @@ public:
   bool cache_notice_capable() const noexcept override { return opened_ && !closing_ && port_->cache_notice_capable(); }
   bool cache_hot_result_capable() const noexcept override { return opened_ && !closing_ && port_->cache_hot_result_capable(); }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
+  IngressFence fence(bool pause) noexcept override {
+    if(!opened_ || closing_ || failure_) return IngressFence::failed;
+    if(pause && (reserved() || !input_.empty() || output_pending() || !cache_routes_.empty())) return IngressFence::busy;
+    return port_->fence(pause);
+  }
   bool reserved() const noexcept override { return !active_.empty(); }
   std::size_t buffered_messages() const noexcept override { return input_.size(); }
   LocalSocketInput take() noexcept override {

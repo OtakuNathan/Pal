@@ -15,7 +15,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 
 @contextmanager
-def installed_services(root, url, *plugins, restart=False, management=False, package_fixture=None):
+def installed_services(root, url, *plugins, restart=False, management=False, package_fixture=None, channel_fixture=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -44,6 +44,8 @@ def installed_services(root, url, *plugins, restart=False, management=False, pac
             conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
                           "{}", "{}", "created", "original", None))
+            if channel_fixture:
+                channel_fixture(root, conn)
         (root / "config").mkdir(exist_ok=True)
         (root / "config/native_tool_providers.json").write_text(json.dumps({
             "modules": [f"pal.plugins_builtin.{name}.native_tools" for name in plugins]

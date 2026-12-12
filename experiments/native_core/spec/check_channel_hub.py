@@ -162,6 +162,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION GenerationSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, dependencies, invariant)
+
+        replacement = SPEC / "LiveChannelReplacementSafety.tla"
+        dependencies = [support, local]
+        check(replacement, "live_channel_replacement", dependencies)
+        source = replacement.read_text()
+        for name, old, new, invariant in (
+            ("withdraw_busy_route", r"~pending /\ ~sibling /\ BeginClose", r"~sibling /\ BeginClose", "FenceIdle"),
+            ("withdraw_busy_peer", r"~pending /\ ~sibling /\ BeginClose", r"~pending /\ BeginClose", "FenceIdle"),
+            ("reuse_route_slot", "generation'=generation+1", "generation'=generation", "FreshRoute"),
+            ("deliver_stale_route", "delivered'=(tried'=generation)", "delivered'=TRUE", "ExactRoute"),
+        ):
+            assert source.count(old) == 1, (name, old)
+            path = work / name
+            path.mkdir()
+            module = path / replacement.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION LiveSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, dependencies, invariant)
     return 0
 
 

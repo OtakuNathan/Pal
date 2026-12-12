@@ -975,7 +975,7 @@ struct NativeToolExecutionHost::Impl {
           else if(op == "disable") action = ToolPluginAction::disable;
           else if(op == "reload") action = ToolPluginAction::reload;
           else return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "Unsupported plugin operation."));
-          if(!(*management)->state->entries.contains(name))
+          if(!(*management)->manages(name))
             return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "No independently manageable tool plugin with this name."));
           return defer(
               [port = std::move(*management), req = std::move(req), finish = std::move(finish), name = std::move(name), op = std::move(op), action]() mutable {
@@ -1047,6 +1047,13 @@ struct NativeToolExecutionHost::Impl {
 
 NativeToolExecutionHost::NativeToolExecutionHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
+bool NativeToolExecutionHost::reserve_channel_change() noexcept { return impl_->shared_facet_->calls.try_acquire(); }
+void NativeToolExecutionHost::settle_channel_change(PluginChangeDone done, ToolPluginReceipt receipt) noexcept {
+  auto guard = impl_->shared_facet_;
+  done(std::move(receipt));
+  guard->complete();
+}
+
 void NativeToolExecutionHost::quiesce(std::function<void()> joined) noexcept {
   auto guard = impl_->shared_facet_;
   if(joined) guard->waiters.push_back(std::move(joined));
@@ -1063,6 +1070,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
   auto installed = std::move(options.installed_tool_plugins);
   auto task_events = std::move(options.task_events);
+  auto channels = std::move(options.channel_plugins);
   auto facet = std::move(options.facet);
   ToolFacetManifest merged;
   if(facet) {
@@ -1110,6 +1118,10 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     if(!host->impl_->shared_facet_->facet) return ToolHostError{ToolHostCode::invalid_manifest, "missing plugin facet"};
     host->management_.reset(new(std::nothrow) Management(lease::access::make_rw(*host), host->generation()));
     if(!host->management_ || !host->management_->state) return ToolHostError{ToolHostCode::invalid_manifest, "plugin management allocation failed"};
+    for(auto const& id : channels.providers)
+      if(!channels.change || id.empty() || std::ranges::find(installed, id) != installed.end())
+        return ToolHostError{ToolHostCode::invalid_manifest, "ambiguous channel management target"};
+    host->management_->state->channels = std::move(channels);
     host->management_->state->task_events = std::move(task_events);
     host->management_->state->database = std::move(database);
     for(auto& id : installed) {

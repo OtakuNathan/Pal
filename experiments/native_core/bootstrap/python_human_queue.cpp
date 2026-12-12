@@ -844,6 +844,15 @@ public:
     auto result = checked(-1, [&] { return portal::call_submit_sleep_notice(notice_, ticket_, std::move(value)); });
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
   }
+  IngressFence fence(bool pause) noexcept override {
+    if(module_ != installed_channel_adapter) return IngressFence::unsupported;
+    return checked(IngressFence::failed, [&] {
+      auto name = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::fence_channel_queue, Backend::context_t>(name);
+      int code = portal::call_fence_channel_queue(port, ticket_, pause ? 1 : 0);
+      return code == 0 ? IngressFence::ready : code == 1 ? IngressFence::busy : IngressFence::failed;
+    });
+  }
   int wake_fd() noexcept override { return fd_; }
   QueuedHumanIngress take_input() noexcept override {
     return checked(QueuedHumanIngress{QueueRead::failed}, [&] { return portal::call_take_input(input_, ticket_); });

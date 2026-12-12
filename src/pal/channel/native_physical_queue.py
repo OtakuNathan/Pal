@@ -161,6 +161,8 @@ class NativePhysicalQueue:
         # credit independently of provider-lane dequeue/render timing.
         self._outstanding = 0
         self._closed = False
+        self._fenced = False
+        self._offering = False
         self._failed = False
         self._read, self._write = os.pipe()
         try:
@@ -193,7 +195,27 @@ class NativePhysicalQueue:
                     logging.getLogger(__name__).error("Physical wake cleanup failed: %s", type(error).__name__)
             raise
 
+    def fence(self, pause: bool) -> int:
+        """The single ingress lane must finish its current offer before retirement."""
+        if self._closed or self._failed:
+            return -1
+        self._fenced = pause
+        if pause and (self._offering or self._routes or self._input or self._outstanding
+                      or self._inflight or self._cache_routes or self._output or self._receipts):
+            self._fenced = False
+            return 1
+        return 0
+
     def offer(self, envelope: ChannelEnvelope, actor: str, body: NativeBody) -> bool:
+        if self._offering:
+            return False
+        self._offering = True
+        try:
+            return not self._fenced and self._offer(envelope, actor, body)
+        finally:
+            self._offering = False
+
+    def _offer(self, envelope: ChannelEnvelope, actor: str, body: NativeBody) -> bool:
         """Accept only human ingress and an already normalized semantic body."""
         event = envelope.event
         selection = isinstance(body, tuple) and len(body) == 4 and body[0] in ("interaction", "model_confirmation", "cache_notice", "reset_confirmation", "model_menu", "control_panel")

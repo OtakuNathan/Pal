@@ -810,3 +810,28 @@ def native_registration():
             adapter.close_queue(f"physical-{i}")
         for i in range(1, 6):
             adapter.release_channel_generation(f"physical-{i}")
+
+
+def test_live_withdrawal_fence_observes_accepted_input_and_receipt():
+    queue = NativePhysicalQueue("endpoint", lambda: None)
+    try:
+        assert queue.fence(True) == 0
+        assert not queue.offer(_envelope("endpoint", "request"), "actor", "text")
+        assert queue.fence(False) == 0
+        assert queue.offer(_envelope("endpoint", "request"), "actor", "text")
+        assert queue.fence(True) == 1
+        _, request, target, _ = queue.take_input()
+        assert queue.fence(True) == 1
+        frames = (("text", "answer"), ("complete", "generation", "stop"))
+        assert queue.submit((1, request, target, frames, 8, "terminal")) == 0
+
+        async def render(*_):
+            assert queue.fence(True) == 1
+
+        assert asyncio.run(queue.render_one(render))
+        assert queue.fence(True) == 1
+        assert queue.take_receipt() == (1, 0, 8)
+        assert queue.fence(True) == 0
+    finally:
+        assert queue.close()
+    assert queue.fence(True) == -1

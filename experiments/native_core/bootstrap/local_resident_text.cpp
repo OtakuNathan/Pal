@@ -958,6 +958,7 @@ class LocalResidentTextChannel::Impl {
   void pump() noexcept {
     if(!on_owner() || !socket_) return;
     if(phase_.state() == S::Closing) return poll_close();
+    if(!socket_->poll_provider_change()) return;
     if(auto reply = std::exchange(event_mailbox_.reply, {})) event_join(std::move(*reply));
     constexpr unsigned budget = 16;
     collect_deliveries();
@@ -1033,6 +1034,13 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
+  void change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) {
+    if(!on_owner() || !socket_ || phase_.state() != S::Serving || report_.system || event_job_ || notice_ || staging_notice_ || task_selection_ ||
+       notice_binding_)
+      return finish({false, false, false, true, 0, "Channel transition unavailable while delivery is pending"});
+    socket_->change_provider(std::move(id), action, std::move(finish));
+    wake();
+  }
   int change_events(std::unique_ptr<TaskEventSource> source) noexcept {
     if(!on_owner() || phase_.state() != S::Serving || report_.system) return UV_ECANCELED;
     if(source) {
@@ -1356,6 +1364,9 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
   return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
+}
+void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) const {
+  impl_->change_provider(std::move(id), action, std::move(finish));
 }
 int LocalResidentTextChannel::change_events(std::unique_ptr<TaskEventSource> source) noexcept { return impl_->change_events(std::move(source)); }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }

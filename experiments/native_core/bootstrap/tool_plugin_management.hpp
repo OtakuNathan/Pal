@@ -59,6 +59,7 @@ struct NativeToolExecutionHost::Management {
     std::uint64_t issued;
     std::optional<Transaction> current;
     TaskEventPort task_events{};
+    ChannelPluginPort channels{};
     std::string database{};
     std::map<std::string, Transaction> unconfirmed{};
     std::vector<std::string> order{};
@@ -415,10 +416,23 @@ struct NativeToolExecutionHost::Management {
     if(!ok) errors.values.push_back(tx.error);
     retired(std::move(errors));
   }
+  bool manages(std::string id) const {
+    return state->entries.contains(id) || std::ranges::find(state->channels.providers, id) != state->channels.providers.end();
+  }
   Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
     auto found = state->entries.find(id);
-    if(found == state->entries.end() || !done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
+    if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
     if(state->current) return Enqueue::full;
+    if(found == state->entries.end()) {
+      if(!manages(id) || !state->channels.change) return Enqueue::invalid;
+      if(!state->host->reserve_channel_change()) return Enqueue::closed;
+      state->current.emplace();
+      state->channels.change(std::move(id), action, [owner = continuation, done = std::move(done)](ToolPluginReceipt receipt) mutable {
+        owner->state->current.reset();
+        owner->state->host->settle_channel_change(std::move(done), std::move(receipt));
+      });
+      return Enqueue::queued;
+    }
     auto& entry = found->second;
     state->current.emplace();
     auto& tx = *state->current;
