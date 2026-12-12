@@ -263,6 +263,18 @@ The built-in preference default is enabled. There must still be a human
 socket, and unsupported active provider kinds remain explicit refusals.
 No endpoint or plugin preference is written by configured startup.
 
+Installed composition borrows the admitted roster during this read.
+An enabled first-party `null_channel` 1.0.0 declaration with its exact
+provider-manager port contributes a default passive endpoint named `null`
+when there is no persisted discard endpoint. Any existing discard row,
+including a disabled or detached one, suppresses the default. An unrelated
+kind occupying that ID refuses the mount. A changed enablement between
+roster admission and selection also refuses startup. The default counts
+against group capacity and cannot satisfy the ingress requirement.
+Without the installed declaration the persisted-only behavior is unchanged.
+This default exists in the live directory only. A database-only reader
+will see no new row, unlike the original Python plugin's startup upsert.
+
 `PhysicalHubMount` owns the common mount pin and joined trace through the
 existing Jacquard HubOwner. The local physical group holds one exclusive
 HubDirectory Lease. Socket slots supply their actual asynchronous

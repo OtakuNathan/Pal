@@ -4,13 +4,16 @@
 #include "../config/plugin_roster.hpp"
 #include "../config/channel_provider_roster.hpp"
 #include <set>
+#include <lease/lease.hpp>
 
 namespace pal::native_v1::channel {
+using InstalledChannelRoster = lease::access::shared_access<config::plugins::Roster const>;
 // Only exact active declarations can mount. This cold read is performed
 // under the retained runtime-root lease before opening the dialog graph.
 // The generic roster carries no unrelated provider-private bindings.
 [[nodiscard]] inline LocalSelection configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> external = {},
-                                                              ExternalProviderSource source = ExternalProviderSource::declared_manifest) {
+                                                              ExternalProviderSource source = ExternalProviderSource::declared_manifest,
+                                                              std::optional<InstalledChannelRoster> installed = {}) {
   using C = LocalSelectionCode;
   std::set<std::string> kinds;
   for(auto const& entry : external)
@@ -28,6 +31,30 @@ namespace pal::native_v1::channel {
   ConfiguredChannelPlan selected;
   std::optional<bool> sink_enabled;
   namespace plugins = config::plugins;
+  bool default_sink = false;
+  if(installed) {
+    for(auto const& item : (*installed)->rows) {
+      auto const& plugin = item.manifest;
+      if(plugin.id != "null_channel" && plugin.module != "null_channel" && std::ranges::find(plugin.channel_types, "null") == plugin.channel_types.end())
+        continue;
+      if(plugin.source != plugins::Source::first_party || plugin.id != "null_channel" || plugin.module != "null_channel" || plugin.version != "1.0.0" ||
+         plugin.channel_types.size() != 1 || plugin.channel_types.front() != "null" || !plugin.requires_plugins.empty() || plugin.requires_ports.size() != 1 ||
+         plugin.requires_ports.front() != "channel:provider_manager" || plugin.native_memory)
+        return LocalSelectionFailure{C::provider_manifest};
+      auto preference = plugins::first_party_preference(raw, plugin.id);
+      if(auto* failure = std::get_if<plugins::Fault>(&preference)) return LocalSelectionFailure{C::storage, failure->sqlite_code};
+      sink_enabled = !item.removal_pending && std::get<plugins::Preference>(preference).enabled.value_or(plugin.enabled_default);
+      if(*sink_enabled != (item.enabled && !item.removal_pending)) return LocalSelectionFailure{C::provider_registration};
+      if(!*sink_enabled) continue;
+      // A persisted declaration, including a detached or disabled one, always wins.
+      // Never alias a different endpoint occupying the reserved identity.
+      default_sink = true;
+      for(auto const& endpoint : rows) {
+        if(endpoint.id == "null" && endpoint.kind != "null") return LocalSelectionFailure{C::binding};
+        if(endpoint.kind == "null") default_sink = false;
+      }
+    }
+  }
   std::optional<plugins::Roster> roster;
   std::optional<plugins::RuntimeChannelRoster> provider_roster;
   std::set<std::string> bindings, disabled_providers;
@@ -138,6 +165,10 @@ namespace pal::native_v1::channel {
     if((code = sqlite3_finalize(query.release())) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
     if(row.kind == "socket") selected.sockets.push_back({root, std::move(row.id), std::move(*binding.value), 0});
     else selected.sinks.push_back({std::move(row.id)});
+  }
+  if(default_sink) {
+    if(selected.sockets.size() + selected.external.size() >= max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
+    selected.sinks.push_back({"null"});
   }
   if(selected.sockets.empty() && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::enabled)) return LocalSelectionFailure{C::missing};
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};

@@ -241,3 +241,53 @@ def test_channel_cannot_retire_own_reply_and_sibling_ingress_resumes():
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("absent", []), ("default", ["null"]), ("plugin_disabled", []),
+    ("disabled", []), ("detached", []), ("custom", ["previous-sink"]),
+    ("collision", None), ("wrong_port", None), ("capacity", None),
+])
+def test_installed_passive_channel_defaults(case, expected):
+    def configure(root, conn):
+        if case == "plugin_disabled":
+            conn.execute("INSERT INTO pal_runtime_settings VALUES('plugin.enabled:null_channel','false','fixture')")
+        if case == "capacity":
+            for index in range(63):
+                conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    f"extra-{index}", "socket", str(root / f"extra-{index}.sock"), 1, None, None, 0, 1, 0,
+                    0, 0, "{}", "{}", "created", "original", None,
+                ))
+        if case == "collision":
+            conn.execute("UPDATE channel_endpoints SET endpoint_id='null'")
+        if case in {"disabled", "detached", "custom"}:
+            conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                "previous-sink" if case == "custom" else "null", "null", "/dev/null", int(case != "disabled"),
+                None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", "old" if case == "detached" else None,
+            ))
+        before.extend(conn.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id"))
+
+    def broken(builtin):
+        path = builtin / "null_channel/plugin.toml"
+        path.write_text(path.read_text().replace("channel:provider_manager", "unexpected:port"))
+
+    before = []
+    event = {}
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        service = installed_services(
+            root, "http://127.0.0.1:1", channel_fixture=configure, ready_event=event,
+            passive_plugins=() if case == "absent" else ("null_channel",),
+            package_fixture=broken if case == "wrong_port" else None,
+        )
+        if expected is None:
+            code = {"collision": 4, "wrong_port": 5, "capacity": 3}[case]
+            with pytest.raises(AssertionError, match=rf"pal-native startup error: .*'channel_code': {code}\b"):
+                with service:
+                    pytest.fail("Invalid passive declaration mounted")
+        else:
+            with service:
+                assert event["passive_channel_endpoints"] == expected
+                assert event["channel_endpoints"] == ["fixture-socket", *expected]
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            assert list(conn.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id")) == before

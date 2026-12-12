@@ -22646,3 +22646,21 @@ complete audit of Python callbacks.
 both composition cases passed with the image checks. The iso156 hash
 remains unchanged. Source gate no_known_blockers, release_ready=false.
 Non-tool lifecycle work and the final candidate gates remain open.
+
+### 2026-12-12 — Stage 5 installed passive channel default
+
+The configured Channel owner borrows the admitted roster and projects the
+first-party null_channel default under the existing read-only transaction.
+It preserves disabled, detached and custom sink identities, rejects reserved
+ID collisions, unsupported contracts and overflow, and keeps sockets as
+ingress. Unlike the legacy upsert this does not provision a database row.
+Durable provisioning, live passive management and proactive delivery remain
+separate work. No new state machine or Python provider startup.
+
+iso157 binary eb2757d9fb6cda88d3e993644380d3fcb91c4fa7d7646751e9d0a9aa0711bf2a.
+38 channel management and installed language tests passed, including nine
+passive cases that compare all endpoint rows before and after startup.
+Both installed composition regressions passed again. Local socket group
+and channel hub relation and TLC scripts passed including expected mutant
+counterexamples. Cold declaration predicates are exercised by tests.
+Source probe no_known_blockers, release_ready=false. No activation.

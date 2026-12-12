@@ -16,7 +16,8 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False,
-                       memory=False, public_cli=False, package_fixture=None, channel_fixture=None):
+                       memory=False, public_cli=False, package_fixture=None, channel_fixture=None,
+                       passive_plugins=(), ready_event=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -60,7 +61,7 @@ def installed_services(root, url, *plugins, restart=False, management=False,
             modules.append("pal.plugins.native_tools")
         if modules:
             (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
-        for name in plugins + (("sqlite_vec_l3",) if memory else ()):
+        for name in plugins + passive_plugins + (("sqlite_vec_l3",) if memory else ()):
             manifest = root / f"plugins/_builtin/{name}/plugin.toml"
             manifest.parent.mkdir(parents=True)
             manifest.write_bytes((package_site / f"pal/plugins_builtin/{name}/plugin.toml").read_bytes())
@@ -73,7 +74,9 @@ def installed_services(root, url, *plugins, restart=False, management=False,
         cmd[-1:] = [package_site, "--installed-language-path", site]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
     try:
-        _read_ready_event(proc)
+        event = _read_ready_event(proc)
+        if ready_event is not None:
+            ready_event.update(event)
         yield proc
     finally:
         proc.send_signal(signal.SIGINT)

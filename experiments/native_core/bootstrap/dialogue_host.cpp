@@ -637,7 +637,9 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
   std::optional<channel::ConfiguredChannelPlan> configured;
   if(mode == channel::LocalMountMode::configured) {
-    auto selection = channel::configured_local_endpoint(root, std::move(external), source);
+    std::optional<channel::InstalledChannelRoster> roster;
+    if(installed) roster.emplace(lease::access::make_ro(std::as_const(installed->declarations)));
+    auto selection = channel::configured_local_endpoint(root, std::move(external), source, std::move(roster));
     if(auto* refusal = std::get_if<channel::LocalSelectionFailure>(&selection)) return fail(Stage::configured_channel, *refusal);
     configured.emplace(std::get<channel::ConfiguredChannelPlan>(std::move(selection)));
   }
