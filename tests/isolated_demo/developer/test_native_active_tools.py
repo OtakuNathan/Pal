@@ -814,3 +814,53 @@ def test_public_run_refuses_unreadable_tool_declaration_before_ready(tmp_path, i
     events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
     assert not any(event.get("event") == "ready" for event in events)
     assert any(event.get("stage") == "native_tool_manifest" for event in events), events
+
+
+_VALID_TOOL_ROW = {
+    "alias": "sample", "canonical": "op_sample", "mode": "direct", "description": "Sample",
+    "domain": "sample", "summary": "Sample", "tags": [], "input_schema": {"type": "object"},
+}
+
+
+@pytest.mark.parametrize(("override", "diagnostic"), [
+    ({"generation": value}, "invalid tool facet generation")
+    for value in (None, False, 0, -1, "1", 2**64)
+] + [
+    ({"tools": {}}, "invalid tool facet declarations"),
+    ({"expose_discovery_builtins": "false"}, "invalid tool discovery flag"),
+    ({"tools": [dict(_VALID_TOOL_ROW, input_schema=[])]}, "invalid tool schema"),
+    ({"tools": [dict(_VALID_TOOL_ROW, description=False)]}, "invalid tool description"),
+    ({"tools": [dict(_VALID_TOOL_ROW, tags="invalid")]}, "invalid tool tags"),
+    ({"tools": [dict(_VALID_TOOL_ROW, tags=[1])]}, "invalid tool tag"),
+    ({"tools": [dict(_VALID_TOOL_ROW, isolated_transform={"output_tokens": 10, "temperature": 1})]},
+     "invalid isolated transform policy"),
+])
+def test_bad_portal_tool_description_never_publishes(tmp_path, override, diagnostic):
+    root = tmp_path / "r"
+    db = _seed(root, "http://127.0.0.1:1/v1")
+    with sqlite3.connect(db) as conn:
+        conn.execute("DELETE FROM channel_endpoints")
+        conn.execute(
+            "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+        )
+    manifest = root / "config/native_tool_providers.json"
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text(json.dumps({"modules": ["invalid_description"]}))
+    doc = {"ok": True, "generation": 1, "tools": [], "expose_discovery_builtins": False, **override}
+    if doc["generation"] is None:
+        del doc["generation"]
+    (tmp_path / "invalid_description.py").write_text(
+        "from pal.execution import native_tool_facet as facet\n"
+        "def register_native_tools(register, root, policy):\n"
+        f"    facet.describe_tool_facet = lambda _: {json.dumps(doc)!r}\n"
+        "    return lambda: (root / 'closed').touch()\n"
+    )
+    command = _installed_language_args(_build(), root, [tmp_path])
+    command[1] = "run"
+    completed = subprocess.run(command, capture_output=True, text=True, env=_edge_environment(), timeout=15)
+    assert completed.returncode == 1, (completed.stdout, completed.stderr)
+    events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    assert not any(event.get("event") == "ready" for event in events)
+    assert any(event.get("stage") == "native_tool_host" and event.get("diagnostic") == diagnostic for event in events), events
+    assert (root / "closed").exists()

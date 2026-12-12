@@ -3215,7 +3215,11 @@ candidates are scoped to the attachment. Inline commit remains supported.
 ### Plugin lifecycle boundary
 
 The independent executable creates the tool facet and dispatch index
-at bootstrap. Reopening an existing root with the same attachment
+at bootstrap. The Portal description must include a positive generation,
+an explicit discovery flag and a tool array. A malformed declaration
+fails before readiness and the caller retires the opened attachment.
+The dispatch table, catalogue and optional search index must carry the
+same generation. Reopening an existing root with the same attachment
 returns the same session. It does not reload changed code. The
 PluginHost management and detach owners used from Python have not yet
 been connected to this independent route table. Live acceptance must

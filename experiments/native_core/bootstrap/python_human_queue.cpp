@@ -1177,14 +1177,15 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     return err;
   }
   ToolFacetManifest manifest;
-  manifest.generation = doc.contains("generation") && doc["generation"].is_number_unsigned() ? doc["generation"].get<std::uint64_t>() : 1;
-  if(!manifest.generation) manifest.generation = 1;
+  if(!doc.contains("generation") || !doc["generation"].is_number_unsigned() || !doc["generation"].get<std::uint64_t>())
+    return std::string("invalid tool facet generation");
+  manifest.generation = doc["generation"].get<std::uint64_t>();
   manifest.dispatch.generation = manifest.generation;
   manifest.catalog.generation = manifest.generation;
   manifest.catalog.domains = "[]";
-  manifest.expose_discovery_builtins =
-      doc.contains("expose_discovery_builtins") && doc["expose_discovery_builtins"].is_boolean() && doc["expose_discovery_builtins"].get<bool>();
-  if(!doc.contains("tools") || !doc["tools"].is_array()) return manifest;
+  if(!doc.contains("expose_discovery_builtins") || !doc["expose_discovery_builtins"].is_boolean()) return std::string("invalid tool discovery flag");
+  manifest.expose_discovery_builtins = doc["expose_discovery_builtins"].get<bool>();
+  if(!doc.contains("tools") || !doc["tools"].is_array()) return std::string("invalid tool facet declarations");
   std::uint64_t alias_token = 1, binding_token = 1;
   for(auto const& item : doc["tools"]) {
     if(!item.is_object() || !item.contains("alias") || !item["alias"].is_string() || !item.contains("canonical") || !item["canonical"].is_string()) {
@@ -1236,14 +1237,18 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
         manifest.inspect_registry = true;
       }
     }
-    auto desc = item.contains("description") && item["description"].is_string() ? item["description"].get<std::string>() : std::string{};
-    auto domain = item.contains("domain") && item["domain"].is_string() ? item["domain"].get<std::string>() : std::string{};
-    auto summary = item.contains("summary") && item["summary"].is_string() ? item["summary"].get<std::string>() : desc;
-    auto schema = item.contains("input_schema") && item["input_schema"].is_object() ? item["input_schema"] : ir::Json{{"type", "object"}};
+    for(auto key : {"description", "domain", "summary"})
+      if(!item.contains(key) || !item[key].is_string()) return std::string("invalid tool description");
+    if(!item.contains("input_schema") || !item["input_schema"].is_object()) return std::string("invalid tool schema");
+    auto desc = item["description"].get<std::string>();
+    auto domain = item["domain"].get<std::string>();
+    auto summary = item["summary"].get<std::string>();
+    auto schema = item["input_schema"];
+    if(!item.contains("tags") || !item["tags"].is_array()) return std::string("invalid tool tags");
     std::vector<std::string> tags;
-    if(item.contains("tags") && item["tags"].is_array()) {
-      for(auto const& t : item["tags"])
-        if(t.is_string()) tags.push_back(t.get<std::string>());
+    for(auto const& t : item["tags"]) {
+      if(!t.is_string()) return std::string("invalid tool tag");
+      tags.push_back(t.get<std::string>());
     }
     ir::ToolDefinition def;
     def.name = alias;

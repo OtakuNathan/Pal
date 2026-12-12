@@ -21912,3 +21912,23 @@ strict facet mypy passed and the installed executable passed the known
 source gate. No transition relation changed. No live activation.
 Bunshin delivery ownership is still separately bound. Live facet
 replacement, retirement and management transactions remain open.
+
+### 2026-12-12 — Reject inconsistent registry generations before publication
+
+The language adapter rejects missing, zero, malformed and overflowing
+generations. Invalid discovery flags, tool lists, descriptions, schemas
+and tags no longer silently produce empty or altered declarations.
+Execution checks the generation of the dispatch, discovery and optional
+rank tables before building the host. No state transition changed.
+
+Private installed binary SHA-256
+ac789d4b6c1090c8676f701fde68753a563a121bbfa62cfb6e906a9b0489b940,
+physical language image SHA-256
+dd33c49f5d48065b705a89b49096d7846d69575cc51dfce4054f354eb896b4bb.
+192 focused tests passed with 15 warnings and 11 native CTests passed.
+The expanded 13-case invalid description selection passed separately
+with four additional cases. Each ran the real public command on a
+private root and verified refusal before readiness plus provider cleanup.
+The known source gate passed. This checks one candidate at startup.
+Live replacement and retirement across overlapping generations remain
+open. No production activation.

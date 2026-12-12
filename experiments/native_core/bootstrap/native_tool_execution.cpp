@@ -959,6 +959,9 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     merged.catalog.generation = 1;
     merged.catalog.domains = "[]";
   }
+  if(!merged.generation || merged.dispatch.generation != merged.generation || merged.catalog.generation != merged.generation ||
+     (merged.search_rank && merged.search_rank->generation != merged.generation))
+    return ToolHostError{ToolHostCode::invalid_manifest, "inconsistent tool facet generation"};
   for(auto& route : merged.transform_routes) {
     if(!std::ranges::any_of(merged.dispatch.aliases,
                             [&](auto const& entry) {

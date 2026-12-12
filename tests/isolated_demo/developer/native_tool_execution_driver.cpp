@@ -974,12 +974,13 @@ class RankedFacet final : public b::ToolFacet {
 
 public:
   std::vector<b::ToolFacetManifest::TransformRoute> transforms;
+  std::uint64_t generation = 1, dispatch_generation = 1, catalog_generation = 1, rank_generation = 1;
   explicit RankedFacet(int mode) : mode_(mode) {}
   std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
     b::ToolFacetManifest m;
-    m.generation = 1;
-    m.dispatch.generation = 1;
-    m.catalog.generation = 1;
+    m.generation = generation;
+    m.dispatch.generation = dispatch_generation;
+    m.catalog.generation = catalog_generation;
     m.catalog.domains = "[]";
     auto add = [&](char const* alias, char const* canonical, char const* domain, char const* description, bool direct) {
       if(direct) m.provider_tools.push_back({alias, description, {{"type", "object"}}});
@@ -1006,7 +1007,7 @@ public:
       for(auto* item : items) out.push_back(item);
       return out;
     };
-    ex::search::Manifest rank{1, {{}, {}, {}, {}, {}, words({"math", "weather"}), words({"never", "not", "without"}), {}}, {}};
+    ex::search::Manifest rank{rank_generation, {{}, {}, {}, {}, {}, words({"math", "weather"}), words({"never", "not", "without"}), {}}, {}};
     rank.records.push_back({"facet_math",
                             "facet_math",
                             "math",
@@ -1086,6 +1087,20 @@ void test_transform_scope() {
 }
 
 void test_facet_search_rank() {
+  for(unsigned mismatch = 0; mismatch < 4; ++mismatch) {
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    auto facet = std::make_unique<RankedFacet>(1);
+    if(mismatch == 0) facet->generation = facet->dispatch_generation = facet->catalog_generation = facet->rank_generation = 0;
+    if(mismatch == 1) facet->dispatch_generation = 2;
+    if(mismatch == 2) facet->catalog_generation = 2;
+    if(mismatch == 3) facet->rank_generation = 2;
+    options.facet = std::move(facet);
+    auto error = take<b::ToolHostError>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    check(error.code == b::ToolHostCode::invalid_manifest && error.diagnostic == "inconsistent tool facet generation");
+    check(uv_loop_close(&loop) == 0);
+  }
   {
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
