@@ -29,6 +29,7 @@ struct ExternalChannelKind {
 };
 struct ExternalChannelDeclaration {
   std::string endpoint, kind, provider, version;
+  bool enabled = true;
 };
 struct ConfiguredChannelPlan {
   LocalSocketPlan sockets;

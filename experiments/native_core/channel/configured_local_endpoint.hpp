@@ -30,10 +30,11 @@ namespace pal::native_v1::channel {
   namespace plugins = config::plugins;
   std::optional<plugins::Roster> roster;
   std::optional<plugins::RuntimeChannelRoster> provider_roster;
-  std::set<std::string> bindings;
+  std::set<std::string> bindings, disabled_providers;
   for(auto& row : rows) {
     if(!row.enabled || row.detached) continue;
     if(row.kind != "socket" && row.kind != "null") {
+      bool enabled = true;
       auto adapter = std::ranges::find_if(external, [&](auto const& item) { return item.kind == row.kind; });
       if(source == ExternalProviderSource::declared_manifest) {
         if(!roster) {
@@ -44,6 +45,8 @@ namespace pal::native_v1::channel {
           auto preferences = plugins::read_snapshot(raw, true);
           if(auto* fault = std::get_if<plugins::Fault>(&preferences))
             return LocalSelectionFailure{C::storage, fault->sqlite_code, static_cast<int>(fault->stage)};
+          for(auto const& bundle : std::get<plugins::Snapshot>(preferences).bundles)
+            if(!bundle.enabled) disabled_providers.insert(bundle.id);
           auto observed = plugins::observe_roster(root, std::get<plugins::Snapshot>(std::move(preferences)));
           if(auto* fault = std::get_if<plugins::RosterFault>(&observed))
             return LocalSelectionFailure{C::provider_manifest, 0, static_cast<int>(fault->stage), fault->system};
@@ -79,6 +82,11 @@ namespace pal::native_v1::channel {
           if(adapter == external.end() || adapter->provider != physical->id || adapter->version != physical->version ||
              adapter->module != physical->native_module)
             return LocalSelectionFailure{C::provider_registration};
+          if(disabled_providers.contains(physical->id)) {
+            ++selected.unmounted;
+            if(physical->native_module != "pal.channel.native_installed_provider") continue;
+            enabled = false;
+          }
         } else {
           if(claimant == roster->rows.end()) return LocalSelectionFailure{adapter == external.end() ? C::unsupported : C::provider_manifest};
           if(!claimant->enabled || claimant->removal_pending) {
@@ -96,7 +104,7 @@ namespace pal::native_v1::channel {
       if(adapter == external.end()) return LocalSelectionFailure{C::unsupported};
       if(selected.sockets.size() + selected.sinks.size() + selected.external.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
       // The generic owner does not materialize private binding or credentials.
-      selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider, adapter->version});
+      selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider, adapter->version, enabled});
       continue;
     }
     if(row.kind == "null") {
@@ -131,7 +139,7 @@ namespace pal::native_v1::channel {
     if(row.kind == "socket") selected.sockets.push_back({root, std::move(row.id), std::move(*binding.value), 0});
     else selected.sinks.push_back({std::move(row.id)});
   }
-  if(selected.sockets.empty() && selected.external.empty()) return LocalSelectionFailure{C::missing};
+  if(selected.sockets.empty() && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::enabled)) return LocalSelectionFailure{C::missing};
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
   auto* closing = db.release();
   if((code = sqlite3_close(closing)) != SQLITE_OK) {

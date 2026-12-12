@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <vector>
+#include <map>
 
 namespace pal::native_v1::bootstrap {
 enum class ToolPluginAction { attach, detach, reload, enable, disable };
@@ -14,8 +14,12 @@ struct ToolPluginReceipt {
 };
 
 using PluginChangeDone = std::function<void(ToolPluginReceipt)>;
+struct ChannelProvider {
+  std::string version;
+  bool enabled;
+};
 struct ChannelPluginPort {
-  std::vector<std::string> providers;
+  std::map<std::string, ChannelProvider> providers;
   std::function<void(std::string, ToolPluginAction, PluginChangeDone)> change;
 };
 }

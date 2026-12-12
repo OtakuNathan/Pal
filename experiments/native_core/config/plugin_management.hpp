@@ -31,6 +31,7 @@ enum class Result {
 struct Facts {
   Source source;
   bool removal, enabled, attached, generation, rollback, previously_disabled;
+  bool commit_after_attach = false;
 };
 struct Begin {
   std::uint64_t correlation;
@@ -109,7 +110,7 @@ class Owner final {
     if(a.mode != Mode::disable && facts.removal) return finish(a, Status::error, Result::removal_pending);
     if(facts.source == Source::missing) return finish(a, Status::not_found, Result::missing);
     if(a.mode == Mode::enable) {
-      a.simple_enable = facts.source == Source::first_party && facts.attached;
+      a.simple_enable = (facts.source == Source::first_party || facts.commit_after_attach) && facts.attached;
       return advance(a, E::Stage, Action::stage_enable);
     }
     if(a.mode == Mode::disable) {
@@ -179,7 +180,7 @@ public:
         if(a.mode != Mode::enable) return finish(a, receipt->status, Result::operation);
         a.attach_status = receipt->status;
         if(a.attach_status != Status::ok) return advance(a, E::Restore, Action::restore_enable);
-        if(a.facts.source == Source::first_party) return advance(a, E::Commit, Action::commit_enable);
+        if(a.facts.source == Source::first_party || a.facts.commit_after_attach) return advance(a, E::Commit, Action::commit_enable);
         return finish(a, Status::ok, Result::operation);
       }
       break;

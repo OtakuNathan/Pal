@@ -1261,6 +1261,17 @@ public:
       if(auto failure = add_socket(root, std::move(value))) return failure;
     for(auto& value : declarations.external) {
       channel::HubIdentity identity{value.endpoint, value.provider, value.kind, {}};
+      if(!value.enabled) {
+        // Retain the configured hub identity without constructing a physical provider.
+        auto slot = std::make_unique<Slot>(nullptr, identity.kind);
+        slot->route_slot = slots_.size();
+        slot->declaration.emplace(std::move(value));
+        slots_.push_back(std::move(slot));
+        auto& hub = slots_.back()->hub;
+        if(auto fault = hub.begin(directory_, std::move(identity), true)) return fault;
+        if(auto fault = hub.detach(directory_, true)) return fault;
+        continue;
+      }
       auto transport = external_factory_->port->create(*loop_, value, std::uint64_t(slots_.size()) << human_scope_bits);
       if(auto failure = add(root, std::move(identity), {}, std::move(transport))) return failure;
       slots_.back()->declaration.emplace(std::move(value));

@@ -1,6 +1,8 @@
 #pragma once
 #include "pal_native/sqlite_helpers.hpp"
 #include "../persistence/legacy_display.hpp"
+#include "plugin_preferences.hpp"
+#include <filesystem>
 #include <array>
 #include <variant>
 #include <vector>
@@ -222,6 +224,42 @@ public:
     auto second = prepare(db.get(), "SELECT setting_key,setting_value,updated_at FROM pal_runtime_settings LIMIT 0");
     if(auto* error = std::get_if<Status>(&second)) return *error;
     return {};
+  }
+  Status set_channel_preference(std::string id, std::string version, bool enabled, std::string timestamp) {
+    if(!text(id) || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != id.npos || id == "." || id == ".." ||
+       !text(version) || !text(timestamp))
+      return {Code::invalid};
+    auto candidate = open();
+    if(auto* error = std::get_if<Status>(&candidate)) return *error;
+    auto db = std::get<sqlite::Database>(std::move(candidate));
+    auto* raw = db.get();
+    return transaction(
+               raw,
+               [&]() -> Reply {
+                 auto snapshot = plugins::read_snapshot(raw, false);
+                 if(auto* fault = std::get_if<plugins::Fault>(&snapshot)) return {failure(fault->sqlite_code)};
+                 if(!std::get<plugins::Snapshot>(snapshot).bundle_table_present) {
+                   if(auto status = execute(raw, plugins::bundle_schema, {}); !status.ok()) return {status};
+                 }
+                 auto path = (std::filesystem::path(path_).parent_path() / "channel/providers" / id).string();
+                 auto config = R"({"module_id":"channel_provider.)" + id +
+                               R"(","lifecycle_protocol":"raii.v1","requires_ports":["channel:provider_manager"],"legacy_channel":true})";
+                 auto written = execute(
+                     raw,
+                     "INSERT INTO plugin_bundles(plugin_id,entrypoint,version,filesystem_path,enabled,attached,config_blob,last_load_status,last_error,created_at,updated_at)"
+                     " VALUES(?1,'',?2,?3,?4,?4,?5,CASE WHEN ?4=1 THEN 'attached' ELSE 'disabled' END,NULL,?6,?6)"
+                     " ON CONFLICT(plugin_id) DO UPDATE SET enabled=excluded.enabled,attached=excluded.attached,last_load_status=excluded.last_load_status,updated_at=excluded.updated_at",
+                     {id, version, path, int(enabled), config, timestamp});
+                 if(!written.ok()) return {written};
+                 if(sqlite3_changes(raw) != 1) return {failure(SQLITE_CONSTRAINT)};
+                 auto checked = query(raw, "WHERE plugin_id=?1", {id});
+                 if(!checked.status.ok()) return checked;
+                 if(checked.rows.size() != 1 || checked.rows[0].enabled != enabled || checked.rows[0].attached != enabled ||
+                    checked.rows[0].updated != timestamp)
+                   return {failure(SQLITE_CONSTRAINT)};
+                 return {};
+               })
+        .status;
   }
   Reply apply(Command command) {
     auto candidate = open();

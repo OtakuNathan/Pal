@@ -1118,8 +1118,8 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     if(!host->impl_->shared_facet_->facet) return ToolHostError{ToolHostCode::invalid_manifest, "missing plugin facet"};
     host->management_.reset(new(std::nothrow) Management(lease::access::make_rw(*host), host->generation()));
     if(!host->management_ || !host->management_->state) return ToolHostError{ToolHostCode::invalid_manifest, "plugin management allocation failed"};
-    for(auto const& id : channels.providers)
-      if(!channels.change || id.empty() || std::ranges::find(installed, id) != installed.end())
+    for(auto const& [id, info] : channels.providers)
+      if(info.version.empty() || !channels.change || id.empty() || std::ranges::find(installed, id) != installed.end())
         return ToolHostError{ToolHostCode::invalid_manifest, "ambiguous channel management target"};
     host->management_->state->channels = std::move(channels);
     host->management_->state->task_events = std::move(task_events);
@@ -1134,6 +1134,8 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
     }
     if(!host->management_->configure_dependencies()) return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool dependency graph"};
+    for(auto const& [id, info] : host->management_->state->channels.providers)
+      host->management_->state->entries.try_emplace(id, Management::Registration{info.enabled, info.enabled, {}, true, {}, {}, info.version});
   }
   return host;
 }
@@ -1320,8 +1322,16 @@ auto NativeToolExecutionHost::Management::Preference::apply() const -> Preferenc
     if(!now) return {status};
     pd::Owner storage;
     if(auto configured = storage.configure_preferences(database); !configured.ok()) return {configured};
-    status = storage.apply(pd::PreferenceSet{"plugin.enabled:" + id, std::move(*now), *desired ? "true" : "false"}).status;
+    if(!channel_version.empty()) status = storage.set_channel_preference(id, channel_version, *desired, *now);
+    else status = storage.apply(pd::PreferenceSet{"plugin.enabled:" + id, std::move(*now), *desired ? "true" : "false"}).status;
     if(status.extent != pd::Extent::unknown && (!status.ok() || status.extent == pd::Extent::committed)) return {status};
+  }
+  if(!channel_version.empty()) {
+    auto read = config::plugins::read(database);
+    if(auto* fault = std::get_if<config::plugins::Fault>(&read)) return {status, {}, fault->sqlite_code};
+    for(auto const& bundle : std::get<config::plugins::Snapshot>(read).bundles)
+      if(bundle.id == id) return {status, bundle.enabled};
+    return {status, default_enabled};
   }
   auto read = config::plugins::observe_first_party(database, id);
   if(auto* fault = std::get_if<config::plugins::Fault>(&read)) return {status, {}, fault->sqlite_code};

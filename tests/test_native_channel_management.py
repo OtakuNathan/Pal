@@ -1,8 +1,11 @@
 """Live provider replacement through installed Pal, its socket and a local model."""
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import time
+
+import pytest
 
 from tests.isolated_demo.developer.test_native_active_tools import (
     _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
@@ -79,7 +82,8 @@ def native_registration():
 ''')
 
 
-def test_installed_live_channel_management():
+@pytest.mark.parametrize("persistent", [False, True])
+def test_installed_live_channel_management(persistent):
     requests = []
     pending = []
 
@@ -116,37 +120,83 @@ def test_installed_live_channel_management():
             with installed_services(root, url, "checklist", management=True, channel_fixture=_providers):
                 check(("start", "old"))
                 revision = root / "channel/providers/fixture-provider/revision.py"
-                revision.write_text('revision = "new"\n')
-                assert '"attached":true' in manage("attach")
+                if persistent:
+                    result = manage("disable")
+                    assert '"enabled":false' in result and '"attached":false' in result, result
+                    check(("stop", "old"))
+                else:
+                    revision.write_text('revision = "new"\n')
+                    assert '"attached":true' in manage("attach")
+                    check()
+                    assert '"logical_unload_committed":true' in manage("reload")
+                    check(("stop", "old"), ("start", "new"))
+                    assert '"attached":false' in manage("detach")
+                    check(("stop", "new"))
+                    manage("detach")
+                    check()
+                    manage("attach")
+                    check(("start", "new"))
+                    (root / "reject").touch()
+                    failure = manage("reload", ok=False)
+                    assert '"attached":false' in failure and '"logical_unload_committed":true' in failure, failure
+                    check(("stop", "new"), ("start", "new"), ("stop", "new"))
+                    (root / "reject").unlink()
+                    # This fails before a queue or a libuv poll handle exists.
+                    revision.write_text('raise ValueError("invalid provider")\n')
+                    failed = manage("attach", ok=False)
+                    assert '"attached":false' in failed and "startup failed" in failed, failed
+                    check()
+                    revision.write_text('revision = "new"\n')
+                    (root / "emit").write_text("/status")
+                    manage("attach")
+                    deadline = time.monotonic() + 5
+                    while "reply first new" not in trace.read_text() and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    assert "Usage" in (root / "reply").read_text()
+                    assert len(requests) == 16
+                    assert "private-target" not in json.dumps(requests)
+                    assert all(req["tools"] == requests[0]["tools"] for req in requests)
+                    return
+
+            def preference():
+                with sqlite3.connect(root / "pal.sqlite3") as conn:
+                    return conn.execute("SELECT enabled, attached, config_blob FROM plugin_bundles "
+                                        "WHERE plugin_id='fixture-provider'").fetchone()
+
+            enabled, attached, config = preference()
+            assert (enabled, attached) == (0, 0)
+            assert json.loads(config)["legacy_channel"]
+            with sqlite3.connect(root / "pal.sqlite3") as conn:
+                # A previous process's attached bit cannot authorize a cold start.
+                conn.execute("""UPDATE plugin_bundles SET attached=1, config_blob='{"private":1}'
+                                WHERE plugin_id='fixture-provider'""")
+            revision.write_text('raise ValueError("invalid provider")\n')
+            with installed_services(root, url, restart=True):
                 check()
-                assert '"logical_unload_committed":true' in manage("reload")
-                check(("stop", "old"), ("start", "new"))
+                for operation in ("attach", "reload"):
+                    assert "disabled" in manage(operation, ok=False)
+                assert "startup failed" in manage("enable", ok=False)
+                assert preference()[0] == 0
+                check()
+                revision.write_text('revision = "enabled"\n')
+                with sqlite3.connect(root / "pal.sqlite3") as conn:
+                    conn.execute("""CREATE TRIGGER refuse BEFORE UPDATE ON plugin_bundles
+                                    WHEN NEW.enabled=1 BEGIN SELECT RAISE(IGNORE); END""")
+                rejected = manage("enable", ok=False)
+                assert "preference write failed" in rejected and '"attached":true' in rejected, rejected
+                assert preference()[0] == 0
+                check(("start", "enabled"))
+                with sqlite3.connect(root / "pal.sqlite3") as conn:
+                    conn.execute("DROP TRIGGER refuse")
+                assert '"enabled":true' in manage("enable")
+                check()
+                assert preference() == (1, 1, '{"private":1}')
+            check(("stop", "enabled"))
+            with installed_services(root, url, restart=True):
+                check(("start", "enabled"))
                 assert '"attached":false' in manage("detach")
-                check(("stop", "new"))
-                manage("detach")
-                check()
-                manage("attach")
-                check(("start", "new"))
-                (root / "reject").touch()
-                failure = manage("reload", ok=False)
-                assert '"attached":false' in failure and '"logical_unload_committed":true' in failure, failure
-                check(("stop", "new"), ("start", "new"), ("stop", "new"))
-                (root / "reject").unlink()
-                # This fails before a queue or a libuv poll handle exists.
-                revision.write_text('raise ValueError("invalid provider")\n')
-                failed = manage("attach", ok=False)
-                assert '"attached":false' in failed and "startup failed" in failed, failed
-                check()
-                revision.write_text('revision = "new"\n')
-                (root / "emit").write_text("/status")
-                manage("attach")
-                deadline = time.monotonic() + 5
-                while "reply first new" not in trace.read_text() and time.monotonic() < deadline:
-                    time.sleep(.02)
-                assert "Usage" in (root / "reply").read_text()
-                assert len(requests) == 16
-                assert "private-target" not in json.dumps(requests)
-                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+                check(("stop", "enabled"))
+                assert preference()[0] == 1
     finally:
         server.shutdown()
         server.server_close()

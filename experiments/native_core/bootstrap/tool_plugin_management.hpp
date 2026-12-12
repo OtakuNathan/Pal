@@ -28,6 +28,8 @@ struct NativeToolExecutionHost::Management {
     bool default_enabled = true;
     std::vector<std::string> dependencies{};
     std::set<std::string> suspended_by{};
+    std::string channel_version{};
+    std::uint64_t channel_revision = 1;
   };
   struct Transaction {
     std::string id, target;
@@ -71,7 +73,8 @@ struct NativeToolExecutionHost::Management {
 
   std::vector<graph::Node> nodes() const {
     std::vector<graph::Node> values;
-    for(auto const& [id, e] : state->entries) values.push_back({id, e.dependencies, {}, e.attached || !e.cleanup_error.empty()});
+    for(auto const& [id, e] : state->entries)
+      if(e.channel_version.empty()) values.push_back({id, e.dependencies, {}, e.attached || !e.cleanup_error.empty()});
     return values;
   }
   bool configure_dependencies() const {
@@ -95,8 +98,8 @@ struct NativeToolExecutionHost::Management {
     auto tx = std::move(*state->current);
     state->current.reset();
     auto const& entry = state->entries.find(tx.id)->second;
-    tx.finish(
-        {ok, tx.changed, tx.unloaded, entry.attached, state->host->generation(), std::move(tx.error), entry.enabled, tx.write_unknown, tx.reconciliation_only});
+    tx.finish({ok, tx.changed, tx.unloaded, entry.attached, entry.channel_version.empty() ? state->host->generation() : entry.channel_revision,
+               std::move(tx.error), entry.enabled, tx.write_unknown, tx.reconciliation_only});
   }
   void failure(std::string error) const {
     state->current->error = std::move(error);
@@ -117,6 +120,7 @@ struct NativeToolExecutionHost::Management {
     std::string database, id;
     std::optional<bool> desired;
     bool default_enabled;
+    std::string channel_version;
     PreferenceReply apply() const;
   };
   void preference_result(PreferenceReply reply) const {
@@ -129,8 +133,15 @@ struct NativeToolExecutionHost::Management {
       if(!reply.observed) {
         auto done = std::move(tx.finish);
         auto diagnostic = tx.error + " Preference read failed (SQLite " + std::to_string(reply.read_error) + "). The next request will only recheck storage.";
-        ToolPluginReceipt receipt{false,         tx.changed, tx.unloaded,           entry.attached, state->host->generation(), std::move(diagnostic),
-                                  entry.enabled, true,       tx.reconciliation_only};
+        ToolPluginReceipt receipt{false,
+                                  tx.changed,
+                                  tx.unloaded,
+                                  entry.attached,
+                                  entry.channel_version.empty() ? state->host->generation() : entry.channel_revision,
+                                  std::move(diagnostic),
+                                  entry.enabled,
+                                  true,
+                                  tx.reconciliation_only};
         auto id = tx.id;
         state->unconfirmed.emplace(std::move(id), std::move(tx));
         state->current.reset();
@@ -156,9 +167,9 @@ struct NativeToolExecutionHost::Management {
   }
   void submit_preference(std::optional<bool> desired) const {
     auto& tx = *state->current;
-    auto code =
-        state->host->submit_lane<Preference, PreferenceReply>({state->database, tx.id, desired, state->entries.find(tx.id)->second.default_enabled},
-                                                              [port = continuation](PreferenceReply reply) { port->preference_result(std::move(reply)); });
+    auto code = state->host->submit_lane<Preference, PreferenceReply>(
+        {state->database, tx.id, desired, state->entries.find(tx.id)->second.default_enabled, state->entries.find(tx.id)->second.channel_version},
+        [port = continuation](PreferenceReply reply) { port->preference_result(std::move(reply)); });
     if(code != Enqueue::queued) preference_result({{pd::Code::unavailable}, {}, SQLITE_ABORT});
   }
   void manage(pm::Step step) const {
@@ -180,6 +191,7 @@ struct NativeToolExecutionHost::Management {
     case pm::Action::detach:
       return withdraw();
     case pm::Action::attach:
+      if(!state->entries.find(tx.id)->second.channel_version.empty()) return channel_action(ToolPluginAction::attach);
       return mount(start_mount(tx.id));
     default:
       return failure("unexpected plugin preference operation");
@@ -269,7 +281,22 @@ struct NativeToolExecutionHost::Management {
       }
     }
   }
+  void channel_action(ToolPluginAction action) const {
+    state->channels.change(state->current->id, action, [owner = continuation](ToolPluginReceipt receipt) {
+      auto& tx = *owner->state->current;
+      auto& entry = owner->state->entries.find(tx.id)->second;
+      if(receipt.generation) {
+        entry.attached = receipt.attached;
+        entry.channel_revision = receipt.generation;
+      }
+      tx.changed |= receipt.changed;
+      tx.unloaded |= receipt.logical_unload_committed;
+      tx.error = std::move(receipt.diagnostic);
+      owner->child_done(receipt.ok ? Status::ok : Status::error);
+    });
+  }
   void withdraw() const {
+    if(!state->entries.find(state->current->id)->second.channel_version.empty()) return channel_action(ToolPluginAction::detach);
     auto& tx = *state->current;
     batch(tx.batch.begin({1, pb::Mode::detach, tx.id, true, nodes()}));
   }
@@ -416,22 +443,18 @@ struct NativeToolExecutionHost::Management {
     if(!ok) errors.values.push_back(tx.error);
     retired(std::move(errors));
   }
-  bool manages(std::string id) const {
-    return state->entries.contains(id) || std::ranges::find(state->channels.providers, id) != state->channels.providers.end();
-  }
+  bool manages(std::string id) const { return state->entries.contains(id); }
   Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
     auto found = state->entries.find(id);
     if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
     if(state->current) return Enqueue::full;
-    if(found == state->entries.end()) {
-      if(!manages(id) || !state->channels.change) return Enqueue::invalid;
+    if(found == state->entries.end()) return Enqueue::invalid;
+    bool channel = !found->second.channel_version.empty();
+    if(channel) {
       if(!state->host->reserve_channel_change()) return Enqueue::closed;
-      state->current.emplace();
-      state->channels.change(std::move(id), action, [owner = continuation, done = std::move(done)](ToolPluginReceipt receipt) mutable {
-        owner->state->current.reset();
+      done = [owner = continuation, done = std::move(done)](ToolPluginReceipt receipt) mutable {
         owner->state->host->settle_channel_change(std::move(done), std::move(receipt));
-      });
-      return Enqueue::queued;
+      };
     }
     auto& entry = found->second;
     state->current.emplace();
@@ -446,6 +469,7 @@ struct NativeToolExecutionHost::Management {
       tx.reconciliation_only = true;
       submit_preference(std::nullopt);
     } else if(!entry.cleanup_error.empty()) failure(entry.cleanup_error);
+    else if(channel && entry.enabled && action == ToolPluginAction::reload) channel_action(action);
     else if(action == ToolPluginAction::detach) withdraw();
     else
       manage(tx.management.begin({1,
@@ -454,7 +478,8 @@ struct NativeToolExecutionHost::Management {
                                   : action == ToolPluginAction::disable ? pm::Mode::disable
                                                                         : pm::Mode::reload,
                                   tx.id,
-                                  {pm::Source::first_party, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled}}));
+                                  {channel ? pm::Source::third_party : pm::Source::first_party, false, entry.enabled, entry.attached, entry.attached, false,
+                                   !entry.enabled, channel}}));
     return Enqueue::queued;
   }
 };

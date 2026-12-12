@@ -1364,8 +1364,9 @@ public:
       }
       declarations.sockets.push_back(std::get<channel::LocalSocketDeclaration>(std::move(configured)));
     }
-    if(declarations.sockets.empty() && declarations.external.empty()) return false;
-    auto channel_id = declarations.sockets.empty() ? declarations.external.front().endpoint : declarations.sockets.front().endpoint;
+    auto active_provider = std::ranges::find_if(declarations.external, &channel::ExternalChannelDeclaration::enabled);
+    if(declarations.sockets.empty() && active_provider == declarations.external.end()) return false;
+    auto channel_id = declarations.sockets.empty() ? active_provider->endpoint : declarations.sockets.front().endpoint;
     auto unmounted = declarations.unmounted + (declarations.sockets.empty() ? 0 : declarations.sockets.front().unmounted);
     std::vector<std::string> channel_ids, sink_ids;
     for(auto const& declaration : declarations.sockets) channel_ids.push_back(declaration.endpoint);
@@ -1373,7 +1374,8 @@ public:
       channel_ids.push_back(declaration.endpoint);
       sink_ids.push_back(declaration.endpoint);
     }
-    for(auto const& declaration : declarations.external) channel_ids.push_back(declaration.endpoint);
+    for(auto const& declaration : declarations.external)
+      if(declaration.enabled) channel_ids.push_back(declaration.endpoint);
     auto graph = host_->transfer_text_graph(cold);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
@@ -1410,10 +1412,9 @@ public:
         }
         for(auto const& binding : declarations.external) {
           auto& ids = tool_options.channel_plugins.providers;
-          if(std::ranges::find(ids, binding.provider) == ids.end() && std::ranges::any_of(external_factory_.kinds, [&](auto const& kind) {
-               return kind.provider == binding.provider && kind.module == "pal.channel.native_installed_provider";
-             }))
-            ids.push_back(binding.provider);
+          if(std::ranges::any_of(external_factory_.kinds,
+                                 [&](auto const& kind) { return kind.provider == binding.provider && kind.module == "pal.channel.native_installed_provider"; }))
+            ids.try_emplace(binding.provider, ChannelProvider{binding.version, binding.enabled});
         }
         if(!tool_options.channel_plugins.providers.empty())
           tool_options.channel_plugins.change = [target = lease::access::make_ro(std::as_const(*socket))](std::string name, ToolPluginAction action,

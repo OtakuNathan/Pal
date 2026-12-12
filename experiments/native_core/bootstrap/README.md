@@ -3393,3 +3393,24 @@ The installed management test covers provider-originated busy refusal,
 sibling ingress recovery, same-version code edits, failed imports and
 second-endpoint startup failure. The reload operation preserves the cold
 command menu. Dynamic plugin controls require independent publication.
+
+### Installed channel startup preferences
+
+For configured installed providers the cold selector reads
+`plugin_bundles.enabled` in the endpoint inventory transaction. A disabled
+provider keeps detached hub pins for eligible endpoints. No physical
+registration is created and the endpoints are absent from the ready list.
+The previous process's attached bit is never a live registration.
+A disabled manifest or disabled endpoint still takes precedence.
+
+Temporary detach and reload leave startup preferences alone. Disable
+withdraws the group before writing. Enable uses the deferred commit path
+in plugin management, so failed registration cannot publish an enabled
+preference. This differs from the Python third-party path that staged a
+durable write and tried to restore it on failure. Configuration writes
+run on the existing worker lane, verify the row inside the transaction
+and preserve private bundle configuration. A rejected write can leave
+the live attachment different from the startup preference. Inspect both
+receipt fields. Retrying enable on a live group only retries persistence.
+An uncertain commit uses the existing observation and reconciliation
+protocol. No preference write can grant management of the default socket.

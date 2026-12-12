@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement and active-route refusal now have public management coverage. Complete dynamic plugin controls, provider preferences and remaining non-tool lifecycles |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Complete dynamic plugin controls, menus and remaining non-tool lifecycles |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22328,3 +22328,35 @@ loop. General plugin commands and dynamic menus remain open. The earlier
 Telegram cleanup observation remains on the final regression list.
 The source probe reports no known blockers and release_ready=false.
 No deployment.
+
+### 2026-12-12 — Stage 5, installed channel startup preferences
+
+Configured physical providers use the legacy plugin_bundles preference in
+the same cold snapshot as channel_endpoints. A dormant provider retains
+detached hub pins without importing its package. The manifest and endpoint
+must independently allow use. The mandatory socket has no management
+entry. No physical language ABI or tool surface change.
+
+The native management owner uses the existing deferred commit edges for
+installed channel enable. Registration completes before committing the
+preference, unlike the legacy third-party provisional write and restore.
+A SQLite refusal after publication reports both the live and persistent
+states. Retrying enable does not remount an already live group. The same
+worker lane and uncertain-write reconciliation handle both storage layouts.
+
+The isolated iso125 installation exercised the public management tool over
+a socket with two endpoints and an offline model. The restart check covers
+a stale attached bit, an invalid disabled package, explicit enable failure,
+RAISE(IGNORE), retry without duplicate startup, preservation of private
+configuration and a later cold start. The rebuilt CTest selection passed
+11/11. PluginManagementSafety and ChannelHub checks ran actual TLC with
+generated relations and expected mutant counterexamples (mgmt-tlc-RWdLTR,
+channel-tlc-boUNow). Unsuppressed Valgrind on native_tool_execution_driver
+reported zero errors and zero lost bytes, with 912 bytes still reachable.
+This does not cover installed resident Valgrind or the final legacy matrix.
+
+Focused installed channel, plugin management, physical adapter and import
+boundary tests passed 135/135 with three dependency warnings. The release
+probe still reports release_ready=false. Dynamic plugin controls, channel
+menu updates, remaining non-tool lifecycles and the Stage 6 composition
+checks remain open. No activation.

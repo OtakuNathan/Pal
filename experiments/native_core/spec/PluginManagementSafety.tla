@@ -2,12 +2,13 @@
 EXTENDS PluginManagementPhase, Naturals
 \* Human management of one plugin. Physical callbacks and preference
 \* writes give detached receipts; this models only their ordering.
-VARIABLES mode, first, existing, simple, seq, receipt, detached, staged, attachOK, attachFailed,
+\* Deferred preference commit covers first-party plugins and installed channels.
+VARIABLES mode, deferred, existing, simple, seq, receipt, detached, staged, attachOK, attachFailed,
           restoreEvidence, committed, disabled, success, closed, priorState, priorSeq, priorClosed, last
-vars == <<state,event,mode,first,existing,simple,seq,receipt,detached,staged,attachOK,attachFailed,
+vars == <<state,event,mode,deferred,existing,simple,seq,receipt,detached,staged,attachOK,attachFailed,
           restoreEvidence,committed,disabled,success,closed,priorState,priorSeq,priorClosed,last>>
 SafetyInit ==
-  /\ Init /\ mode \in {"reload","enable","disable"} /\ first \in BOOLEAN /\ existing \in BOOLEAN /\ simple \in BOOLEAN
+  /\ Init /\ mode \in {"reload","enable","disable"} /\ deferred \in BOOLEAN /\ existing \in BOOLEAN /\ simple \in BOOLEAN
   /\ seq=0 /\ receipt=0 /\ detached=FALSE /\ staged=FALSE /\ attachOK=FALSE /\ attachFailed=FALSE
   /\ restoreEvidence=0 /\ committed=FALSE /\ disabled=FALSE /\ success=FALSE /\ closed=FALSE
   /\ priorState=state /\ priorSeq=0 /\ priorClosed=FALSE /\ last="init"
@@ -24,7 +25,7 @@ Detach ==
 Stage ==
   /\ state="StageEnable"
   /\ ( ( /\ Next /\ event'="Finish" /\ UNCHANGED staged )
-       \/ ( /\ Next /\ event'=(IF first /\ simple THEN "Commit" ELSE "Attach") /\ staged'=TRUE ) )
+       \/ ( /\ Next /\ event'=(IF deferred /\ simple THEN "Commit" ELSE "Attach") /\ staged'=TRUE ) )
   /\ UNCHANGED <<detached,attachOK,attachFailed,restoreEvidence,committed,disabled,success>>
 Attach ==
   /\ state="Attach"
@@ -32,8 +33,8 @@ Attach ==
           /\ attachOK' \in BOOLEAN /\ success'=attachOK' /\ attachFailed'=~attachOK' )
        \/ ( /\ mode="enable" /\ Next /\ event'="Restore"
              /\ attachFailed'=TRUE /\ UNCHANGED <<attachOK,success>> )
-       \/ ( /\ mode="enable" /\ Next /\ event'=(IF first THEN "Commit" ELSE "Finish")
-             /\ attachOK'=TRUE /\ success'=~first /\ UNCHANGED attachFailed ) )
+       \/ ( /\ mode="enable" /\ Next /\ event'=(IF deferred THEN "Commit" ELSE "Finish")
+             /\ attachOK'=TRUE /\ success'=~deferred /\ UNCHANGED attachFailed ) )
   /\ UNCHANGED <<detached,staged,restoreEvidence,committed,disabled>>
 Restore ==
   /\ state="RestoreEnable" /\ Next /\ event'="Finish"
@@ -70,7 +71,7 @@ Close ==
   /\ closed'=TRUE /\ last'="close"
   /\ UNCHANGED <<seq,receipt,detached,staged,attachOK,attachFailed,restoreEvidence,committed,disabled,success>>
 SafetyNext ==
-  /\ (Start \/ Settle \/ Observe \/ Refuse \/ Close) /\ UNCHANGED <<mode,first,existing,simple>>
+  /\ (Start \/ Settle \/ Observe \/ Refuse \/ Close) /\ UNCHANGED <<mode,deferred,existing,simple>>
   /\ priorState'=state /\ priorSeq'=seq /\ priorClosed'=closed
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 ExactReceipt == last="settle" => receipt=priorSeq /\ seq=priorSeq+1
@@ -79,7 +80,7 @@ ReloadAfterCleanup == mode="reload" /\ existing /\ (state="Attach" \/ attachOK \
 DisableAfterCleanup == mode="disable" /\ existing /\ (state="DisableWrite" \/ disabled) => detached
 StagedBeforeEnable == mode="enable" /\ state \in {"Attach","RestoreEnable","CommitEnable"} => staged
 RestoreAfterFailedAttach == mode="enable" /\ state="Done" /\ attachFailed => restoreEvidence>0 /\ ~success
-CommitAfterSuccess == committed => staged /\ first /\ (attachOK \/ simple) /\ ~attachFailed
+CommitAfterSuccess == committed => staged /\ deferred /\ (attachOK \/ simple) /\ ~attachFailed
 WriteReceipt == last="settle" => (priorState="CommitEnable" => success=committed) /\ (priorState="DisableWrite" => success=disabled)
 ObservedIsNotCommit == last="observed" => state="Done" /\ receipt=priorSeq /\ seq=priorSeq+1 /\ ~success /\ ~committed /\ ~disabled
 UnreadableRetainsAttempt == last="unreadable" => state=priorState /\ seq=priorSeq /\ ~closed
