@@ -3,6 +3,8 @@
 Authoritative scope: [native_resident_cutover_plan.md](native_resident_cutover_plan.md).
 The production runtime stays on legacy while the cutover is incomplete.
 
+[Current stage and remaining gates](#cutover-status-20261212) · Entries below are chronological.
+
 ## 2026-12-06 — Independent resident owner target
 
 Baseline: development commit e8c1f556 (including the separately completed
@@ -22078,3 +22080,51 @@ errors and zero definite, indirect or possible loss, 896 reachable bytes.
 No whole-process memory claim or production activation. Event and artifact
 producer lifetimes, dependencies, recovery of unknown writes and final
 release gates remain open.
+
+<a id="cutover-status-20261212"></a>
+
+### 2026-12-12 — Stage reconciliation through 52a36141
+
+The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
+still apply. This updates the earlier registration checkpoint. The
+development checkout is on experiment/native-tool-facet-cutover.
+The independent Python comparison baseline remains 27874658.
+
+| Stage | Evidence available | Remaining work |
+| --- | --- | --- |
+| 0 | Separate baseline, native build and installed CLI | Pin final binary, SO and package provenance together |
+| 1 | Native history and two-track IR with checkpoint fixtures | Repeat replay and prefix stability on the final installation |
+| 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
+| 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
+| 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Coordinate task-event loans and polling with Bunshin retirement, dependent suspension and restoration, and unresolved writes. Verify control and channel replacement with in-flight replies |
+| 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
+
+The next implementation step is the task-event owner lifetime across a
+provider change. Check an outstanding loan, failed staging and an old
+callback after reattachment. Preserve the Manager process and Portal RPC
+boundary. Keep the mandatory socket, execution, memory and model services
+resident. The Artifact binding covers one dependency, not general graph
+retirement.
+
+**Evidence for this checkpoint**
+
+- ABI 47, private Linux iso112 executable SHA-256
+  6d468b7426820d577d9c099a95c5548c8f5c86d243f2c43a7d1ec2961ace29d4.
+  The cutover probe observed run, no known source blockers and
+  release_ready=false. The hash covers the executable only.
+- 228 focused cases passed with 17 warnings including actual Chromium
+  screenshots across Artifact withdrawal, reattachment and reload using
+  a local model peer. The package predates final annotation edits.
+  Artifact retirement conformance, safety and expected counterexamples
+  passed in mgmt-tlc-SwWdaX. No new state topology.
+- After annotation edits, the six exact failed node IDs from the
+  659cf5c3 four-batch snapshot passed alongside import boundaries and
+  Artifact tests (16 passed, six warnings). This focused run leaves
+  the original batch record unchanged. Direct schema check and mypy
+  on four adapter files passed. Extending strict mypy to
+  src/pal/artifact/capabilities.py reports four untyped decorators.
+- Pending release gates include the complete installed dogfood and
+  independent comparison, local four batches and skip review, native
+  and formal suites, type checks, decorated-path Memcheck and comparable
+  latency and memory measurements. No release derivation or activation.
