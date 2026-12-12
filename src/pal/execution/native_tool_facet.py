@@ -47,9 +47,10 @@ _BaseReply = tuple[
     FacetReceiptTuple | None,
 ]
 
-ToolFacetReply = _BaseReply | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]]
+ToolFacetReply = _BaseReply | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]] | tuple[str, str]
 
-ToolFacetRequest = tuple[str, str, str, str, str, str, int, int, int]
+_Call = tuple[str, str, str, str, str, str, int, int, int]
+ToolFacetRequest = _Call | tuple[*_Call, tuple[bool, str]]
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,7 @@ class FacetToolOutcome:
     contexts: tuple[FacetToolContext, ...] = ()
     receipt: FacetReceipt | None = None
     captures: tuple[ResultSnapshotRef, ...] = ()
+    transform: tuple[str, str] | None = None
 
 
 FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
@@ -149,6 +151,7 @@ class _RegisteredTool:
     approval_policy: FacetApprovalPolicy | None = None
     background_reader: bool = False
     publishes_captures: bool = False
+    transforms: bool = False
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
@@ -380,7 +383,10 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             and alias == "read_bunshin_task_result" and descriptor.canonical == "op_bunshin_read_task_result"
         )
         publishes = entry == "pal.plugins_builtin.web_fetch.native_tools" and entry in session.service_providers
-        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader, publishes)
+        transforms = (entry == "pal.plugins_builtin.skill.native_tools" and entry in session.service_providers
+                      and alias == "prepare_skill_candidate" and descriptor.canonical == "op_skill_assimilate"
+                      and descriptor.mode == "indirect")
+        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader, publishes, transforms)
 
 
 def open_tool_facet(root: str, owned_provider: str = "", service_providers: tuple[str, ...] = ()) -> int:
@@ -455,7 +461,8 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     if session is None:
         return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, (), None)
 
-    turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request
+    turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request[:9]
+    resumed = request[-1] if len(request) == 10 else None
     registered = session.tools.get(alias)
     if registered is None or registered.descriptor.canonical != canonical:
         err = json.dumps({"ok": False, "error": {"code": "unknown_tool", "message": f"unknown tool: {alias}", "retry": "correct_input"}})
@@ -482,6 +489,11 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
         "call_index": call_index,
         "batch_size": batch_size,
     }
+
+    if resumed is not None:
+        if not registered.transforms or mode != "indirect" or type(resumed) is not tuple or len(resumed) != 2 or type(resumed[0]) is not bool or type(resumed[1]) is not str:
+            return (False, False, "error", "", "", "", "invalid tool continuation", False, False, None, None, None, (), None)
+        context["transform"] = resumed
 
     # Preserve existing authorization & approval boundary before executing handler!
     if registered.descriptor.requires_approval:
@@ -513,6 +525,12 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     delivery = outcome.delivery
     diagnostic = "tool facet reply encoding failed"
     try:
+        if outcome.transform is not None:
+            if (not registered.transforms or resumed is not None or mode != "indirect" or delivery is not None
+                    or outcome.receipt or outcome.contexts or outcome.captures or outcome.ok
+                    or not all(type(text) is str and text for text in outcome.transform)):
+                raise ValueError("invalid tool transformation request")
+            return outcome.transform
         structured_json = json.dumps(outcome.structured, allow_nan=False, ensure_ascii=False) if outcome.structured is not None else ""
         encoded: list[FacetContextWire] = []
         for body in outcome.contexts:

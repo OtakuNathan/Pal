@@ -310,6 +310,10 @@ struct Evaluation {
     if(!outcome) return false;
     auto* result = std::get_if<ToolCallResult>(&*outcome);
     if(!result) {
+      if(std::holds_alternative<ToolTransform>(*outcome)) {
+        stage = "tool_requires_model";
+        return false;
+      }
       auto const& failure = std::get<Fault>(*outcome);
       std::fprintf(stderr, "tool failure kind=%d extent=%d\n", int(failure.kind), int(failure.extent));
       return false;

@@ -1,4 +1,5 @@
 #pragma once
+#include "tool_transform.hpp"
 #include "memory_checkpoint.hpp"
 #include "cache_hot_cancel.hpp"
 #include "passive_checkpoint_modules.hpp"
@@ -350,6 +351,7 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] DialogueStep transform(DialogueTicket, std::string call_id, ToolTransform);
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);
   [[nodiscard]] DialogueStep checkpoint_opening(DialogueTicket);
   [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false);

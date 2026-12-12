@@ -15,7 +15,7 @@ from pal.execution.native_tool_facet import (
 from pal.foundation import PalV2Database
 from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, mount_native_tool_provider
-from pal.plugins_builtin.skill.delivery import SkillDelivery
+from pal.plugins_builtin.skill.delivery import ResidentSkills, SkillDelivery
 from pal.skill import SkillService
 from pal.skill.capabilities import SkillIntrospectionProvider
 from pal.skill.models import SkillModel
@@ -23,7 +23,7 @@ from pal.skill.repository import SkillRepository
 
 
 NATIVE_SKILL_ALIASES = ("inject_skill", "inspect_skill_state", "read_skill", "search_skills")
-_WRITES = ("commit_skill_candidate", "update_skill")
+_WRITES = ("prepare_skill_candidate", "commit_skill_candidate", "update_skill")
 
 
 def _deny_approval(descriptor: FacetToolDescriptor, args: dict[str, Any], ctx: dict[str, Any]) -> bool:
@@ -74,9 +74,12 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
                 handler = delivery.wrap(descriptor.alias, handler)
             register(descriptor, handler)
 
+        service = (ResidentSkills(repository=delivery, pending_candidates=delivery.pending)
+                   if delivery else SkillService(repository=repository))
         session = mount_native_tool_provider(
             publish,
-            SkillIntrospectionProvider(service=SkillService(repository=delivery or repository)),
+            SkillIntrospectionProvider(service=service),
+            run_coroutines=writable,
             module_id="skill",
             lifecycle_scope=MODULE_TIER_DETACHABLE,
             detachable=True,

@@ -50,6 +50,34 @@ public:
                  "Do not modify files, configuration or runtime state, send messages, or perform any other operation with write side effects. "
                  "If a change is needed, explain the recommendation and leave execution to the main conversation.\n\nUser question:\n" +
                  question});
+    return assemble(std::move(user), ir::StableBatchList(std::move(leading), std::move(closed.series)), std::move(policy), std::move(surface), limits);
+  }
+  [[nodiscard]] static Result transform(std::string scope, std::string instruction, std::string source, model::HostGenerationPolicyQuery policy,
+                                        model::budget::Limits limits) {
+    ir::Message system;
+    system.role = ir::Role::system;
+    system.prompt_region = ir::Region::stable_system;
+    system.message_id = scope + ":system";
+    system.parts.emplace_back(ir::Text{std::move(instruction)});
+    auto fixed = ir::NativeValues::seal_messages({std::move(system)});
+    if(!std::holds_alternative<ir::MessageBatch>(fixed)) return history::TableOutcome{history::TableCode::schema, "transform instruction refused"};
+    ir::Message user;
+    user.message_id = scope + ":source";
+    user.prompt_region = ir::Region::active_input;
+    user.semantic_kind = "user_request";
+    user.parts.emplace_back(ir::Text{std::move(source)});
+    model::budget::Surface surface{};
+    surface.logical_scope_id = std::move(scope);
+    surface.policy.tool_choice = "none";
+    surface.policy.temperature = 0.1;
+    policy.request = {1600, {}, {}, {}, ir::ThinkingSelection::configured, {model::policy::Configured::unresolved, {}}};
+    policy.persist = false;
+    return assemble(std::move(user), ir::StableBatchList{std::get<ir::MessageBatch>(std::move(fixed))}, std::move(policy), std::move(surface), limits);
+  }
+
+private:
+  static Result assemble(ir::Message user, ir::StableBatchList stable, model::HostGenerationPolicyQuery policy, model::budget::Surface surface,
+                         model::budget::Limits limits) {
     auto sealed = ir::NativeValues::seal_messages({std::move(user)});
     if(auto* error = std::get_if<ir::Error>(&sealed)) return history::TableOutcome{history::TableCode::schema, "side-question message refused"};
     auto frozen = ir::NativeValues::compose_input({{std::get<ir::MessageBatch>(std::move(sealed)), 0, 1, ir::Region::active_input}});
@@ -57,7 +85,7 @@ public:
     auto active = ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(std::move(frozen)));
     if(!std::holds_alternative<ir::ActiveInput>(active)) return history::TableOutcome{history::TableCode::schema, "side-question active input refused"};
     auto right = std::get<ir::ActiveInput>(std::move(active));
-    auto stable = ir::StableBatchList(std::move(leading), std::move(closed.series));
+
     model::budget::Input budget{
         {policy.endpoint, surface.logical_scope_id}, model::budget::BoundaryProfile{policy.generation, policy.digest}, "[]", stable, ""};
     budget.active_input = right;
@@ -68,6 +96,8 @@ public:
     preparation.require_active_route = true;
     return TransientProjection(std::move(preparation), std::move(layout));
   }
+
+public:
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
   // The admitted history snapshot is deliberately retained, not re-read
   // after the main turn publishes another record. Model binding is checked

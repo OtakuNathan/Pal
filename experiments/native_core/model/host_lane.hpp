@@ -5117,8 +5117,8 @@ private:
   template <class Done> static void generate_human_on_lane(ModelHostState& state, BoundHumanGenerate value, Done done) {
     auto const& seed = value.input.opening.seed;
     const bool ordinary = value.kind == HumanGenerateKind::ordinary;
-    const bool valid_tools = ordinary ? (seed.right->policy.tool_choice == "none" || seed.right->policy.tool_choice == "auto")
-                                      : (ir::tool_definitions(seed.right->tools).empty() && seed.right->policy.tool_choice == "none");
+    const bool valid_tools = seed.right && (ordinary ? (seed.right->policy.tool_choice == "none" || seed.right->policy.tool_choice == "auto")
+                                                     : (ir::tool_definitions(seed.right->tools).empty() && seed.right->policy.tool_choice == "none"));
     if(!seed.catalog || bool(seed.semantic_prefix) != (value.kind == HumanGenerateKind::semantic_compact) || seed.opaque_prefix || seed.opaque_successor ||
        (seed.semantic_handoff && !seed.semantic_prefix) || !seed.right || !valid_tools) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human accounting route")));
@@ -5131,6 +5131,12 @@ private:
         return;
       }
       purpose = GenerationPurpose::side_question;
+    } else if(value.kind == HumanGenerateKind::tool_transform) {
+      if(!seed.right->logical_scope_id.starts_with("transform:") || value.prompt_debug || value.input.stream || value.input.opening.poll) {
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid isolated tool transform")));
+        return;
+      }
+      purpose = GenerationPurpose::tool_transform;
     } else if(value.kind == HumanGenerateKind::semantic_compact) purpose = GenerationPurpose::semantic_compaction;
     else if(value.kind != HumanGenerateKind::ordinary) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human generation purpose")));

@@ -210,6 +210,7 @@ class SideOwner {
     std::optional<m::HostNumber> stream;
     ir::ResponseRef staged;
     bool prompt_debug = false;
+    m::HumanGenerateKind kind = m::HumanGenerateKind::side_question;
   };
   std::optional<Current> current_;
   template <E Event, class Input> std::variant<DialogueWait, DialogueFault> arm(m::ModelHostPort& model, DialogueOperation operation, Input input) {
@@ -267,10 +268,9 @@ class SideOwner {
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refused = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refused)));
-    auto result = arm<E::Open>(model, DialogueOperation::open,
-                               m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.response, turn.streaming},
-                                                     m::HumanGenerateKind::side_question,
-                                                     turn.prompt_debug});
+    auto result =
+        arm<E::Open>(model, DialogueOperation::open,
+                     m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.response, turn.streaming}, turn.kind, turn.prompt_debug});
     if(auto* error = std::get_if<DialogueFault>(&result)) return fail_before_stream(std::move(*error));
     turn.report.extent = m::Extent::unknown;
     return {std::get<DialogueWait>(std::move(result))};
@@ -313,12 +313,13 @@ public:
   [[nodiscard]] bool busy() const noexcept { return current_.has_value() || pending_.has_value(); }
   [[nodiscard]] bool faulted() const noexcept { return phase_.state() == S::Faulted; }
   [[nodiscard]] SideStep begin(m::ModelHostPort& model, pr::TransientProjection projection, std::string turn, std::string response, std::uint32_t timeout,
-                               bool stream, bool prompt_debug) {
+                               bool stream, bool prompt_debug, m::HumanGenerateKind kind = m::HumanGenerateKind::side_question) {
     if(busy() || phase_.state() != S::Idle) return {fault(DialogueCode::busy)};
     if(!phase_.dispatch<E::Begin>()) return {fault(DialogueCode::invariant)};
     current_.emplace(Current{std::move(projection), std::move(response), timeout, stream, {std::move(turn)}});
     current_->report.transient = true;
     current_->prompt_debug = prompt_debug;
+    current_->kind = kind;
     auto result = arm<E::Measure>(model, DialogueOperation::prepare, current_->projection.preparation());
     if(auto* error = std::get_if<DialogueFault>(&result)) return fail_before_stream(std::move(*error));
     return {std::get<DialogueWait>(std::move(result))};
@@ -436,6 +437,7 @@ class DialogueOwner::Impl {
     std::uint64_t batch_id = 0;
     std::vector<ir::ToolCallLocator> expected_calls;
     std::size_t recorded_calls = 0;
+    std::optional<DialogueTicket> transformed{};
     // Per expected call, the context its tool declared; published together once the batch is complete.
     std::vector<std::vector<h::ToolContextBody>> tool_contexts;
     std::vector<ir::SnapshotRef> captures;
@@ -2333,6 +2335,23 @@ public:
   DialogueStep accept(DialogueTicket ticket, bool finalization, std::string fallback_reply) {
     return accept_ready(ticket, finalization, std::move(fallback_reply));
   }
+  DialogueStep transform(DialogueTicket ticket, std::string call_id, ToolTransform input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact_completion(ticket, S::ToolBatch)) return fault(DialogueCode::stale);
+    auto& turn = *turn_;
+    if(turn.transformed == ticket) return fault(DialogueCode::stale);
+    if(!turn.batch_round || turn.recorded_calls >= turn.expected_calls.size() || turn.expected_calls[turn.recorded_calls].call_id != call_id ||
+       input.instruction.empty() || input.source.empty())
+      return fault(DialogueCode::invalid);
+    if(!side_available() || side_.busy()) return fault(DialogueCode::busy);
+    turn.transformed = ticket;
+    auto scope = "transform:" + std::to_string(ticket.session) + ":" + std::to_string(ticket.sequence);
+    auto captured = pr::TransientProjection::transform(scope, std::move(input.instruction), std::move(input.source), turn.input.policy, turn.input.limits);
+    if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
+    if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);
+    return side_result(side_.begin(*model_, std::get<pr::TransientProjection>(std::move(captured)), scope, scope + ":answer", turn.input.timeout_ms, false,
+                                   false, m::HumanGenerateKind::tool_transform));
+  }
   DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
                                   std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
     return record_tool_ready(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint),
@@ -2951,6 +2970,9 @@ DialogueStep DialogueOwner::preflight(DialogueTicket ticket, bool finalization) 
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) { return impl_->submit(ticket); }
 DialogueStep DialogueOwner::accept(DialogueTicket ticket, bool finalization, std::string fallback_reply) {
   return impl_->accept(ticket, finalization, std::move(fallback_reply));
+}
+DialogueStep DialogueOwner::transform(DialogueTicket ticket, std::string call_id, ToolTransform input) {
+  return impl_->transform(ticket, std::move(call_id), std::move(input));
 }
 DialogueStep DialogueOwner::record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
                                                std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint,

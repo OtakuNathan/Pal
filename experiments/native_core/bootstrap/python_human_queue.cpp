@@ -283,6 +283,14 @@ template <> struct py_backend::converter<gf::Reply> {
 };
 template <> struct py_backend::converter<b::ToolFacetInvokeRequest> {
   static PyObject* to(context_t& ctx, b::ToolFacetInvokeRequest value) {
+    if(value.transform)
+      return Py_BuildValue("(NNNNNNKKK(ON))", Backend::converter<std::string>::to(ctx, std::move(value.turn_id)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.call_id)), Backend::converter<std::string>::to(ctx, std::move(value.alias)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.canonical)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.arguments_json)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.mode)), static_cast<unsigned long long>(value.round_index),
+                           static_cast<unsigned long long>(value.call_index), static_cast<unsigned long long>(value.batch_size),
+                           value.transform->completed ? Py_True : Py_False, Backend::converter<std::string>::to(ctx, std::move(value.transform->text)));
     return Py_BuildValue("(NNNNNNKKK)", Backend::converter<std::string>::to(ctx, std::move(value.turn_id)),
                          Backend::converter<std::string>::to(ctx, std::move(value.call_id)), Backend::converter<std::string>::to(ctx, std::move(value.alias)),
                          Backend::converter<std::string>::to(ctx, std::move(value.canonical)),
@@ -295,6 +303,15 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
   static optional<b::ToolFacetInvokeReply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row)) return {};
     auto const size = PyTuple_GET_SIZE(row);
+    if(size == 2) {
+      auto instruction = string_value(ctx, PyTuple_GET_ITEM(row, 0));
+      auto source = string_value(ctx, PyTuple_GET_ITEM(row, 1));
+      if(!instruction || !source || instruction->empty() || source->empty()) return {};
+      b::ToolFacetInvokeReply request;
+      request.transport_ok = true;
+      request.transform = b::ToolTransform{std::move(*instruction), std::move(*source)};
+      return request;
+    }
     // The twelfth position was the reply's end until tools could declare context; a reply without it is whole.
     if(size != 12 && size != 13 && size != 14 && size != 15) return {};
     auto* t_ok = PyTuple_GET_ITEM(row, 0);

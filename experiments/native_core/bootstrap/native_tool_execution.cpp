@@ -713,7 +713,7 @@ struct NativeToolExecutionHost::Impl {
     job->recall = std::move(recall);
     job->mutation = std::move(mutation);
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
-                       std::move(mode), req.round_index, req.position.index, req.position.count};
+                       std::move(mode), req.round_index, req.position.index, req.position.count,   std::move(req.transform)};
     job->original = std::move(req);
     job->max_inline_chars = max_inline_chars_;
     job->snapshot_root = snapshot_root_;
@@ -754,6 +754,18 @@ struct NativeToolExecutionHost::Impl {
            auto diagnostic = reply.diagnostic.empty() ? std::string("tool facet transport failure") : std::move(reply.diagnostic);
            if(!abort_unpublished()) diagnostic += "; unpublished delivery abort failed";
            cb(Fault{FaultKind::transport, Extent::uncertain, std::move(diagnostic)});
+           return;
+         }
+         if(reply.transform) {
+           if(self->invoke_req.alias != "prepare_skill_candidate" || self->invoke_req.canonical != "op_skill_assimilate" ||
+              self->invoke_req.mode != "indirect" || self->invoke_req.transform || reply.delivery_token || reply.receipt || !reply.captures.empty() ||
+              reply.ok || !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || reply.finalization_required ||
+              reply.stop_after_batch) {
+             auto aborted = abort_unpublished();
+             cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid tool transform" : "invalid tool transform; abort failed"});
+             return;
+           }
+           cb(std::move(*reply.transform));
            return;
          }
          if(reply.receipt && !reply.receipt->valid(reply.ok)) {

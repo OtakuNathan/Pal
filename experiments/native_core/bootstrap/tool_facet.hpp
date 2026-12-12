@@ -41,6 +41,7 @@ struct ToolFacetInvokeRequest {
   std::uint64_t round_index = 0;
   std::uint64_t call_index = 0;
   std::uint64_t batch_size = 1;
+  std::optional<ToolTransformResult> transform{};
 };
 
 struct ToolFacetInvokeReply {
@@ -65,6 +66,7 @@ struct ToolFacetInvokeReply {
     std::string coverage;
   };
   std::vector<Capture> captures{};
+  std::optional<ToolTransform> transform{};
 };
 
 // Pure C++ language-neutral facet for optional external/Python plugin tools.

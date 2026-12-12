@@ -1,4 +1,5 @@
 #pragma once
+#include "tool_transform.hpp"
 #include "../history/turn_table.hpp"
 #include "../channel/user_route.hpp"
 #include "../execution/result_policy.hpp"
@@ -19,6 +20,7 @@ struct ToolCallRequest {
   std::uint64_t round_index = 0;
   CallPosition position{0, 1, 0};
   bool allow_tools = true;
+  std::optional<ToolTransformResult> transform{};
 };
 // Execution facts travel beside the rendered result. Unspecified by an
 // extension is distinct from an explicit no-effect completion.
@@ -53,7 +55,7 @@ struct ToolCallResult {
   std::function<bool()> acknowledge;
   std::optional<InvocationReceipt> receipt;
 };
-using ToolCallOutcome = std::variant<ToolCallResult, Fault>;
+using ToolCallOutcome = std::variant<ToolCallResult, Fault, ToolTransform>;
 
 // Resident-affine asynchronous tool execution boundary.
 // submit_call must never block the FF/libuv loop; completion delivers

@@ -1015,7 +1015,7 @@ struct BoundRetainedGenerate {
 };
 // Explicit human ordinary/semantic compact generation; no tool surface
 // or recovery program. Each kind still uses its existing bound admission.
-enum class HumanGenerateKind { ordinary, semantic_compact, side_question };
+enum class HumanGenerateKind { ordinary, semantic_compact, side_question, tool_transform };
 struct BoundHumanGenerate {
   BoundRetainedGenerate input;
   HumanGenerateKind kind = HumanGenerateKind::ordinary;

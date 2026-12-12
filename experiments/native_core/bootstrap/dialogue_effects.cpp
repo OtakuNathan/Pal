@@ -224,6 +224,7 @@ class DialogueTextEffects::Impl {
     std::string binding, message;
     DialogueSideDone done;
     std::optional<Fault> stop_failure;
+    bool private_output = false;
   };
   std::optional<Side> side_;
   std::optional<DialogueWait> side_wait_;
@@ -369,7 +370,7 @@ class DialogueTextEffects::Impl {
     if(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(!side_) return;
       if(wait->delta) {
-        sink_->preview({side_->binding, side_->message, std::move(wait->delta->text)});
+        if(!side_->private_output) sink_->preview({side_->binding, side_->message, std::move(wait->delta->text)});
         wait->delta.reset();
       }
       side_wait_ = std::move(*wait);
@@ -779,6 +780,47 @@ class DialogueTextEffects::Impl {
                            tools_enabled,
                            std::move(opening.handoffs)}));
   }
+  void submit_tool(Ticket ticket, std::size_t part_index, CallPosition position, std::optional<ToolTransformResult> resumed = {}) {
+    auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[part_index]);
+    active_->invoking_tool = true;
+    const bool resumed_once = resumed.has_value();
+    auto admitted =
+        tool_port_->submit_call({active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, position, true, std::move(resumed)},
+                                [this, ticket, call_id = call.call_id, tool_name = call.name, part_index, resumed_once](ToolCallOutcome outcome) mutable {
+                                  if(resumed_once && std::holds_alternative<ToolTransform>(outcome))
+                                    outcome = Fault{FaultKind::schema, Extent::uncertain, "repeated tool transformation"};
+                                  finish_invoke(ticket, std::move(call_id), std::move(tool_name), part_index, std::move(outcome));
+                                });
+    if(admitted != Enqueue::queued) {
+      active_->invoking_tool = false;
+      fault_pending({FaultKind::unavailable, Extent::not_applied, "native tool execution port rejected call"});
+    }
+  }
+  void resume_transform(Ticket ticket, std::size_t index, DialogueSideReceipt receipt) {
+    auto* work = active_ && pending_ ? std::get_if<Request<Invoke>>(&*pending_) : nullptr;
+    if(!work || !same(work->ticket, ticket)) return;
+    active_->invoking_tool = false;
+    if(auto* error = std::get_if<Fault>(&receipt)) return fault_pending(std::move(*error));
+    ToolTransformResult answer{false, "isolated generation unavailable, not submitted"};
+    if(auto* step = std::get_if<DialogueStep>(&receipt)) {
+      if(auto* error = std::get_if<DialogueFault>(step)) diagnose(*error);
+      if(auto* done = std::get_if<DialogueTurn>(step)) {
+        if(done->cleanup) {
+          diagnose(*done->cleanup);
+          return fault_pending(failure(*done->cleanup, Extent::uncertain));
+        }
+        if(done->failure) diagnose(*done->failure);
+        if(done->cancelled) return fault_pending({FaultKind::unavailable, Extent::uncertain, "tool transform cancelled"});
+        if(done->response && done->joined && !done->failure) {
+          answer = {true, {}};
+          for(auto const& part : done->response->message.parts)
+            if(auto* segment = std::get_if<ir::Text>(&part)) answer.text += segment->text;
+        } else if(done->extent == model::Extent::submitted) answer.text = "isolated generation failed after submission, do not automatically retry";
+        else if(done->extent != model::Extent::not_submitted) answer.text = "isolated generation failed with unknown submission, do not automatically retry";
+      }
+    }
+    submit_tool(ticket, index, work->input.position, std::move(answer));
+  }
   void finish_invoke(Ticket ticket, std::string call_id, std::string tool_name, std::size_t part_index, ToolCallOutcome outcome) {
     if(!on_owner()) return;
     auto* work = active_ && pending_ ? std::get_if<Request<Invoke>>(&*pending_) : nullptr;
@@ -790,12 +832,20 @@ class DialogueTextEffects::Impl {
     }
     active_->invoking_tool = false;
     if(auto* error = std::get_if<Fault>(&outcome)) return fault_pending(std::move(*error));
-    auto result = std::get<ToolCallResult>(std::move(outcome));
     auto batch_ticket = [&]() -> std::optional<DialogueTicket> {
       if(auto* batch = std::get_if<DialogueAcceptedBatch>(&active_->boundary)) return batch->ticket;
       if(auto* recorded = std::get_if<DialogueToolRecorded>(&active_->boundary)) return recorded->ticket;
       return {};
     }();
+    if(auto* transform = std::get_if<ToolTransform>(&outcome)) {
+      if(!batch_ticket || !active_->batch) return fault_pending({FaultKind::stale, Extent::not_applied, "transform outside native tool batch"});
+      if(side_) return resume_transform(ticket, part_index, DialogueStep{DialogueFault{DialogueCode::busy}});
+      active_->invoking_tool = true;
+      side_.emplace(
+          Side{{}, {}, [this, ticket, part_index](DialogueSideReceipt receipt) { resume_transform(ticket, part_index, std::move(receipt)); }, {}, true});
+      return consume_side(owner_->transform(*batch_ticket, std::move(call_id), std::move(*transform)));
+    }
+    auto result = std::get<ToolCallResult>(std::move(outcome));
     auto abort_unpublished = [&](Fault failure) {
       if(result.abort_delivery && !result.abort_delivery()) failure.diagnostic += "; tool delivery abort failed";
       fault_pending(std::move(failure));
@@ -1188,22 +1238,7 @@ public:
         if(locator.part_index >= active_->batch->response->message.parts.size() ||
            !std::holds_alternative<ir::ToolCall>(active_->batch->response->message.parts[locator.part_index]))
           fault_pending({FaultKind::schema, Extent::not_applied, "native tool call locator invalid"});
-        else {
-          auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[locator.part_index]);
-          auto ticket_copy = invoke->ticket;
-          auto call_id = call.call_id;
-          auto tool_name = call.name;
-          auto part_index = locator.part_index;
-          active_->invoking_tool = true;
-          auto admitted = tool_port_->submit_call({active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, pos, true},
-                                                  [this, ticket_copy, call_id, tool_name, part_index](ToolCallOutcome outcome) {
-                                                    finish_invoke(ticket_copy, std::move(call_id), std::move(tool_name), part_index, std::move(outcome));
-                                                  });
-          if(admitted != Enqueue::queued) {
-            active_->invoking_tool = false;
-            fault_pending({FaultKind::unavailable, Extent::not_applied, "native tool execution port rejected call"});
-          }
-        }
+        else { submit_tool(invoke->ticket, locator.part_index, pos); }
       }
     } else if(auto* seal = std::get_if<Request<SealRound>>(&*pending_)) {
       if(std::holds_alternative<AnswerRound>(seal->input.round)) {

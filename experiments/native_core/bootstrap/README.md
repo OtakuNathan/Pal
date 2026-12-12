@@ -3083,7 +3083,7 @@ independent legacy handler for the source hash and normalized content.
 
 ### Service attachments and LSP
 
-Physical language ABI 41 passes a tuple of eligible service modules to
+Physical language ABI 42 passes a tuple of eligible service modules to
 `open_tool_facet` alongside the separate Bunshin delivery owner. Service
 registration takes only the ordinary registration, root and approval
 arguments. It cannot publish a task event source or capture the reply route.
@@ -3154,8 +3154,9 @@ unavailability diagnostic and no reference.
 ### Skill writes through the resident tool facet
 
 The installed first-party Skill 1.0.0 declaration and explicit
-`pal.plugins_builtin.skill.native_tools` registration admit two additional
-indirect actions, `commit_skill_candidate` and `update_skill`. Ordinary
+`pal.plugins_builtin.skill.native_tools` registration admit three additional
+indirect actions, `prepare_skill_candidate`, `commit_skill_candidate` and
+`update_skill`. Ordinary
 mounts keep four read/injection actions. A role cannot own the writable
 attachment. No direct model tool is added.
 
@@ -3169,6 +3170,33 @@ The two storage systems have no shared crash transaction. Recovery from
 process loss between file replacement and database commit still requires
 reconciliation.
 
-Inline candidates are supported. Preparing candidates from arbitrary
-source text still requires a separate native generation with no tools
-or history. A service without that port does not mount the prepare alias.
+### Isolated Skill assimilation
+
+Physical language ABI 42 adds a two-string transform request and an
+optional tenth argument for the continuation. Only the resident Skill
+prepare alias can use this exchange. The plugin validates the source
+and supplies the sanitizer instruction and user material. The resident
+retains the original invocation ticket, resolves the current endpoint,
+and admits at most one transform on the existing side owner. If a human
+side question already occupies that slot, preparation fails before
+submission. The resident does not forward model deltas to the channel.
+
+The transform uses a fresh logical scope, an isolated system message
+and one user input. It requests 1600 output tokens subject to endpoint
+limits, temperature 0.1, no tools, no ordinary continuation and no
+history projection. The generated side lifecycle owns measurement,
+opening, observation and join. The completed text goes back through
+Portal for candidate validation. The facet stages the candidate until
+delivery commits and retains it until successful skill storage. Pending
+candidates are scoped to the attachment. Inline commit remains supported.
+
+### Plugin lifecycle boundary
+
+The independent executable creates the tool facet and dispatch index
+at bootstrap. Reopening an existing root with the same attachment
+returns the same session. It does not reload changed code. The
+PluginHost management and detach owners used from Python have not yet
+been connected to this independent route table. Live acceptance must
+exercise attach, detach, reload, enable and disable without a process
+restart, check old invocation and delivery lifetimes and failure
+receipts, and preserve the frozen direct model tool surface.

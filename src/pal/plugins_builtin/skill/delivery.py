@@ -8,12 +8,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from pydantic import ValidationError
+
 from pal.execution.contracts import CapabilityResult
+from pal.execution.generated_tool_models import SkillCapabilitiesSkillIntrospectionProviderAssimilateInput as PrepareInput
 from pal.execution.native_tool_facet import FacetDeliveryHandle, FacetToolHandler, FacetToolOutcome
 from pal.foundation import PalV2Database
-from pal.skill.contracts import SKILL_SOURCE_INSTRUCTED, SKILL_SOURCE_LEARNED, SKILL_STATUSES, SkillDescriptor
+from pal.skill.contracts import SKILL_SOURCE_INSTRUCTED, SKILL_SOURCE_LEARNED, SKILL_STATUSES, SkillAssimilationCandidate, SkillDescriptor
 from pal.skill.repository import SkillRepository
-from pal.skill.service import SkillInputError, _safe_skill_id
+from pal.skill.service import (
+    SkillInputError, SkillService, _SANITIZER_SYSTEM_PROMPT, _safe_skill_id, _strip_json_fence, sanitizer_material,
+)
 
 
 @dataclass
@@ -23,19 +28,65 @@ class _Proposal:
     key: str | None = None
     observed: SkillDescriptor | None = None
     projected: SkillDescriptor | None = None
+    response: tuple[bool, str] | None = None
+    candidate: SkillAssimilationCandidate | None = None
+
+
+class _InvalidSanitizerJSON(RuntimeError):
+    public_reason = "sanitizer_invalid_json"
+
+
+class ResidentSkills(SkillService):
+    repository: SkillDelivery
+
+    async def _sanitize_with_llm_or_fallback(self, **kwargs: Any) -> Any:
+        proposal = self.repository.current.get()
+        if proposal is None or proposal.response is None:
+            raise SkillInputError("missing native sanitizer response")
+        completed, text = proposal.response
+        if not completed:
+            raise RuntimeError(text)
+        try:
+            return json.loads(_strip_json_fence(text.strip()))
+        except json.JSONDecodeError as error:
+            raise _InvalidSanitizerJSON("sanitizer_invalid_json") from error
+
+    def _stage_candidate(self, candidate: SkillAssimilationCandidate) -> None:
+        proposal = self.repository.current.get()
+        if proposal is None or proposal.alias != "prepare_skill_candidate":
+            raise RuntimeError("unexpected skill candidate")
+        proposal.candidate = candidate
+
+    def _consume_candidate(self, candidate: SkillAssimilationCandidate) -> None:
+        proposal = self.repository.current.get()
+        if proposal is None or proposal.alias != "commit_skill_candidate":
+            raise RuntimeError("unexpected skill commit")
+        if self.pending_candidates.get(candidate.candidate_id) is candidate:
+            proposal.candidate = candidate
 
 
 class SkillDelivery(SkillRepository):
     def __init__(self, repository: SkillRepository, owner: PalV2Database, root: Path):
         super().__init__(model=repository.model)
         self.store = repository
+        self.pending: dict[str, SkillAssimilationCandidate] = {}
         self.owner = owner
         self.root = root
         self.current: ContextVar[_Proposal | None] = ContextVar("skill_proposal", default=None)
 
     def wrap(self, alias: str, handler: FacetToolHandler) -> FacetToolHandler:
         def invoke(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
-            token = self.current.set(_Proposal(alias, args.get("replace") is True))
+            resumed = ctx.get("transform")
+            if alias == "prepare_skill_candidate" and resumed is None:
+                try:
+                    payload = PrepareInput.model_validate(args, strict=True).model_dump(exclude_unset=True)
+                    payload["desired_skill_id"] = payload.pop("desired_name", "")
+                    material = sanitizer_material(payload)
+                except (ValidationError, SkillInputError):
+                    pass  # The compiled handler owns the rejection receipt.
+                else:
+                    return FacetToolOutcome(False, "", transform=(_SANITIZER_SYSTEM_PROMPT, json.dumps(material, ensure_ascii=False)))
+            token = self.current.set(_Proposal(alias, args.get("replace") is True, response=resumed))
             try:
                 outcome = handler(args, ctx)
                 # The compiled output contract may reject a successful handler.
@@ -79,12 +130,29 @@ class SkillDelivery(SkillRepository):
         proposal = self.current.get()
         if result.status != "ok":
             return None
+        if proposal is not None and proposal.alias == "prepare_skill_candidate" and proposal.candidate is not None:
+            prepared = proposal.candidate
+            def publish() -> bool:
+                self.pending[prepared.candidate_id] = prepared
+                return True
+            return FacetDeliveryHandle(commit=publish, abort=lambda: None)
         if proposal is None or proposal.projected is None:
             if (result.structured or {}).get("changed") is False:
                 return None
             raise RuntimeError("skill result has no prepared write")
         previous, skill = proposal.observed, proposal.projected
-        return FacetDeliveryHandle(commit=lambda: self._commit(previous, skill), abort=lambda: None)
+        candidate = proposal.candidate
+
+        def commit() -> bool:
+            if candidate is not None and self.pending.get(candidate.candidate_id) is not candidate:
+                return False
+            if not self._commit(previous, skill):
+                return False
+            if candidate is not None:
+                del self.pending[candidate.candidate_id]
+            return True
+
+        return FacetDeliveryHandle(commit=commit, abort=lambda: None)
 
     def _commit(self, previous: SkillDescriptor | None, skill: SkillDescriptor) -> bool:
         directory = self.root / "SKILL" / _safe_skill_id(skill.skill_id)

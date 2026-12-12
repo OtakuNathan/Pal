@@ -370,3 +370,165 @@ finally:
     assert actual == expected
     path = "SKILL/demo.check/skill.json"
     assert (root / path).read_bytes() == (legacy / path).read_bytes()
+
+
+def test_skill_sanitizer_only_publishes_after_delivery(resident_skills):
+    root, tools = resident_skills
+    prepare = tools["prepare_skill_candidate"]
+    request = ("turn-1", "prepare", prepare["alias"], prepare["canonical"],
+               json.dumps({"source_text": "Run the test.", "desired_name": "demo.check"}), "indirect", 0, 0, 1)
+    first = facet.invoke_tool_facet(str(root), request)
+    assert len(first) == 2 and "sanitizer" in first[0], first
+    assert json.loads(first[1])["desired_skill_id"] == "demo.check"
+
+    def pending():
+        state = _invoke(root, tools["inspect_skill_state"], {})
+        return json.loads(state[4])["pending_candidates"]
+
+    for action in (2, 1):
+        result = facet.invoke_tool_facet(str(root), (*request, (True, json.dumps(_candidate()["candidate"]))))
+        assert result[1] and result[11], result
+        assert pending() == []
+        assert facet.settle_tool_delivery_facet(str(root), result[11], action) == 0
+    assert facet.settle_tool_delivery_facet(str(root), result[11], 3) == 0
+    proposal = json.loads(result[4])
+    assert pending()[0]["candidate_id"] == proposal["candidate_id"]
+    for action in (2, 1):
+        commit = _invoke(root, tools["commit_skill_candidate"], {"candidate_id": proposal["candidate_id"]})
+        assert commit[1] and commit[11], commit
+        assert len(pending()) == 1
+        assert facet.settle_tool_delivery_facet(str(root), commit[11], action) == 0
+    assert facet.settle_tool_delivery_facet(str(root), commit[11], 3) == 0
+    assert pending() == []
+
+
+@pytest.mark.parametrize("reply_kind", ["valid", "malformed", "unexpected_call"])
+def test_installed_sanitizer_isolated_from_conversation(reply_kind):
+    import re
+    import tempfile
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+    from tests.native_service_fixture import installed_services
+
+    requests = []
+    valid = reply_kind == "valid"
+
+    def respond(req):
+        requests.append(req)
+        n = len(requests)
+        if n == 1:
+            return _text_reply("prior", "private-history-243")
+        if n == 2:
+            return _tool_calls_reply("start", [("prepare", "call_tool", {
+                "alias": "prepare_skill_candidate", "arguments": {"source_text": "Verify this version.", "desired_name": "demo.check"},
+            })])
+        if n == 3:
+            if reply_kind == "unexpected_call":
+                return _tool_calls_reply("nested", [("wrong", "call_tool", {
+                    "alias": "commit_skill_candidate", "arguments": _candidate(),
+                })])
+            text = json.dumps(_candidate()["candidate"]) if valid else "malformed-sanitizer-832"
+            return _text_reply("sanitized", text)
+        if n == 4 and valid:
+            candidate = re.search(r"skill_candidate_[0-9a-f]{16}", _message_texts(req))
+            if candidate:
+                return _tool_calls_reply("save", [("save1", "call_tool", {
+                    "alias": "commit_skill_candidate", "arguments": {"candidate_id": candidate.group()},
+                })])
+        return _text_reply(f"final{n}", "Finished.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "skill"):
+                _send_socket_turn(root / "pal.sock", "Remember this prior turn.", "req-1")
+                frames = _send_socket_turn(root / "pal.sock", "Now prepare a manual.", "req-2")
+                visible = "".join(f.get("text") or "" for f in frames)
+                assert "Finished." in visible, (frames, len(requests))
+                assert "malformed-sanitizer-832" not in visible
+            assert len(requests) == (5 if valid else 4), _message_texts(requests[-1])[-1200:]
+            isolated = requests[2]
+            assert not isolated.get("tools")
+            assert isolated["temperature"] == 0.1
+            assert isolated["max_tokens"] == 64  # The configured endpoint ceiling wins.
+            assert "private-history-243" not in json.dumps(isolated)
+            assert [m["role"] for m in isolated["messages"]] == ["system", "user"]
+            assert "sanitizer" in _message_texts(isolated)
+            assert "Verify this version." in _message_texts(isolated)
+            assert "private-history-243" in _message_texts(requests[3])
+            assert "Pal's skill assimilation sanitizer" not in _message_texts(requests[3])
+            assert "malformed-sanitizer-832" not in _message_texts(requests[3])
+            assert requests[1]["tools"] == requests[3]["tools"]
+            target = root / "SKILL/demo.check/skill.json"
+            assert target.exists() == valid
+            if valid:
+                assert json.loads(target.read_text())["manual_text"] == "Check the version first."
+            elif reply_kind == "malformed":
+                assert "sanitizer_invalid_json" in _message_texts(requests[3]), requests[3]["messages"][-1]
+            else:
+                assert "skill_assimilation_failed" in _message_texts(requests[3])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sanitizer_material_and_candidate_against_legacy(resident_skills, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    checkout = os.getenv("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not checkout:
+        pytest.skip("requires the pinned legacy checkout")
+    root, tools = resident_skills
+    args = {
+        "source_format": "skill_md", "source_text": "---\nname: 版本检查\nallowed-tools: example\n---\n检查版本。",
+        "source_refs": ["local.md"], "source_metadata": {"license": "MIT"}, "desired_name": "demo.check",
+    }
+    raw = "```json\n" + json.dumps(_candidate()["candidate"]) + "\n```"
+    script = """
+import asyncio, json, sys
+from pathlib import Path
+sys.path[:0] = [str(Path(sys.argv[1]) / 'src'), sys.argv[1]]
+from pal.execution.contracts import CapabilityCall
+from pal.foundation import PalV2Database
+from pal.llm import generation_result_from_values
+from pal.skill import service
+from pal.skill.models import SkillModel
+from pal.skill.capabilities import SkillIntrospectionProvider
+from tests.llm_fakes import NonStreamingLLM
+assert Path(service.__file__).is_relative_to(sys.argv[1])
+service.utc_now = lambda: "fixed"
+args, raw, initial = json.load(sys.stdin)
+class Model(NonStreamingLLM):
+    async def respond(self, request):
+        self.messages = [m.text for m in request.messages]
+        return generation_result_from_values(text=raw, finish_reason="stop")
+model = Model()
+db = PalV2Database(Path("oracle.sqlite3"))
+db.initialize([SkillModel])
+try:
+    runtime = service.SkillService(llm_runtime=model)
+    runtime.repository.upsert_skill(service.SkillDescriptor(**initial))
+    provider = SkillIntrospectionProvider(runtime)
+    result = asyncio.run(provider.assimilate(CapabilityCall(name="op_skill_assimilate", args=args)))
+    print(json.dumps([model.messages, result.structured]))
+finally:
+    db.close()
+"""
+    legacy = root / "oracle"
+    legacy.mkdir()
+    messages, expected = json.loads(subprocess.check_output(
+        [sys.executable, "-I", "-c", script, str(Path(checkout).resolve())],
+        input=json.dumps([args, raw, {k: v for k, v in FIXTURE_SKILL.to_dict().items() if k != "applicability_star"}]), text=True, cwd=legacy,
+    ))
+    monkeypatch.setattr("pal.skill.service.utc_now", lambda: "fixed")
+    prepare = tools["prepare_skill_candidate"]
+    call = ("turn-1", "prep", prepare["alias"], prepare["canonical"], json.dumps(args), "indirect", 0, 0, 1)
+    assert list(facet.invoke_tool_facet(str(root), call)) == messages
+    result = facet.invoke_tool_facet(str(root), (*call, (True, raw)))
+    assert result[1] and result[11], result
+    assert json.loads(result[4]) == expected
+    assert facet.settle_tool_delivery_facet(str(root), result[11], 2) == 0

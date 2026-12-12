@@ -21867,3 +21867,25 @@ strict check of the Skill repository reports the same 14 Peewee typing
 errors with and without this change. Plugin storage is still Python.
 Crash recovery between file and SQLite commit, and model-backed
 candidate preparation remain open. No activation or new FSM.
+
+### 2026-12-12 — Isolated Skill sanitizer on the active Model Host
+
+Physical language ABI 42 carries one private tool transform continuation.
+The existing generated side owner joins the request while the ordinary
+tool ticket remains pending. The plugin receives only the terminal text
+or a failure diagnostic. No Python LLM runtime or local fallback is
+constructed. The installed loopback scenario checked the two-message
+request, endpoint ceiling, empty tools, private history separation,
+candidate commit by ID, malformed response and refused nested tool call.
+The latter two created no skill file. A separate interpreter pinned to
+27874658 produced the same SKILL.md prompt and candidate including
+duplicate analysis against the same preexisting skill.
+
+187 focused tests passed with three dependency warnings plus one
+subsequent legacy parity test. 11 native CTests, domain mypy and
+strict checks of the three facet modules passed. Jacquard emitter
+conformance and real TLC passed SideQuestionPhase, DialogueTransientSafety
+and DialogueParallelSideSafety. These verify the existing side relation,
+not plugin payload guards. No production activation. Independent Resident
+plugin lifecycle remains open. The Python-hosted management transactions
+do not currently refresh an installed resident's active facet.
