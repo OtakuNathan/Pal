@@ -21138,3 +21138,34 @@ cutover, execution and architecture checks passed 92, then 31 focused
 checks passed after type and artifact guard changes. Mypy passed 148 files.
 Formal inventory passed. The rebuilt exception-disabled shape driver passed
 291 SDK and independent protocol tests. No release or host activation.
+
+### Registry inspection and isolated acceptance (Linux, Python 3.13)
+
+The packaged direct/indirect benchmark exposed a missing indirect
+`inspect_execution_state` route. ABI 27 pairs the installed language
+image with its executable. Only the execution provider can opt into this
+read-only binding. The C++ host counts the merged surface once, including
+the discovery builtins. The installed evaluation now checks the actual
+search response, invocation result, counts and absence from direct tools.
+Role packs still select only their declared capabilities.
+
+The legacy comparison client now observes pending turn tasks after terminal
+delivery, matching the legacy switch guard. Ordinary dialogue and control
+comparisons passed 16, with two performance runs disabled. Independent
+legacy wire comparisons passed all four shapes. HTTP and model ABI drivers
+passed 46 including rejection of an opposite-mode image. The rebuilt
+exception-disabled checked-Lease tree passed all 131 CTest cases.
+The local endpoint matrix passed 22/22 using loopback and synthetic credentials.
+The initial parallel TLC run lost a shared Java standard-module file in one
+case. With per-case Java temp directories all three fresh shards passed
+(58 + 58 + 57), including the expected counterexamples.
+
+The standalone execution provider now imports the file and shell schemas
+without unrelated task, skill and memory model construction. Catalogue
+re-exports preserve existing imports. Focused execution, schema, architecture
+and installed evaluation checks passed 444. Mypy passed 148 files.
+The unsuppressed four-turn text Memcheck run passed with zero errors.
+For four read-file turns, possible loss went from 1,104 bytes to zero.
+Definite loss remains 240 bytes in three allocations at pydantic_core
+2.50.5 module import (also reproducible without Pal). The tool path still
+fails Memcheck. No dependency downgrade, suppression or host activation.
