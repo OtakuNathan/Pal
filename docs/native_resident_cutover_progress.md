@@ -22857,3 +22857,16 @@ actual TLC and generated relation checks passed (edit-tlc-AIJ4Gi).
 Source gate no_known_blockers, release_ready=false. No activation.
 The public silent schedule test does not exercise Dreaming's internal
 failure handoff or prove role terminal completion.
+
+### Installed scheduled role completion
+
+Extended the installed write and wake scenario beyond Manager admission.
+The minimal socket seed lacked endpoint audit timestamps and the skill
+table borrowed by roles. Both now exist in this fixture. The offline
+peer sees the role-only submit_candidate tool, accepts a result through
+the role, and the scheduler records that exact output and completion time
+for one occurrence. All 13 native Proactive tests passed on iso172.
+This is a clean completion check. During investigation a role startup
+failure and interruption mid-attempt both exposed a 25-second shutdown
+timeout in the isolated fixture. Those shutdown paths still need coverage.
+No deployment or release gate change.

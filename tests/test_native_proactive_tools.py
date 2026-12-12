@@ -428,7 +428,15 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
     from pal.foundation import PalV2Database
     from pal.proactive import ProactiveRepository
 
+    from pal.skill.models import SkillModel
+
+    def role_schema(root, conn):
+        # The small socket fixture omits audit columns read by the Manager.
+        for column in ("created_at", "updated_at"):
+            conn.execute(f"ALTER TABLE llm_endpoints ADD COLUMN {column} TEXT DEFAULT '2025-01-01T00:00:00+00:00'")
+
     requests = []
+
     def respond(req):
         requests.append(req)
         if len(requests) == 1:
@@ -438,6 +446,8 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
             due = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
             return _tool_calls_reply("update", [("update", "call_tool", {"alias": "update_proactive_schedule",
                 "arguments": {"name": "timer", "schedule": {"cadence": "once", "run_at_utc": due}}})])
+        if len(requests) == 4:
+            return _tool_calls_reply("done", [("candidate", "submit_candidate", {"result_text": "Notes checked."})])
         return _text_reply(f"r{len(requests)}", "Checked.")
 
     server, url = _start_model_server(respond)
@@ -448,7 +458,10 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
             try:
                 repo = ProactiveRepository(owner=owner)
                 owner.peewee_db.create_tables([repo.definitions, repo.runs])
-                with installed_services(root, url, "proactive", "bunshin", passive_plugins=("null_channel",)):
+                with owner.peewee_db.bind_ctx([SkillModel]):
+                    owner.peewee_db.create_tables([SkillModel])
+                with installed_services(root, url, "proactive", "bunshin", channel_fixture=role_schema,
+                                        passive_plugins=("null_channel",)):
                     frames = _send_socket_turn(root / "pal.sock", "Schedule a silent task.")
                     assert "Checked." in str(frames), frames
                     assert len(requests) == 3, requests
@@ -456,14 +469,19 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
                     assert len(repo.list_definitions()) == 1, _message_texts(requests[1])
                     task, = repo.list_definitions()
                     assert task.definition.out_channel_id == "null" and task.next_due_at_utc, _message_texts(requests[2])
-                    until = time.monotonic() + 8
+                    until = time.monotonic() + 20
                     while time.monotonic() < until:
                         run = repo.latest_run("timer")
-                        if run and run.trigger_metadata.get("workflow_id"):
+                        if run and run.status in {"completed", "failed", "cancelled", "rejected"}:
                             break
                         time.sleep(.05)
                     assert run and run.trigger_metadata.get("workflow_id"), run
                     assert run.trigger_metadata["dispatch_request"]["discard_output"] is True
+                    assert run.status == "completed" and run.completed_at and not run.error_text, run
+                    assert run.output_summary == "Notes checked."
+                    assert len(requests) == 5
+                    assert "submit_candidate" in {tool["function"]["name"] for tool in requests[3]["tools"]}
+                    assert "submit_candidate" not in {tool["function"]["name"] for tool in requests[0]["tools"]}
                     assert repo.run_count() == 1
             finally:
                 owner.close()
