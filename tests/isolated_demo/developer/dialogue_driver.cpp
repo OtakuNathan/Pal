@@ -2659,7 +2659,10 @@ int main(int argc, char** argv) {
     check(value.memory_closed && value.history_accepted && value.response && value.joined && !value.failure && !value.cleanup && !value.checkpoint &&
           value.persistence && std::get<p::Failure>(value.persistence->evidence).code == p::Code::stale &&
           std::get<p::Failure>(value.persistence->evidence).extent == p::Extent::not_applied);
-    check(take<b::DialogueFault>(owner.epoch()).code == b::DialogueCode::busy && owner.close().closed);
+    auto failure = take<b::DialogueFault>(owner.epoch());
+    check(failure.code == b::DialogueCode::storage && std::get<p::Failure>(failure.evidence).code == p::Code::stale &&
+          std::get<p::Failure>(failure.evidence).extent == p::Extent::not_applied);
+    check(owner.close().closed);
     auto original = b::read_cold_restore(directory, descriptors());
     check(original.code == b::ColdRestoreCode::prepared && original.sequence == 1 && original.memory && original.memory->records->index().keys.empty());
     std::filesystem::remove_all(directory, ec);

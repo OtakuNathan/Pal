@@ -129,17 +129,23 @@ def test_actual_native_transition_observes_authenticated_history_and_legacy_rout
     before = (root / "pal.sqlite3").read_bytes()
     changed = {**source, "base_url": source["base_url"] + "/different"}
     result = check(root, changed)
-    assert result.returncode == 0 and json.loads(result.stdout)["resident_sequence"] == original["sequence"], result
-    assert json.loads(result.stdout)["conflicts"] == []
+    # Opening a real turn now persists the strategy pin, including at off.
+    assert "fixture-new" in legacy_history_bindings(original)
+    assert result.returncode == 2 and json.loads(result.stdout)["resident_sequence"] == original["sequence"], result
+    assert json.loads(result.stdout)["conflicts"] == ["fixture-new"]
     from tests.isolated_demo.developer.test_native_public_launch import public_configuration
     public = public_configuration(app(), "llm", "check-replacement", "--declaration", root / "replacement.json",
                                   "--runtime-root", root)
-    assert public.returncode == 0 and json.loads(public.stdout) == json.loads(result.stdout)
+    assert public.returncode == 2 and json.loads(public.stdout) == json.loads(result.stdout)
+    # Isolate the remaining sources of evidence using a pre-pin checkpoint.
+    unpinned = deepcopy(original)
+    del unpinned["modules"]["memory"]["payload"]["l1_turns"][0]["metadata"]["pal_effort_pin"]
+    assert not legacy_history_bindings(unpinned)
     removed_alias = deepcopy(source)
     del removed_alias["capabilities_blob"]["replay_endpoint_aliases"]
 
     for kind in ("opaque", "effort_pin", "effort_marker", "unrelated", "alias"):
-        snapshot = deepcopy(original)
+        snapshot = deepcopy(unpinned)
         turn = snapshot["modules"]["memory"]["payload"]["l1_turns"][0]
         assistant = next(message for message in turn["messages"] if message["role"] == "assistant")
         if kind in {"opaque", "unrelated", "alias"}:
@@ -190,12 +196,12 @@ def test_actual_native_transition_observes_authenticated_history_and_legacy_rout
     assert (root / "pal.sqlite3").read_bytes() == before
     assert len(requests) == 1
 
-    # Restore the authentic ordinary-text history (no affected route
+    # Restore the pre-pin ordinary-text history (no affected route
     # evidence), shrink the effort set under the actual replacement
     # transaction, and restart the existing Native resident.
     journal = open_resident_journal(root)
     journal.read()
-    assert journal.save(original, rebase=True)
+    assert journal.save(unpinned, rebase=True)
     journal.close()
     previous = open_resident_journal(root, read_only=True).read()
     replacement = check(root, {**source, "thinking_levels_blob": ["off"]}, operation="replace")

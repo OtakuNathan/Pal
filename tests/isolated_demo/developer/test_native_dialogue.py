@@ -889,7 +889,9 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             await log_state("/log", True)
                             success = await send(first, "first question")
                             assert success[0]["text"] == "private first answer" and success[-1]["type"] == "llm_done"
-                            assert seen[1][1]["reasoning_effort"] == "high"
+                            # The interrupted turn already pinned this root-only route to off.
+                            # Like legacy, /think updates the setting for the next prefix.
+                            assert "reasoning_effort" not in seen[0][1] and "reasoning_effort" not in seen[1][1]
                             # The socket can receive its accepted terminal before
                             # the optional diagnostic worker joins the Reply effect.
                             await log_state("/log end", False)
@@ -936,7 +938,7 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             assert resumed[0]["text"] == "private fourth answer" and resumed[-1]["type"] == "llm_done"
                             assert len(seen) == 4 and all(not body.get("tools") for _, body in seen)
                             assert log_path.read_text() == logged
-                            assert seen[2][1]["reasoning_effort"] == "high" and seen[3][1]["reasoning_effort"] == "low"
+                            assert "reasoning_effort" not in seen[2][1] and seen[3][1]["reasoning_effort"] == "low"
                             assert all(path == "/v1/chat/completions" for path, _ in seen)
                             with sqlite3.connect(db) as external:
                                 assert external.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:fixture-offline'").fetchone() == ("high",)
