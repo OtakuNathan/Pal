@@ -62,6 +62,11 @@ class EndpointConfigurationService {
   std::map<std::string, HostEndpointFacts, std::less<>> entries_;
   std::vector<std::string> order_;
   std::optional<std::string> cache_snapshot_{"{}"};
+  static std::optional<std::uint64_t> output_limit(HostEndpointFacts const& row) noexcept {
+    if(row.generation_rules && row.generation_rules->output_limit) return row.generation_rules->output_limit;
+    if(row.budget_rules && row.budget_rules->watermark) return row.budget_rules->watermark;
+    return {};
+  }
   static bool compatible(HostEndpointFacts const& before, HostEndpointFacts const& after) {
     if(before.replay_origin != after.replay_origin) return false;
     if(before.stub || after.stub) {
@@ -435,8 +440,7 @@ public:
     if(route.endpoint) {
       auto const& row = entries_.find(*route.endpoint)->second;
       if(!row.generation_rules || !row.budget_rules) return {HostCatalogCode::invalid};
-      if(row.generation_rules->output_limit) limit = row.generation_rules->output_limit;
-      else if(row.budget_rules->watermark) limit = row.budget_rules->watermark;
+      limit = output_limit(row);
     }
     auto budget = policy::output_budget(limit, query.requested, query.fallback);
     if(!budget) return {HostCatalogCode::invalid};
@@ -474,6 +478,13 @@ public:
       mask |= static_cast<std::uint8_t>(1u << static_cast<unsigned>(*index));
     }
     auto request = std::move(query.request);
+    // Resolve session defaults against the very same catalogue snapshot as
+    // effort and replay. Explicit transform and isolated budgets stay bounded.
+    if(request.output_source == policy::OutputSource::fallback) {
+      auto output = policy::output_budget(output_limit(row), std::nullopt, request.output);
+      if(!output) return {HostCatalogCode::invalid};
+      request.output = *output;
+    }
     policy::Input input{
         {mask, query.authorized_output_ceiling.value_or(facts.output_limit), shape == "anthropic_messages", shape == "openai_response", facts.default_context},
         request.output,

@@ -959,7 +959,8 @@ private:
     return result;
   }
   m::policy::Request policy() const {
-    return {options_.fallback_output, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}};
+    return {options_.fallback_output,         {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}},
+            m::policy::OutputSource::fallback};
   }
   static m::budget::Surface surface(bool advice = false) {
     ir::Policy value;

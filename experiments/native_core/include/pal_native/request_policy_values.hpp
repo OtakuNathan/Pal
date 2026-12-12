@@ -44,6 +44,7 @@ struct RetainedDecision {
   Decision decision;
   std::optional<ir::ResolvedPolicy> resolved;
 };
+enum class OutputSource { requested, fallback };
 struct Request {
   std::uint64_t output;
   std::optional<ir::Thinking> level;
@@ -51,5 +52,6 @@ struct Request {
   std::optional<ir::ReasoningContext> context;
   ir::ThinkingSelection selection;
   Selection configured;
+  OutputSource output_source = OutputSource::requested;
 };
 }

@@ -227,6 +227,7 @@ def run_checkout(source, artifact, fixture, root, *, native):
     assert fixture.heartbeats > 0, "fixture did not exercise streamed response"
     # This loopback route has no configuration-update capability. The
     # selected level changes immediately, the frozen request root does not.
+    assert [body["max_output_tokens"] for body in requests] == [8192] * 3
     assert [body["reasoning"]["effort"] for body in requests] == ["low"] * 3
     assert not any(item.get("type") == "configuration_update" for body in requests for item in body["input"])
     if artifact and artifact.is_file():
@@ -234,6 +235,7 @@ def run_checkout(source, artifact, fixture, root, *, native):
         assert "fixture reply" in after[1], after
         fourth = [body for path, body in fixture.requests if path.endswith("/responses") and "ORACLE_FOURTH" in json.dumps(body)]
         assert len(fourth) == 1 and fourth[0]["reasoning"]["effort"] == "high", after
+        assert fourth[0]["max_output_tokens"] == 8192
     return (len(requests), requests[-1].get("model"), requests[-1].get("reasoning"))
 
 @pytest.fixture(params=["mixed", "release"])
@@ -312,6 +314,16 @@ def test_independent_legacy_and_native_cross_shape_switches(legacy_root, native_
                                 and marker in json.dumps(body, ensure_ascii=False)]
                     assert matching, (marker, model)
                     index, body = matching[0]
+                    if path_suffix == "/responses":
+                        assert body["max_output_tokens"] == 8192
+                    elif path_suffix == "/messages":
+                        assert body["max_tokens"] == 3072
+                    elif path_suffix == "/chat/completions":
+                        assert body["max_tokens"] == 6144
+                    else:
+                        # No explicit output limit. Legacy uses context_window
+                        # before the runtime fallback, capped by OUTPUT_LIMIT.
+                        assert body["generation_config"]["max_output_tokens"] == 65535
                     if marker == "ORACLE_RESTORE":
                         wire = json.dumps(body, ensure_ascii=False)
                         assert "ORACLE_SWITCH_2" in wire and "中文🌚" in wire, wire

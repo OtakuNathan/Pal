@@ -47,6 +47,8 @@ def main() -> int:
             sources += [("anthropic", "claude-opus-5.5", "anthropic_messages"),
                         ("zai", "glm-5.4", "openai_completion"),
                         ("google", "gemini-4-carbon", "gemini_interactions")]
+        # Exercise above/below fallback and an endpoint with no declared limit.
+        limits = {"openai": 8192, "anthropic": 3072, "zai": 6144, "google": None}
         for provider, model, shape in sources:
             capabilities = {"prompt_cache": {"enabled": False}}
             if "release" in args[1:]:
@@ -60,7 +62,7 @@ def main() -> int:
             repo.upsert(endpoint_id=f"{provider}-{model}", provider=provider, model_id=model,
                 display_name=model, wire_shape=shape, transport="http", base_url=base_url,
                 auth_kind="api_key_ref", credential_ref="PAL_ORACLE_FIXTURE_KEY", context_window=200_000,
-                max_output_tokens=8192, thinking_levels_blob=(["low", "high", "max"] if provider == "zai" else ["low", "medium", "high"]), default_thinking_level="low",
+                max_output_tokens=limits[provider], thinking_levels_blob=(["low", "high", "max"] if provider == "zai" else ["low", "medium", "high"]), default_thinking_level="low",
                 supports_tools=True, supports_streaming=shape == "openai_response", supports_vision=False,
                 input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0, enabled=True,
                 capabilities_blob=capabilities)
