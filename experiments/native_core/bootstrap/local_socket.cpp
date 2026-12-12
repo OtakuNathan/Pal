@@ -1659,7 +1659,7 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
   return admitted;
 }
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
-channel::TaskDestinations LocalHumanSocket::task_destinations() const noexcept {
+channel::TaskDestinations LocalHumanSocket::task_destinations(bool include_unbound) const noexcept {
   channel::TaskDestinations result;
   if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return result;
   for(auto const& slot : impl_->slots_) {
@@ -1667,6 +1667,7 @@ channel::TaskDestinations LocalHumanSocket::task_destinations() const noexcept {
     auto endpoint = slot->hub.endpoint();
     auto facts = slot->transport->task_default();
     if(endpoint && facts) result.routes.push_back({std::move(*endpoint), slot->kind, std::move(facts->reply_target), std::move(facts->scope), {}});
+    else if(endpoint && include_unbound) result.routes.push_back({std::move(*endpoint), slot->kind, "{}", {}, {}});
   }
   return result;
 }

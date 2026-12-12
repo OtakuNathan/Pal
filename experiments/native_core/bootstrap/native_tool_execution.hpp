@@ -58,6 +58,12 @@ struct NativeToolHostOptions {
 
 class NativeToolExecutionHost final : public ToolExecutionPort {
   struct Management;
+  struct DeadlineWork {
+    std::uint64_t generation;
+    channel::TaskDestinations routes;
+  };
+  std::function<void(bool)> deadline_changed_;
+  [[nodiscard]] Enqueue submit_deadline(channel::TaskDestinations, std::function<void(int)>) const noexcept;
   [[nodiscard]] Enqueue submit_control(PluginControlInput, std::string, PluginControlDone) const noexcept;
   [[nodiscard]] bool reserve_channel_change() noexcept;
   void settle_channel_change(PluginChangeDone, ToolPluginReceipt) noexcept;
@@ -72,6 +78,8 @@ public:
 
   [[nodiscard]] static CreateResult create(uv_loop_s* loop, NativeToolHostOptions options) noexcept;
   ~NativeToolExecutionHost() override;
+  using DeadlinePort = std::function<Enqueue(channel::TaskDestinations, std::function<void(int)>)>;
+  [[nodiscard]] DeadlinePort bind_deadline(std::function<void(bool)> changed);
   [[nodiscard]] std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> control_port() const;
 
   NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;

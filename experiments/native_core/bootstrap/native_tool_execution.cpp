@@ -419,6 +419,7 @@ struct NativeToolExecutionHost::Impl {
   bool discovery_builtins_ = false;
   bool snapshot_reader_builtin_ = false;
   bool resident_management_ = false;
+  bool service_deadline_ = false;
   std::vector<std::string> manageable_;
   BindRecall bind_recall_;
   std::function<memory::mutation::Binding()> bind_mutation_;
@@ -1204,6 +1205,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
   impl->generation_ = merged.generation;
   impl->resident_management_ = merged.resident_management;
+  impl->service_deadline_ = merged.service_deadline;
   impl->manageable_ = std::move(merged.manageable);
   impl->max_inline_chars_ = options.max_inline_chars;
   impl->snapshot_root_ = std::move(options.snapshot_root);
@@ -1438,6 +1440,8 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane
       auto writer = std::move(access);
       writer.write([&](Job& value) {
         if constexpr(std::is_same_v<Work, ToolBindingWork>) value.result = value.owner->facet->bindings(std::move(value.work));
+        else if constexpr(std::is_same_v<Work, DeadlineWork>)
+          value.result = value.owner->facet->service_deadline(value.work.generation, std::move(value.work.routes));
         else if constexpr(std::is_same_v<Work, Management::ControlWork>)
           value.result = value.owner->facet->control(value.work.generation, std::move(value.work.wire));
         else value.result = value.work.apply();
@@ -1554,6 +1558,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   for(auto const& spec : next->native_specs_)
     next->native_handlers_.find(spec.definition.name)->second = std::move(impl_->native_handlers_.find(spec.definition.name)->second);
   impl_.swap(next);
+  if(deadline_changed_) deadline_changed_(impl_->service_deadline_);
   auto owner = impl_->shared_facet_;
   owner->retire(expected, std::move(retired));
   return {};
@@ -1587,6 +1592,28 @@ std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> Nativ
   return [port = management_->continuation](PluginControlInput call, std::string text, PluginControlDone done) {
     return port->state->host->submit_control(std::move(call), std::move(text), std::move(done));
   };
+}
+NativeToolExecutionHost::DeadlinePort NativeToolExecutionHost::bind_deadline(std::function<void(bool)> changed) {
+  if(!management_) return {};
+  deadline_changed_ = std::move(changed);
+  deadline_changed_(impl_->service_deadline_);
+  return [port = management_->continuation](channel::TaskDestinations routes, std::function<void(int)> done) {
+    return port->state->host->submit_deadline(std::move(routes), std::move(done));
+  };
+}
+Enqueue NativeToolExecutionHost::submit_deadline(channel::TaskDestinations routes, std::function<void(int)> done) const noexcept {
+  auto caller = uv_thread_self();
+  if(!management_ || !done || !uv_thread_equal(&caller, &impl_->owner_)) return Enqueue::invalid;
+  if(management_->state->current || management_->state->control_done) return Enqueue::full;
+  const auto id = generation();
+  auto& state = impl_->shared_facet_;
+  ++state->pins[id].count;
+  auto code = submit_lane<DeadlineWork, int>({id, std::move(routes)}, [port = management_->continuation, id, done = std::move(done)](int delay) mutable {
+    port->state->host->impl_->shared_facet_->release_generation(id);
+    if(port->state->host->generation() == id) done(delay);
+  });
+  if(code != Enqueue::queued) state->release_generation(id);
+  return code;
 }
 Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::string text, PluginControlDone done) const noexcept {
   auto caller = uv_thread_self();

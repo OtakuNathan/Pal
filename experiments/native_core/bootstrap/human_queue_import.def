@@ -109,6 +109,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(release_tool_generation)
     DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::ToolGeneration)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(invoke_service_deadline)
+    DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::ToolGeneration, ::pal::native_v1::channel::TaskDestinations)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(invoke_control_generation)
     DECL_CALLABLE(std::string, std::string, ::pal::native_v1::bootstrap::ToolGeneration, std::string)
 END_CALLABLE_GROUP

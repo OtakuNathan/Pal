@@ -3509,3 +3509,21 @@ last pin drains. A failed release records a cleanup error against the
 provider and requires reconciliation. The service controls its own
 connection identities across views. See the installed MCP cases in
 `tests/test_native_mcp_tools.py`.
+
+### Installed service deadlines (physical language ABI 57)
+
+A published tool generation can declare a service deadline when a consumer
+and its typed producer are both present. The resident owns one timer
+identity through the same kernel deadline registry as cache reminders.
+A binding change cancels the previous offer and requests an initial wake
+for the new generation if needed. The callback takes a channel inventory
+snapshot on the owner loop. It receives no user turn, message or approval.
+
+The execution host submits the callback through its FF worker lane, pinning
+the published generation through completion. Portal invokes the service
+using the root, generation and copied routes. A positive delay schedules
+the next wake in milliseconds, zero disarms and a negative receipt reports
+a callback failure with a retry. A retired generation cannot re-arm.
+Resident shutdown settles timers and drains accepted jobs before physical
+retirement. The service defers while memory maintenance holds the barrier.
+Existing per-turn destination defaults continue to exclude unbound routes.

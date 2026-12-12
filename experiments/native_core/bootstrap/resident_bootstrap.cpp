@@ -122,6 +122,48 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
   std::function<View()> resident_view_;
+  NativeToolExecutionHost::DeadlinePort deadline_port_;
+  cache_notice::Owner::TimerPort schedule_service_;
+  cache_notice::Owner::CancelPort cancel_service_;
+  std::function<channel::TaskDestinations()> service_routes_;
+  std::uint64_t service_timer_ = 0;
+  bool service_requested_ = false;
+  // The resident owns the deadline and terminal receipt. A job borrows
+  // only the current published generation, never the lifetime of the timer.
+  bool arm_service(std::uint64_t delay) {
+    if(!deadline_port_) return true;
+    if(service_timer_) (void)cancel_service_(std::exchange(service_timer_, 0));
+    if(!delay) return true;
+    auto offer = schedule_service_(delay, [this](TimerReceipt receipt) noexcept {
+      if(receipt.identity != service_timer_) return ReceiptDelivery::delivered;
+      service_timer_ = 0;
+      if(receipt.disposition == TimerDisposition::due) run_service();
+      else if(receipt.disposition == TimerDisposition::unavailable) return ReceiptDelivery::refused;
+      return ReceiptDelivery::delivered;
+    });
+    if(offer.outcome != Enqueue::queued || !offer.identity) {
+      report({{"event", "service_deadline_refused"}, {"code", static_cast<int>(offer.outcome)}});
+      return false;
+    }
+    service_timer_ = offer.identity;
+    return true;
+  }
+  void run_service() {
+    if(!deadline_port_ || !resident_view_) return;
+    auto view = resident_view_();
+    if(view.quiescing) return;
+    if(!view.serving || swap_busy() || view.barriers.contains("memory_maintenance")) {
+      arm_service(250);
+      return;
+    }
+    auto code = deadline_port_(service_routes_(), [this](int delay) {
+      if(!deadline_port_ || service_timer_ || resident_view_().quiescing) return;
+      if(delay < 0) report({{"event", "plugin_deadline_failed"}});
+      arm_service(delay < 0 ? 2000 : delay);
+    });
+    if(code == Enqueue::full) arm_service(100);
+    else if(code != Enqueue::queued) report({{"event", "plugin_deadline_unavailable"}, {"code", static_cast<int>(code)}});
+  }
   bool side_active_ = false;
   std::unique_ptr<cache_notice::Owner> cache_owner_;
   bool cache_stop_wait_ = false;
@@ -1412,6 +1454,7 @@ public:
             ids.try_emplace(binding.provider, ChannelProvider{binding.version, binding.enabled});
         }
         auto target = lease::access::make_ro(std::as_const(*socket));
+        service_routes_ = [target] { return target->task_destinations(); };
         if(!tool_options.channel_plugins.providers.empty())
           tool_options.channel_plugins.change = [target](std::string name, ToolPluginAction action, PluginChangeDone finish) {
             target->change_provider(std::move(name), action, std::move(finish));
@@ -1509,7 +1552,18 @@ public:
         return false;
       }
       auto tool_host = std::get<std::unique_ptr<NativeToolExecutionHost>>(std::move(created_tools));
-      if(tool_host->has_tools()) socket->bind_plugin_control(tool_host->control_port());
+      if(tool_host->has_tools()) {
+        socket->bind_plugin_control(tool_host->control_port());
+        deadline_port_ = tool_host->bind_deadline([this](bool enabled) {
+          service_requested_ = enabled;
+          if(deadline_port_) arm_service(enabled ? 1 : 0);
+        });
+        if(deadline_port_) {
+          schedule_service_ = ingress.cache_timer;
+          cancel_service_ = ingress.cancel_cache_timer;
+          if(!schedule_service_ || !cancel_service_) return false;
+        }
+      }
       if(tool_host->has_tools() && !effects_.bind_tool_port(std::move(tool_host))) {
         report({{"event", "error"}, {"stage", "native_tool_bind"}});
         return false;
@@ -1634,6 +1688,7 @@ public:
         return false;
       }
     }
+    if(service_requested_ && !arm_service(1)) return false;
     if(!report({{"event", "ready"},
                 {"restored", ready.restored.restored},
                 {"checkpoint", ready.restored.sequence},
@@ -1748,6 +1803,9 @@ public:
     joined = true;
   }
   void shutdown() noexcept override {
+    arm_service(0);
+    deadline_port_ = {};
+    service_routes_ = {};
     if(swap_background_) swap_background_->stop();
     if(generation_background_) generation_background_->stop();
     for(std::size_t i = 0; i < signals_.size(); ++i)

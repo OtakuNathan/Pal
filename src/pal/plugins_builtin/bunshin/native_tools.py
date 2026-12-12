@@ -16,6 +16,7 @@ from pal.bunshin.workflow_capabilities import BunshinPublicProvider, _public_res
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt
 from pal.shared import RuntimeStatus
+from pal.shared.background_protocol import BACKGROUND_WORKFLOWS
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolSession
 from pal.plugins_builtin.native_service_guard import check_service_root
@@ -182,6 +183,13 @@ def _mount_tools(
     )
 
 
+class _SchedulePort:
+    """Expose only the two scheduled workflow operations of this attachment."""
+    def __init__(self, owner: BunshinManagerProvider) -> None:
+        self.start_scheduled_run = owner.start_scheduled_run
+        self.scheduled_run_status = owner.scheduled_run_status
+
+
 def register_owned_native_tools(
     register: FacetRegister,
     runtime_root: Path,
@@ -213,4 +221,5 @@ def register_owned_native_tools(
             finally:
                 events.close()
 
-    return FacetToolSession(close=close, search_records=session.search_records, events=events.port)
+    return FacetToolSession(close=close, search_records=session.search_records, events=events.port,
+                            deadline_port=(BACKGROUND_WORKFLOWS, _SchedulePort(owner)))

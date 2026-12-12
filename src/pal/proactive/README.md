@@ -112,15 +112,28 @@ independent Bunshin workflow.
 Handlers use the public Core control port, without accessing Core state or its
 turn manager.
 
-## Native resident query surface
+## Native resident scheduling
 
-The installed service facet opens a private read-only connection per plugin
-generation. It snapshots task definitions at mount and reads run history
-from the ledger on demand. Reload refreshes the definition snapshot.
-A missing ledger fails mount before publication. Mounting the reader never
-advances the schedule or submits queued work.
+Each generation mounts a read-only query connection. A missing task or
+run table fails registration before publication. Only `list_proactive_tasks`
+is direct. Use `call_tool` for `inspect_proactive_status`,
+`read_proactive_task` and `list_proactive_runs`.
 
-Only `list_proactive_tasks` is direct. Use `call_tool` for
-`inspect_proactive_status`, `read_proactive_task` and `list_proactive_runs`.
-The reader reports `degraded=true` and `dispatch_available=false` until
-the native timer and workflow admission paths are connected.
+Without an attached `BACKGROUND_WORKFLOWS` producer, inspection reports
+`degraded=true` and `dispatch_available=false`. With the producer attached,
+the resident offers a one-shot timer. Its callback uses a separate writable
+connection, reloads durable cursors and admits due occurrences. Publication
+alone cannot advance a cursor. A replay acknowledges an existing occurrence
+without rewriting the schedule. A stale definition rolls back insertion.
+
+The plugin resolves the frozen task destination from the current channel
+inventory before its first submission, with no current user route. A missing
+or ambiguous destination fails the occurrence. After an uncertain receipt
+the original request and run identity are reused. A valid workflow id
+switches subsequent checks to status queries. Pending work requests a
+two-second check, or an earlier wake if another task is due. An idle
+scheduler requests no timer. Reloading either participant re-evaluates
+the deadline. Existing workflows remain owned by the independent Manager.
+
+Task editing tools and the internal silent-once creation port still need
+native registration and a wake after a committed schedule change.

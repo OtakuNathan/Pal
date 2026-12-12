@@ -1229,6 +1229,10 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
   if(!doc.contains("generation") || !doc["generation"].is_number_unsigned() || !doc["generation"].get<std::uint64_t>())
     return std::string("invalid tool facet generation");
   manifest.generation = doc["generation"].get<std::uint64_t>();
+  if(doc.contains("service_deadline")) {
+    if(!doc["service_deadline"].is_boolean()) return std::string("invalid service deadline flag");
+    manifest.service_deadline = doc["service_deadline"].get<bool>();
+  }
   if(doc.contains("controls")) {
     if(!doc["controls"].is_array()) return std::string("invalid controls");
     for(auto const& group : doc["controls"]) {
@@ -1486,6 +1490,12 @@ public:
       return std::string("invalid staged tool generation; rollback failed");
     if(auto* error = std::get_if<std::string>(&parsed)) return std::move(*error);
     return std::string("staged tool generation mismatch");
+  }
+  int service_deadline(std::uint64_t generation, channel::TaskDestinations routes) noexcept override {
+    return checked(-1, [&] {
+      auto port = portal::import_from<portal::import_symbols::invoke_service_deadline, Backend::context_t>(tool_facet_module);
+      return portal::call_invoke_service_deadline(port, root_, ToolGeneration{generation}, std::move(routes));
+    });
   }
   std::string control(std::uint64_t generation, std::string wire) noexcept override {
     return checked(std::string{}, [&] {

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.plugins.native_imports import registration_imports
+from pal.shared.ports import PortKey
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 if TYPE_CHECKING:
@@ -227,6 +228,17 @@ class FacetObserver:
     bind: Callable[[Mapping[str, FacetPublication]], FacetCallScope]
 
 
+FacetDestinations = tuple[tuple[str, str, str, str], ...]
+
+
+@dataclass(frozen=True)
+class FacetDeadline:
+    """Optional one-shot service work, enabled only with its generation's port."""
+    requires: PortKey[object]
+    invoke: Callable[[Any, FacetDestinations], Awaitable[int]]
+    scope: FacetCallScope
+
+
 @dataclass(frozen=True)
 class FacetToolSession:
     """Optional provider return value: teardown plus compiled discovery facts.
@@ -248,7 +260,8 @@ class FacetToolSession:
     publication: FacetPublication | None = None
     observer: FacetObserver | None = None
     artifact_consumers: Mapping[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] = field(default_factory=dict)
-
+    deadline: FacetDeadline | None = None
+    deadline_port: tuple[PortKey[object], object] | None = None
 
 @dataclass(frozen=True)
 class _InstalledService:
@@ -279,10 +292,14 @@ class _ToolBindings:
     publications: dict[str, FacetPublication]
     observers: dict[str, FacetObserver]
     scopes: dict[str, FacetCallScope]
+    deadlines: dict[str, FacetDeadline]
+    deadline_port: tuple[PortKey[object], object] | None
 
 
 @dataclass
 class _RootToolSession:
+    deadlines: dict[str, FacetDeadline] = field(default_factory=dict, kw_only=True)
+    deadline_port: tuple[PortKey[object], object] | None = field(default=None, kw_only=True)
     publications: dict[str, FacetPublication] = field(default_factory=dict, kw_only=True)
     observers: dict[str, FacetObserver] = field(default_factory=dict, kw_only=True)
     projections: dict[str, FacetProjection] = field(default_factory=dict, kw_only=True)
@@ -569,6 +586,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
     if refreshing and (
         not isinstance(result, FacetToolSession) or result.close is not None or result.projection is None
         or result.projection.aliases != pending.keys() or result.events is not None or result.artifacts is not None
+        or result.deadline is not None or result.deadline_port is not None
         or result.observer is not None or result.control_commands or result.control_action_handlers or result.control_interactions
     ):
         raise ValueError("projection may only replace tool handlers")
@@ -622,6 +640,19 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
                     or not callable(result.artifacts.info_for_turn)):
                 raise ValueError("invalid artifact owner attachment")
             session.artifacts = result.artifacts
+        if result.deadline_port is not None:
+            key, port = result.deadline_port
+            if entry != session.owned_provider or session.deadline_port is not None or not isinstance(key, PortKey):
+                raise ValueError("invalid deadline port owner")
+            key.validate(port)
+            session.deadline_port = result.deadline_port
+        if result.deadline is not None:
+            task = result.deadline
+            if (entry not in session.service_providers or not isinstance(task, FacetDeadline)
+                    or not isinstance(task.requires, PortKey) or not callable(task.invoke) or not callable(task.scope)
+                    or result.observer is not None):
+                raise ValueError("invalid service deadline")
+            session.deadlines[entry] = task
         if result.events is not None:
             if entry != session.owned_provider or session.events is not None or (
                 type(result.events.descriptor) is not int or not 0 <= result.events.descriptor < 2**31
@@ -720,6 +751,8 @@ def open_installed_tool_facet(
         session.controls = {}
         session.artifacts = None  # The generation owns the producer.
         session.events = None
+        session.deadline_port = None
+        session.deadlines = {}
         session.reader = ""
         _SESSIONS[key] = session
         return 0
@@ -740,11 +773,16 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
         if not callable(scope):
             raise ValueError("invalid service observer binding")
         scopes.update(dict.fromkeys(session.aliases[entry], scope))
+    if session.deadline_port is not None:
+        for entry, task in session.deadlines.items():
+            if task.requires == session.deadline_port[0]:
+                scopes.update(dict.fromkeys(session.aliases[entry], task.scope))
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
                          )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls,
-                         session.projections, session.publications, session.observers, scopes)
+                         session.projections, session.publications, session.observers, scopes,
+                         session.deadlines, session.deadline_port)
 
 
 def _refusal(reason: str) -> str:
@@ -795,6 +833,9 @@ def _describe(session: _ToolBindings) -> str:
         "manageable": session.manageable,
         "dormant": session.dormant,
     }
+    if session.deadline_port is not None and any(
+            task.requires == session.deadline_port[0] for task in session.deadlines.values()):
+        described["service_deadline"] = True
     if session.controls:
         described["controls"] = [table.describe(entry.split(".")[2]) for entry, table in session.controls.items()]
     if session.search_records:
@@ -845,6 +886,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
     staged = _RootToolSession(
         root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
         events=previous.events, reader=previous.reader, scope=owner.scope, owned_provider=owner.owned_provider,
+        deadlines=dict(previous.deadlines), deadline_port=previous.deadline_port,
         publications=dict(previous.publications), observers=dict(previous.observers),
         aliases=dict(previous.aliases), projections=dict(previous.projections), controls=dict(previous.controls), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
@@ -886,11 +928,13 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         else:
             if entry == owner.owned_provider:
                 staged.events = None
+                staged.deadline_port = None
                 staged.reader = ""
             if entry == _ARTIFACT_PROVIDER:
                 staged.artifacts = None
             staged.publications.pop(entry, None)
             staged.observers.pop(entry, None)
+            staged.deadlines.pop(entry, None)
             staged.projections.pop(entry, None)
             staged.controls.pop(entry, None)
             for alias in staged.aliases.pop(entry):
@@ -941,6 +985,29 @@ def release_tool_generation(root: str, generation: int) -> int:
         if not _close_registration(owner, entry, closer):
             ok = False
     return 0 if ok else 1
+
+
+def invoke_service_deadline(root: str, generation: int, routes: FacetDestinations) -> int:
+    """The FF lane holds a generation pin until all callback receipts return."""
+    with _LOCK:
+        table = _SESSIONS[_canonical_root(root)].bindings[generation]
+    if table.deadline_port is None:
+        return 0
+    key, port = table.deadline_port
+    earliest = 0
+    for task in table.deadlines.values():
+        if task.requires != key:
+            continue
+        try:
+            delay = run_on_facet_loop(root, task.invoke(port, routes))
+            if type(delay) is not int or not 0 <= delay < 2**31:
+                raise ValueError("invalid service deadline")
+        except (Exception, asyncio.CancelledError) as error:
+            logging.getLogger(__name__).error("Service deadline failed (%s)", type(error).__name__)
+            return -1
+        if delay and (not earliest or delay < earliest):
+            earliest = delay
+    return earliest
 
 
 def invoke_control_generation(root: str, generation: int, wire: str) -> str:

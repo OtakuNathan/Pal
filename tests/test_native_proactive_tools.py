@@ -178,7 +178,7 @@ def test_installed_manager_recovers_scheduled_submission_after_lost_ack():
                                             schedule={"cadence": "once", "run_at_utc": due})
                 manager = ProactiveManager(repository=repository)
                 manager.hydrate(task, next_due_at_utc=due, persist=True)
-                with installed_services(root, url, "proactive", "bunshin"):
+                with installed_services(root, url, "bunshin"):
                     port = BunshinManagerProvider(root, native_model_service=True)
                     assert port.client.health_sync()["manager_pid"] != os.getpid()
                     occurrence, = manager.enqueue_due_triggers()
@@ -208,6 +208,158 @@ def test_installed_manager_recovers_scheduled_submission_after_lost_ack():
                     assert [row["workflow_id"] for row in receipts] == [wid, wid]
                     status = asyncio.run(port.scheduled_run_status(wid))
                     assert status["workflow"]["workflow_id"] == wid
+            finally:
+                owner.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("detach", [False, True])
+def test_installed_timer_admits_without_a_user_turn(detach):
+    from datetime import datetime, timedelta, timezone
+    import time
+
+    from pal.foundation import PalV2Database
+    from pal.proactive import ProactiveDefinition, ProactiveRepository
+
+    operations = iter(["detach", "attach"])
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) in (1, 3):
+            operation = next(operations)
+            return _tool_calls_reply(operation, [(f"c-{operation}", "call_tool", {
+                "alias": "manage_plugin", "arguments": {"name": "proactive", "operation": operation},
+            })])
+        return _text_reply(f"r{len(requests)}", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            owner = PalV2Database(root / "pal.sqlite3")
+            try:
+                repository = ProactiveRepository(owner=owner)
+                owner.peewee_db.create_tables([repository.definitions, repository.runs])
+                when = datetime.now(timezone.utc) + timedelta(seconds=4)
+                due = when.isoformat()
+                task = ProactiveDefinition("silent", "read notes", out_channel_id="null",
+                                            schedule={"cadence": "once", "run_at_utc": due})
+                repository.upsert_definition(task, next_due_at_utc=due)
+                with installed_services(root, url, "proactive", "bunshin", management=True):
+                    assert repository.run_count() == 0 and datetime.now(timezone.utc) < when
+                    if detach:
+                        assert "Checked." in str(_send_socket_turn(root / "pal.sock", "Detach."))
+                        assert '"attached":false' in str(requests[1]["messages"])
+                        time.sleep(max(0, (when - datetime.now(timezone.utc)).total_seconds()) + .4)
+                        assert repository.run_count() == 0
+                        assert repository.list_definitions()[0].next_due_at_utc == due
+                        assert "Checked." in str(_send_socket_turn(root / "pal.sock", "Attach."))
+                        assert '"attached":true' in str(requests[3]["messages"])
+                    until = time.monotonic() + 8
+                    while time.monotonic() < until:
+                        run = repository.latest_run("silent")
+                        if run and run.trigger_metadata.get("workflow_id"):
+                            break
+                        time.sleep(.05)
+                    assert run and run.trigger_metadata.get("workflow_id"), run
+                    assert datetime.now(timezone.utc) >= when
+                    assert run.trigger_metadata["scheduled_for"] == due
+                    assert run.trigger_metadata["dispatch_request"]["discard_output"] is True
+                    assert repository.list_definitions()[0].next_due_at_utc is None
+                assert repository.run_count() == 1
+            finally:
+                owner.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_timer_destination_matches_legacy_without_receiving_an_active_turn(tmp_path):
+    from pal.plugins_builtin.proactive.native_tools import _destination
+
+    routes = (("chat", "telegram", '{"chat_id":"42"}', "private"),
+              ("local", "socket", "{}", "private"))
+    cases = [
+        ("chat", None), ("chat", {"chat_id": "77", "thread_id": "5"}),
+        ("chat", {"thread_id": "5"}), ("local", None),
+        ("local", {"session": "selected"}), ("missing", {"chat_id": "77"}),
+    ]
+    expected = _legacy(tmp_path, """
+import json, sys
+from types import SimpleNamespace
+from pal.channel import ChannelRuntime
+routes, cases = json.load(sys.stdin)
+channel = ChannelRuntime()
+for name, kind, default, _ in routes:
+    channel.endpoint_registry.register(SimpleNamespace(
+        endpoint=SimpleNamespace(endpoint_id=name, channel_kind=kind),
+        derive_default_reply_target=lambda value=default: json.loads(value),
+    ))
+out = []
+for name, target in cases:
+    try:
+        route = channel.resolve_output_destination(endpoint_id=name, reply_target=target)
+        out.append(dict(route, channel_kind=channel.get_endpoint(name).endpoint.channel_kind))
+    except ValueError:
+        out.append(None)
+print(json.dumps(out))
+""", [routes, cases])
+    for (channel, requested), original in zip(cases, expected, strict=True):
+        if original is None:
+            with pytest.raises(ValueError):
+                _destination(routes, channel, requested)
+        else:
+            assert _destination(routes, channel, requested) == original
+    with pytest.raises(ValueError, match="ambiguous"):
+        _destination(routes * 2, "chat", None)
+
+
+def test_installed_deadline_resolves_private_route_and_rejects_missing_channel():
+    import time
+
+    from pal.foundation import PalV2Database
+    from pal.proactive import ProactiveDefinition, ProactiveRepository
+    from tests.test_native_channel_management import _providers
+
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        return _text_reply("offline", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            owner = PalV2Database(root / "pal.sqlite3")
+            try:
+                repository = ProactiveRepository(owner=owner)
+                owner.peewee_db.create_tables([repository.definitions, repository.runs])
+                due = "2025-07-01T09:00:00Z"
+                for name in ("absent", "first"):
+                    task = ProactiveDefinition(name, "read notes", out_channel_id=name,
+                                                out_reply_target={"peer": "private-target"},
+                                                schedule={"cadence": "once", "run_at_utc": due})
+                    repository.upsert_definition(task, next_due_at_utc=due)
+                with installed_services(root, url, "bunshin", "proactive", channel_fixture=_providers):
+                    until = time.monotonic() + 10
+                    while time.monotonic() < until:
+                        run = repository.latest_run("first")
+                        if run and run.trigger_metadata.get("workflow_id"):
+                            break
+                        time.sleep(.05)
+                    assert run and run.trigger_metadata.get("workflow_id"), run
+                    assert run.trigger_metadata["dispatch_request"]["delivery_binding"] == {
+                        "channel_id": "first", "channel_kind": "fixture_provider",
+                        "reply_target": {"peer": "private-target"},
+                    }
+                    missing = repository.latest_run("absent")
+                    assert missing.status == "failed" and "absent" in missing.error_text
+                    assert "workflow_id" not in missing.trigger_metadata
+                assert "private-target" not in json.dumps(requests)
             finally:
                 owner.close()
     finally:

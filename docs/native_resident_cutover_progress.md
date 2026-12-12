@@ -22800,3 +22800,32 @@ over IPC. Discarding that reply at the client and retrying returned the
 same workflow id, confirmed by a subsequent status RPC. No destination
 resolution for null. 13 admission and facet tests passed. This tests the
 Manager boundary, not native timer firing or role completion.
+
+### Installed one-shot service deadlines and Proactive admission (ABI 57)
+
+The resident timer registry, existing FF facet lane and Portal now run
+generation-pinned callbacks with channel facts. Proactive owns schedule
+policy, durable admission and reconciliation. The owned Bunshin provider
+lends the two operations of BACKGROUND_WORKFLOWS. Unloading either removes
+the binding. No new state machine or model-facing tool was added.
+
+The first private startup (iso165) rejected a second Lease lineage for
+the socket. The callback now copies the existing read lease. Iso166
+passed 215 focused tests. Iso167 additionally gates initial activation on
+an actual consumer and matching port and discards old-generation deadline
+results. Its 17 focused tests passed, including an idle socket with a future
+deadline, detach across the due time and reattach, private explicit channel
+routing, missing-channel refusal, and an independent legacy route oracle.
+The destination fixture proves workflow admission, not terminal delivery.
+The earlier dropped ACK fixture now mounts only the Manager, so its
+test-owned scheduler cannot compete with production admission.
+
+Two native CTests, contract mypy (148 files) and three facet modules passed.
+Generated relation and actual TLC runs with expected mutant counterexamples
+passed for timer_transfer, execution_registry, plugin_publication,
+plugin_management and plugin_retirement (deadline-tlc-DtLNDb).
+Source probe no_known_blockers, release_ready=false, binary
+b265f9896c7afd07a187e707a467b3099290324dd5e9b26f346d5527cf9e036c.
+No activation. Producer and host require a matched ABI 57 rebuild.
+Native registration of schedule edits and silent-once creation, wake on
+writes and full terminal role acceptance remain open.

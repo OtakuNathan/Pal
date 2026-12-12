@@ -1078,6 +1078,7 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
+  channel::TaskDestinations task_destinations() const noexcept { return socket_ ? socket_->task_destinations(true) : channel::TaskDestinations{}; }
   void bind_plugin_control(LocalPluginControl port) { plugin_control_ = std::move(port); }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) {
     if(!on_owner() || !socket_ || phase_.state() != S::Serving || report_.system || event_job_ || notice_ || staging_notice_ || task_selection_ ||
@@ -1411,6 +1412,7 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
+channel::TaskDestinations LocalResidentTextChannel::task_destinations() const noexcept { return impl_->task_destinations(); }
 void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) { impl_->bind_plugin_control(std::move(port)); }
 void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) const {
   impl_->change_provider(std::move(id), action, std::move(finish));
