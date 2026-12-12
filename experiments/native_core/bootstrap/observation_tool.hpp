@@ -6,7 +6,11 @@ namespace pal::native_v1::bootstrap {
 struct ObservationRejected {
   std::string code, message;
 };
-using ObservationPayload = std::variant<ir::Json, Fault, ObservationRejected>;
+struct ObservationFailure {
+  std::string code, message;
+  int system{};
+};
+using ObservationPayload = std::variant<ir::Json, Fault, ObservationRejected, ObservationFailure>;
 inline NativeToolHandler inspection_handler(std::string module, std::function<ObservationPayload(ir::Json, std::string)> observe) {
   return [module = std::move(module), observe = std::move(observe)](ToolCallRequest request) -> ToolCallOutcome {
     ToolCallResult result;
@@ -18,7 +22,14 @@ inline NativeToolHandler inspection_handler(std::string module, std::function<Ob
     if(!timestamp) return Fault{FaultKind::unavailable, Extent::not_applied, "observation timestamp unavailable"};
     auto payload = observe(std::move(request.arguments), std::move(*timestamp));
     if(auto* error = std::get_if<Fault>(&payload)) return std::move(*error);
-    if(auto* rejection = std::get_if<ObservationRejected>(&payload)) {
+    if(auto* failed = std::get_if<ObservationFailure>(&payload)) {
+      value.ok = false;
+      value.status = "error";
+      value.effect = ir::Effect::none;
+      value.content =
+          ir::Json{{"ok", false}, {"error", {{"code", failed->code}, {"message", failed->message}, {"system", failed->system}, {"retry", "safe"}}}}.dump();
+      result.receipt = InvocationReceipt{InvocationKind::failed, ir::Effect::none, execution::Retry::safe};
+    } else if(auto* rejection = std::get_if<ObservationRejected>(&payload)) {
       value.ok = false;
       value.status = "error";
       value.effect = ir::Effect::not_started;

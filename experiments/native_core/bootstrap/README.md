@@ -3278,9 +3278,20 @@ revision without affecting that generation. Dependencies can suspend an
 enabled plugin. A committed withdrawal can still owe cleanup. The named
 view reports those facts separately and keeps raw callback diagnostics
 out of the model response. An unconfirmed preference is returned as null.
-The startup scan and package job records have different owners. Until the
-package reader is bound, named inspection explicitly marks installation
-and private configuration keys unavailable.
+The startup scan and package job records have different owners. Named
+inspection reads just the selected installation record. Private config
+keys remain unavailable. Native tool preparation runs on the resident
+thread. It snapshots membership before passing owned work to the FF
+facet lane. Only the completion goes back through the loop.
+
+`inspect_package_status` reads persisted jobs and records in that lane.
+An exact ID bypasses the newest-20 listing limit. A running job left
+behind by a previous runtime is reported as interrupted without changing
+the file. A malformed job fails the query. A bad installation record
+appears in the errors list alongside readable records. Reads require
+regular files no larger than 1 MiB and reject symlink traversal.
+The reader has no active package producer yet. Waiting for a live job
+and notifying its requester require that producer's completion receipt.
 
 ### Plugin lifecycle boundary
 

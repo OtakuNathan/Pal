@@ -141,6 +141,11 @@ struct ToolFacetScope {
 // Pure C++ native tool registration (works with zero Python interpreter).
 using NativeToolHandler = std::function<ToolCallOutcome(ToolCallRequest const&)>;
 
+// Preparation is resident-affine. Only the detached work value crosses to FF.
+// Never capture a resident callback or a borrowed generation in a job.
+using NativeToolWork = std::function<ToolCallOutcome()>;
+using NativeToolPreparation = std::function<NativeToolWork(ToolCallRequest)>;
+using NativeOperation = std::variant<NativeToolHandler, NativeToolPreparation>;
 struct NativeDiscovery {
   std::string module, name_space, family;
   execution::search::Record rank;
@@ -153,7 +158,7 @@ struct NativeToolSpec {
   std::string summary;
   std::vector<std::string> tags;
   execution::Mode mode = execution::Mode::direct;
-  NativeToolHandler handler;
+  NativeOperation handler;
   std::optional<NativeDiscovery> discovery{};
 };
 

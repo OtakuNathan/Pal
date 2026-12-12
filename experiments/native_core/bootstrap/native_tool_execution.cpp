@@ -444,7 +444,7 @@ struct NativeToolExecutionHost::Impl {
   execution::search::Words ranked_;
   ir::ToolBatch frozen_tools_{};
   prompt::ToolGuidance guidance_;
-  std::unordered_map<std::string, NativeToolHandler> native_handlers_; // alias -> handler
+  std::unordered_map<std::string, NativeOperation> native_handlers_; // alias -> handler
   std::size_t direct_count_ = 0;
   std::size_t indirect_count_ = 0;
   std::size_t max_inline_chars_ = 65536;
@@ -1101,6 +1101,38 @@ struct NativeToolExecutionHost::Impl {
     return Enqueue::queued;
   }
 
+  template <class Work, class Result> Enqueue submit_lane(Work, std::function<void(Result)>) const noexcept;
+  struct NativeDelivery {
+    NativeToolWork work;
+    std::string outer, root;
+    std::size_t limit{};
+    ToolCallOutcome apply() {
+      auto result = work();
+      if(auto* ok = std::get_if<ToolCallResult>(&result)) {
+        ok->result.value.name = std::move(outer);
+        auto spilled = spill_or_clamp(std::move(ok->result.value.content), limit, root);
+        ok->result.value.content = std::move(spilled.text);
+        attach_spill(*ok, std::move(spilled.capture));
+      }
+      return result;
+    }
+  };
+  Enqueue invoke_native(NativeOperation const& operation, ToolCallRequest req, std::string outer, std::function<void(ToolCallOutcome)> finish) {
+    if(auto* prepare = std::get_if<NativeToolPreparation>(&operation)) {
+      auto work = (*prepare)(std::move(req));
+      if(!work) return schedule_deferred(std::move(finish), Fault{FaultKind::unavailable, Extent::not_applied, "native work preparation failed"});
+      return submit_lane<NativeDelivery, ToolCallOutcome>({std::move(work), std::move(outer), snapshot_root_, max_inline_chars_}, std::move(finish));
+    }
+    auto result = std::get<NativeToolHandler>(operation)(req);
+    if(auto* ok = std::get_if<ToolCallResult>(&result)) {
+      ok->result.value.name = std::move(outer);
+      auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
+      ok->result.value.content = std::move(spilled.text);
+      attach_spill(*ok, std::move(spilled.capture));
+    }
+    return schedule_deferred(std::move(finish), std::move(result));
+  }
+
   Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish,
                  std::optional<lease::access::shared_access<Management const>> management) noexcept {
     if(!loop_ || shared_facet_->calls.closing()) return Enqueue::closed;
@@ -1191,17 +1223,10 @@ struct NativeToolExecutionHost::Impl {
               });
         }
         if(auto found = native_handlers_.find(alias); found != native_handlers_.end()) {
-          ToolCallRequest forwarded = req;
-          forwarded.tool_name = alias;
-          forwarded.arguments = std::move(inner_args);
-          auto outcome = found->second(forwarded);
-          if(auto* ok = std::get_if<ToolCallResult>(&outcome)) {
-            ok->result.value.name = req.tool_name; // keep outer model tool_name on ToolResult!
-            auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
-            ok->result.value.content = std::move(spilled.text);
-            attach_spill(*ok, std::move(spilled.capture));
-          }
-          return schedule_deferred(std::move(finish), std::move(outcome));
+          auto outer = std::move(req.tool_name);
+          req.tool_name = std::move(alias);
+          req.arguments = std::move(inner_args);
+          return invoke_native(found->second, std::move(req), std::move(outer), std::move(finish));
         }
         return dispatch_facet_call(std::move(req), std::move(alias), std::move(canonical.canonical), inner_args.dump(), "indirect", std::move(finish),
                                    std::move(management));
@@ -1219,13 +1244,8 @@ struct NativeToolExecutionHost::Impl {
     auto canonical = dispatch_->canonical(normalized);
     if(!canonical.outcome) { return schedule_deferred(std::move(finish), make_error_result(req, "unknown_tool", "unknown tool alias: " + req.tool_name)); }
     if(auto found = native_handlers_.find(normalized); found != native_handlers_.end()) {
-      auto outcome = found->second(req);
-      if(auto* ok = std::get_if<ToolCallResult>(&outcome)) {
-        auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
-        ok->result.value.content = std::move(spilled.text);
-        attach_spill(*ok, std::move(spilled.capture));
-      }
-      return schedule_deferred(std::move(finish), std::move(outcome));
+      auto outer = req.tool_name;
+      return invoke_native(found->second, std::move(req), std::move(outer), std::move(finish));
     }
     auto arguments = req.arguments.dump();
     return dispatch_facet_call(std::move(req), std::move(normalized), std::move(canonical.canonical), std::move(arguments), "direct", std::move(finish),
@@ -1433,7 +1453,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   }
 
   for(auto& spec : options.native_tools) {
-    if(spec.definition.name.empty() || spec.canonical.empty() || (!replacing && !spec.handler)) {
+    if(spec.definition.name.empty() || spec.canonical.empty() || (!replacing && !std::visit([](auto const& handler) { return bool(handler); }, spec.handler))) {
       return ToolHostError{ToolHostCode::invalid_manifest, "invalid native tool spec"};
     }
     if(spec.mode == execution::Mode::indirect) any_indirect = true;
@@ -1608,7 +1628,10 @@ auto NativeToolExecutionHost::Management::Preference::apply() const -> Preferenc
 }
 
 template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane(Work work, std::function<void(Result)> finish) const noexcept {
-  auto state = impl_->shared_facet_;
+  return impl_->submit_lane(std::move(work), std::move(finish));
+}
+template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submit_lane(Work work, std::function<void(Result)> finish) const noexcept {
+  auto state = shared_facet_;
   if(!state->worker || state->calls.closing()) return Enqueue::closed;
   struct Job {
     uv_async_t async{};
@@ -1628,7 +1651,7 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane
   job->work = std::move(work);
   job->finish = std::move(finish);
   job->async.data = job;
-  if(uv_async_init(impl_->loop_, &job->async, [](uv_async_t* handle) {
+  if(uv_async_init(loop_, &job->async, [](uv_async_t* handle) {
        auto* pending = static_cast<Job*>(handle->data);
        if(!pending->sent.load(std::memory_order_acquire)) {
          (void)uv_async_send(handle);

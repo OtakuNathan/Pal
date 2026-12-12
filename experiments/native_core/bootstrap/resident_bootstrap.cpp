@@ -3,6 +3,7 @@
 #include "core_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
+#include "package_observation.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
@@ -1688,7 +1689,8 @@ public:
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
           tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->inspect_model(); }));
           for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})
-            tool_options.native_tools.push_back(plugin_observation::declaration(query, [port = callback_] { return port->plugins(); }));
+            tool_options.native_tools.push_back(plugin_observation::declaration(query, [port = callback_] { return port->plugins(); }, root_));
+          tool_options.native_tools.push_back(package_observation::declaration(root_));
         }
         // Resolve on the owner loop for each invocation. The FF worker
         // receives an owning operation, never this or the mutable directory.

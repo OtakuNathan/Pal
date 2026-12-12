@@ -1002,10 +1002,10 @@ def test_installed_inspect_llm_tracks_committed_catalogue_and_selection(tmp_path
         server.server_close()
 
 
-def test_installed_plugin_inspection_tracks_membership_and_retirement(tmp_path):
+@pytest.fixture
+def plugin_inspector(tmp_path):
     requests = []
     pending = []
-    declarations = (("base", []), ("leaf", ["base"]), ("unrelated", []))
 
     def respond(req):
         index = len(requests)
@@ -1026,50 +1026,116 @@ def test_installed_plugin_inspection_tracks_membership_and_retirement(tmp_path):
         msg, = [msg for msg in requests[-1]["messages"] if msg.get("tool_call_id") == f"inspect-{index}"]
         return _message_texts({"messages": [msg]})
 
-    def inspect(**args):
-        return json.loads(invoke("inspect_plugin", **args))
-
     try:
-        with installed_services(root, url, "base", "leaf", "unrelated", management=True,
-                                package_fixture=lambda folder: _install_dependency_fixture(folder, declarations)):
-            listing = json.loads(invoke("list_plugins"))["items"]
-            assert [(r["source"], r["name"]) for r in listing] == sorted({(r["source"], r["plugin_id"]) for r in listing})
-            by_name = {r["plugin_id"]: r for r in listing}
-            assert by_name["leaf"]["attached"] and by_name["leaf"]["version"] == "1.0.0"
-            summary = inspect()
-            assert summary["attached_count"] == sum(r["attached"] for r in listing)
-            assert summary["first_party_count"] + summary["third_party_count"] == len(listing)
-            assert "unknown_plugin" in invoke("inspect_plugin", name="unknown")
-            assert "invalid_arguments" in invoke("inspect_plugin", name="　 ")
-            assert "invalid_arguments" in invoke("list_plugins", name="leaf")
-            assert '"status":"ok"' in invoke("manage_plugin", name="base", operation="detach")
-            suspended = inspect(name=" leaf ")
-            assert suspended["enabled"] and not suspended["attached"]
-            assert suspended["requires_plugins"] == suspended["suspended_by"] == suspended["blocked_by"] == ["base"]
-            assert suspended["generation"] == 0 and suspended["diagnostics"]["partial"]
-            assert '"status":"ok"' in invoke("manage_plugin", name="leaf", operation="attach")
-            assert '"status":"ok"' in invoke("manage_plugin", name="base", operation="reload")
-            restored = inspect(name="leaf")
-            assert restored["generation"] > by_name["leaf"]["generation"] > 0
-            assert restored["attached"] and not restored["blocked_by"] and not restored["suspended_by"]
-            assert inspect(name="unrelated")["generation"] == by_name["unrelated"]["generation"]
-            assert '"status":"ok"' in invoke("manage_plugin", name="unrelated", operation="disable")
-            disabled = inspect(name="unrelated")
-            assert not disabled["enabled"] and not disabled["attached"] and disabled["lifecycle_state"] == "disabled"
-            assert '"status":"ok"' in invoke("manage_plugin", name="unrelated", operation="enable")
-            enabled = inspect(name="unrelated")
-            assert enabled["enabled"] and enabled["attached"] and enabled["generation"] > by_name["unrelated"]["generation"]
-            flag = root / "fail-close-leaf"
-            flag.touch()
-            assert "Blocked by leaf" in invoke("manage_plugin", name="base", operation="detach")
-            flag.unlink()
-            failed = inspect(name="leaf")
-            assert failed["cleanup_pending"] and failed["cleanup_errors"]
-            assert failed["lifecycle_state"] == "cleanup_failed" and not failed["attached"]
-            assert inspect(name="base")["attached"]
-            assert inspect(name=None)["cleanup_pending_count"] == 1
-        assert all(req["tools"] == requests[0]["tools"] for req in requests)
-        assert not {"list_plugins", "inspect_plugin"} & {t["function"]["name"] for t in requests[0]["tools"]}
+        yield root, url, invoke, requests
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_plugin_inspection_tracks_membership_and_retirement(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+    declarations = (("base", []), ("leaf", ["base"]), ("unrelated", []))
+
+    def inspect(**args):
+        return json.loads(invoke("inspect_plugin", **args))
+
+    with installed_services(root, url, "base", "leaf", "unrelated", management=True,
+                            package_fixture=lambda folder: _install_dependency_fixture(folder, declarations)):
+        listing = json.loads(invoke("list_plugins"))["items"]
+        assert [(r["source"], r["name"]) for r in listing] == sorted({(r["source"], r["plugin_id"]) for r in listing})
+        by_name = {r["plugin_id"]: r for r in listing}
+        assert by_name["leaf"]["attached"] and by_name["leaf"]["version"] == "1.0.0"
+        summary = inspect()
+        assert summary["attached_count"] == sum(r["attached"] for r in listing)
+        assert summary["first_party_count"] + summary["third_party_count"] == len(listing)
+        assert "unknown_plugin" in invoke("inspect_plugin", name="unknown")
+        assert "invalid_arguments" in invoke("inspect_plugin", name="　 ")
+        assert "invalid_arguments" in invoke("list_plugins", name="leaf")
+        assert '"status":"ok"' in invoke("manage_plugin", name="base", operation="detach")
+        suspended = inspect(name=" leaf ")
+        assert suspended["enabled"] and not suspended["attached"]
+        assert suspended["requires_plugins"] == suspended["suspended_by"] == suspended["blocked_by"] == ["base"]
+        assert suspended["generation"] == 0 and suspended["diagnostics"]["partial"]
+        assert '"status":"ok"' in invoke("manage_plugin", name="leaf", operation="attach")
+        assert '"status":"ok"' in invoke("manage_plugin", name="base", operation="reload")
+        restored = inspect(name="leaf")
+        assert restored["generation"] > by_name["leaf"]["generation"] > 0
+        assert restored["attached"] and not restored["blocked_by"] and not restored["suspended_by"]
+        assert inspect(name="unrelated")["generation"] == by_name["unrelated"]["generation"]
+        assert '"status":"ok"' in invoke("manage_plugin", name="unrelated", operation="disable")
+        disabled = inspect(name="unrelated")
+        assert not disabled["enabled"] and not disabled["attached"] and disabled["lifecycle_state"] == "disabled"
+        assert '"status":"ok"' in invoke("manage_plugin", name="unrelated", operation="enable")
+        enabled = inspect(name="unrelated")
+        assert enabled["enabled"] and enabled["attached"] and enabled["generation"] > by_name["unrelated"]["generation"]
+        flag = root / "fail-close-leaf"
+        flag.touch()
+        assert "Blocked by leaf" in invoke("manage_plugin", name="base", operation="detach")
+        flag.unlink()
+        failed = inspect(name="leaf")
+        assert failed["cleanup_pending"] and failed["cleanup_errors"]
+        assert failed["lifecycle_state"] == "cleanup_failed" and not failed["attached"]
+        assert inspect(name="base")["attached"]
+        assert inspect(name=None)["cleanup_pending_count"] == 1
+    assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    assert not {"list_plugins", "inspect_plugin"} & {t["function"]["name"] for t in requests[0]["tools"]}
+
+
+def test_package_status_installed_records(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+    alias = "inspect_package_status"
+    with installed_services(root, url, "checklist", management=True):
+        assert json.loads(invoke(alias)) == {"jobs": [], "items": [], "errors": []}
+        jobs = root / "packages/jobs"
+        records = jobs.parent / "records"
+        jobs.mkdir(parents=True, exist_ok=True)
+        records.mkdir(exist_ok=True)
+        for i in range(22):
+            path = jobs / f"{i:032x}.json"
+            path.write_text(json.dumps(dict(job_id=path.stem, status="running" if i == 21 else "ready")))
+            os.utime(path, (100 + i, 100 + i))
+        latest = json.loads(invoke(alias))["jobs"]
+        assert [job["job_id"] for job in latest] == [f"{i:032x}" for i in range(21, 1, -1)]
+        assert latest[0]["status"] == "interrupted" and json.loads(path.read_text())["status"] == "running"
+        assert json.loads(invoke(alias, job_id="0"*32, wait_ms=5000))["jobs"] == [dict(job_id="0"*32, status="ready")]
+        assert json.loads(invoke(alias, job_id="f"*32))["jobs"] == []
+        (records / "builtin-checklist.json").write_text(json.dumps({
+            "name": "checklist", "nested": [{"password": "private-value", "authorization": "private-value", "traceback": "private-value"}]
+        }))
+        (records / "plugin-other.json").write_text('{"name":"other"}')
+        (records / "broken.json").write_text("{")
+        os.mkfifo(records / "fifo.json")
+        (records / "link.json").symlink_to(root.parent / "outside")
+        (root.parent / "outside").write_text('{"value":"private-value"}')
+        raw = invoke(alias, job_id="f"*32)
+        assert "private-value" not in raw
+        result = json.loads(raw)
+        assert [v["name"] for v in result["items"]] == ["checklist", "other"]
+        assert result["items"][0]["nested"] == [{"password": "[redacted]", "authorization": "[redacted]"}]
+        assert [v["record"] for v in result["errors"]] == ["broken.json", "fifo.json", "link.json"]
+        detail = json.loads(invoke("inspect_plugin", name="checklist"))
+        assert detail["installation"] == {"items": result["items"][:1], "errors": []}
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
+def test_package_status_rejects_invalid_reads(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    alias = "inspect_package_status"
+    with installed_services(root, url, "checklist", management=True):
+        for args in (dict(job_id="../outside"), dict(wait_ms=1), dict(wait_ms=-1),
+                     dict(job_id="0"*32, wait_ms=5001), dict(wait_ms=True), dict(extra=1)):
+            assert "invalid_arguments" in invoke(alias, **args)
+        folder = root / "packages/jobs"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / ("a"*32 + ".json")
+        for data in ("{", "{}", json.dumps(dict(job_id="b"*32, status="ready"))):
+            path.write_text(data)
+            assert "package_operation_failed" in invoke(alias)
+        path.unlink()
+        path.symlink_to(root.parent / "outside")
+        assert "package_operation_failed" in invoke(alias)
+        path.unlink()
+        folder.rmdir()
+        folder.symlink_to(root.parent)
+        assert "package_operation_failed" in invoke(alias)

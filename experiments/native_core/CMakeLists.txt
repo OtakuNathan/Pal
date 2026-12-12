@@ -1804,8 +1804,8 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         if(TARGET pal_native_resident_owner)
             # The common Resident composition does not link the old CLI
             # consumer or instantiate a second turn loop during cold startup.
-            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp bootstrap/memory_review_control.cpp bootstrap/memory_swap_work.cpp bootstrap/plugin_inventory_work.cpp bootstrap/memory_swap_background.cpp bootstrap/memory_swap_generation_background.cpp)
-            target_link_libraries(pal_native_resident_bootstrap PUBLIC pal_native_local_channel pal_native_dialogue_presentation
+            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp config/package_inventory.cpp bootstrap/memory_review_control.cpp bootstrap/memory_swap_work.cpp bootstrap/plugin_inventory_work.cpp bootstrap/memory_swap_background.cpp bootstrap/memory_swap_generation_background.cpp)
+            target_link_libraries(pal_native_resident_bootstrap PUBLIC pal_native_archive_redaction pal_native_local_channel pal_native_dialogue_presentation
                 PRIVATE pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
             target_include_directories(pal_native_resident_bootstrap PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
                 ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/persistence "${CMAKE_CURRENT_BINARY_DIR}/generated")

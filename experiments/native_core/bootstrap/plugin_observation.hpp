@@ -2,6 +2,7 @@
 #include "observation_tool.hpp"
 #include "plugin_membership.hpp"
 #include "../config/plugin_roster.hpp"
+#include "../config/package_inventory.hpp"
 #include <pal_native/text_trim.hpp>
 namespace pal::native_v1::bootstrap::plugin_observation {
 struct Snapshot {
@@ -10,7 +11,7 @@ struct Snapshot {
 };
 using Observe = std::function<std::optional<Snapshot>()>;
 enum class Query { list, inspect };
-inline ObservationPayload render(Snapshot data, Query query, std::string name, std::string timestamp) {
+inline ObservationPayload render(Snapshot data, Query query, std::string name, std::string timestamp, std::string root) {
   namespace p = config::plugins;
   // Only a mounted channel may contribute a provider missing from the tool manifest roster.
   for(auto const& [id, m] : data.live) {
@@ -67,8 +68,16 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
       item["last_load_status"] = state;
       item["preference_unknown"] = uncertain;
       item["cleanup_errors"] = failed ? ir::Json::array({"plugin cleanup failed; inspect resident diagnostics"}) : ir::Json::array();
-      item["installation"] = {{"status", "unavailable"}, {"reason", "package_status_unavailable"}};
-      missing["installation"] = "package_status_unavailable";
+      namespace packages = config::packages;
+      auto kind = builtin ? packages::Kind::builtin : known && !member->second.channel_version.empty() ? packages::Kind::provider : packages::Kind::plugin;
+      auto installation = packages::inspect(std::move(root), packages::Record{kind, m.id});
+      if(auto* failed = std::get_if<packages::Failure>(&installation)) {
+        item["installation"] = {{"status", "unavailable"}, {"reason", failed->diagnostic}, {"system", failed->system}};
+        missing["installation"] = failed->diagnostic;
+      } else {
+        item["installation"] = std::get<ir::Json>(std::move(installation));
+        if(!item["installation"]["errors"].empty()) missing["installation"] = "package record read failed";
+      }
       missing["config_keys"] = "private_configuration_not_observed";
       detail = std::move(item);
       break;
@@ -87,7 +96,7 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
       {"observed_at", std::move(timestamp)}, {"source", "resident"}, {"partial", !missing.empty()}, {"unavailable_sections", std::move(missing)}};
   return detail;
 }
-inline NativeToolSpec declaration(Query query, Observe observe) {
+inline NativeToolSpec declaration(Query query, Observe observe, std::string root) {
   bool list = query == Query::list;
   NativeToolSpec tool;
   tool.definition.name = list ? "list_plugins" : "inspect_plugin";
@@ -139,18 +148,27 @@ inline NativeToolSpec declaration(Query query, Observe observe) {
        {"do_not_use_when",
         list ? "Checking core/channel/execution internals (use their own show/observe). Searching capabilities by function (use search_tools)."
              : "Discovering plugin names (use list_plugins). Specific asynchronous package jobs (use inspect_package_status)."}}};
-  tool.handler = inspection_handler("plugins", [query, observe = std::move(observe)](ir::Json args, std::string timestamp) -> ObservationPayload {
-    if(!args.is_object() || (!args.empty() && (query == Query::list || args.size() != 1 || !args.contains("name"))))
-      return ObservationRejected{"invalid_arguments", "Unexpected plugin inspection arguments."};
-    std::string name;
-    if(args.contains("name") && !args["name"].is_null()) {
-      if(!args["name"].is_string() || (name = text::strip(args["name"].get<std::string>())).empty())
-        return ObservationRejected{"invalid_arguments", "Expected a nonempty plugin name."};
-    }
+  tool.handler = NativeToolPreparation{[query, observe = std::move(observe), root = std::move(root)](ToolCallRequest request) -> NativeToolWork {
+    // Read the loop-owned membership before suspension. The worker receives
+    // a detached copy and cannot call back into a retired plugin generation.
     auto data = observe();
-    if(!data) return Fault{FaultKind::unavailable, Extent::not_applied, "resident plugin roster unavailable"};
-    return render(std::move(*data), query, std::move(name), std::move(timestamp));
-  });
+    return [request = std::move(request), query, data = std::move(data), root]() mutable {
+      auto run = inspection_handler(
+          "plugins", [query, data = std::move(data), root = std::move(root)](ir::Json args, std::string timestamp) mutable -> ObservationPayload {
+            if(!args.is_object() || (!args.empty() && (query == Query::list || args.size() != 1 || !args.contains("name"))))
+              return ObservationRejected{"invalid_arguments", "Unexpected plugin inspection arguments."};
+            std::string name;
+            if(args.contains("name") && !args["name"].is_null()) {
+              if(!args["name"].is_string() || (name = text::strip(args["name"].get<std::string>())).empty())
+                return ObservationRejected{"invalid_arguments", "Expected a nonempty plugin name."};
+            }
+
+            if(!data) return Fault{FaultKind::unavailable, Extent::not_applied, "resident plugin roster unavailable"};
+            return render(std::move(*data), query, std::move(name), std::move(timestamp), std::move(root));
+          });
+      return run(request);
+    };
+  }};
   return tool;
 }
 }

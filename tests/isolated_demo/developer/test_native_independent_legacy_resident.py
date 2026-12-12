@@ -24,6 +24,7 @@ from uuid import uuid4
 import pytest
 
 from tests.isolated_demo.developer.test_native_independent_legacy_wire import legacy_root  # noqa: F401
+from tests.test_native_plugin_management import plugin_inspector  # noqa: F401
 from tests.test_native_operator_dogfood import OperatorProvider
 
 
@@ -730,7 +731,7 @@ def test_independent_installed_plugin_discovery(legacy_root):
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
-    names = ("list_plugins", "inspect_plugin")
+    names = ("list_plugins", "inspect_plugin", "inspect_package_status")
     queries = tuple({"domain": "plugin", "query": name} for name in names)
     legacy = run_discovery_queries(legacy_root, None, queries)
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
@@ -739,3 +740,34 @@ def test_independent_installed_plugin_discovery(legacy_root):
         assert before["hits"] == after["hits"]
         assert before["applied_filters"] == after["applied_filters"]
         assert before["total_count"] == after["total_count"]
+
+
+def test_independent_installed_package_status(legacy_root, plugin_inspector):
+    from tests.test_native_plugin_management import installed_services
+
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        jobs = root / "packages/jobs"
+        records = root / "packages/records"
+        jobs.mkdir(parents=True, exist_ok=True)
+        records.mkdir(exist_ok=True)
+        for index in range(22):
+            path = jobs / f"{index:032x}.json"
+            path.write_text(json.dumps(dict(job_id=path.stem, status="running" if index == 21 else "failed")))
+            os.utime(path, (100 + index, 100 + index))
+        (records / "builtin-checklist.json").write_text('{"name":"checklist","stage":"ready"}')
+        queries = [{}, {"job_id": "0"*32, "wait_ms": 5000}, {"job_id": "f"*32}]
+        source = dedent("""
+            import json, sys
+            from pathlib import Path
+            from types import SimpleNamespace
+            sys.path.insert(0, sys.argv[1])
+            from pal.packages.jobs import PackageJobs
+            manager = PackageJobs(SimpleNamespace(runtime_root=Path(sys.argv[2]), package_lifecycle=None))
+            print(json.dumps([manager.status(**args) for args in json.loads(sys.argv[3])]))
+        """)
+        expected = subprocess.check_output(
+            [sys.executable, "-I", "-c", source, str(legacy_root / "src"), str(root), json.dumps(queries)],
+            text=True, timeout=20,
+        )
+        assert [json.loads(invoke("inspect_package_status", **query)) for query in queries] == json.loads(expected)

@@ -24337,3 +24337,24 @@ are wired. No application secrets or raw cleanup errors were added.
 The focused group passed 157 cases and the 21 selected CTests passed.
 The extended suspension and preference assertions also passed in an
 isolated rerun. This is offline module evidence only.
+
+### Persisted package status through the installed resident
+
+The native tool registry accepts resident preparation followed by owned
+FF work. The package reader and named plugin installation query use this
+path without transferring live plugin instances. The tool stays indirect.
+The independent 27874658 process and installed binary returned equal
+status payloads for a 22-job inventory, an older exact ID with wait_ms
+and a missing ID. Search hits matched for the three inspection tools.
+Private socket tests also covered redaction, invalid arguments, stale
+running jobs, record isolation, corrupt data, FIFOs and symlinks.
+
+The iso260 owners.json audit in the same check directory exited 1 with
+95 installed entries in 17 domains versus 111 in 19. Four plugin actions
+remain (rescan, install, prepare, uninstall), along with seven channel
+actions, four memory actions and inspect_failure. The read_tool rename
+and recall_memory description difference remain. The current process
+has no active package writer. Live completion waits, notifications and
+the private configuration projection are still outstanding.
+The focused group passed 160 tests. All 21 selected CTests passed.
+No production runtime was activated.
