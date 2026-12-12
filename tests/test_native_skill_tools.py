@@ -94,7 +94,7 @@ def test_skill_read_tools_run_through_the_facet_session(native_module, tmp_path)
     # The injection declares its manual as context: the reply's last position carries it, as the kernel takes it.
     injected = _invoke(root, tools["inject_skill"], {"name": "deploy-checks"})
     assert injected[0:3] == (True, True, "ok") and "its manual follows in <skill> conversation context" in injected[3]
-    assert len(injected) == 13 and len(injected[12]) == 1
+    assert len(injected) == 14 and injected[13][0] == "complete" and len(injected[12]) == 1
     content, semantic_kind, metadata, artifact_ids = injected[12][0]
     assert content.startswith("<skill") and "Run the deploy checks, then read every result." in content
     assert semantic_kind == "runtime_context_skill" and json.loads(metadata) == {"skill_id": "deploy-checks", "title": "Deploy checks", "pal_authored": True}

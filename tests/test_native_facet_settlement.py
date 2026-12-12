@@ -82,9 +82,11 @@ def test_an_external_read_mounts_and_its_result_is_settled_by_the_records_own_ru
         # A good read stands: its output is what its contract says it is.
         read = handlers["read_thing"]({}, context)
         assert isinstance(read, FacetToolOutcome) and (read.ok, read.status, read.content, read.structured) == (True, "ok", "read it", {"count": 1})
+        assert read.receipt.as_tuple(read.ok) == ("complete", "applied", None)
         # A read that broke its output contract is a tool error, not an answer: the effect stays what the handler's completion made it.
         broken = handlers["break_contract"]({}, context)
         assert isinstance(broken, FacetToolOutcome) and broken.ok is False and broken.status == "error"
+        assert broken.receipt.as_tuple(broken.ok) == ("failed", "applied", "safe")
         assert broken.content.startswith("Tool output contract error for break_contract; effect=applied.\nValidation error:\n")
         assert "do not repeat side effects to retrieve this output." in broken.content and '"items":[]' in broken.content.replace(" ", "")
         assert broken.structured == {"error": {"code": "output_validation_failed", "retry": "safe", "effect": "applied"}}
@@ -95,6 +97,7 @@ def test_an_external_read_mounts_and_its_result_is_settled_by_the_records_own_ru
         # A handler that says it never started, and says it as a rejection, is one: its own guidance wins over the declaration's.
         refused = handlers["refuse_thing"]({}, context)
         assert isinstance(refused, FacetToolOutcome) and refused.ok is False and refused.status == "rejected"
+        assert refused.receipt.as_tuple(refused.ok) == ("rejected", "not_started", "correct_input")
         assert refused.content == "bad input\nName the thing by its id." and refused.structured == {"kind": "rejected", "retry": "correct_input"}
         # A tool with no effect needs no receipt and reports none.
         plain = handlers["plain_thing"]({}, context)
@@ -177,7 +180,7 @@ def test_an_effect_without_idempotency_mounts_only_with_its_custody_whatever_it_
         session.close()
 
 
-@pytest.mark.parametrize("issue", ["structured", "content", "context", "abort", "retired"])
+@pytest.mark.parametrize("issue", ["structured", "content", "context", "abort", "retired", "receipt"])
 def test_unpublishable_reply_releases_delivery_once(tmp_path, monkeypatch, issue):
     from pal.execution import native_tool_facet as facet
 
@@ -197,6 +200,7 @@ def test_unpublishable_reply_releases_delivery_once(tmp_path, monkeypatch, issue
             structured={"value": float("nan")} if issue == "structured" else {},
             contexts=(facet.FacetToolContext("body", "reference", {"bad": object()}),) if issue in {"context", "abort"} else (),
             delivery=facet.FacetDeliveryHandle(abort=abort),
+            receipt=facet.FacetReceipt("failed", EffectOutcome.UNKNOWN) if issue == "receipt" else None,
         )
 
     def load(session):

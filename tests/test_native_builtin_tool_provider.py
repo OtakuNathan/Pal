@@ -157,6 +157,7 @@ def test_invalid_arguments_and_unknown_tools_are_typed_rejections(tmp_path):
     tools = _open_facet_root(tmp_path)
     rejected = _invoke(tmp_path, tools["upsert_checklist"], {"plan": []})
     assert rejected[0:3] == (True, False, "error")
+    assert rejected[13] == ("rejected", "not_started", "correct_input")
     assert rejected[3].startswith("Invalid arguments for upsert_checklist:")
     assert json.loads(rejected[4]) == {"error": {"code": "invalid_arguments", "retry": "correct_input"}}
     # The rejected call changed nothing.

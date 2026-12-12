@@ -185,6 +185,15 @@ raise SystemExit(main())
             assert proc.returncode == 0, (remaining_stdout, stderr)
             closed_events = [json.loads(line) for line in remaining_stdout.splitlines() if line.strip()]
             assert any(ev.get("event") == "closed" and ev.get("common_resident") is True for ev in closed_events), closed_events
+            from pal.memory.persistence.journal import ResidentJournalStore
+            journal = ResidentJournalStore(root, read_only=True)
+            try:
+                turns = journal.read()["modules"]["memory"]["payload"]["l1_turns"]
+                receipts = [part for turn in turns for msg in turn["messages"] for part in msg["parts"]
+                            if part["kind"] == "tool_result" and part["call_id"] == "call_read_1"]
+                assert len(receipts) == 1 and receipts[0]["effect"] == "applied"
+            finally:
+                journal.close()
         finally:
             if proc.poll() is None:
                 proc.kill()

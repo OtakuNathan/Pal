@@ -360,7 +360,7 @@ async def run(messages: int, workload: str = "stub", *, no_builtins: bool = Fals
         # Compare the model-visible result and call identity. Retain both
         # versions of owner-local delivery/snapshot metadata in the raw report.
         return [[(m["role"], m["parts"] if m["role"] != "tool" else [
-            {key: part[key] for key in ("kind", "name", "call_id", "ok", "status", "content")}
+            {key: part[key] for key in ("kind", "name", "call_id", "ok", "status", "content", "effect")}
             for part in m["parts"]]) for m in turn["messages"]] for turn in result["history_turns"]]
 
     if observable(results[0]) != observable(results[1]):

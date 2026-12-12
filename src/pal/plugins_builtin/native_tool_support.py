@@ -34,6 +34,7 @@ from pal.execution.capability_compiler import compile_provider_subtree, declared
 from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.native_tool_facet import (
     FacetDeliveryHandle,
+    FacetReceipt,
     FacetToolContext,
     FacetToolDescriptor,
     FacetToolHandler,
@@ -62,7 +63,7 @@ from pal.shared import RuntimeStatus
 from pal.shared.capability_forest import SINGLETON_TARGET
 from pal.shared.diagnostics import exception_report
 from pal.shared.result_rendering import render_structured_for_llm
-from pal.shared.tool_protocol import RetryDirective
+from pal.shared.tool_protocol import EffectOutcome, RetryDirective
 from pydantic import ValidationError
 
 
@@ -91,6 +92,7 @@ class _Settled:
     status: str
     content: str
     structured: dict[str, Any] | None
+    receipt: FacetReceipt
 
 
 def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, result: CapabilityResult) -> _Settled:
@@ -122,14 +124,17 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
             text = str(result.text or "")
         if hint and hint not in text:
             text = f"{text}\n{hint}"
-        return _Settled(False, "rejected" if plan.route is ResultRoute.REJECTED else "error", text, structured)
+        rejected = plan.route is ResultRoute.REJECTED
+        return _Settled(False, "rejected" if rejected else "error", text, structured,
+                        FacetReceipt("rejected" if rejected else "failed", plan.effect, plan.failure_retry))
     plan = rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(ResultSource.RETURNED, receipt))
     failure = {"error": {"retry": plan.failure_retry.value, "effect": plan.effect.value}}
     if plan.route is ResultRoute.MISSING_RECEIPT:
         return _Settled(False, "error", (
             f"Effect outcome is unknown for {record.alias}; the handler returned no effect receipt. Reconcile before retrying.\n"
             "Unvalidated tool result:\n" + render_structured_for_llm(unvalidated)
-        ), {**failure, "error": {**failure["error"], "code": "missing_effect_receipt"}})
+        ), {**failure, "error": {**failure["error"], "code": "missing_effect_receipt"}},
+            FacetReceipt("failed", plan.effect, plan.failure_retry))
     if plan.route is not ResultRoute.VALIDATE:
         raise RuntimeError("invalid handler return result plan")
     try:
@@ -142,8 +147,9 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
             f"Tool output contract error for {record.alias}; effect={outcome.value}.\nValidation error:\n{exception_report(exc)}\n"
             "This is a tool/provider output error, not a task argument error. Inspect the captured result and repair the tool/provider "
             "contract; do not repeat side effects to retrieve this output.\nUnvalidated tool result:\n" + render_structured_for_llm(unvalidated)
-        ), {"error": {"code": "output_validation_failed", "retry": plan.failure_retry.value, "effect": outcome.value}})
-    return _Settled(True, str(result.status), text, output)
+        ), {"error": {"code": "output_validation_failed", "retry": plan.failure_retry.value, "effect": outcome.value}},
+            FacetReceipt("failed", outcome, plan.failure_retry))
+    return _Settled(True, str(result.status), text, output, FacetReceipt("complete", plan.effect))
 
 # Effects the facet settles itself, by the record's result rules. A read, local or external, holds nothing.
 # An effect without idempotency holds a delivery, whatever it touched: what to commit once its result is
@@ -185,6 +191,7 @@ def _facet_handler(
             return FacetToolOutcome(
                 ok=False, status="error", content=error,
                 structured={"error": {"code": "invalid_arguments", "retry": "correct_input"}},
+                receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT),
             )
         call = CapabilityCall(
             name=record.canonical_path,
@@ -201,6 +208,7 @@ def _facet_handler(
                     return FacetToolOutcome(
                         ok=False, status="error", content=f"tool requires asynchronous execution: {record.alias}",
                         structured={"error": {"code": "async_required", "retry": "do_not_retry"}},
+                        receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.DO_NOT_RETRY),
                     )
                 # A coroutine handler runs on the facet's own loop; this lane waits for its answer.
                 result = run_async(result)
@@ -216,29 +224,32 @@ def _facet_handler(
             error_payload: dict[str, Any] = {
                 "code": exc.error_code,
                 "retry": exc.retry.value,
-                "effect": "none",
+                "effect": "not_started",
             }
             structured: dict[str, Any] = {**dict(exc.details), "error": error_payload}
             if hint:
                 structured["recovery"] = hint
             return FacetToolOutcome(
                 ok=False, status="rejected", content=text, structured=structured, provider_id=record.source,
+                receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, exc.retry),
             )
         if not isinstance(result, CapabilityResult):
             return FacetToolOutcome(
                 ok=False, status="error", content=f"tool returned an untyped result: {record.alias}",
                 structured={"error": {"code": "handler_error", "retry": "reconcile_first"}},
+                receipt=FacetReceipt("failed", EffectOutcome.UNKNOWN, RetryDirective.RECONCILE_FIRST),
             )
         delivery = custody(result) if custody is not None else None
         if delivery is not None and (delivery.commit is None or delivery.abort is None):
             return FacetToolOutcome(
                 ok=False, status="error", content=f"tool declared a delivery without commit and abort: {record.alias}",
                 structured={"error": {"code": "handler_error", "retry": "reconcile_first"}},
+                receipt=FacetReceipt("failed", EffectOutcome.UNKNOWN, RetryDirective.RECONCILE_FIRST),
             )
         settled = _settle(record, generation, result)
         return FacetToolOutcome(
             ok=settled.ok, status=settled.status, content=settled.content,
-            structured=settled.structured, provider_id=record.source,
+            structured=settled.structured, provider_id=record.source, receipt=settled.receipt,
             # Reference material the tool declared for the user's side: the kernel delivers it after the batch.
             contexts=tuple(FacetToolContext(
                 content=message.content, semantic_kind=message.semantic_kind, metadata=dict(message.metadata), artifact_ids=tuple(message.artifact_ids),

@@ -54,6 +54,7 @@ struct ToolFacetInvokeReply {
   std::optional<std::string> delivery_token;
   std::optional<history::ToolSuccessHint> success_hint;
   std::vector<history::ToolContextBody> contexts;
+  std::optional<InvocationReceipt> receipt;
 };
 
 // Pure C++ language-neutral facet for optional external/Python plugin tools.

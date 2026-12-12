@@ -1,5 +1,6 @@
 #pragma once
 #include "../history/turn_table.hpp"
+#include "../execution/result_policy.hpp"
 #include "pal_native/effects.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include <cstdint>
@@ -17,6 +18,19 @@ struct ToolCallRequest {
   std::uint64_t round_index = 0;
   CallPosition position{0, 1, 0};
   bool allow_tools = true;
+};
+// Execution facts travel beside the rendered result. Unspecified by an
+// extension is distinct from an explicit no-effect completion.
+enum class InvocationKind { complete, rejected, failed };
+struct InvocationReceipt {
+  InvocationKind kind;
+  ir::Effect effect;
+  std::optional<execution::Retry> retry{};
+  [[nodiscard]] constexpr bool valid(bool ok) const noexcept {
+    if(kind == InvocationKind::complete) return ok && !retry;
+    if(ok || !retry) return false;
+    return kind == InvocationKind::failed || (kind == InvocationKind::rejected && effect == ir::Effect::not_started);
+  }
 };
 // Owning domain outcome of one completed tool invocation.
 // commit_delivery (when present) runs synchronously on the owner loop
@@ -36,6 +50,7 @@ struct ToolCallResult {
   std::function<bool()> commit_delivery;
   std::function<bool()> abort_delivery;
   std::function<bool()> acknowledge;
+  std::optional<InvocationReceipt> receipt;
 };
 using ToolCallOutcome = std::variant<ToolCallResult, Fault>;
 

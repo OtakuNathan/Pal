@@ -176,7 +176,7 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
     if(!PyTuple_CheckExact(row)) return {};
     auto const size = PyTuple_GET_SIZE(row);
     // The twelfth position was the reply's end until tools could declare context; a reply without it is whole.
-    if(size != 12 && size != 13) return {};
+    if(size != 12 && size != 13 && size != 14) return {};
     auto* t_ok = PyTuple_GET_ITEM(row, 0);
     auto* ok = PyTuple_GET_ITEM(row, 1);
     auto* stop_after = PyTuple_GET_ITEM(row, 7);
@@ -211,7 +211,38 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
     out.stagnation_structured_json = std::move(*stag_struct);
     out.stagnation_text = std::move(*stag_text);
     out.delivery_token = std::move(*token);
-    if(size == 13) {
+    if(size == 14 && PyTuple_GET_ITEM(row, 13) != Py_None) {
+      auto* facts = PyTuple_GET_ITEM(row, 13);
+      if(!PyTuple_CheckExact(facts) || PyTuple_GET_SIZE(facts) != 3) return {};
+      using Effect = pal::native_v1::ir::Effect;
+      using Retry = pal::native_v1::execution::Retry;
+      auto kind = string_value(ctx, PyTuple_GET_ITEM(facts, 0));
+      auto effect = string_value(ctx, PyTuple_GET_ITEM(facts, 1));
+      if(!kind || !effect) return {};
+      b::InvocationReceipt receipt{};
+      if(*kind == "complete") receipt.kind = b::InvocationKind::complete;
+      else if(*kind == "rejected") receipt.kind = b::InvocationKind::rejected;
+      else if(*kind == "failed") receipt.kind = b::InvocationKind::failed;
+      else return {};
+      if(*effect == "none") receipt.effect = Effect::none;
+      else if(*effect == "applied") receipt.effect = Effect::applied;
+      else if(*effect == "not_applied") receipt.effect = Effect::not_applied;
+      else if(*effect == "not_started") receipt.effect = Effect::not_started;
+      else if(*effect == "unknown") receipt.effect = Effect::unknown;
+      else return {};
+      if(PyTuple_GET_ITEM(facts, 2) != Py_None) {
+        auto retry = string_value(ctx, PyTuple_GET_ITEM(facts, 2));
+        if(!retry) return {};
+        if(*retry == "safe") receipt.retry = Retry::safe;
+        else if(*retry == "correct_input") receipt.retry = Retry::correct_input;
+        else if(*retry == "reconcile_first") receipt.retry = Retry::reconcile_first;
+        else if(*retry == "do_not_retry") receipt.retry = Retry::do_not_retry;
+        else return {};
+      }
+      if(!receipt.valid(out.ok)) return {};
+      out.receipt = receipt;
+    }
+    if(size >= 13) {
       // Each body is (content, semantic_kind, metadata_json, artifact_ids): a user-side message, never a role.
       auto* declared = PyTuple_GET_ITEM(row, 12);
       if(!PyTuple_CheckExact(declared)) return {};

@@ -66,7 +66,7 @@ def test_artifact_tools_run_through_the_facet_session_with_a_loop_a_scope_and_cu
         first_id = structured["artifact_id"]
         assert structured["artifact"]["status"] != "failed"
         # The import declared its reference as context, and its write is held under a delivery token until the kernel settles it.
-        assert len(imported) == 13 and len(imported[12]) == 1
+        assert len(imported) == 14 and imported[13][0] == "complete" and len(imported[12]) == 1
         assert imported[12][0][1] == "artifact_import" and imported[12][0][3] == (first_id,)
         assert "Local file imported into the current conversation" in imported[12][0][0]
         assert imported[11] and imported[11].startswith("deliv-")

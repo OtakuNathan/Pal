@@ -100,11 +100,13 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
             root, "turn-1", "c3", "edit_file", "op_file_edit",
             {"file_path": str(target), "edits": [{"old_string": "alpha = 1", "new_string": "alpha = 2"}]},
         )
+        assert still_unread[13][:2] == ("rejected", "not_started")
         assert still_unread[1] is False and still_unread[2] == "rejected"
         assert json.loads(still_unread[4])["error"]["code"] == "NOT_READ"
 
         # Reading and COMMITTING the delivery grants authority for edit_file.
         committed_read = _invoke(root, "turn-1", "c4", "read_file", "op_file_read", {"file_path": str(target)})
+        assert committed_read[13] == ("complete", "applied", None)
         assert committed_read[1] is True and committed_read[11] is not None
         assert settle_tool_delivery_facet(str(root), committed_read[11], 1) == 0
 

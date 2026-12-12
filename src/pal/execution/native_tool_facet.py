@@ -18,20 +18,23 @@ from pathlib import Path
 import stat
 import threading
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pal.execution.native_search_rank import build_rank_manifest
+from pal.shared.tool_protocol import EffectOutcome, RetryDirective
 
 # Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
 # (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,
 #  stop_after_batch, finalization_required, stagnation_structured_json,
-#  stagnation_text, delivery_token, contexts)
+#  stagnation_text, delivery_token, contexts, receipt)
 # Each context is (content, semantic_kind, metadata_json, artifact_ids): what
 # the tool declared for the user's side of the conversation, in the order it
 # declared it.
 FacetToolContextTuple = tuple[str, str, str, tuple[str, ...]]
+FacetReceiptTuple = tuple[str, str, str | None]
 ToolFacetReply = tuple[
-    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None, tuple[FacetToolContextTuple, ...]
+    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None, tuple[FacetToolContextTuple, ...],
+    FacetReceiptTuple | None,
 ]
 
 ToolFacetRequest = tuple[str, str, str, str, str, str, int, int, int]
@@ -82,6 +85,24 @@ class FacetToolContext:
         return (self.content, self.semantic_kind, json.dumps(dict(self.metadata), ensure_ascii=False, sort_keys=True, allow_nan=False), tuple(self.artifact_ids))
 
 
+@dataclass(frozen=True)
+class FacetReceipt:
+    kind: Literal["complete", "failed", "rejected"]
+    effect: EffectOutcome
+    retry: RetryDirective | None = None
+
+    def as_tuple(self, ok: bool) -> FacetReceiptTuple:
+        if type(self.kind) is not str or self.kind not in {"complete", "failed", "rejected"}:
+            raise ValueError("invalid invocation kind")
+        if type(ok) is not bool or ok != (self.kind == "complete") or type(self.effect) is not EffectOutcome:
+            raise ValueError("inconsistent invocation result")
+        if self.kind == "rejected" and self.effect is not EffectOutcome.NOT_STARTED:
+            raise ValueError("a rejected invocation cannot have started")
+        if (ok and self.retry is not None) or (not ok and type(self.retry) is not RetryDirective):
+            raise ValueError("invalid retry directive")
+        return self.kind, self.effect.value, self.retry.value if self.retry is not None else None
+
+
 @dataclass
 class FacetToolOutcome:
     ok: bool
@@ -95,6 +116,7 @@ class FacetToolOutcome:
     stagnation_text: str | None = None
     delivery: FacetDeliveryHandle | None = None
     contexts: tuple[FacetToolContext, ...] = ()
+    receipt: FacetReceipt | None = None
 
 
 FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
@@ -259,13 +281,13 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     with _LOCK:
         session = _SESSIONS.get(key)
     if session is None:
-        return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, ())
+        return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, (), None)
 
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request
     registered = session.tools.get(alias)
     if registered is None or registered.descriptor.canonical != canonical:
         err = json.dumps({"ok": False, "error": {"code": "unknown_tool", "message": f"unknown tool: {alias}", "retry": "correct_input"}})
-        return (True, False, "error", err, err, "python.tool_facet", "", False, False, None, None, None, ())
+        return (True, False, "error", err, err, "python.tool_facet", "", False, False, None, None, None, (), ("rejected", "not_started", "correct_input"))
 
     try:
         parsed_args = json.loads(arguments_json) if arguments_json else {}
@@ -273,7 +295,7 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
             raise ValueError("arguments must be a JSON object")
     except Exception as exc:
         err = json.dumps({"ok": False, "error": {"code": "invalid_arguments", "message": str(exc), "retry": "correct_input"}})
-        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, ())
+        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "correct_input"))
 
     context = {
         "runtime_root": str(session.root),
@@ -306,13 +328,13 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
                     "retry": "do_not_retry",
                 },
             })
-            return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, ())
+            return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "do_not_retry"))
 
     try:
         outcome = registered.handler(parsed_args, context)
     except Exception as exc:
         err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
-        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, ())
+        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("failed", "unknown", "reconcile_first"))
 
     # Validate the complete Portal reply before publishing a delivery token.
     # A failed conversion must leave no reservation for a future turn to find.
@@ -331,11 +353,12 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
         for content, semantic_kind, metadata, artifacts in contexts:
             for text in (content, semantic_kind, metadata, *artifacts):
                 text.encode("utf-8")
+        receipt = outcome.receipt.as_tuple(outcome.ok) if outcome.receipt is not None else None
         token = f"deliv-{uuid.uuid4().hex}" if delivery is not None else None
         reply: ToolFacetReply = (
             True, bool(outcome.ok), status, outcome.content, structured_json, provider_id, "",
             bool(outcome.stop_after_batch), bool(outcome.finalization_required),
-            outcome.stagnation_structured_json, outcome.stagnation_text, token, contexts,
+            outcome.stagnation_structured_json, outcome.stagnation_text, token, contexts, receipt,
         )
         if token is None or delivery is None:
             return reply
@@ -351,7 +374,7 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
             delivery.abort()
         except Exception:
             diagnostic += "; unpublished delivery abort failed"
-    return (False, False, "error", "", "", "python.tool_facet", diagnostic, False, False, None, None, None, ())
+    return (False, False, "error", "", "", "python.tool_facet", diagnostic, False, False, None, None, None, (), None)
 
 
 def lifecycle_tool_facet(root: str, kind: int, turn_id: str) -> int:

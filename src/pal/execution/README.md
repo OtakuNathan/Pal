@@ -294,3 +294,14 @@ success evidence with its corresponding retained records; no L1 query scan is
 needed. Failure facts retain the explicitly authored public cause and typed
 numeric process return code independently of ordinary successful-output
 budget; private structured diagnostics never become public by inference.
+
+### Native tool receipts
+
+Physical language ABI 26 adds an optional invocation receipt after the
+context tuple in the Portal reply. Rebuild the executable and the language
+image together. The receipt is (kind, effect, retry). Complete results carry
+no retry. Rejections require not_started. Failures carry their actual effect
+and retry directive. Older unannotated plugin results have no receipt.
+The converter never infers effect from text or arbitrary provider JSON.
+The native execution result retains the receipt outside rendered output
+and copies its effect to the existing ToolResult IR field for persistence.

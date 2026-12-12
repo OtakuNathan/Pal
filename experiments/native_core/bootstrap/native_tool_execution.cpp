@@ -687,7 +687,14 @@ struct NativeToolExecutionHost::Impl {
            cb(Fault{FaultKind::transport, Extent::uncertain, std::move(diagnostic)});
            return;
          }
+         if(reply.receipt && !reply.receipt->valid(reply.ok)) {
+           const bool aborted = abort_unpublished();
+           cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid tool receipt" : "invalid tool receipt; unpublished delivery abort failed"});
+           return;
+         }
          ToolCallResult out;
+         out.receipt = reply.receipt;
+         if(out.receipt) out.result.value.effect = out.receipt->effect;
          out.result.value.call_id = original.call_id;
          out.result.value.name = original.tool_name;
          auto spilled = spill_or_clamp(std::move(reply.content), max_chars, snap_root);
