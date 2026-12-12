@@ -23,7 +23,7 @@ import uuid
 from typing import Any, Literal
 
 from pal.execution.native_search_rank import build_rank_manifest
-from pal.shared.tool_protocol import EffectOutcome, RetryDirective
+from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 # Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
 # (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,

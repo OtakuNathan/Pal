@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from pal.shared.result_snapshot import ResultSnapshotRef
+from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Annotated, Any, Generic, Literal, Mapping, TypeVar
 from uuid import uuid4
 
@@ -169,21 +169,6 @@ class ToolContextMessageIR:
         ):
             raise ValueError("tool context artifact_ids must contain non-empty ids")
         object.__setattr__(self, "artifact_ids", tuple(dict.fromkeys(self.artifact_ids)))
-
-
-class EffectOutcome(str, Enum):
-    NONE = "none"
-    NOT_STARTED = "not_started"
-    NOT_APPLIED = "not_applied"
-    APPLIED = "applied"
-    UNKNOWN = "unknown"
-
-
-class RetryDirective(str, Enum):
-    CORRECT_INPUT = "correct_input"
-    SAFE = "safe"
-    RECONCILE_FIRST = "reconcile_first"
-    DO_NOT_RETRY = "do_not_retry"
 
 
 class _StrictProtocolModel(BaseModel):

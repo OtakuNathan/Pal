@@ -64,6 +64,28 @@ def _aliases(root: Path) -> list[str]:
     return sorted(item["alias"] for item in described["tools"])
 
 
+def test_native_receipts_do_not_require_the_schema_compiler():
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from pal.execution.native_tool_facet import FacetReceipt
+from pal.execution import EffectOutcome
+from pal.shared import RetryDirective
+receipt = FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT)
+assert receipt.as_tuple(False) == ("rejected", "not_started", "correct_input")
+for name in ("pydantic", "pydantic_core", "pal.execution.contracts", "pal.execution.tool_facade"):
+    assert name not in sys.modules, name
+from pal.shared import tool_protocol
+from pal.execution import EffectOutcome as exported, CapabilityCall
+from pal.execution.contracts import CapabilityCall as actual
+assert exported is EffectOutcome is tool_protocol.EffectOutcome
+assert RetryDirective is tool_protocol.RetryDirective
+assert actual is CapabilityCall
+"""
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src")],
+                   check=True, timeout=30)
+
+
 def test_standalone_execution_registration_does_not_load_other_tool_models(tmp_path: Path):
     _write_provider_manifest(tmp_path, ["pal.execution.native_tools"])
     script = """
