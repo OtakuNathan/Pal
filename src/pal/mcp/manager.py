@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from pal.foundation import utc_now
 from pal.shared.diagnostics import exception_report, exception_summary, diagnostic_value
@@ -18,6 +19,10 @@ from pal.mcp.ipc import cleanup_manager_endpoint, mcp_config_root, start_manager
 from pal.mcp.contracts import McpConnector
 from pal.mcp.model import McpDiscoverySnapshot, McpProtocolError, McpRemoteError, McpServerConfig
 from pal.mcp.protocol import validate_discovery, validate_message, validate_tool_result
+
+
+class _StaleAttachment(ValueError):
+    """The selected connection was withdrawn before dispatch."""
 
 
 @dataclass
@@ -31,6 +36,7 @@ class McpServerState:
     failure_details: dict[str, Any] = field(default_factory=dict)
     last_attached_at: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    attachment_id: str = ""
 
     @property
     def config(self) -> McpServerConfig:
@@ -90,7 +96,8 @@ class McpManager:
         return await dispatch_sidecar_request(
             request,
             self._call_method,
-            error_kind=lambda exc: ("remote" if isinstance(exc, McpRemoteError) else
+            error_kind=lambda exc: ("stale_attachment" if isinstance(exc, _StaleAttachment) else
+                                    "remote" if isinstance(exc, McpRemoteError) else
                                     "protocol" if isinstance(exc, McpProtocolError) else "manager"),
             error_details=lambda exc: exc.payload if isinstance(exc, McpProtocolError) else {},
             logger=self.logger,
@@ -111,17 +118,19 @@ class McpManager:
             return await self.attach_server(str(params.get("server_id") or ""))
         if method == "detach_server":
             return await self.detach_server(str(params.get("server_id") or ""))
-        if method == "call_tool":
+        if method in ("call_tool", "bound_call_tool"):
             return await self.call_tool(
                 str(params.get("server_id") or ""),
                 str(params.get("tool_name") or ""),
                 dict(params.get("arguments") or {}),
+                attachment_id=self._attachment_id(params) if method == "bound_call_tool" else None,
             )
-        if method == "render_prompt":
+        if method in ("render_prompt", "bound_render_prompt"):
             return await self.render_prompt(
                 str(params.get("server_id") or ""),
                 str(params.get("prompt_name") or ""),
                 dict(params.get("arguments") or {}),
+                attachment_id=self._attachment_id(params) if method == "bound_render_prompt" else None,
             )
         if method == "shutdown":
             self._shutdown_event.set()
@@ -211,10 +220,11 @@ class McpManager:
         ok = await self._detach_state(state)
         return {**self.read_server(server_id), "ok": ok, "status": "ok" if ok else "error"}
 
-    async def call_tool(self, server_id: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        state = self._require_state(server_id)
+    async def call_tool(self, server_id: str, tool_name: str, arguments: dict[str, Any], *,
+                         attachment_id: str | None = None) -> dict[str, Any]:
+        state = self._selected_state(server_id, attachment_id)
         async with state.lock:
-            self._require_attached_state(server_id)
+            self._check_selected(server_id, state, attachment_id)
             assert state.connector is not None and state.snapshot is not None
             tool = next((item for item in state.snapshot.tools if item.name == tool_name), None)
             if tool is None:
@@ -233,10 +243,11 @@ class McpManager:
                     raise
                 raise failure from exc
 
-    async def render_prompt(self, server_id: str, prompt_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        state = self._require_state(server_id)
+    async def render_prompt(self, server_id: str, prompt_name: str, arguments: dict[str, Any], *,
+                         attachment_id: str | None = None) -> dict[str, Any]:
+        state = self._selected_state(server_id, attachment_id)
         async with state.lock:
-            self._require_attached_state(server_id)
+            self._check_selected(server_id, state, attachment_id)
             assert state.connector is not None and state.snapshot is not None
             if not any(item.name == prompt_name for item in state.snapshot.prompts):
                 raise ValueError(f"Prompt is not in the attached discovery snapshot: {prompt_name}")
@@ -278,7 +289,8 @@ class McpManager:
             for state in sorted(self.states.values(), key=lambda item: item.config.server_id)
             if state.attached and state.snapshot is not None
         ]
-        return {"snapshots": snapshots, **self.health()}
+        attachments = {key: state.attachment_id for key, state in self.states.items() if state.attached}
+        return {"snapshots": snapshots, "attachments": attachments, **self.health()}
 
     async def close_all(self) -> None:
         for state in list(self.states.values()):
@@ -341,6 +353,7 @@ class McpManager:
                 return
             state.connector = connector
             state.snapshot = snapshot
+            state.attachment_id = uuid4().hex
             state.attached = True
             state.last_error = ""
             state.failure_details = {}
@@ -359,6 +372,7 @@ class McpManager:
         connector = state.connector
         # Withdraw callable authority before attempting potentially failing cleanup.
         state.connector = None
+        state.attachment_id = ""
         state.snapshot = None
         state.attached = False
         if cause is not None:
@@ -399,6 +413,26 @@ class McpManager:
                 if isinstance(cause, McpProtocolError):
                     cause.payload["quarantine_persistence_error"] = detail
         return not bool(state.failure_details.get("cleanup_error"))
+
+    @staticmethod
+    def _attachment_id(params: dict[str, Any]) -> str:
+        token = params.get("attachment_id")
+        if not isinstance(token, str) or not token:
+            raise _StaleAttachment("missing MCP attachment")
+        return token
+
+    def _selected_state(self, server_id: str, attachment_id: str | None) -> McpServerState:
+        if attachment_id is not None and server_id not in self.states:
+            raise _StaleAttachment("MCP server removed")
+        return self._require_state(server_id)
+
+    def _check_selected(self, server_id: str, state: McpServerState, attachment_id: str | None) -> None:
+        # A rescan can replace the state object while a request waits for its lock.
+        if self.states.get(server_id) is not state or (
+            attachment_id is not None and (not attachment_id or attachment_id != state.attachment_id)
+        ):
+            raise _StaleAttachment("MCP attachment changed")
+        self._require_attached_state(server_id)
 
     def _require_state(self, server_id: str) -> McpServerState:
         state = self.states.get(server_id)

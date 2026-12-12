@@ -300,9 +300,9 @@ template <> struct py_backend::converter<gf::Reply> {
 };
 template <> struct py_backend::converter<b::ToolBindingChange> {
   static PyObject* to(context_t& ctx, b::ToolBindingChange change) {
-    return Py_BuildValue("(KKNOO)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
+    return Py_BuildValue("(KKNOOO)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
                          Backend::converter<std::string>::to(ctx, std::move(change.provider)), change.attach ? Py_True : Py_False,
-                         change.enabling ? Py_True : Py_False);
+                         change.enabling ? Py_True : Py_False, change.refresh ? Py_True : Py_False);
   }
 };
 template <> struct py_backend::converter<b::ToolGeneration> {
@@ -406,7 +406,11 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
       if(!receipt.valid(out.ok)) return {};
       out.receipt = receipt;
     }
-    if(size == 15) {
+    if(size == 15 && PyUnicode_CheckExact(PyTuple_GET_ITEM(row, 14))) {
+      auto owner = string_value(ctx, PyTuple_GET_ITEM(row, 14));
+      if(!owner || owner->empty() || owner->size() > 256 || !out.transport_ok || !out.receipt || out.delivery_token) return {};
+      out.refresh_provider = std::move(*owner);
+    } else if(size == 15) {
       auto* rows = PyTuple_GET_ITEM(row, 14);
       if(!out.receipt || !out.delivery_token || out.delivery_token->empty() || !PyTuple_CheckExact(rows) || PyTuple_GET_SIZE(rows) < 1 ||
          PyTuple_GET_SIZE(rows) > 64)

@@ -40,6 +40,8 @@ for line in sys.stdin:
         with Path(__file__).with_name("calls").open("a") as log:
             print(word, file=log)
         result = {"content":[{"type":"text", "text":"peer-returned-" + word}], "isError":word == "fail"}
+        if word == "malformed":
+            result = {"content": 1}
     elif method == "prompts/get":
         result = {"messages":[{"role":"user", "content":{"type":"text","text":"peer-rendered-brief"}}]}
     else:
@@ -312,3 +314,194 @@ def test_installed_mcp_uses_artifact_after_manager_reload():
         finally:
             server.shutdown()
             server.server_close()
+
+
+def test_mcp_old_snapshot_cannot_dispatch_to_identical_replacement():
+    from pal.mcp.ipc import McpManagerRpcError
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        root = Path(d)
+        _server(root)
+        _declare(root)
+        client = McpManagerClient(root, request_timeout_seconds=5)
+        assert facet.open_installed_tool_facet(d, "", (("mcp", "0.1.0"),)) == 0
+        try:
+            tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(d))["tools"]}
+            before = client.snapshot_sync()
+            assert client.attach_server_sync("demo")["attached"]
+            assert client.snapshot_sync()["attachments"] == before["attachments"]
+            assert not client.detach_server_sync("demo")["attached"]
+            assert client.snapshot_sync()["attachments"] == {}
+            assert client.attach_server_sync("demo")["attached"]
+            after = client.snapshot_sync()
+            assert before["manager_pid"] == after["manager_pid"]
+            assert before["snapshots"][0]["snapshot_hash"] == after["snapshots"][0]["snapshot_hash"]
+            assert before["attachments"]["demo"] != after["attachments"]["demo"]
+            for alias, args in (("call_mcp_demo_echo", {"word": "old"}), ("render_mcp_demo_brief", {})):
+                result = facet.invoke_tool_facet(d, ("turn", "call", alias, tools[alias]["canonical"],
+                                                     json.dumps(args), "indirect", 0, 0, 1))
+                assert result[13:] == (("rejected", "not_started", "do_not_retry"), "mcp"), result
+                assert json.loads(result[4])["error_code"] == "mcp_stale_attachment"
+            request = {"server_id": "demo", "tool_name": "echo", "arguments": {"word": "fresh"}}
+            with pytest.raises(McpManagerRpcError) as refused:
+                client.request_sync("bound_call_tool", request)
+            assert refused.value.kind == "stale_attachment"
+            assert not (root / "calls").exists()
+            client.request_sync("bound_call_tool", {**request, "attachment_id": after["attachments"]["demo"]})
+            assert (root / "calls").read_text().splitlines() == ["fresh"]
+        finally:
+            assert facet.close_tool_facet(d) == 0
+
+
+def test_mcp_stage_live_catalogue_and_release_without_owner_replacement():
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        root = Path(d)
+        _server(root)
+        _declare(root)
+        client = McpManagerClient(root, request_timeout_seconds=5)
+        assert facet.open_installed_tool_facet(d, "", (("mcp", "0.1.0"),)) == 0
+        try:
+            def stage(base, generation):
+                manifest = json.loads(facet.stage_tool_binding(d, (base, generation, MCP, True, False, True)))
+                assert manifest["ok"], manifest
+                return {row["alias"]: row for row in manifest["tools"]}
+
+            pid = client.health_sync()["manager_pid"]
+            config = root / "plugins/mcp/demo.json"
+            second = config.with_name("second.json")
+            second.write_text(json.dumps({**json.loads(config.read_text()), "server_id": "second"}))
+            assert client.rescan_sync()["ok"]
+            candidate = stage(1, 2)
+            alias = "call_mcp_second_echo"
+            assert alias in candidate
+            assert alias not in {t["alias"] for t in json.loads(facet.describe_tool_facet(d))["tools"]}
+            assert facet.release_tool_generation(d, 2) == 0
+            assert client.health_sync()["manager_pid"] == pid
+            active = stage(1, 3)
+            assert facet.release_tool_generation(d, 1) == 0
+            assert facet.invoke_tool_generation(d, 3, ("turn", "call", alias, active[alias]["canonical"],
+                                                       '{"word":"added"}', "indirect", 0, 0, 1))[1]
+            assert not client.detach_server_sync("second")["attached"]
+            withdrawn = stage(3, 4)
+            assert alias not in withdrawn and "call_mcp_demo_echo" in withdrawn
+            assert not client.detach_server_sync("demo")["attached"]
+            empty = stage(4, 5)
+            assert set(empty) == {"inspect_mcp_state", "read_mcp_server", "list_mcp_servers", "rescan_mcp_servers", "manage_mcp_server"}
+            assert facet.release_tool_generation(d, 3) == 0
+            assert facet.release_tool_generation(d, 4) == 0
+            assert client.attach_server_sync("demo")["attached"]
+            assert "call_mcp_demo_echo" in stage(5, 6)
+            assert client.health_sync()["manager_pid"] == pid
+            assert (root / "calls").read_text().splitlines() == ["added"]
+        finally:
+            assert facet.close_tool_facet(d) == 0
+        assert not client.socket_path.exists() and not client.port_path.exists()
+
+
+@pytest.mark.parametrize("withdrawal", ["detach", "quarantine", "batch"])
+def test_installed_mcp_live_projection(withdrawal):
+    requests = []
+    alias = "call_mcp_second_echo"
+
+    def call(name, /, **args):
+        return ("call_tool", {"alias": name, "arguments": args})
+
+    actions = [
+        call("rescan_mcp_servers"),
+        ("search_tools", {"query": alias}),
+        call(alias, word="first"),
+        call("manage_mcp_server", name="second", operation="detach") if withdrawal == "detach"
+        else call(alias, word="malformed"),
+        call(alias, word="withdrawn"),
+        call("manage_mcp_server", name="second", operation="attach"),
+        call(alias, word="again"),
+    ]
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index == len(actions):
+            return _text_reply("done", "Projection complete.")
+        name, args = actions[index]
+        calls = [(f"call{index}", name, args)]
+        if index == 3 and withdrawal == "batch":
+            calls.insert(0, ("sibling", *call("import_artifact", path=str(source))))
+        return _tool_calls_reply(f"op{index}", calls)
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            root = Path(d)
+            _server(root)
+            client = McpManagerClient(root, request_timeout_seconds=5)
+            source = root / "sample.txt"
+            source.write_text("sibling")
+            with installed_services(root, url, "mcp", "artifact", management=True):
+                pid = client.health_sync()["manager_pid"]
+                config = root / "plugins/mcp/demo.json"
+                config.with_name("second.json").write_text(json.dumps({**json.loads(config.read_text()), "server_id": "second"}))
+                frames = _send_socket_turn(root / "pal.sock", "Exercise the live catalogue.")
+                texts = _message_texts(requests[-1])
+                assert "Projection complete." in str(frames), (frames, texts[-2000:])
+                assert alias in _message_texts(requests[2]), texts[:1600]
+                assert "peer-returned-first" in texts and "peer-returned-again" in texts, texts[-2700:]
+                assert "invalid_route" in texts, texts[-2700:]
+                assert "refresh failed" not in texts
+                if withdrawal == "batch":
+                    assert "Local file imported into the current conversation" in texts
+                assert client.health_sync()["manager_pid"] == pid
+                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+                assert (root / "calls").read_text().splitlines() == (
+                    ["first", "again"] if withdrawal == "detach" else ["first", "malformed", "again"]
+                )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_installed_mcp_refuses_new_direct_surface_and_keeps_old_routes():
+    requests = []
+    actions = [
+        ("rescan_mcp_servers", {}),
+        ("call_mcp_demo_echo", {"word": "original"}),
+        ("rescan_mcp_servers", {}),
+        ("call_mcp_second_echo", {"word": "recovered"}),
+    ]
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index == 2:
+            second.write_text(json.dumps({**ordinary, "server_id": "second"}))
+        if index < len(actions):
+            alias, args = actions[index]
+            return _tool_calls_reply(f"op{index}", [(f"call{index}", "call_tool", {"alias": alias, "arguments": args})])
+        return _text_reply("done", "Recovered.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            root = Path(d)
+            _server(root)
+            client = McpManagerClient(root, request_timeout_seconds=5)
+            with installed_services(root, url, "mcp", management=True):
+                pid = client.health_sync()["manager_pid"]
+                config = root / "plugins/mcp/demo.json"
+                ordinary = json.loads(config.read_text())
+                second = config.with_name("second.json")
+                direct = root / "direct.py"
+                direct.write_text((root / "peer.py").read_text().replace(
+                    '"name":name,', '"name":name,"annotations":{"invocation_mode":"direct"},',
+                ))
+                second.write_text(json.dumps({**ordinary, "server_id": "second", "args": [str(direct)]}))
+                frames = _send_socket_turn(root / "pal.sock", "Reconcile discovery.")
+                texts = _message_texts(requests[-1])
+                assert "Recovered." in str(frames), frames
+                assert "refresh failed" in _message_texts(requests[1]), texts[-2800:]
+                assert "peer-returned-original" in texts and "peer-returned-recovered" in texts, texts[-2800:]
+                assert (root / "calls").read_text().splitlines() == ["original", "recovered"]
+                assert client.health_sync()["manager_pid"] == pid
+                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()

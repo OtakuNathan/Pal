@@ -43,7 +43,7 @@ struct NativeToolExecutionHost::Management {
     std::vector<Frame> path{};
     std::uint64_t correlation{};
     bool changed = false, unloaded = false, enabling = false;
-    bool write_unknown = false, reconciliation_only = false;
+    bool write_unknown = false, reconciliation_only = false, refresh = false;
     std::string error{};
     pm::Owner management;
     pr::Owner retirement;
@@ -404,6 +404,7 @@ struct NativeToolExecutionHost::Management {
   }
   void staged(bool attach, Status status) const {
     auto& tx = *state->current;
+    if(tx.refresh) return finish(status == Status::ok);
     pa::CallbackReceipt receipt{status, tx.error};
     if(!attach) return retired(std::move(receipt));
     mount(mount_receipt(std::move(receipt)));
@@ -418,9 +419,10 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     tx.candidate = ++state->issued;
-    auto code = state->host->submit_binding(
-        ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.target + ".native_tools", attach, attach && tx.enabling && tx.id == tx.target},
-        [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
+    auto code =
+        state->host->submit_binding(ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.target + ".native_tools", attach,
+                                                      attach && tx.enabling && tx.id == tx.target, tx.refresh},
+                                    [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
     if(code != Enqueue::queued) on_stage(attach, base, std::string("plugin staging not submitted"));
   }
   void on_stage(bool attach, std::uint64_t base, ToolBindingOutcome result) const {
@@ -443,8 +445,34 @@ struct NativeToolExecutionHost::Management {
     if(attach) return publish(true);
     staged(false, Status::ok);
   }
+  void release_view(std::string id, std::uint64_t old) const {
+    auto settled = [port = continuation, old, id = std::move(id)](ToolBindingOutcome result) {
+      auto* receipt = std::get_if<ToolBindingReleased>(&result);
+      if(receipt && receipt->generation == old) return;
+      auto* detail = std::get_if<std::string>(&result);
+      auto& error = port->state->entries.find(id)->second.cleanup_error;
+      if(!error.empty()) error += "; ";
+      error += detail ? *detail : "catalogue retirement receipt mismatch";
+      std::fputs("tool catalogue retirement failed, provider requires reconciliation\n", stderr);
+    };
+    if(state->host->submit_binding(ToolBindingRelease{old}, settled) != Enqueue::queued) settled(std::string("catalogue retirement not submitted"));
+  }
   void publish(bool attach) const {
     auto& tx = *state->current;
+    if(tx.refresh) {
+      // A sibling delivery can pin the old table until this batch completes.
+      // The provider stays mounted. Its obsolete view drains independently.
+      auto error = state->host->publish_routes(state->host->generation(), std::move(*tx.staged),
+                                               [port = continuation, id = tx.id](std::uint64_t old) { port->release_view(id, old); });
+      if(error) {
+        tx.error = std::move(error->diagnostic);
+        return release(tx.candidate, true, true);
+      }
+      tx.changed = true;
+      auto& entry = state->entries.find(tx.id)->second;
+      tx.error = entry.cleanup_error;
+      return finish(tx.error.empty());
+    }
     auto error = state->host->publish_routes(
         state->host->generation(), std::move(*tx.staged), [port = continuation, attach](std::uint64_t old) { port->published(attach, old); },
         std::move(tx.events));
@@ -485,6 +513,23 @@ struct NativeToolExecutionHost::Management {
     pr::Errors errors;
     if(!ok) errors.values.push_back(tx.error);
     retired(std::move(errors));
+  }
+  // A fresh view of the same attachment borrows its callbacks and cleanup.
+  // Publish with the same validation and generation drain as a new mount.
+  void refresh(std::string id, std::uint64_t base, Finish done) const {
+    auto found = state->entries.find(id);
+    if(state->current || state->control_done || base != state->host->generation() || !available(id) || !found->second.attached ||
+       !found->second.channel_version.empty()) {
+      ToolPluginReceipt refused{};
+      refused.diagnostic = "tool catalogue refresh unavailable or stale";
+      return done(std::move(refused));
+    }
+    auto& tx = state->current.emplace();
+    tx.refresh = true;
+    tx.id = id;
+    tx.target = std::move(id);
+    tx.finish = std::move(done);
+    stage(true);
   }
   bool manages(std::string id) const { return state->entries.contains(id); }
   Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {

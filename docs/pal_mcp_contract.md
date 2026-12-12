@@ -286,7 +286,7 @@ The installed `mcp` service opts into `service.v1` through the provider
 `config/native_tool_providers.json`. The service must be enabled.
 An attachment starts its own Manager and waits for initial discovery.
 An occupied endpoint prevents attachment. A lost Manager invalidates calls
-through that attachment. Reload the plugin to obtain a fresh snapshot.
+through that attachment. Reload the plugin to replace a lost Manager.
 
 The snapshot publishes discovered tool calls, prompt rendering and
 `inspect_mcp_state`, `list_mcp_servers` and `read_mcp_server`. The resident
@@ -302,6 +302,20 @@ enforces the transport size limit. With no Artifact service, literal
 parameters still work. Artifact references fail before dispatch. Removing
 or replacing Artifact leaves outstanding calls on their original binding.
 
-This path does not yet publish changes from in-place rescans, management
-operations or quarantine, or register declared prompt skills. The broader
-lifecycle described above applies to the legacy host.
+Run `rescan_mcp_servers` or `manage_mcp_server` as a single tool call.
+The Manager updates its connections. The resident then stages the service's
+new discovery records and publishes the route and search tables together.
+A protocol failure that quarantines a server also requests a refresh.
+A successful refresh preserves the Manager PID. Snapshot publication can
+fail after a Manager change, for example when a new direct declaration
+would alter the frozen surface. In that case inspect the Manager state,
+correct the configuration and rescan. Existing unaffected routes stay live.
+
+Each connection receives a fresh attachment ID, including reconnects with
+identical discovery results. Native tool calls and prompt requests use
+bound RPCs. The Manager checks the ID under the server lock before stdio
+dispatch. A stale request is rejected with a not-started effect. Attachment
+IDs are internal to the Manager and its plugin.
+
+Rendering a prompt is available. Registering it as a declared skill still
+requires the plugin skill publication path.

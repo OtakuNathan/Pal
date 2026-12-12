@@ -448,6 +448,7 @@ struct NativeToolExecutionHost::Impl {
     std::string snapshot_root;
     std::function<void(ToolCallOutcome)> finish;
     ToolFacetInvokeReply reply;
+    std::optional<lease::access::shared_access<Management const>> management;
   };
 
   Enqueue schedule_deferred(std::function<void(ToolCallOutcome)> finish, ToolCallOutcome outcome) noexcept {
@@ -727,7 +728,8 @@ struct NativeToolExecutionHost::Impl {
   }
 
   Enqueue dispatch_facet_call(ToolCallRequest req, std::string alias, std::string canonical, std::string args_json, std::string mode,
-                              std::function<void(ToolCallOutcome)> finish, std::uint64_t resumed_generation = 0) noexcept {
+                              std::function<void(ToolCallOutcome)> finish, std::optional<lease::access::shared_access<Management const>> management,
+                              std::uint64_t resumed_generation = 0) noexcept {
     if(!shared_facet_ || !shared_facet_->facet) {
       return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "no tool facet attached for alias: " + alias));
     }
@@ -768,6 +770,7 @@ struct NativeToolExecutionHost::Impl {
       return Enqueue::closed;
     }
     const auto generation = resumed_generation ? resumed_generation : generation_;
+    if(management) job->management.emplace(std::move(*management));
     job->custody = std::make_shared<FacetReceiptCustody>(job->shared, generation);
     job->recall = std::move(recall);
     job->mutation = std::move(mutation);
@@ -883,6 +886,26 @@ struct NativeToolExecutionHost::Impl {
            };
          }
          attach_spill(out, std::move(spilled.capture));
+         if(!reply.refresh_provider.empty()) {
+           auto complete = [cb = std::move(cb), out = std::move(out)](ToolPluginReceipt publication) mutable {
+             if(!publication.ok) {
+               out.result.value.ok = false;
+               out.result.value.status = "error";
+               out.result.value.content += "\nTool catalogue refresh failed. " + publication.diagnostic;
+               out.result.structured_json = ir::Json{{"error", {{"code", "projection_failed"}, {"retry", "reconcile_first"}}}}.dump();
+               out.receipt =
+                   InvocationReceipt{InvocationKind::failed, out.result.value.effect.value_or(ir::Effect::unknown), execution::Retry::reconcile_first};
+               out.success_hint.reset();
+             }
+             cb(std::move(out));
+           };
+           if(!self->management || !reply.receipt || reply.delivery_token) {
+             ToolPluginReceipt refused{};
+             refused.diagnostic = "refresh requires a managed provider receipt";
+             return complete(std::move(refused));
+           }
+           return (*self->management)->refresh(std::move(reply.refresh_provider), custody->generation, std::move(complete));
+         }
          cb(std::move(out));
        }) != 0) {
       delete job;
@@ -949,7 +972,7 @@ struct NativeToolExecutionHost::Impl {
           auto prior = std::move(found->second);
           state->suspended.erase(found);
           auto queued = dispatch_facet_call(std::move(req), std::move(alias), std::move(prior.canonical), std::move(prior.arguments_json), "indirect",
-                                            std::move(finish), prior.generation);
+                                            std::move(finish), std::move(management), prior.generation);
           state->release_generation(prior.generation);
           return queued;
         }
@@ -1017,7 +1040,8 @@ struct NativeToolExecutionHost::Impl {
           }
           return schedule_deferred(std::move(finish), std::move(outcome));
         }
-        return dispatch_facet_call(std::move(req), std::move(alias), std::move(canonical.canonical), inner_args.dump(), "indirect", std::move(finish));
+        return dispatch_facet_call(std::move(req), std::move(alias), std::move(canonical.canonical), inner_args.dump(), "indirect", std::move(finish),
+                                   std::move(management));
       }
     }
 
@@ -1041,7 +1065,8 @@ struct NativeToolExecutionHost::Impl {
       return schedule_deferred(std::move(finish), std::move(outcome));
     }
     auto arguments = req.arguments.dump();
-    return dispatch_facet_call(std::move(req), std::move(normalized), std::move(canonical.canonical), std::move(arguments), "direct", std::move(finish));
+    return dispatch_facet_call(std::move(req), std::move(normalized), std::move(canonical.canonical), std::move(arguments), "direct", std::move(finish),
+                               std::move(management));
   }
 };
 

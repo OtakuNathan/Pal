@@ -82,6 +82,7 @@ struct ToolFacetInvokeReply {
   };
   std::vector<Capture> captures{};
   std::optional<ToolTransform> transform{};
+  std::string refresh_provider{};
 };
 
 struct ToolBindingChange {
@@ -89,6 +90,7 @@ struct ToolBindingChange {
   std::string provider;
   bool attach;
   bool enabling = false;
+  bool refresh = false;
 };
 struct ToolBindingRelease {
   std::uint64_t generation;

@@ -22083,7 +22083,7 @@ release gates remain open.
 
 <a id="cutover-status-20261212"></a>
 
-### 2026-12-12 — Stage reconciliation through physical language ABI 55
+### 2026-12-12 — Stage reconciliation through physical language ABI 56
 
 The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
 still apply. This updates the earlier registration checkpoint. The
@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers and scoped plugin confirmations are wired. Memory Review inputs and MCP snapshot reload have installed coverage. Verify generic input policies, live MCP publication, non-tool lifecycles and general dependency retirement |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers and scoped plugin confirmations are wired. Memory Review inputs, MCP snapshot reload, scoped artifacts and live projection have installed coverage. Verify generic input policies, declared skills, non-tool lifecycles and general dependency retirement |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22559,3 +22559,39 @@ skips passed on rerun with the private Chromium assets. The expanded MCP
 fixture passed all 12 cases. Domain mypy passed 148 files. Source probe
 no_known_blockers, release_ready=false. Live projection changes, prompt
 skill publication and full composition remain open. No activation.
+
+### 2026-12-12 — Stage 5 live service projection, physical language ABI 56
+
+A pinned service can request replacement of its dynamic tool subset.
+The C++ management owner stages on the physical lane and publishes through
+the existing registry and frozen-surface checks. Old callback tables drain
+after their last invocation or delivery. Publication does not wait on a
+sibling delivery that needs the same batch to finish. Cleanup failure
+records a reconciliation error. No new state machine or provider branch
+in the resident. The installed executable and physical image must match.
+
+The MCP plugin now offers rescan and server management as single-call
+operations. Bound Manager RPCs verify the connection identity under the
+server lock. A detach followed by an identical reconnect invalidates both
+old tool and prompt callbacks. The connection ID is outside the model IR.
+
+Private iso154 exercised discovery, search, call, withdrawal, quarantine,
+explicit reattachment and a second call without replacing the Manager.
+The mixed batch included an Artifact delivery alongside a malformed MCP
+reply. A new direct declaration failed publication, preserved unaffected
+routes and recovered after config correction. Model tool declarations
+stayed fixed. See tests/test_native_mcp_tools.py.
+
+308 focused tests passed with 16 warnings and no skips. 13 plugin and
+tool CTests passed. Domain mypy passed 148 files. Generated relations and
+actual TLC checks for execution registry, plugin publication, management
+and retirement passed in projection-tlc-ihdJhk with 16 safe model runs
+and 51 expected mutant counterexamples. These checks cover the existing
+relations. The runtime refresh and connection guards have separate tests.
+Unsuppressed Memcheck of native_tool_execution_driver found zero errors
+and zero definite, indirect or possible loss, with 912 reachable bytes.
+This is a driver result only. Source probe no_known_blockers and
+release_ready=false for installed binary SHA-256
+0e295f6fc44d0c1fda725ec78099812b65c1fb408ef47be341b7ee255c34d35d.
+Declared skills, remaining service lifecycles and final composition and
+release evidence remain open. No production activation.

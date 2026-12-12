@@ -54,7 +54,7 @@ _BaseReply = tuple[
     FacetReceiptTuple | None,
 ]
 
-ToolFacetReply = _BaseReply | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]] | tuple[str, str]
+ToolFacetReply = _BaseReply | tuple[*_BaseReply, str] | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]] | tuple[str, str]
 
 _Call = tuple[str, str, str, str, str, str, int, int, int]
 ToolFacetRequest = _Call | tuple[*_Call, tuple[bool, str]]
@@ -146,6 +146,7 @@ class FacetToolOutcome:
     receipt: FacetReceipt | None = None
     captures: tuple[ResultSnapshotRef, ...] = ()
     transform: tuple[str, str] | None = None
+    refresh_projection: bool = False
 
 
 FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
@@ -203,6 +204,13 @@ class FacetArtifactPort:
 
 
 @dataclass(frozen=True)
+class FacetProjection:
+    """A service can replace these handlers without replacing its owner."""
+    aliases: frozenset[str]
+    refresh: Callable[[Callable[[FacetToolDescriptor, FacetToolHandler], None]], FacetToolSession]
+
+
+@dataclass(frozen=True)
 class FacetToolSession:
     """Optional provider return value: teardown plus compiled discovery facts.
 
@@ -219,6 +227,7 @@ class FacetToolSession:
     control_commands: tuple[ControlCommandSpec, ...] = ()
     control_action_handlers: Mapping[str, ControlActionSpec] = field(default_factory=dict)
     control_interactions: tuple[ControlInteractionSpec, ...] = ()
+    projection: FacetProjection | None = None
     artifact_consumers: Mapping[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] = field(default_factory=dict)
 
 
@@ -247,10 +256,12 @@ class _ToolBindings:
     events: _EventRegistration | None
     reader: str
     controls: dict[str, Callbacks]
+    projections: dict[str, FacetProjection]
 
 
 @dataclass
 class _RootToolSession:
+    projections: dict[str, FacetProjection] = field(default_factory=dict, kw_only=True)
     controls: dict[str, Callbacks] = field(default_factory=dict, kw_only=True)
     root: Path
     owned_provider: str = ""
@@ -430,7 +441,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     _bind_artifact_consumers(session)
 
 
-def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any]) -> None:
+def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any], *, refreshing: bool = False) -> None:
     owner = threading.get_ident()
     active = True
     pending: dict[str, tuple[FacetToolDescriptor, FacetToolHandler]] = {}
@@ -518,7 +529,9 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         return {"channel_id": endpoint, "channel_kind": channel, "reply_target": reply, "control_scope_key": control_scope}
 
     try:
-        if entry == session.owned_provider:
+        if refreshing:
+            result = fn(register)
+        elif entry == session.owned_provider:
             session.reader = reader
             result = fn(register, session.root, set_approval_policy, capture_delivery)
             session.delivery_reader = True
@@ -529,6 +542,12 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
     closer = result.close if isinstance(result, FacetToolSession) else result
     if callable(closer):
         session.close_callbacks[entry] = closer
+    if refreshing and (
+        not isinstance(result, FacetToolSession) or result.close is not None or result.projection is None
+        or result.projection.aliases != pending.keys() or result.events is not None or result.artifacts is not None
+        or result.control_commands or result.control_action_handlers or result.control_interactions
+    ):
+        raise ValueError("projection may only replace tool handlers")
     if pending.keys() & session.tools.keys():
         raise ValueError("duplicate tool alias across providers")
     consumers = {}
@@ -539,6 +558,14 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             from pal.plugins.native_controls import Callbacks
             session.controls[entry] = Callbacks(session.generation, tuple(result.control_commands),
                                                 tuple(result.control_action_handlers.items()), tuple(result.control_interactions))
+        projection = result.projection
+        if projection is not None:
+            if (entry not in session.service_providers or entry in {session.owned_provider, _ARTIFACT_PROVIDER}
+                    or not isinstance(projection, FacetProjection) or type(projection.aliases) is not frozenset
+                    or not projection.aliases <= pending.keys() or not callable(projection.refresh)
+                    or any(pending[a][0].requires_approval for a in projection.aliases)):
+                raise ValueError("invalid service projection")
+            session.projections[entry] = projection
         consumers = dict(result.artifact_consumers)
         if result.artifact_consumer is not None:
             alias, bind = result.artifact_consumer
@@ -648,6 +675,7 @@ def open_installed_tool_facet(
         session.original_direct.update({
             entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
         })
+        session.projections = {}
         session.controls = {}
         session.artifacts = None  # The generation owns the producer.
         session.events = None
@@ -665,7 +693,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
-                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls)
+                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls, session.projections)
 
 
 def _refusal(reason: str) -> str:
@@ -735,18 +763,20 @@ def _close_registration(owner: _RootToolSession, entry: str, closer: Callable[[]
     return True
 
 
-def stage_tool_binding(root: str, request: tuple[int, int, str, bool, bool]) -> str:
+def stage_tool_binding(root: str, request: tuple[int, int, str, bool, bool] | tuple[int, int, str, bool, bool, bool]) -> str:
     return stage_tool_generation(root, *request)
 
 
-def stage_tool_generation(root: str, base: int, generation: int, entry: str, attach: bool, enabling: bool = False) -> str:
+def stage_tool_generation(root: str, base: int, generation: int, entry: str, attach: bool, enabling: bool = False,
+                          refresh: bool = False) -> str:
     """Stage callback bindings only. The resident alone publishes routes.
 
     Registration, release and root close are serialized by the native owner.
     Invocation may overlap and resolves the immutable table named by its ticket.
     """
     if (type(base) is not int or type(generation) is not int or not 0 < base < generation < 2**64
-            or type(entry) is not str or type(attach) is not bool or type(enabling) is not bool or (enabling and not attach)):
+            or type(entry) is not str or type(attach) is not bool or type(enabling) is not bool or (enabling and not attach)
+            or type(refresh) is not bool or (refresh and (not attach or enabling))):
         return _refusal("invalid tool binding request")
     key = _canonical_root(root)
     with _LOCK:
@@ -754,32 +784,43 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         if owner is None or entry not in owner.detachable or generation <= owner.issued:
             return _refusal("invalid tool provider or generation")
         previous = owner.bindings.get(base)
-        if previous is None or (entry in previous.aliases) == attach:
+        if refresh and (previous is None or entry not in previous.projections):
+            return _refusal("tool service cannot refresh")
+        if previous is None or (not refresh and (entry in previous.aliases) == attach):
             return _refusal("stale tool binding")
-        if attach and (entry in owner.pending_cleanup or any(entry in table.aliases for table in owner.bindings.values())):
+        if attach and not refresh and (entry in owner.pending_cleanup or any(entry in table.aliases for table in owner.bindings.values())):
             return _refusal("tool provider retirement pending")
         owner.issued = generation
     staged = _RootToolSession(
         root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
         events=previous.events, reader=previous.reader, scope=owner.scope, owned_provider=owner.owned_provider,
-        aliases=dict(previous.aliases), controls=dict(previous.controls), search_records=dict(previous.search_records),
+        aliases=dict(previous.aliases), projections=dict(previous.projections), controls=dict(previous.controls), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
         control_providers=owner.control_providers,
     )
     try:
         if attach:
-            with registration_imports(entry, owner.reload_scopes.get(entry, ())):
-                mod = importlib.import_module(entry)
-                if entry == owner.owned_provider:
-                    register = mod.register_owned_native_tools
-                elif entry in owner.service_providers:
-                    register = mod.register_service_native_tools
-                else:
-                    register = mod.register_native_tools
-                if enabling and (entry == owner.owned_provider or entry in owner.service_providers):
-                    register = partial(register, enabling=True)
-                _mount_provider(staged, entry, register)
+            if refresh:
+                projection = previous.projections[entry]
+                retained = previous.aliases[entry] - projection.aliases
+                for alias in projection.aliases:
+                    staged.tools.pop(alias)
+                    staged.search_records.pop(alias, None)
+                _mount_provider(staged, entry, projection.refresh, refreshing=True)
+                staged.aliases[entry] |= retained
+            else:
+                with registration_imports(entry, owner.reload_scopes.get(entry, ())):
+                    mod = importlib.import_module(entry)
+                    if entry == owner.owned_provider:
+                        register = mod.register_owned_native_tools
+                    elif entry in owner.service_providers:
+                        register = mod.register_service_native_tools
+                    else:
+                        register = mod.register_native_tools
+                    if enabling and (entry == owner.owned_provider or entry in owner.service_providers):
+                        register = partial(register, enabling=True)
+                    _mount_provider(staged, entry, register)
             aliases = staged.aliases[entry]
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
             if ((not aliases and entry not in staged.controls) or direct != owner.original_direct[entry]
@@ -795,6 +836,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 staged.reader = ""
             if entry == _ARTIFACT_PROVIDER:
                 staged.artifacts = None
+            staged.projections.pop(entry, None)
             staged.controls.pop(entry, None)
             for alias in staged.aliases.pop(entry):
                 staged.tools.pop(alias)
@@ -983,6 +1025,14 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
             outcome.stagnation_structured_json, outcome.stagnation_text, token, contexts, receipt,
         )
         reply: ToolFacetReply = base
+        if outcome.refresh_projection:
+            if (not receipt or token or outcome.captures or outcome.refresh_projection is not True):
+                raise ValueError("invalid projection refresh receipt")
+            # Derive the owner from the pinned registration, never from tool output.
+            owner = next((entry for entry in table.projections if alias in table.aliases[entry]), None)
+            if owner is None:
+                raise ValueError("unregistered projection refresh")
+            reply = (*base, owner.split(".")[2])
         if outcome.captures:
             if not registered.publishes_captures or not token or not receipt or len(outcome.captures) > 64:
                 raise ValueError("invalid snapshot publisher")

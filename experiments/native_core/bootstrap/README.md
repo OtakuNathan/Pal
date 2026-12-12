@@ -3479,3 +3479,30 @@ register an asynchronous menu update callback. Each provider serializes
 updates and coalesces pending snapshots. Enqueue success only acknowledges
 local acceptance. It cannot certify that an external SDK applied a menu.
 The installed socket fixture is in `tests/test_native_plugin_controls.py`.
+
+### Updating a mounted service catalogue
+
+Physical language ABI 56 allows an installed service to declare a
+`FacetProjection` with a set of aliases and a callback that builds their
+replacement. The rest of the service, its close callback, controls and
+event producers remain mounted. The adapter derives the requesting service
+from the calling alias in the pinned table. The optional field following
+the invocation receipt carries that service ID. A capture tuple in this
+position still belongs to delivery custody. A refresh cannot carry delivery
+custody or captures.
+
+The resident management port checks the calling generation and attachment,
+allocates a new generation, then submits a binding change with attach and
+refresh set and enabling clear. The physical callback only compiles the
+candidate. Publication passes through the resident's existing route,
+catalogue and frozen surface validation. A refusal releases the candidate
+and reports a publication failure with the original effect extent.
+
+Publication and retirement have separate receipts. An obsolete callback
+table may still be held by another result in the same tool batch. Waiting
+for all those results before returning the triggering result would prevent
+the batch from completing. The resident releases the old view after its
+last pin drains. A failed release records a cleanup error against the
+provider and requires reconciliation. The service controls its own
+connection identities across views. See the installed MCP cases in
+`tests/test_native_mcp_tools.py`.

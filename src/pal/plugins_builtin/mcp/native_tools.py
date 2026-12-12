@@ -1,6 +1,6 @@
 """Project one Manager snapshot onto an installed native plugin generation."""
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import os
 import time
 from pathlib import Path
@@ -11,9 +11,9 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
-from pal.execution.contracts import CapabilityCall
+from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.native_tool_facet import (
-    FacetApprovalPolicy, FacetArtifactPort, FacetToolDescriptor, FacetReceipt, FacetToolHandler, FacetToolOutcome, FacetToolSession,
+    FacetApprovalPolicy, FacetArtifactPort, FacetProjection, FacetToolDescriptor, FacetReceipt, FacetToolHandler, FacetToolOutcome, FacetToolSession,
 )
 from pal.execution.tool_facade import EffectReceipt, McpToolOutput, render_invalid_arguments
 from pal.execution.tool_registry import CompiledToolRecord, ToolRegistryGeneration, compile_registry_generation
@@ -39,7 +39,6 @@ class _ResidentMcp(McpManagerPluginProvider):
                 raise NativeToolMountError("mcp: initial discovery timed out")
             time.sleep(0.05)
             self._ensure_manager_started()
-        self._refresh_projection()
 
     def _ensure_manager_started(self) -> None:
         # Never replace a lost owner behind an existing projection.
@@ -52,14 +51,6 @@ class _ResidentMcp(McpManagerPluginProvider):
     def _request_or_error(self, method: str, params: dict[str, Any] | None = None, *, start_manager: bool = True) -> dict[str, Any]:
         # Even read_server must check the exact PID before issuing its RPC.
         return super()._request_or_error(method, params, start_manager=True)
-
-    def call_tool(self, server_id: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_manager_started()
-        return self.client.call_tool_sync(server_id, tool_name, arguments)
-
-    def render_prompt(self, server_id: str, prompt_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_manager_started()
-        return self.client.render_prompt_sync(server_id, prompt_name, arguments)
 
     def _cleanup_stale_endpoint(self) -> None:
         if any(os.path.lexists(path) for path in (self.client.socket_path, self.client.port_path)):
@@ -81,17 +72,50 @@ class _ResidentMcp(McpManagerPluginProvider):
         if process.wait(timeout=10) != 0:
             raise NativeToolMountError("mcp: Manager failed to shut down")
 
+    def detach_server(self, call: CapabilityCall) -> CapabilityResult:
+        self._ensure_manager_started()
+        return super().detach_server(call)
+
     def _refresh_projection(self) -> None:
+        # Management actions invalidate the view. Compile only on the
+        # resident's subsequent staging request, never inside the action.
+        self.projection = None
+
+    def stage_projection(self) -> None:
         payload = self.client.snapshot_sync()
         self._check_owner(payload)
         snapshots = tuple(McpDiscoverySnapshot.from_dict(row) for row in payload["snapshots"])
         if not payload.get("last_rescan_at") or len(snapshots) != payload["attached_count"]:
             raise NativeToolMountError("mcp: incomplete Manager projection")
+        attachments = payload["attachments"]
+        if (not isinstance(attachments, dict) or attachments.keys() != {row.server_id for row in snapshots}
+                or any(not isinstance(value, str) or not value for value in attachments.values())):
+            raise NativeToolMountError("mcp: invalid Manager attachment map")
         self.projection = self.compiler.compile(
-            module_id="mcp", snapshots=snapshots, invoker=self,
+            module_id="mcp", snapshots=snapshots, invoker=_BoundInvoker(self, dict(attachments)),
         )
         self.last_health = payload
         self.last_error = str(payload.get("last_error") or "")
+
+
+@dataclass(frozen=True)
+class _BoundInvoker:
+    owner: _ResidentMcp
+    attachments: dict[str, str]
+
+    def call_tool(self, server_id: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.owner._ensure_manager_started()
+        return self.owner.client.request_sync("bound_call_tool", {
+            "server_id": server_id, "attachment_id": self.attachments[server_id],
+            "tool_name": tool_name, "arguments": arguments,
+        })
+
+    def render_prompt(self, server_id: str, prompt_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.owner._ensure_manager_started()
+        return self.owner.client.request_sync("bound_render_prompt", {
+            "server_id": server_id, "attachment_id": self.attachments[server_id],
+            "prompt_name": prompt_name, "arguments": arguments,
+        })
 
 
 def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
@@ -149,7 +173,11 @@ def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
         external = (project_output(result.structured), validate_output) if result.status == RuntimeStatus.OK else None
         settled = _settle(record, generation, result, external_output=external)
         return FacetToolOutcome(settled.ok, settled.content, structured=settled.structured, status=settled.status,
-                                provider_id=record.source, receipt=settled.receipt)
+                                provider_id=record.source, receipt=settled.receipt,
+                                refresh_projection=(not settled.ok
+                                                    and (result.structured or {}).get("error_code") in {
+                                                        "mcp_protocol_error", "mcp_stale_attachment",
+                                                    }))
 
     return invoke
 
@@ -159,9 +187,33 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
     check_service_root(runtime_root, "mcp", enabling=enabling)
     provider = _ResidentMcp(runtime_root, core_context=None)
     provider._cleanup_stale_endpoint()
+    controls = ("rescan_mcp_servers", "manage_mcp_server")
+
+    def register_static(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+        if descriptor.alias not in controls:
+            return register(descriptor, handler)
+
+        def change(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
+            if ctx["batch_size"] != 1:
+                return FacetToolOutcome(False, "Run this catalogue change as a single call.", status="rejected",
+                                        receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT))
+            outcome = handler(args, ctx)
+            if outcome.receipt and outcome.receipt.kind != "rejected":
+                outcome.refresh_projection = True
+            return outcome
+
+        register(descriptor, change)
+
+    def control_custody(result: CapabilityResult) -> None:
+        # The Manager applies control effects before the reply. Publication
+        # failure must preserve that receipt and cannot undo the RPC.
+        if result.effect_receipt is None:
+            raise NativeToolMountError("mcp: missing Manager control receipt")
+
     static = mount_native_tool_provider(
-        register, provider, module_id="mcp", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
-        actions=("inspect_mcp_state", "list_mcp_servers", "read_mcp_server"),
+        register_static, provider, module_id="mcp", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
+        actions=("inspect_mcp_state", "list_mcp_servers", "read_mcp_server", *controls),
+        custody={name: control_custody for name in controls},
     )
 
     def close() -> None:
@@ -173,14 +225,14 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
             if provider.process is not None:
                 provider.stop_manager()
 
-    try:
-        provider.start_attachment()
+    def project(register: FacetRegister) -> FacetToolSession:
+        provider.stage_projection()
         projection = provider.projection
         if projection is None:
             raise NativeToolMountError("mcp: missing Manager projection")
         subtree = projection.mounted_subtree
         generation = compile_registry_generation(generation_id=1, mounted_subtrees={"mcp": subtree})
-        search = dict(static.search_records)
+        search = {}
         records = {**generation.direct_aliases, **generation.indirect_aliases}
 
         def bind(port: FacetArtifactPort, descriptor: FacetToolDescriptor) -> FacetToolHandler:
@@ -196,7 +248,13 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
                 consumers[alias] = bind
             register(facet_descriptor(record, generation), _handler(record, generation))
             search[alias] = generation.search_records[alias]
-        return FacetToolSession(close=close, search_records=search, artifact_consumers=consumers)
+        return FacetToolSession(search_records=search, artifact_consumers=consumers,
+                                projection=FacetProjection(frozenset(records), project))
+
+    try:
+        provider.start_attachment()
+        dynamic = project(register)
+        return replace(dynamic, close=close, search_records={**static.search_records, **dynamic.search_records})
     except BaseException:
         close()
         raise
