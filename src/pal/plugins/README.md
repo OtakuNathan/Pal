@@ -414,3 +414,18 @@ can publish without declaring any model tools. The coordinator keeps one
 fixed string input for `show_emotion` and reports accepted, unsupported
 and failed targets separately. Acceptance means the receiver accepted
 the request. Hardware display completion is outside the receipt.
+
+### Static guidance for native tools
+
+A packaged builtin registering its own tools may return a tuple of
+`FacetDeveloperGuide` values on `FacetToolSession.developer_guides`.
+These are static instructions for the next fixed prompt. Keep them in
+data-only modules so registration can load them without a Python prompt
+compiler. Dynamic tool results and skill content use the existing context
+delivery path. Handler refresh cannot replace the guides.
+
+The facet checks module ownership and stages guides with the tool bindings.
+The native manifest accepts at most 64 entries in total. Each has a section,
+title and text of at most 16384 UTF-8 bytes each and an integer priority from
+0 through 100. Only developer sections other than persona are eligible.
+The resident owns system instructions. The language image ABI is 61.

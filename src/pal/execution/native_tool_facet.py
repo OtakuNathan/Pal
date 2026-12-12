@@ -246,6 +246,14 @@ class FacetDeadline:
 
 
 @dataclass(frozen=True)
+class FacetDeveloperGuide:
+    section: str
+    title: str
+    text: str
+    priority: int
+
+
+@dataclass(frozen=True)
 class FacetToolSession:
     """Optional provider return value: teardown plus compiled discovery facts.
 
@@ -266,6 +274,7 @@ class FacetToolSession:
     publication: FacetPublication | None = None
     observer: FacetObserver | None = None
     artifact_consumers: Mapping[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] = field(default_factory=dict)
+    developer_guides: tuple[FacetDeveloperGuide, ...] = field(default=(), kw_only=True)
     review_wake: Callable[[], int | TextControlAction] | None = field(default=None, kw_only=True)
     deadline: FacetDeadline | None = None
     deadline_port: tuple[PortKey[object], object] | None = None
@@ -303,10 +312,12 @@ class _ToolBindings:
     deadlines: dict[str, FacetDeadline]
     deadline_ports: dict[str, tuple[PortKey[object], object]]
     bound_deadlines: tuple[tuple[FacetDeadline, object], ...]
+    guides: dict[str, tuple[FacetDeveloperGuide, ...]]
 
 
 @dataclass
 class _RootToolSession:
+    guides: dict[str, tuple[FacetDeveloperGuide, ...]] = field(default_factory=dict, kw_only=True)
     deadlines: dict[str, FacetDeadline] = field(default_factory=dict, kw_only=True)
     deadline_ports: dict[str, tuple[PortKey[object], object]] = field(default_factory=dict, kw_only=True)
     publications: dict[str, FacetPublication] = field(default_factory=dict, kw_only=True)
@@ -619,6 +630,22 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         raise ValueError("duplicate tool alias across providers")
     consumers = {}
     if isinstance(result, FacetToolSession):
+        if type(result.developer_guides) is not tuple or len(result.developer_guides) > 64:
+            raise ValueError("invalid developer guides")
+        if result.developer_guides:
+            # Only packaged tool registrations may supply static guidance.
+            parts = entry.split(".")
+            if (refreshing or not pending or len(parts) != 4 or parts[:2] != ["pal", "plugins_builtin"]
+                    or not parts[2].isidentifier() or parts[3] != "native_tools"
+                    or not all(desc.module_id == parts[2] for desc, _ in pending.values())):
+                raise ValueError("developer guides require an installed tool owner")
+            for guide in result.developer_guides:
+                if (type(guide) is not FacetDeveloperGuide or type(guide.priority) is not int
+                        or not 0 <= guide.priority <= 100 or any(
+                            type(text) is not str or not text.strip() or "\0" in text or len(text.encode()) > 16384
+                            for text in (guide.section, guide.title, guide.text))):
+                    raise ValueError("invalid developer guide")
+            session.guides[entry] = tuple(result.developer_guides)
         if result.review_wake is not None and (entry not in session.service_providers or not result.control_action_handlers or not callable(result.review_wake)):
             raise ValueError("review deadlines require an installed service action")
         if result.control_commands or result.control_action_handlers or result.control_interactions:
@@ -783,6 +810,7 @@ def open_installed_tool_facet(
         session.original_direct.update({
             entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
         })
+        session.guides = {}
         session.publications = {}
         session.observers = {}
         session.projections = {}
@@ -832,7 +860,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
                          )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls,
                          session.projections, session.publications, session.observers, scopes,
-                         session.deadlines, session.deadline_ports, bound)
+                         session.deadlines, session.deadline_ports, bound, session.guides)
 
 
 def _refusal(reason: str) -> str:
@@ -884,6 +912,10 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
             t["mode"] == "indirect" for t in tools_list
         ),
         "tools": tools_list,
+        "developer_guides": [
+            {"section": guide.section, "title": guide.title, "priority": guide.priority, "text": guide.text}
+            for entry in sorted(session.guides) for guide in session.guides[entry]
+        ],
         "manageable": session.manageable,
         "dormant": session.dormant,
     }
@@ -945,7 +977,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
         events=previous.events, reader=previous.reader, scope=owner.scope, owned_provider=owner.owned_provider,
         deadlines=dict(previous.deadlines), deadline_ports=dict(previous.deadline_ports),
-        publications=dict(previous.publications), observers=dict(previous.observers),
+        guides=dict(previous.guides), publications=dict(previous.publications), observers=dict(previous.observers),
         aliases=dict(previous.aliases), projections=dict(previous.projections), controls=dict(previous.controls), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
@@ -990,6 +1022,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             if entry == _ARTIFACT_PROVIDER:
                 staged.artifacts = None
             staged.publications.pop(entry, None)
+            staged.guides.pop(entry, None)
             staged.observers.pop(entry, None)
             staged.deadlines.pop(entry, None)
             staged.deadline_ports.pop(entry, None)

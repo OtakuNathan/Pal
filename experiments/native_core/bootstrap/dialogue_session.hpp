@@ -241,6 +241,7 @@ struct HumanSessionOptions {
   std::uint32_t request_ms, compact_ms;
   bool stream = false, review = false;
   CacheControlMount cache_control = CacheControlMount::configured;
+  prompt::ToolGuidanceSource tool_guidance{};
 };
 // The join adapter owns the event loop and exact physical receipt watches.
 // The synchronous owner borrow is scoped to this call and cannot escape

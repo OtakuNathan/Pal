@@ -1,4 +1,5 @@
 #include "python_human_queue.hpp"
+#include "../prompt/layout.hpp"
 #include "text_exchange.hpp"
 #include "portal/backends/python_api.h"
 #include <limits>
@@ -1370,6 +1371,24 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
   if(!doc.contains("generation") || !doc["generation"].is_number_unsigned() || !doc["generation"].get<std::uint64_t>())
     return std::string("invalid tool facet generation");
   manifest.generation = doc["generation"].get<std::uint64_t>();
+  if(auto guides = doc.find("developer_guides"); guides != doc.end()) {
+    if(!guides->is_array() || guides->size() > 64) return std::string("invalid developer guide list");
+    for(auto const& guide : *guides) {
+      if(!guide.is_object() || guide.size() != 4 || !guide.contains("priority") || !guide["priority"].is_number_unsigned() ||
+         guide["priority"].get<std::uint64_t>() > 100)
+        return std::string("invalid developer guide");
+      for(auto key : {"section", "title", "text"})
+        if(!guide.contains(key) || !guide[key].is_string() || guide[key].get_ref<std::string const&>().empty() ||
+           guide[key].get_ref<std::string const&>().size() > 16384 || guide[key].get_ref<std::string const&>().find('\0') != std::string::npos)
+          return std::string("invalid developer guide text");
+      auto section = guide["section"].get<std::string>();
+      auto allowed = std::ranges::any_of(prompt::sections,
+                                         [&](auto item) { return item.name == section && item.region == prompt::Region::developer && section != "persona"; });
+      if(!allowed) return std::string("invalid developer guide placement");
+      manifest.guides.push_back(
+          {std::move(section), guide["title"].get<std::string>(), guide["text"].get<std::string>(), guide["priority"].get<std::int64_t>()});
+    }
+  }
   if(doc.contains("service_deadline")) {
     if(!doc["service_deadline"].is_boolean()) return std::string("invalid service deadline flag");
     manifest.service_deadline = doc["service_deadline"].get<bool>();

@@ -1,5 +1,6 @@
 #pragma once
 #include "tool_transform.hpp"
+#include "../prompt/tool_guidance.hpp"
 #include "../history/turn_table.hpp"
 #include "../channel/user_route.hpp"
 #include "../execution/result_policy.hpp"
@@ -63,6 +64,7 @@ using ToolCallOutcome = std::variant<ToolCallResult, Fault, ToolTransform>;
 class ToolExecutionPort {
 public:
   virtual ir::ToolBatch frozen_tools() const noexcept = 0;
+  virtual prompt::ToolGuidance guidance() const { return {}; }
   virtual bool tools_enabled() const noexcept { return bool(frozen_tools()); }
   virtual std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
   [[nodiscard]] virtual bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept { return true; }

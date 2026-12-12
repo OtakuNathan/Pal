@@ -6,8 +6,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from pal.memory.guidance import MEMORY_GUIDE, archive_guide
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION
 from pal.execution.native_tool_facet import (
+    FacetDeveloperGuide,
     FacetApprovalPolicy, FacetToolDescriptor, FacetToolHandler, FacetToolOutcome, FacetToolSession,
 )
 from pal.execution.memory_tool_models import MemoryCapabilitiesMemoryIntrospectionProviderRecallInput
@@ -61,7 +63,11 @@ def register_native_tools(
     def publish(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
         register(replace(descriptor, resident_recall=True), _resident_only)
 
-    return mount_native_tool_provider(
+    session = mount_native_tool_provider(
         publish, _MemoryDeclaration(), module_id="memory", lifecycle_scope=MODULE_TIER_CORE_FOUNDATION,
         detachable=False, actions=("recall_memory",),
     )
+    return replace(session, developer_guides=(
+        FacetDeveloperGuide("memory_guide", "Memory Guide", MEMORY_GUIDE, 71),
+        FacetDeveloperGuide("memory_guide", "Historical dialogue lookup", archive_guide(runtime_root), 75),
+    ))

@@ -495,7 +495,9 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_installed_composition_from_fresh_wizard(enabled):
+    import asyncio
     import subprocess
+    from tests.isolated_demo.developer.test_native_independent_legacy_resident import run_matrix_session
     from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
 
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
@@ -507,6 +509,17 @@ def test_installed_composition_from_fresh_wizard(enabled):
         requests.append(req)
         if len(requests) == 1:
             return _tool_calls_reply("first", [("inventory", "list_proactive_tasks", {})])
+        if "The final visible JSON checkpoint" in _message_texts(req) or "<compact_source" in _message_texts(req):
+            from pal.llm.continuity_compaction import CONTINUITY_FIELDS
+            return _text_reply("summary", json.dumps({
+                "schema": "pal.compaction.continuity.v1", "kind": "pal",
+                "summary": {"summary": "Checklist detached."},
+                "continuity": {field: [] for field in CONTINUITY_FIELDS}, "memory_candidates": [],
+            }))
+        if enabled and len(requests) == 3:
+            return _tool_calls_reply("remove", [("detach", "call_tool", {
+                "alias": "manage_plugin", "arguments": {"name": "checklist", "operation": "detach"},
+            })])
         return _text_reply("done", "Ready.")
 
     server, url = _start_model_server(respond)
@@ -549,6 +562,20 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
                             "remember_memory", "update_memory", "forget_memory"}
                 assert names & optional == (optional if enabled else set())
                 assert requests[0]["tools"] == requests[1]["tools"]
+                if enabled:
+                    replies = asyncio.run(run_matrix_session(
+                        root, ["Detach checklist.", "Check again.", "/compact", "Continue."],
+                        native=True, installed=True,
+                    ))
+                    assert "Ready." in replies[-1], replies
+                    assert '"attached":false' in _message_texts(requests[3])
+                    for request in requests[:5]:
+                        assert _message_texts(request).count("<task_flow>") == 1
+                        assert request["tools"] == requests[0]["tools"]
+                    successor = _message_texts(requests[-1])
+                    assert "Continue." in successor and "<task_flow>" not in successor
+                    assert successor.count("<skill_guide>") == 1
+                    assert successor.count("<memory_guide>") == 1
     finally:
         server.shutdown()
         server.server_close()

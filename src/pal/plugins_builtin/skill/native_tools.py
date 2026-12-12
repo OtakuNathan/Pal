@@ -5,8 +5,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from pal.skill.guidance import SKILL_GUIDE
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
+    FacetDeveloperGuide,
     FacetApprovalPolicy,
     FacetObserver,
     FacetToolDescriptor,
@@ -102,4 +104,5 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
             owner.close()
 
     return FacetToolSession(close=close, search_records=session.search_records, publication=publication,
+                            developer_guides=(FacetDeveloperGuide("skill_guide", "Skill Guide", SKILL_GUIDE, 72),),
                             observer=FacetObserver(TOPIC, delivery.declarations.bind) if delivery else None)

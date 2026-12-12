@@ -307,3 +307,18 @@ The existing standalone fast path and the detached owner path share
 the same record-token-bound seal construction. Other messages in
 that closed record remain in the regular semantic projection; a
 raw summary is not projected twice.
+
+### Tool guidance and committed prefixes
+
+For persisted identities the resident samples the installed tool generation
+when opening a cold epoch or preparing its successor. Execution supplies
+discovery instructions and domain names. The facet supplies static developer
+contributions by value. The prompt owner assigns roles, applies the layout
+and commits the fixed preamble. Cold switch advice also uses this source.
+Explicit fixture preambles retain their own contract.
+
+A generation change can update routing immediately. A warm request reuses
+its committed preamble even if a plugin was detached. Compact builds a new
+preamble from the current generation. Never use the advertised domains or
+old guidance as execution authority. The installed fresh wizard regression
+exercises this distinction through the socket and an offline provider.

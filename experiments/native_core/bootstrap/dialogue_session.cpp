@@ -950,8 +950,12 @@ private:
     if(refreshed->published) generation_ = refreshed->generation;
     return std::move(*refreshed);
   }
-  [[nodiscard]] static std::vector<prompt::EpochContribution> persisted_authors(identity::PromptText const& text) {
-    return prompt::with_core_fixed_authors(IdentitySource::contributions(text, true));
+  [[nodiscard]] std::vector<prompt::EpochContribution> next_authors(std::vector<prompt::EpochContribution> authors) const {
+    if(identity_->persisted() && options_.tool_guidance) return prompt::with_tool_authors(std::move(authors), options_.tool_guidance());
+    return authors;
+  }
+  [[nodiscard]] std::vector<prompt::EpochContribution> persisted_authors(identity::PromptText const& text) const {
+    return next_authors(prompt::with_core_fixed_authors(IdentitySource::contributions(text, true)));
   }
   [[nodiscard]] std::vector<prompt::EpochContribution> configured_authors(bool cold) const {
     auto result = identity_->contributions(cold);
@@ -1132,7 +1136,7 @@ private:
     auto target = std::move(*route->binding);
     std::optional<ir::MessageBatch> fixed;
     if(epoch->cold()) {
-      fixed = fixed_prompt(epoch->epoch, configured_authors(true));
+      fixed = fixed_prompt(epoch->epoch, next_authors(configured_authors(true)));
       if(!fixed) return HumanFailed{HumanError::fixed_prompt};
     }
     return DialogueSwitchRequest{
@@ -1166,7 +1170,7 @@ private:
   }
 
 public:
-  explicit Impl(HumanSessionOptions options) : options_(options) {}
+  explicit Impl(HumanSessionOptions options) : options_(std::move(options)) {}
   bool configure_identity(std::string database, std::optional<std::string> fixture) {
     if(!on_owner() || phase_.state() != S::Fresh) return false;
     auto candidate = std::make_unique<IdentitySource>();
@@ -1315,7 +1319,10 @@ public:
                          options_.stream && route->supports_streaming,
                          options_.compact_ms,
                          identity_->archive_timezone(),
-                         options_.review},
+                         options_.review,
+                         {},
+                         false,
+                         identity_->persisted()},
                         std::move(epoch)};
   }
   PreparedTextResult prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {

@@ -22,6 +22,7 @@ struct DialogueTextRecipe {
   bool memory_proposals = false;
   ir::ToolBatch frozen_tools{};
   bool tools_enabled = false;
+  bool persisted_identity = false;
 };
 struct DialogueTextDelivery {
   std::string binding, message, text;
@@ -207,6 +208,7 @@ public:
   [[nodiscard]] DialogueTextDetach detach_sink() noexcept;
   [[nodiscard]] DialogueClose detach() noexcept;
   [[nodiscard]] bool bind_auto_profile(AutoProfilePort);
+  [[nodiscard]] prompt::ToolGuidance tool_guidance() const;
   [[nodiscard]] bool bind_tool_port(std::unique_ptr<ToolExecutionPort>);
   bool supports_compaction() const noexcept override;
   Enqueue submit(Effect) noexcept override;

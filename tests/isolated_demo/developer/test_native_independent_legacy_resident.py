@@ -602,6 +602,7 @@ def test_independent_installed_plugin_schemas(legacy_root):
         pytest.skip("installed private native release prefix not supplied")
     cli = Path(prefix).resolve() / "bin/pal"
     surfaces = []
+    shared_guides = []
     for artifact in (None, cli):
         fixture = OperatorProvider(first_tool="list_proactive_tasks")
         try:
@@ -613,6 +614,24 @@ def test_independent_installed_plugin_schemas(legacy_root):
                 replies = run_host(args, env, root, ["ORACLE_SCHEMA"], native=bool(artifact), tag="schemas")
                 assert "fixture reply 2" in replies[0]
                 assert len(fixture.requests) == 2
+                prefix_rows = fixture.requests[0][1]["input"][:2]
+                assert fixture.requests[1][1]["input"][:2] == prefix_rows
+                assert [row["role"] for row in prefix_rows] == ["system", "developer"]
+                system, developer = (row["content"][0]["text"] for row in prefix_rows)
+                for section in ("system_map", "tool_policy"):
+                    assert system.count(f"<{section}>") == 1
+                for section in ("operating_guidance", "task_flow", "tool_routing", "tool_efficiency",
+                                "memory_guide", "skill_guide", "knowledge_storage_boundary"):
+                    assert developer.count(f"<{section}>") == 1
+                shared_guides.append([
+                    developer.split(f"<{key}>")[1].split(f"</{key}>")[0].split("</pal_defaults>")[0]
+                    for key in ("task_flow", "skill_guide", "memory_guide")
+                ])
+                if artifact:
+                    assert developer.count("Repository work (") == 1
+                    assert "man_tool(alias=...)" in developer
+                    assert "call_tool(alias=..., arguments=...)" in developer
+                    assert str(root / "data/conversation-history") in developer
                 tools = fixture.requests[0][1]["tools"]
                 assert fixture.requests[1][1]["tools"] == tools
                 assert all(body["max_output_tokens"] == 8192 for _, body in fixture.requests)
@@ -622,6 +641,7 @@ def test_independent_installed_plugin_schemas(legacy_root):
         finally:
             fixture.close()
 
+    assert shared_guides[0] == shared_guides[1]
     legacy, resident = surfaces
     assert legacy.keys() - resident.keys() == {"read_tool"}
     assert resident.keys() - legacy.keys() == {"man_tool", "read_result_snapshot"}

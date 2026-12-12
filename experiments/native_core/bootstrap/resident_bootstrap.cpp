@@ -1364,7 +1364,8 @@ public:
     }
     const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
     auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
-                                           std::move(admitted), std::move(owners));
+                                           std::move(admitted), std::move(owners),
+                                           [source = lease::access::make_ro(std::as_const(effects_))] { return source->tool_guidance(); });
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
       return false;

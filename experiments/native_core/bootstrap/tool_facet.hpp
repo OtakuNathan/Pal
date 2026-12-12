@@ -46,6 +46,7 @@ struct ToolFacetManifest {
   bool service_deadline = false;
   std::vector<std::string> deadline_writes{};
   bool turn_destinations = false;
+  std::vector<prompt::DeveloperGuide> guides{};
 };
 
 struct ToolFacetInvokeRequest {

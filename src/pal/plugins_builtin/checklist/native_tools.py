@@ -6,13 +6,16 @@ the native resident checkpoint is not part of this provider.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from pal.checklist.capabilities import ChecklistIntrospectionProvider
 from pal.checklist.service import ChecklistService
+from pal.checklist.guidance import OPERATING_RULE, TASK_FLOW
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
+    FacetDeveloperGuide,
     FacetApprovalPolicy,
     FacetToolDescriptor,
     FacetToolHandler,
@@ -35,10 +38,14 @@ def register_native_tools(
     """Mount the real builtin checklist tools for one private runtime root."""
     del runtime_root  # the cursor is not stored under the runtime root
     set_approval_policy(_deny_approval)
-    return mount_native_tool_provider(
+    session = mount_native_tool_provider(
         register,
         ChecklistIntrospectionProvider(service=ChecklistService()),
         module_id="checklist",
         lifecycle_scope=MODULE_TIER_DETACHABLE,
         detachable=True,
     )
+    return replace(session, developer_guides=(
+        FacetDeveloperGuide("operating_guidance", "Checklist Work Cursor", OPERATING_RULE, 90),
+        FacetDeveloperGuide("task_flow", "Task Flow", TASK_FLOW, 91),
+    ))

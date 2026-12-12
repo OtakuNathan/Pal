@@ -415,6 +415,7 @@ struct NativeToolExecutionHost::Impl {
   std::optional<execution::search::Index> rank_;
   execution::search::Words ranked_;
   ir::ToolBatch frozen_tools_{};
+  prompt::ToolGuidance guidance_;
   std::unordered_map<std::string, NativeToolHandler> native_handlers_; // alias -> handler
   std::size_t direct_count_ = 0;
   std::size_t indirect_count_ = 0;
@@ -1228,6 +1229,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   auto impl = std::unique_ptr<Impl>(new(std::nothrow) Impl{});
   if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
   impl->generation_ = merged.generation;
+  impl->guidance_.guides = std::move(merged.guides);
   impl->resident_management_ = merged.resident_management;
   impl->service_deadline_ = merged.service_deadline;
   impl->deadline_writes_ = std::move(merged.deadline_writes);
@@ -1315,6 +1317,14 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   impl->native_specs_ = std::move(options.native_tools);
   impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
   impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
+  impl->guidance_.discovery = impl->discovery_builtins_;
+  if(impl->guidance_.discovery) {
+    for(auto const& row : merged.catalog.rows)
+      if(!row.domain.empty() && row.domain.size() <= 64 &&
+         row.domain.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == std::string::npos)
+        impl->guidance_.domains.push_back(row.domain);
+    execution::search::normalize(impl->guidance_.domains);
+  }
   auto const registered_direct = merged.provider_tools.size();
   auto add_if_absent = [&](ir::ToolDefinition def) {
     bool exists = std::any_of(merged.provider_tools.begin(), merged.provider_tools.end(), [&](auto const& item) { return item.name == def.name; });
@@ -1593,6 +1603,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
 bool NativeToolExecutionHost::has_tools() const noexcept { return impl_ && bool(impl_->frozen_tools_); }
 std::size_t NativeToolExecutionHost::direct_tool_count() const noexcept { return impl_ ? impl_->direct_count_ : 0; }
 std::size_t NativeToolExecutionHost::indirect_tool_count() const noexcept { return impl_ ? impl_->indirect_count_ : 0; }
+prompt::ToolGuidance NativeToolExecutionHost::guidance() const { return impl_ ? impl_->guidance_ : prompt::ToolGuidance{}; }
 ir::ToolBatch NativeToolExecutionHost::frozen_tools() const noexcept { return impl_ ? impl_->frozen_tools_ : ir::ToolBatch{}; }
 
 bool NativeToolExecutionHost::begin_turn(std::string turn_id, std::optional<channel::UserRoute> route, channel::TaskDestinations destinations) noexcept {

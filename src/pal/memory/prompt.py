@@ -6,6 +6,7 @@ from typing import Any
 
 from pal.memory.compact import strip_persistent_system_reminders
 from pal.memory.contracts import MemoryPack
+from pal.memory.guidance import MEMORY_GUIDE
 from pal.shared import PromptAssemblyContext, PromptFragment, PromptFragmentProvider
 
 @dataclass
@@ -160,16 +161,7 @@ def _memory_guide_fragments() -> tuple[PromptFragment, ...]:
         PromptFragment(
             section="memory_guide",
             title="Memory Guide",
-            content=(
-                (
-                    "Recall relevant durable records when the task depends on information missing from the current "
-                    "context. For recurring failures or past repair decisions, use recall_memory kind=case with "
-                    "concrete error, symptom, or fix terms. A first error with sufficient evidence needs no memory "
-                    "search. Treat recalled cases as leads and check their applicability before acting.\n"
-                    "Memory tools define record maintenance. Preserve returned mem_ref values exactly, including "
-                    "prefixes such as fact: and case:."
-                )
-            ),
+            content=MEMORY_GUIDE,
             priority=71,
             metadata={
                 "module_id": "memory",

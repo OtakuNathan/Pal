@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pal.skill.guidance import SKILL_GUIDE
 from pal.shared import PromptAssemblyContext, PromptFragment
 
 
@@ -16,15 +17,7 @@ class SkillPromptFragmentProvider:
             PromptFragment(
                 section="skill_guide",
                 title="Skill Guide",
-                content=(
-                    "Skills are reference manuals for reusable procedures, debugging, review, and platform "
-                    "operations. Reuse applicable loaded manuals. When you need a manual and know its ID, "
-                    "use inject_skill directly. Otherwise use search_skills with a concise scenario, then "
-                    "inject_skill for a useful match. Search results describe manuals; injection loads their contents.\n"
-                    "A name mention alone does not require injection. Resolve "
-                    "relevant runtime or platform constraints before acting; report a concrete blocker if required "
-                    "guidance is unavailable."
-                ),
+                content=SKILL_GUIDE,
                 priority=72,
                 metadata={
                     "module_id": self.module_id,

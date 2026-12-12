@@ -1,5 +1,6 @@
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
+#include "../prompt/core_guidance.hpp"
 #include "../kernel/stagnation.hpp"
 #include "../model/human_prompt_debug.hpp"
 #include "pal_native/static_flow.hpp"
@@ -828,6 +829,7 @@ class DialogueTextEffects::Impl {
     if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route), std::move(opening.destinations)))
       return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
     auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
+    if(observed.cold() && recipe_->persisted_identity && tools_enabled) contributions = prompt::with_tool_authors(std::move(contributions), tool_guidance());
     active_->boundary = std::monostate{};
     auto turn = lease.turn_id;
     auto response = turn + "-assistant";
@@ -982,6 +984,7 @@ public:
     auto_profile_ = std::move(port);
     return true;
   }
+  prompt::ToolGuidance tool_guidance() const { return tool_port_ ? tool_port_->guidance() : prompt::ToolGuidance{}; }
   bool bind_tool_port(std::unique_ptr<ToolExecutionPort> port) {
     if(!on_owner() || tool_port_ || !port || active_ || pending_) return false;
     tool_port_ = std::move(port);
@@ -1488,6 +1491,7 @@ void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }
 bool DialogueTextEffects::bind_auto_profile(AutoProfilePort port) { return impl_->bind_auto_profile(std::move(port)); }
+prompt::ToolGuidance DialogueTextEffects::tool_guidance() const { return impl_->tool_guidance(); }
 bool DialogueTextEffects::bind_tool_port(std::unique_ptr<ToolExecutionPort> port) { return impl_->bind_tool_port(std::move(port)); }
 bool DialogueTextEffects::supports_compaction() const noexcept { return impl_->supports_compaction(); }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }

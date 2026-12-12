@@ -504,3 +504,36 @@ def test_memory_declarations_share_schemas_but_never_call_legacy_mutations():
             resident(_MutationDeclaration(), object())
     assert (generated_tool_models.MemoryCapabilitiesMemoryIntrospectionProviderWriteInput
             is memory_tool_models.MemoryCapabilitiesMemoryIntrospectionProviderWriteInput)
+
+
+def test_unowned_provider_cannot_republish_builtin_guidance(tmp_path, monkeypatch):
+    (tmp_path / "guide_proxy.py").write_text(
+        "from pal.plugins_builtin.checklist.native_tools import register_native_tools\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "guide_proxy", raising=False)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": ["guide_proxy"]}))
+    assert facet.open_tool_facet(str(tmp_path)) == 1
+    assert json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"] is False
+
+
+@pytest.mark.parametrize("invalid", [{"priority": True}, {"priority": 101}, {"text": "x" * 16385}, {"title": "x\0y"}])
+def test_invalid_guidance_rolls_back_the_provider(tmp_path, monkeypatch, invalid):
+    from dataclasses import replace
+
+    register = checklist_native_tools.register_native_tools
+    closed = []
+
+    def broken(*args):
+        session = register(*args)
+        guide = replace(session.developer_guides[0], **invalid)
+        return replace(session, developer_guides=(guide,), close=lambda: closed.append(True))
+
+    monkeypatch.setattr(checklist_native_tools, "register_native_tools", broken)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [PROVIDER_MODULE]}))
+    assert facet.open_tool_facet(str(tmp_path)) == 1
+    assert closed == [True]
+    assert json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"] is False
