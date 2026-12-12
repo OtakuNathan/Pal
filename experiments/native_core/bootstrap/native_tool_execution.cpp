@@ -1,5 +1,6 @@
 #include "native_tool_execution.hpp"
 #include "tool_plugin_management.hpp"
+#include "dialogue.hpp"
 #include "recall_tool.hpp"
 #include "mutation_tool.hpp"
 #include "../execution/output_geometry.hpp"
@@ -970,6 +971,8 @@ struct NativeToolExecutionHost::Impl {
           ToolPluginAction action;
           if(op == "attach") action = ToolPluginAction::attach;
           else if(op == "detach") action = ToolPluginAction::detach;
+          else if(op == "enable") action = ToolPluginAction::enable;
+          else if(op == "disable") action = ToolPluginAction::disable;
           else if(op == "reload") action = ToolPluginAction::reload;
           else return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "Unsupported plugin operation."));
           if(!(*management)->state->entries.contains(name))
@@ -981,6 +984,8 @@ struct NativeToolExecutionHost::Impl {
                                      {"operation", op},
                                      {"status", receipt.ok ? "ok" : "error"},
                                      {"attached", receipt.attached},
+                                     {"enabled", receipt.enabled},
+                                     {"preference_unknown", receipt.preference_unknown},
                                      {"logical_unload_committed", receipt.logical_unload_committed},
                                      {"generation", receipt.generation}};
                   auto out = receipt.ok ? make_ok_result(req, result, "builtin:plugins")
@@ -992,6 +997,7 @@ struct NativeToolExecutionHost::Impl {
                     out.result.value.content = *out.result.structured_json;
                   }
                   if(receipt.changed) out.result.value.effect = out.receipt->effect = ir::Effect::applied;
+                  else if(receipt.preference_unknown) out.result.value.effect = out.receipt->effect = ir::Effect::unknown;
                   finish(std::move(out));
                 });
                 if(code != Enqueue::queued) finish(make_error_result(req, "unavailable", "Plugin management is busy."));
@@ -1067,6 +1073,14 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   }
   for(auto const& id : merged.manageable)
     if(std::ranges::find(installed, id) == installed.end()) return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin management target"};
+  auto disabled = std::move(options.disabled_tool_plugins);
+  auto database = std::move(options.preference_database);
+  std::unordered_map<std::string, std::string> reserved;
+  for(auto& slot : merged.dormant) {
+    if(disabled.empty() || !reserved.emplace(slot.tool.name, std::move(slot.canonical)).second)
+      return ToolHostError{ToolHostCode::invalid_manifest, "invalid disabled provider declarations"};
+    merged.provider_tools.push_back(std::move(slot.tool));
+  }
   installed = merged.manageable;
   auto assembled = Impl::assemble(std::move(merged), std::move(options), false);
   if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
@@ -1074,6 +1088,11 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   impl->loop_ = loop;
   for(auto const& tool : ir::tool_definitions(impl->frozen_tools_))
     impl->frozen_bindings_.emplace(tool.name, impl->dispatch_ ? impl->dispatch_->canonical(tool.name).canonical : std::string{});
+  for(auto& [name, canonical] : reserved) {
+    auto found = impl->frozen_bindings_.find(name);
+    if(found == impl->frozen_bindings_.end() || !found->second.empty()) return ToolHostError{ToolHostCode::invalid_manifest, "disabled route conflict"};
+    found->second = std::move(canonical);
+  }
   impl->shared_facet_ = std::make_shared<SharedFacetState>();
   impl->shared_facet_->facet = std::move(facet);
   if(impl->shared_facet_->facet) {
@@ -1087,9 +1106,11 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     if(!host->impl_->shared_facet_->facet) return ToolHostError{ToolHostCode::invalid_manifest, "missing plugin facet"};
     host->management_.reset(new(std::nothrow) Management(lease::access::make_rw(*host), host->generation()));
     if(!host->management_ || !host->management_->state) return ToolHostError{ToolHostCode::invalid_manifest, "plugin management allocation failed"};
+    host->management_->state->database = std::move(database);
     for(auto& id : installed) {
+      bool active = std::ranges::find(disabled, id) == disabled.end();
       if(id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != id.npos ||
-         !host->management_->state->entries.try_emplace(std::move(id)).second)
+         !host->management_->state->entries.try_emplace(std::move(id), Management::Registration{active, active, {}}).second)
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
     }
   }
@@ -1268,12 +1289,26 @@ Enqueue NativeToolExecutionHost::submit_binding(ToolBindingWork work, std::funct
     auto id = std::get<ToolBindingRelease>(work).generation;
     if(!id || id == generation() || state->pins.contains(id)) return Enqueue::invalid;
   }
+  return submit_lane(std::move(work), std::move(finish));
+}
+
+pd::Status NativeToolExecutionHost::Management::Preference::apply() const {
+  auto now = dialogue_timestamp();
+  if(!now) return {pd::Code::unavailable};
+  pd::Owner storage;
+  if(auto status = storage.configure_preferences(database); !status.ok()) return status;
+  return storage.apply(pd::PreferenceSet{"plugin.enabled:" + id, std::move(*now), enabled ? "true" : "false"}).status;
+}
+
+template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane(Work work, std::function<void(Result)> finish) noexcept {
+  auto state = impl_->shared_facet_;
+  if(!state->worker || state->calls.closing()) return Enqueue::closed;
   struct Job {
     uv_async_t async{};
     std::shared_ptr<SharedFacetState> owner;
-    ToolBindingWork work;
-    std::function<void(ToolBindingOutcome)> finish;
-    ToolBindingOutcome result;
+    Work work;
+    std::function<void(Result)> finish;
+    Result result;
     std::atomic<bool> sent{false};
   };
   auto* job = new(std::nothrow) Job{};
@@ -1313,7 +1348,8 @@ Enqueue NativeToolExecutionHost::submit_binding(ToolBindingWork work, std::funct
     {
       auto writer = std::move(access);
       writer.write([&](Job& value) {
-        value.result = value.owner->facet->bindings(std::move(value.work));
+        if constexpr(std::is_same_v<Work, ToolBindingWork>) value.result = value.owner->facet->bindings(std::move(value.work));
+        else value.result = value.work.apply();
         signal = &value.async;
       });
     }
@@ -1340,7 +1376,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   if(!uv_thread_equal(&caller, &impl_->owner_) || !retired || !impl_->shared_facet_->facet || impl_->shared_facet_->calls.closing() ||
      expected != generation() || candidate.generation <= expected)
     return ToolHostError{ToolHostCode::invalid_manifest, "stale or unavailable tool registry"};
-  if(candidate.resident_management != impl_->resident_management_ || candidate.manageable != impl_->manageable_)
+  if(!candidate.dormant.empty() || candidate.resident_management != impl_->resident_management_ || candidate.manageable != impl_->manageable_)
     return ToolHostError{ToolHostCode::invalid_manifest, "plugin management ownership changed"};
   if(candidate.resident_recall != bool(impl_->bind_recall_) || !std::ranges::is_permutation(candidate.resident_mutations, impl_->mutation_aliases_))
     return ToolHostError{ToolHostCode::invalid_manifest, "resident memory ownership changed"};

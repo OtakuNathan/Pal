@@ -283,8 +283,9 @@ template <> struct py_backend::converter<gf::Reply> {
 };
 template <> struct py_backend::converter<b::ToolBindingChange> {
   static PyObject* to(context_t& ctx, b::ToolBindingChange change) {
-    return Py_BuildValue("(KKNO)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
-                         Backend::converter<std::string>::to(ctx, std::move(change.provider)), change.attach ? Py_True : Py_False);
+    return Py_BuildValue("(KKNOO)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
+                         Backend::converter<std::string>::to(ctx, std::move(change.provider)), change.attach ? Py_True : Py_False,
+                         change.enabling ? Py_True : Py_False);
   }
 };
 template <> struct py_backend::converter<b::ToolGeneration> {
@@ -664,8 +665,8 @@ template <> struct py_backend::converter<b::ToolServiceProviders> {
     if(!items) return nullptr;
     Py_ssize_t index = 0;
     for(auto& candidate : services.candidates) {
-      auto* item = Py_BuildValue("(NN)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
-                                 Backend::converter<std::string>::to(ctx, std::move(candidate.version)));
+      auto* item = Py_BuildValue("(NNO)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
+                                 Backend::converter<std::string>::to(ctx, std::move(candidate.version)), candidate.enabled ? Py_True : Py_False);
       if(!item) return nullptr;
       PyTuple_SET_ITEM(items.get(), index++, item);
     }
@@ -1189,6 +1190,20 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
   if(!doc.contains("generation") || !doc["generation"].is_number_unsigned() || !doc["generation"].get<std::uint64_t>())
     return std::string("invalid tool facet generation");
   manifest.generation = doc["generation"].get<std::uint64_t>();
+  if(doc.contains("dormant")) {
+    if(!doc["dormant"].is_array()) return std::string("invalid dormant declarations");
+    for(auto const& row : doc["dormant"]) {
+      if(!row.is_object() || row.size() != 4 || !row.contains("input_schema") || !row["input_schema"].is_object()) return std::string("invalid dormant schema");
+      for(auto key : {"alias", "canonical", "description"})
+        if(!row.contains(key) || !row[key].is_string() || row[key].get_ref<std::string const&>().empty())
+          return std::string("invalid dormant tool declaration");
+      ir::ToolDefinition def;
+      def.name = row["alias"].get<std::string>();
+      def.description = row["description"].get<std::string>();
+      def.input_schema = row["input_schema"];
+      manifest.dormant.push_back({std::move(def), row["canonical"].get<std::string>()});
+    }
+  }
   if(doc.contains("manageable")) {
     if(!doc["manageable"].is_array()) return std::string("invalid plugin management roster");
     for(auto const& name : doc["manageable"]) {

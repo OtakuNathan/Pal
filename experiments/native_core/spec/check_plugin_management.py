@@ -58,6 +58,8 @@ def main() -> int:
             ("skip_stage", "staged'=TRUE", "staged'=FALSE", "StagedBeforeEnable"),
             ("skip_restore", r"restoreEvidence' \in 1..2", "restoreEvidence'=0", "RestoreAfterFailedAttach"),
             ("commit_without_attach", "attachOK'=TRUE", "attachOK'=FALSE", "CommitAfterSuccess"),
+            ("false_commit", "success'=committed'", "success'=TRUE", "WriteReceipt"),
+            ("false_disable", "success'=disabled'", "success'=TRUE", "WriteReceipt"),
             ("unknown_abort", "~closed /\\ ~Unconfirmed", "~closed", "NoUnknownAbort"),
         ):
             if before not in source:

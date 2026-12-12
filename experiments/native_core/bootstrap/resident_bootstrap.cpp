@@ -1208,10 +1208,10 @@ public:
       });
       for(auto const& row : owners->declarations.rows) {
         auto const& m = row.manifest;
-        if(!row.enabled || row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_plugins.empty() ||
+        if(row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_plugins.empty() ||
            !m.requires_ports.empty() || !m.channel_types.empty() || m.native_memory)
           continue;
-        tool_services_.candidates.push_back({m.id, m.version});
+        tool_services_.candidates.push_back({m.id, m.version, row.enabled});
       }
       if(ready.language) {
         language_.emplace(std::move(*ready.language));
@@ -1400,7 +1400,11 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});
           return false;
         }
-        for(auto const& candidate : tool_services_.candidates) tool_options.installed_tool_plugins.push_back(candidate.id);
+        tool_options.preference_database = (std::filesystem::path(root_) / "pal.sqlite3").string();
+        for(auto const& candidate : tool_services_.candidates) {
+          tool_options.installed_tool_plugins.push_back(candidate.id);
+          if(!candidate.enabled) tool_options.disabled_tool_plugins.push_back(candidate.id);
+        }
         auto scope =
             ports->create_tool_facet(root_, ToolFacetMount{bunshin_declared_ ? "pal.plugins_builtin.bunshin.native_tools" : "", std::move(tool_services_)});
         if(!scope.facet || !scope.retirement) {

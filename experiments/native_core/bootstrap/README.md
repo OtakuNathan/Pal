@@ -3257,8 +3257,8 @@ even when timestamps and sizes match stale bytecode. Import failure
 leaves the withdrawn route unavailable. A later attempt needs a fresh
 generation ID. Unrelated modules retain their Python class identities.
 
-Reopening an existing root keeps its session. Physical language ABI 46
-adds a stable list of independently manageable installed providers and
+Reopening an existing root keeps its session. Physical language ABI 47
+carries a stable list of independently manageable installed providers and
 a resident management declaration. To mount it, include
 `pal.plugins.native_tools` in the explicit tool provider modules. It
 projects the existing indirect `manage_plugin` contract. The native host
@@ -3275,6 +3275,27 @@ waits for the last old receipt, then releases the old registration and
 imports the replacement. The transaction reports committed withdrawal
 even if cleanup or import fails. A rejected candidate is released and
 its ID cannot be reused. Cleanup failure blocks reattachment until
-reconciled. The active code refuses enable and disable pending the
-durable preference connection. Dependent generations, event providers
-and artifact owners require their own lifetime coordination.
+reconciled. Dependent generations, event providers and artifact owners
+require their own lifetime coordination.
+
+For enabled and disabled independent tool providers the resident sends
+the installed ID, version and effective enabled flag. The adapter skips
+disabled imports. Packaged `native_direct.json` declarations reserve
+the same frozen tool slots without creating handlers, catalogue entries,
+services or sidecars. A disabled plugin with no packaged declarations
+cannot be reactivated through this route. Regenerate direct schemas with
+`python scripts/render_native_tool_surfaces.py` after a declaration
+change and use `--check` in verification. Preserve object key order
+throughout. Native publication compares the actual serialized contract
+and canonical binding before admitting a new instance.
+
+`disable` first retires the instance, then writes the first-party
+preference. `enable` stages the activation, checks the service role
+and removal conditions and attaches before committing the preference.
+The FF lane runs the existing native plugin data owner against
+`pal_runtime_settings`. A definite write rejection returns the current
+attachment and preference separately. A failed enable write may leave
+the instance attached and a failed disable write may leave it detached.
+An unconfirmed commit retains its exact pending attempt and excludes
+further management of that plugin pending reconciliation. The lifecycle
+receipt reports a committed logical withdrawal even if persistence fails.

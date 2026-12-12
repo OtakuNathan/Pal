@@ -41,7 +41,7 @@ Restore ==
   /\ UNCHANGED <<detached,staged,attachOK,attachFailed,committed,disabled,success>>
 Commit ==
   /\ state="CommitEnable" /\ Next /\ event'="Finish"
-  /\ committed'=TRUE /\ success'=TRUE
+  /\ committed' \in BOOLEAN /\ success'=committed'
   /\ UNCHANGED <<detached,staged,attachOK,attachFailed,restoreEvidence,disabled>>
 Disable ==
   /\ state="DisableWrite" /\ Next /\ event'="Finish"
@@ -73,6 +73,7 @@ DisableAfterCleanup == mode="disable" /\ existing /\ (state="DisableWrite" \/ di
 StagedBeforeEnable == mode="enable" /\ state \in {"Attach","RestoreEnable","CommitEnable"} => staged
 RestoreAfterFailedAttach == mode="enable" /\ state="Done" /\ attachFailed => restoreEvidence>0 /\ ~success
 CommitAfterSuccess == committed => staged /\ first /\ (attachOK \/ simple) /\ ~attachFailed
+WriteReceipt == last="settle" => (priorState="CommitEnable" => success=committed) /\ (priorState="DisableWrite" => success=disabled)
 NoUnknownAbort == closed => priorState \notin {"StageEnable","RestoreEnable","CommitEnable","DisableWrite"} /\ ~(mode="enable" /\ priorState="Attach")
 NoLateCallback == priorClosed => closed /\ state=priorState /\ seq=priorSeq
 ====

@@ -11,6 +11,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from copy import deepcopy
+from functools import partial
 import asyncio
 import importlib
 from importlib.resources import files
@@ -217,6 +218,7 @@ class _ToolBindings:
     aliases: dict[str, frozenset[str]]
     expose_discovery_builtins: bool
     manageable: tuple[str, ...]
+    dormant: tuple[dict[str, Any], ...]
 
 
 @dataclass
@@ -225,6 +227,8 @@ class _RootToolSession:
     owned_provider: str = ""
     service_providers: dict[str, _InstalledService] = field(default_factory=dict)
     installed_candidates: tuple[tuple[str, str], ...] = ()
+    disabled_modules: frozenset[str] = frozenset()
+    dormant: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     reload_scopes: dict[str, tuple[str, ...]] = field(default_factory=dict)
     generation: int = 1
     expose_discovery_builtins: bool = False
@@ -352,6 +356,18 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if session.owned_provider in session.service_providers:
             raise ValueError("conflicting tool service owners")
     for entry in modules:
+        if entry in session.disabled_modules:
+            # A disabled provider is never imported. Its packaged declarations
+            # reserve the frozen direct slots without publishing dispatch.
+            surface = files("pal.plugins_builtin").joinpath(entry.split(".")[2]).joinpath("native_direct.json")
+            if surface.is_file():
+                rows = json.loads(surface.read_text(encoding="utf-8"))
+                if not isinstance(rows, list) or any(
+                        not isinstance(row, dict) or not isinstance(row.get("alias"), str) for row in rows):
+                    raise ValueError("invalid dormant plugin surface")
+                session.dormant[entry] = rows
+                session.expose_discovery_builtins = True
+            continue
         mod = importlib.import_module(entry)
         # Only the exact installed provider selected by bootstrap can own
         # its runtime. Evaluation and ordinary discovery borrow existing ports.
@@ -500,19 +516,23 @@ def open_tool_facet(root: str, owned_provider: str = "") -> int:
     return open_installed_tool_facet(root, owned_provider, ())
 
 
-def open_installed_tool_facet(root: str, owned_provider: str, candidates: tuple[tuple[str, str], ...]) -> int:
+def open_installed_tool_facet(
+    root: str, owned_provider: str, candidates: tuple[tuple[str, str] | tuple[str, str, bool], ...],
+) -> int:
     if (type(candidates) is not tuple or any(
-            type(row) is not tuple or len(row) != 2 or any(type(field) is not str for field in row)
-            for row in candidates)):
+            type(row) is not tuple or len(row) not in (2, 3) or type(row[0]) is not str or type(row[1]) is not str
+            or (len(row) == 3 and type(row[2]) is not bool) for row in candidates)):
         return 1
+    pairs = tuple((row[0], row[1]) for row in candidates)
+    disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) == 3 and not row[2])
     key = _canonical_root(root)
     with _LOCK:
         if key in _SESSIONS:
             current = _SESSIONS[key]
-            if (current.owned_provider, current.installed_candidates) != (owned_provider, candidates):
+            if (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, pairs, disabled):
                 return 1
             return 0
-        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=candidates)
+        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=pairs, disabled_modules=disabled)
         try:
             _load_declared_providers(session)
         except Exception as exc:
@@ -528,12 +548,15 @@ def open_installed_tool_facet(root: str, owned_provider: str, candidates: tuple[
             if entry != session.owned_provider and aliases
             and all(_detachable_tool(session.tools[alias]) for alias in aliases)
             and entry != session.artifact_provider
-        )
+        ) | frozenset(session.dormant)
         session.bindings[1] = _bindings(session)
         session.original_direct = {
             entry: frozenset(alias for alias in aliases if session.tools[alias].descriptor.mode == "direct")
             for entry, aliases in session.aliases.items()
         }
+        session.original_direct.update({
+            entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
+        })
         session.bind_artifacts = None  # The consumer holds the resolved port.
         _SESSIONS[key] = session
         return 0
@@ -548,7 +571,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
-                         )))
+                         )), tuple(row for rows in session.dormant.values() for row in rows))
 
 
 def _refusal(reason: str) -> str:
@@ -597,6 +620,7 @@ def _describe(session: _ToolBindings) -> str:
         ),
         "tools": tools_list,
         "manageable": session.manageable,
+        "dormant": session.dormant,
     }
     if session.search_records:
         # Same (generation, policy, records) tuple the native rank binding
@@ -615,18 +639,18 @@ def _close_registration(owner: _RootToolSession, entry: str, closer: Callable[[]
     return True
 
 
-def stage_tool_binding(root: str, request: tuple[int, int, str, bool]) -> str:
+def stage_tool_binding(root: str, request: tuple[int, int, str, bool, bool]) -> str:
     return stage_tool_generation(root, *request)
 
 
-def stage_tool_generation(root: str, base: int, generation: int, entry: str, attach: bool) -> str:
+def stage_tool_generation(root: str, base: int, generation: int, entry: str, attach: bool, enabling: bool = False) -> str:
     """Stage callback bindings only. The resident alone publishes routes.
 
     Registration, release and root close are serialized by the native owner.
     Invocation may overlap and resolves the immutable table named by its ticket.
     """
     if (type(base) is not int or type(generation) is not int or not 0 < base < generation < 2**64
-            or type(entry) is not str or type(attach) is not bool):
+            or type(entry) is not str or type(attach) is not bool or type(enabling) is not bool or (enabling and not attach)):
         return _refusal("invalid tool binding request")
     key = _canonical_root(root)
     with _LOCK:
@@ -650,6 +674,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             with registration_imports(entry, owner.reload_scopes.get(entry, ())):
                 mod = importlib.import_module(entry)
                 register = mod.register_service_native_tools if entry in owner.service_providers else mod.register_native_tools
+                if enabling and entry in owner.service_providers:
+                    register = partial(register, enabling=True)
                 _mount_provider(staged, entry, register)
             aliases = staged.aliases[entry]
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")

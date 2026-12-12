@@ -28,6 +28,10 @@ def installed_services(root, url, *plugins, restart=False, management=False):
     env.update(PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
     if not restart:
         with sqlite3.connect(_seed(root, url)) as conn:
+            if "web_search" in plugins:
+                conn.execute("""CREATE TABLE web_search_providers(provider_id TEXT PRIMARY KEY,provider_kind TEXT,
+                    display_name TEXT,enabled INTEGER,priority INTEGER,settings_blob TEXT,auth_material_blob TEXT,
+                    notes TEXT,created_at TEXT,updated_at TEXT)""")
             conn.execute("UPDATE llm_endpoints SET context_window=65536")
             conn.execute("DELETE FROM channel_endpoints")
             conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

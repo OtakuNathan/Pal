@@ -1,10 +1,12 @@
 #pragma once
 #include "native_tool_execution.hpp"
 #include "../config/plugin_management.hpp"
+#include "../config/plugin_data.hpp"
 #include "../config/plugin_retirement.hpp"
 #include <lease/lease.hpp>
 
 namespace pal::native_v1::bootstrap {
+namespace pd = config::plugin_data;
 namespace pm = config::plugin_management;
 namespace pa = config::plugin_attach;
 namespace pr = config::plugin_retirement;
@@ -17,13 +19,13 @@ struct NativeToolExecutionHost::Management {
   using Status = pa::Status;
   using Code = pa::Code;
   struct Registration {
-    bool attached = true;
+    bool attached = true, enabled = true;
     std::string cleanup_error{};
   };
   struct Transaction {
     std::string id;
     Finish finish;
-    bool changed = false, unloaded = false;
+    bool changed = false, unloaded = false, enabling = false;
     std::string error{};
     pm::Owner management;
     pr::Owner retirement;
@@ -39,6 +41,8 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, Registration> entries;
     std::uint64_t issued;
     std::optional<Transaction> current;
+    std::string database{};
+    std::map<std::string, Transaction> unconfirmed{};
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
@@ -49,7 +53,7 @@ struct NativeToolExecutionHost::Management {
     auto tx = std::move(*state->current);
     state->current.reset();
     auto const& entry = state->entries.find(tx.id)->second;
-    tx.finish({ok, tx.changed, tx.unloaded, entry.attached, state->host->generation(), std::move(tx.error)});
+    tx.finish({ok, tx.changed, tx.unloaded, entry.attached, state->host->generation(), std::move(tx.error), entry.enabled});
   }
   void failure(std::string error) const {
     state->current->error = std::move(error);
@@ -61,6 +65,39 @@ struct NativeToolExecutionHost::Management {
     auto step = std::move(*tx.parent);
     manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pa::CallbackReceipt{status, tx.error}}));
   }
+  struct Preference {
+    std::string database, id;
+    bool enabled;
+    pd::Status apply() const;
+  };
+  void preference_result(pd::Status status) const {
+    auto& tx = *state->current;
+    auto& entry = state->entries.find(tx.id)->second;
+    auto step = std::move(*tx.parent);
+    if(status.extent == pd::Extent::unknown || (status.ok() && status.extent != pd::Extent::committed)) {
+      auto done = std::move(tx.finish);
+      ToolPluginReceipt receipt{false,
+                                tx.changed,
+                                tx.unloaded,
+                                entry.attached,
+                                state->host->generation(),
+                                "Plugin preference commit unconfirmed. Reconcile storage before retrying.",
+                                entry.enabled,
+                                true};
+      auto id = tx.id;
+      tx.parent = std::move(step);
+      state->unconfirmed.emplace(std::move(id), std::move(tx));
+      state->current.reset();
+      return done(std::move(receipt));
+    }
+    if(!status.ok()) {
+      tx.error = "Plugin preference write failed (SQLite " + std::to_string(status.system) + ", cleanup " + std::to_string(status.cleanup) + ").";
+      return manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::WriteRejected{tx.error}}));
+    }
+    entry.enabled = step.action == pm::Action::commit_enable;
+    tx.changed = true;
+    manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::Fact{true}}));
+  }
   void manage(pm::Step step) const {
     auto& tx = *state->current;
     if(step.code != Code::ok) return failure("plugin management receipt rejected");
@@ -68,7 +105,19 @@ struct NativeToolExecutionHost::Management {
     switch(step.action) {
     case pm::Action::done:
       if(tx.management.close(step.ticket) != Code::ok) return failure("plugin management close rejected");
+      if(step.detail.result == pm::Result::disabled) tx.error = "Plugin is disabled. Enable it before attaching.";
       return finish(step.status == Status::ok);
+    case pm::Action::stage_enable:
+    case pm::Action::restore_enable:
+      tx.enabling = step.action == pm::Action::stage_enable;
+      return manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::Fact{true}}));
+    case pm::Action::commit_enable:
+    case pm::Action::disable_write: {
+      auto code = state->host->submit_lane<Preference, pd::Status>(Preference{state->database, tx.id, step.action == pm::Action::commit_enable},
+                                                                   [port = continuation](pd::Status status) { port->preference_result(status); });
+      if(code != Enqueue::queued) preference_result({pd::Code::unavailable});
+      return;
+    }
     case pm::Action::detach:
       return withdraw();
     case pm::Action::attach:
@@ -151,7 +200,7 @@ struct NativeToolExecutionHost::Management {
     }
     tx.candidate = ++state->issued;
     auto code =
-        state->host->submit_binding(ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.id + ".native_tools", attach},
+        state->host->submit_binding(ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.id + ".native_tools", attach, attach && tx.enabling},
                                     [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
     if(code != Enqueue::queued) on_stage(attach, base, std::string("plugin staging not submitted"));
   }
@@ -212,20 +261,24 @@ struct NativeToolExecutionHost::Management {
   }
   Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
     auto found = state->entries.find(id);
-    if(found == state->entries.end() || !done || static_cast<unsigned>(action) > 2) return Enqueue::invalid;
+    if(found == state->entries.end() || !done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
     if(state->current) return Enqueue::full;
     auto& entry = found->second;
     state->current.emplace();
     auto& tx = *state->current;
     tx.id = std::move(id);
     tx.finish = std::move(done);
-    if(!entry.cleanup_error.empty()) failure(entry.cleanup_error);
+    if(state->unconfirmed.contains(tx.id)) failure("Unconfirmed plugin preference requires reconciliation.");
+    else if(!entry.cleanup_error.empty()) failure(entry.cleanup_error);
     else if(action == ToolPluginAction::detach) withdraw();
     else
       manage(tx.management.begin({1,
-                                  action == ToolPluginAction::attach ? pm::Mode::attach : pm::Mode::reload,
+                                  action == ToolPluginAction::attach    ? pm::Mode::attach
+                                  : action == ToolPluginAction::enable  ? pm::Mode::enable
+                                  : action == ToolPluginAction::disable ? pm::Mode::disable
+                                                                        : pm::Mode::reload,
                                   tx.id,
-                                  {pm::Source::first_party, false, true, entry.attached, entry.attached, false, false}}));
+                                  {pm::Source::first_party, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled}}));
     return Enqueue::queued;
   }
 };

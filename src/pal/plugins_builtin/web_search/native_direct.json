@@ -1,0 +1,39 @@
+[
+  {
+    "alias": "search_web",
+    "canonical": "op_web_search",
+    "description": "Purpose: Search the web with the configured provider and internal fallback.\nUse when: Looking up current external facts, documentation, or comparing sources.\nDo not use when: Reading a new webpage at a known URL (use read_browser_page, which also returns content). Rereading the current page (use read_browser_page). Reading local files (use read_file).\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "description": "Focused web search query. Include concrete names, dates, versions, or source terms when known.",
+          "title": "Query",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum search results to return. Use 3-5 for normal lookup; larger only when comparing sources.",
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "region": {
+          "description": "Optional search region/country code supported by the provider. Leave empty unless the user asks for regional results.",
+          "title": "Region",
+          "type": "string"
+        },
+        "safe_search": {
+          "description": "Optional provider safe-search setting. Leave empty unless the user or task requires a specific setting.",
+          "title": "Safe Search",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "WebSearchCapabilitiesWebSearchIntrospectionProviderQueryInput",
+      "type": "object"
+    }
+  }
+]

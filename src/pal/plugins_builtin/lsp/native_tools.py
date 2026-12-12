@@ -57,8 +57,8 @@ class _ResidentLsp(LspManagerPluginProvider):
             self.check_rescan(result.structured or {})
 
 
-def _mount(register: FacetRegister, root: Path, *, owner: bool) -> FacetToolSession:
-    check_service_root(root, "lsp")
+def _mount(register: FacetRegister, root: Path, *, owner: bool, enabling: bool = False) -> FacetToolSession:
+    check_service_root(root, "lsp", enabling=enabling)
     provider = _ResidentLsp(root, client_only=not owner)
     session = mount_native_tool_provider(
         register, provider, module_id="lsp", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
@@ -92,5 +92,5 @@ def register_native_tools(register: FacetRegister, runtime_root: Path,
 
 
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,
-                                  set_approval_policy: Callable[[FacetApprovalPolicy], None]) -> FacetToolSession:
-    return _mount(register, runtime_root, owner=True)
+                                  set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False) -> FacetToolSession:
+    return _mount(register, runtime_root, owner=True, enabling=enabling)

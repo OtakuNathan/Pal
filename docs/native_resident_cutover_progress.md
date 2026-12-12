@@ -22046,3 +22046,35 @@ Only independent installed tool providers are eligible. Persistent
 enable/disable, dependent suspension and restoration, task/event and
 artifact owner replacement, final release gates and activation remain
 open. The installed smoke uses a local model peer. No production change.
+
+### 2026-12-12 — Durable first-party activation and restart
+
+Physical language ABI 47 carries effective enabled state and the explicit
+enable attempt through Portal. Native management runs preference writes
+on the existing FF lane with the plugin data owner. The attachment and
+persisted preference are reported separately. Definite write failures
+settle the existing Jacquard Finish edge. Unconfirmed writes retain
+the unresolved transaction and exclude further changes to that target.
+
+A cold disabled provider does not run its registration. Packaged direct
+schemas preserve frozen model definitions without adding dispatch routes.
+The first restart test caught a real ordered JSON mismatch from sorting
+schema keys. The renderer now preserves the original order and tests
+compare serialized declarations. Run scripts/render_native_tool_surfaces.py
+--check against the development source to detect stale snapshots.
+
+Private installed Linux pal-native SHA-256
+6d468b7426820d577d9c099a95c5548c8f5c86d243f2c43a7d1ec2961ace29d4.
+224 focused cases passed with 12 warnings, plus the embedded Portal
+generation test. The installed socket tests used a local model peer,
+disabled and re-enabled Checklist, Skill, Browser, Web Search and LSP
+across real process restarts and verified frozen tools. SQLite trigger
+refusals covered both writes. Five adapter files passed strict mypy.
+12 selected native CTests passed including explicit rejected-write
+receipts. Management, retirement and attachment TLC scripts passed in
+mgmt-tlc-V6OXu7 with generated phase conformance and two additional
+false-success mutants. Native execution driver Memcheck reported zero
+errors and zero definite, indirect or possible loss, 896 reachable bytes.
+No whole-process memory claim or production activation. Event and artifact
+producer lifetimes, dependencies, recovery of unknown writes and final
+release gates remain open.

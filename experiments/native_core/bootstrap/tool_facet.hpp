@@ -29,6 +29,11 @@ struct ToolFacetManifest {
   bool inspect_registry = false;
   bool resident_management = false;
   std::vector<std::string> manageable{};
+  struct Dormant {
+    ir::ToolDefinition tool;
+    std::string canonical;
+  };
+  std::vector<Dormant> dormant{};
   bool resident_recall = false;
   std::vector<std::string> resident_mutations{};
   struct TransformRoute {
@@ -81,6 +86,7 @@ struct ToolBindingChange {
   std::uint64_t base, generation;
   std::string provider;
   bool attach;
+  bool enabling = false;
 };
 struct ToolBindingRelease {
   std::uint64_t generation;

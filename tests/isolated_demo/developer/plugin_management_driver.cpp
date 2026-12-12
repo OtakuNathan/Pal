@@ -64,6 +64,19 @@ int main() {
   settle(m::Fact{true});
   assert(step.detail.result == R::operation && step.status == S::ok);
   assert(owner.close(step.ticket) == C::ok);
+  for(auto mode : {M::enable, M::disable}) {
+    step = owner.begin({10, mode, "p", facts});
+    if(mode == M::enable) {
+      assert(owner.settle({step.ticket, step.sequence, step.action, step.target, m::WriteRejected{"invalid"}}).code == C::invalid);
+      settle(m::Fact{true});
+      settle(a::CallbackReceipt{S::ok, {}});
+    }
+    assert(step.action == (mode == M::enable ? A::commit_enable : A::disable_write));
+    assert(owner.close(step.ticket) == C::unavailable);
+    settle(m::WriteRejected{"write rolled back"});
+    assert(step.action == A::done && step.status == S::error && step.detail.result == R::write_rejected && step.diagnostic == "write rolled back");
+    assert(owner.close(step.ticket) == C::ok);
+  }
   facts.source = P::third_party;
   step = owner.begin({7, M::enable, "p", facts});
   settle(m::Fact{true});

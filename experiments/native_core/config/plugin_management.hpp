@@ -24,7 +24,8 @@ enum class Result {
   detach_refused,
   enabled,
   disabled_written,
-  restore_failed
+  restore_failed,
+  write_rejected
 };
 struct Facts {
   Source source;
@@ -53,7 +54,10 @@ struct Step {
 struct Fact {
   bool value;
 };
-using Payload = std::variant<Fact, plugin_attach::CallbackReceipt>;
+struct WriteRejected {
+  std::string diagnostic;
+};
+using Payload = std::variant<Fact, plugin_attach::CallbackReceipt, WriteRejected>;
 struct Settle {
   std::uint64_t ticket, sequence;
   Action action;
@@ -138,6 +142,9 @@ public:
     auto& a = found->second;
     if(a.pending.sequence != value.sequence || a.pending.action != value.action || a.pending.target != value.target || a.phase == S::Done) return {Code::stale};
     if(a.pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
+    if(value.action == Action::commit_enable || value.action == Action::disable_write)
+      if(auto* rejection = std::get_if<WriteRejected>(&value.payload))
+        return finish(a, Status::error, Result::write_rejected, std::move(rejection->diagnostic));
     switch(value.action) {
     case Action::detach:
       if(auto* receipt = std::get_if<plugin_attach::CallbackReceipt>(&value.payload)) {

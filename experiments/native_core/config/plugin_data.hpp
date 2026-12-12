@@ -199,6 +199,17 @@ class Owner final {
   }
 
 public:
+  // First-party preferences also exist on installations without third-party bundles.
+  Status configure_preferences(std::string path) {
+    if(!text(path)) return {Code::invalid};
+    path_ = std::move(path);
+    auto candidate = open();
+    if(auto* error = std::get_if<Status>(&candidate)) return *error;
+    auto db = std::get<sqlite::Database>(std::move(candidate));
+    auto settings = prepare(db.get(), "SELECT setting_key,setting_value,updated_at FROM pal_runtime_settings LIMIT 0");
+    if(auto* error = std::get_if<Status>(&settings)) return *error;
+    return {};
+  }
   Status configure(std::string path) {
     if(!text(path)) return {Code::invalid};
     path_ = std::move(path);

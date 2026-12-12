@@ -42,8 +42,8 @@ def register_native_tools(
 
 
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,
-                                  set_approval_policy: Callable[[FacetApprovalPolicy], None]) -> FacetToolSession:
-    check_service_root(runtime_root, "skill")
+                                  set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False) -> FacetToolSession:
+    check_service_root(runtime_root, "skill", enabling=enabling)
     return _mount(register, runtime_root, set_approval_policy, writable=True)
 
 

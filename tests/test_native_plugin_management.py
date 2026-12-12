@@ -79,3 +79,135 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("name,version", [
+    ("checklist", "1.0.0"), ("skill", "1.0.0"), ("web_search", "0.1.0"),
+    ("web_fetch", "0.2.0"), ("lsp", "0.1.0"),
+])
+def test_disabled_startup_never_imports_the_provider(tmp_path, monkeypatch, name, version):
+    from types import SimpleNamespace
+    from scripts.render_native_tool_surfaces import surfaces
+
+    (tmp_path / "config").mkdir()
+    module = f"pal.plugins_builtin.{name}.native_tools"
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [module]}))
+    monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: pytest.fail("disabled plugin imported")))
+    root = str(tmp_path)
+    try:
+        assert facet.open_installed_tool_facet(root, "", ((name, version, False),)) == 0
+        manifest = json.loads(facet.describe_tool_facet(root))
+        assert manifest["manageable"] == [name]
+        assert manifest["tools"] == []
+        assert json.dumps(manifest["dormant"]) == json.dumps(dict(surfaces())[name])
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+@pytest.mark.parametrize("reject", [None, "disable", "enable"])
+def test_preference_persistence_and_failure_receipts(reject):
+    import sqlite3
+
+    requests = []
+    pending = []
+
+    def respond(req):
+        requests.append(req)
+        n = len(requests)
+        if pending:
+            name, args = pending.pop()
+            return _tool_calls_reply(f"reply{n}", [(f"id{n}", name, args)])
+        return _text_reply(f"done{n}", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+
+            def invoke(name, args):
+                n = len(requests) + 1
+                pending.append((name, args))
+                frames = _send_socket_turn(root / "pal.sock", f"Check operation {n}.", f"pref-{n}")
+                assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
+                message = next(m for m in requests[-1]["messages"] if m.get("tool_call_id") == f"id{n}")
+                return _message_texts({"messages": [message]})
+
+            def manage(operation):
+                return invoke("call_tool", {"alias": "manage_plugin", "arguments": {"name": "checklist", "operation": operation}})
+
+            def read():
+                return invoke("call_tool", {"alias": "read_checklist"})
+
+            def saved():
+                with sqlite3.connect(root / "pal.sqlite3") as conn:
+                    return conn.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='plugin.enabled:checklist'").fetchone()
+
+            with installed_services(root, url, "checklist", management=True):
+                if reject:
+                    with sqlite3.connect(root / "pal.sqlite3") as conn:
+                        conn.execute("""CREATE TRIGGER reject_pref BEFORE INSERT ON pal_runtime_settings
+                            WHEN NEW.setting_key='plugin.enabled:checklist' AND NEW.setting_value='%s'
+                            BEGIN SELECT RAISE(ABORT, 'private diagnostic'); END""" % ("false" if reject == "disable" else "true"))
+                response = manage("disable")
+                assert '"logical_unload_committed":true' in response and '"attached":false' in response, response
+                if reject == "disable":
+                    assert "preference write failed" in response and "private diagnostic" not in response, response
+                    assert saved() is None
+                    assert '"attached":true' in manage("attach")
+                    return
+                assert saved() == ("false",)
+                assert "disabled" in manage("attach")
+                assert "No active checklist." not in read()
+            with installed_services(root, url, "checklist", management=True, restart=True):
+                assert "No active checklist." not in read()
+                assert "disabled" in manage("reload")
+                response = manage("enable")
+                if reject == "enable":
+                    assert "preference write failed" in response and '"attached":true' in response, response
+                    assert saved() == ("false",)
+                    return
+                assert '"enabled":true' in response and '"attached":true' in response, response
+                assert saved() == ("true",)
+                assert "No active checklist." in read()
+                invoke("upsert_checklist", {"plan": [{"step": "reactivated"}]})
+                assert "reactivated" in read()
+            with installed_services(root, url, "checklist", management=True, restart=True):
+                assert "No active checklist." in read()
+            assert all(r["tools"] == requests[0]["tools"] for r in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("plugin", ["skill", "web_fetch", "lsp", "web_search"])
+def test_installed_service_reactivation(plugin):
+    requests = []
+    operations = iter(("disable", None, "enable", None, "reload", None))
+
+    def respond(req):
+        requests.append(req)
+        n = len(requests)
+        op = next(operations)
+        if op is None:
+            return _text_reply(f"done{n}", "Checked.")
+        return _tool_calls_reply(f"reply{n}", [(f"op{n}", "call_tool", {
+            "alias": "manage_plugin", "arguments": {"name": plugin, "operation": op},
+        })])
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            for turn in range(3):
+                with installed_services(root, url, plugin, management=True, restart=turn > 0):
+                    n = len(requests) + 1
+                    frames = _send_socket_turn(root / "pal.sock", f"Stage {turn}", f"service-{turn}")
+                    assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
+                    msg = next(m for m in requests[-1]["messages"] if m.get("tool_call_id") == f"op{n}")
+                    result = _message_texts({"messages": [msg]})
+                    assert '"status":"ok"' in result, result
+                    assert ('"attached":true' if turn else '"attached":false') in result, result
+            assert all(r["tools"] == requests[0]["tools"] for r in requests)
+    finally:
+        server.shutdown()
+        server.server_close()

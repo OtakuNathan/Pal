@@ -26,11 +26,12 @@ struct RecallBinding {
   std::unique_ptr<memory::recall::Operation> operation;
 };
 using BindRecall = std::function<RecallBinding()>;
-enum class ToolPluginAction { attach, detach, reload };
+enum class ToolPluginAction { attach, detach, reload, enable, disable };
 struct ToolPluginReceipt {
   bool ok, changed, logical_unload_committed, attached;
   std::uint64_t generation;
   std::string diagnostic;
+  bool enabled = true, preference_unknown = false;
 };
 
 struct NativeToolHostOptions {
@@ -41,6 +42,8 @@ struct NativeToolHostOptions {
   std::string snapshot_root;
   bool expose_snapshot_reader = false;
   std::vector<std::string> installed_tool_plugins{};
+  std::vector<std::string> disabled_tool_plugins{};
+  std::string preference_database{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };
@@ -48,6 +51,7 @@ struct NativeToolHostOptions {
 class NativeToolExecutionHost final : public ToolExecutionPort {
   struct Management;
   struct Impl;
+  template <class Work, class Result> Enqueue submit_lane(Work, std::function<void(Result)>) noexcept;
   std::unique_ptr<Impl> impl_;
   std::unique_ptr<Management> management_;
   explicit NativeToolExecutionHost(std::unique_ptr<Impl>) noexcept;

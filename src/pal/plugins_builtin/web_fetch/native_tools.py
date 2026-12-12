@@ -104,8 +104,8 @@ def register_native_tools(register: FacetRegister, runtime_root: Path,
 
 
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,
-                                  set_approval_policy: Callable[[facet.FacetApprovalPolicy], None]) -> facet.FacetToolSession:
-    check_service_root(runtime_root, "web_fetch")
+                                  set_approval_policy: Callable[[facet.FacetApprovalPolicy], None], *, enabling: bool = False) -> facet.FacetToolSession:
+    check_service_root(runtime_root, "web_fetch", enabling=enabling)
     provider = _Browser(runtime_root)
     custody = dict.fromkeys(_ACTIONS, provider.custody)
     custody["capture_browser_screenshot"] = provider.screenshot_custody
