@@ -1,7 +1,7 @@
 """Plugin-owned Dreaming settings and reports on an existing Memory catalogue."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -28,9 +28,8 @@ class DreamingDeadline:
 
 
 class DreamingCatalog:
-    def __init__(self, root: Path, enabled_endpoints: Callable[[], set[str]]):
+    def __init__(self, root: Path):
         self._path = root / "memory/archive.sqlite3"
-        self._enabled_endpoints = enabled_endpoints
         with self.connection(write=True) as db:
             if self._setting(db, "dreaming_config") is None:
                 config = DreamingConfig.load(root)
@@ -91,7 +90,14 @@ class DreamingCatalog:
         return {**current, **{key: row[key] for key in ("run_id", "status", "source_generation", "created_at", "updated_at")},
                 "configuration": json.loads(row["config_json"]), "report": json.loads(row["report_json"]), "generation_id": self._head(db)}
 
-    def configure(self, changes: object, *, active_run_id: str | None = None) -> dict[str, Any]:
+    def endpoint_queries(self, changes: object) -> tuple[str, ...]:
+        if not isinstance(changes, dict) or not {"endpoint_id", "review_endpoint_id"}.intersection(changes):
+            return ()
+        current = self.inspect("config")
+        names = (changes.get(key, current[key]) for key in ("endpoint_id", "review_endpoint_id"))
+        return tuple(dict.fromkeys(name for name in names if type(name) is str and name and "\x00" not in name))
+
+    def configure(self, changes: object, *, enabled: frozenset[str] = frozenset(), active_run_id: str | None = None) -> dict[str, Any]:
         if not isinstance(changes, dict):
             raise DreamingConfigurationError("dreaming configuration must be an object")
         with self.connection(write=True) as db:
@@ -101,7 +107,6 @@ class DreamingCatalog:
             except (ValueError, TypeError) as exc:
                 raise DreamingConfigurationError(str(exc)) from exc
             if {"endpoint_id", "review_endpoint_id"}.intersection(changes):
-                enabled = self._enabled_endpoints()
                 for value in (config.endpoint_id, config.review_endpoint_id):
                     if value and value not in enabled:
                         raise DreamingConfigurationError(f"Unknown or disabled dreaming endpoint: {value}")

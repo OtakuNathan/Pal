@@ -23210,3 +23210,31 @@ as false. Manual start, resume and dry runs remain unavailable.
 153 files. No native topology change. Executable SHA-256 remains
 ad6cc39463c7ecace0c44e8bfebcc26b869141f14a8a6339d0f6e7943a862163.
 Source gate no_known_blockers, release_ready=false. No activation.
+
+### Resident endpoint observations for plugin controls (iso198)
+
+An approved human action can now request up to two text endpoint
+observations through a bootstrap-bound capability. The resident keeps
+the catalogue binding and requires matching ownership and generation.
+Only the endpoint name and public model projection reach the handler.
+The existing command grant spans parse, lookup and execution. A close
+gate reservation keeps the host alive across each asynchronous lookup.
+No new state machine or physical language ABI change was required.
+
+Dreaming no longer reads llm_endpoints via Python. The installed socket
+test checks shared and distinct merge/review endpoints. A database-only
+addition was correctly refused before catalogue publication and left
+the existing configuration untouched. The standalone execution driver
+exercised missing capability, busy lookup, stale generation, concurrent
+reload refusal and shutdown during a suspended second lookup. All ten
+driver groups passed, including the four tool shapes. Unsuppressed
+Memcheck reported zero errors, zero lost bytes, 912 bytes reachable
+and only three standard descriptors. This measurement covers the driver.
+57 focused regressions passed with croniter deprecation warnings.
+Contract mypy passed 153 files. Installed executable SHA-256
+fb0fd4886c33fd2f8a5edd3131af78eb2c6acdd18eb5442c9200a52077ecb16d.
+Source gate no_known_blockers, release_ready=false. No activation.
+
+Observations do not submit generation. The control still needs to lend
+its captured binding to the text exchange and join both participants.
+Automatic wake, run execution and maintenance composition remain open.

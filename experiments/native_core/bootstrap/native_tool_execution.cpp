@@ -1082,7 +1082,11 @@ struct NativeToolExecutionHost::Impl {
 
 NativeToolExecutionHost::NativeToolExecutionHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
-bool NativeToolExecutionHost::reserve_channel_change() noexcept { return impl_->shared_facet_->calls.try_acquire(); }
+bool NativeToolExecutionHost::reserve_continuation() noexcept { return impl_->shared_facet_->calls.try_acquire(); }
+void NativeToolExecutionHost::release_continuation() noexcept {
+  auto guard = impl_->shared_facet_;
+  guard->complete();
+}
 void NativeToolExecutionHost::settle_channel_change(PluginChangeDone done, ToolPluginReceipt receipt) noexcept {
   auto guard = impl_->shared_facet_;
   done(std::move(receipt));
@@ -1105,6 +1109,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
   auto publisher = std::move(options.publish_controls);
   auto resolver = std::move(options.resolve_action);
+  auto captures = std::move(options.control_captures);
   auto installed = std::move(options.installed_tool_plugins);
   auto task_events = std::move(options.task_events);
   auto channels = std::move(options.channel_plugins);
@@ -1163,6 +1168,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
         return ToolHostError{ToolHostCode::invalid_manifest, "ambiguous channel management target"};
     host->management_->state->publish_controls = std::move(publisher);
     host->management_->state->resolve_action = std::move(resolver);
+    host->management_->state->control_captures = std::move(captures);
     host->management_->state->channels = std::move(channels);
     host->management_->state->task_events = std::move(task_events);
     host->management_->state->database = std::move(database);

@@ -1108,6 +1108,71 @@ public:
   }
 };
 
+void test_control_capture() {
+  class Observation final : public ReloadFacet {
+  public:
+    std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
+      auto value = manifest(1, true);
+      value.manageable = {"weather"};
+      value.controls.push_back({"weather", 0, 1, {}, {{"inspect", 1}}});
+      return value;
+    }
+    std::string control(std::uint64_t generation, std::string wire) noexcept override {
+      check(generation == 1);
+      auto value = ir::Json::parse(wire, nullptr, false);
+      if(value["operation"] == "parse") return R"({"kind":"inspect","scope":"weather","args":{},"confirm":false,"text_endpoints":[null,"second"]})";
+      check(value["operation"] == "execute" && value["captures"].size() == 2 && wire.find("private-digest") == std::string::npos);
+      check(value["captures"][0][0] == "first" && value["captures"][1][0] == "second");
+      return R"({"replies":["observed"]})";
+    }
+  };
+  for(auto mode : {"success", "stale", "shutdown", "denied", "busy"}) {
+    std::string scenario = mode;
+    uv_loop_t loop;
+    check(!uv_loop_init(&loop));
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<Observation>();
+    options.installed_tool_plugins = {"weather"};
+    options.publish_controls = [](b::PluginCommands, b::PluginPublishBarrier) { return b::PluginCommandReceipt{ex::GateCode::ok, 9}; };
+    options.resolve_action = [](b::PluginActionQuery) -> b::PluginActionResolution { return b::PluginActionDeclaration{"inspect", 1}; };
+    b::ControlTextDone pending;
+    if(scenario != "denied")
+      options.control_captures["weather"] = [&](std::optional<std::string> name, b::ControlTextDone done) {
+        if(scenario == "busy") return n::Enqueue::full;
+        check(!pending && (!name || *name == "second"));
+        pending = std::move(done);
+        return n::Enqueue::queued;
+      };
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    std::optional<b::PluginControlReply> reply;
+    check(host->control_port()(b::PluginCommandCall{"weather", "inspect", 9, 1, 1, {}}, "/inspect", [&](b::PluginControlReply value) {
+      check(!reply);
+      reply.emplace(std::move(value));
+    }) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    bool drained = false;
+    if(scenario == "denied" || scenario == "busy") check(reply && !reply->ok && !pending);
+    else {
+      check(!reply && pending);
+      check(host->manage_plugin("weather", b::ToolPluginAction::reload, [](b::ToolPluginReceipt) { check(false); }) == n::Enqueue::full);
+      std::exchange(pending, {})(b::ControlTextEndpoint{{1, 1, "first", "private-digest"}, "public-1"});
+      check(!reply && pending);
+      if(scenario == "shutdown") {
+        host->quiesce([&] { drained = true; });
+        check(!drained);
+      }
+      std::exchange(pending, {})(b::ControlTextEndpoint{{1, scenario == "stale" ? 2u : 1u, "second", "private-digest"}, "public-2"});
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(reply && reply->ok == (scenario == "success"));
+      if(reply->ok) check(reply->text == "observed");
+    }
+    if(scenario != "shutdown") host->quiesce([&] { drained = true; });
+    check(drained);
+    host.reset();
+    check(!uv_loop_close(&loop));
+  }
+}
+
 void test_plugin_management() {
   using Action = b::ToolPluginAction;
   for(auto fault : {ManagementFault::none, ManagementFault::withdraw, ManagementFault::contract, ManagementFault::cleanup, ManagementFault::remount}) {
@@ -1475,9 +1540,10 @@ int main(int argc, char** argv) {
   test_all_four_shapes_active_tool_roundtrip(lib_dir);
   test_live_registry();
   test_plugin_management();
+  test_control_capture();
   test_preference_observation();
   test_transform_scope();
   test_facet_search_rank();
-  std::cout << "native tool execution host passed (9/9 incl. 4 shapes + snapshot spill + facet search rank)\n";
+  std::cout << "native tool execution host passed (10/10 incl. 4 shapes + snapshot spill + facet search rank)\n";
   return 0;
 }

@@ -6,6 +6,7 @@ import tempfile
 
 from pal.execution import native_tool_facet as facet
 from tests.isolated_demo.developer.test_native_active_tools import _send_socket_turn, _start_model_server, _text_reply
+from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
 from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
 from tests.native_service_fixture import installed_services
 
@@ -44,7 +45,10 @@ def test_dreaming_installed_controls():
     try:
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
-            with installed_services(root, url, "dreaming", memory=True, public_cli=True):
+            def add_review_endpoint(root, db):
+                _insert_endpoint(db, url, "mirror")
+
+            with installed_services(root, url, "dreaming", memory=True, public_cli=True, channel_fixture=add_review_endpoint):
                 def send(text):
                     frames = _send_socket_turn(root / "pal.sock", "/dreaming " + text, "inspect-" + text.replace(" ", "-"))
                     return "".join(f.get("text", "") for f in frames) or str(frames)
@@ -60,6 +64,17 @@ def test_dreaming_installed_controls():
                 assert json.loads(send("config")) == expected[2]
                 changed = json.loads(send('configure {"endpoint_id": "fixture-offline", "neighbors": 9}'))
                 assert changed["current_configuration"] == {**expected[2], "endpoint_id": "fixture-offline", "neighbors": 9}
+                # A disk-only edit does not publish a new model catalogue.
+                with sqlite3.connect(root / "pal.sqlite3") as db:
+                    _insert_endpoint(db, url, "unpublished")
+                assert "Unknown or disabled" in send('configure {"review_endpoint_id": "unpublished-offline"}')
+                assert json.loads(send("config")) == changed["current_configuration"]
+                with sqlite3.connect(root / "pal.sqlite3") as db:
+                    db.execute("DELETE FROM llm_endpoints WHERE endpoint_id='unpublished-offline'")
+                shared = json.loads(send('configure {"review_endpoint_id":"fixture-offline"}'))
+                assert shared["current_configuration"]["review_endpoint_id"] == "fixture-offline"
+                split = json.loads(send('configure {"review_endpoint_id":"mirror-offline"}'))
+                assert split["current_configuration"]["review_endpoint_id"] == "mirror-offline"
                 enabled = json.loads(send("enable"))
                 assert enabled["enabled"] and enabled["next_due"] and enabled["scheduler_ready"] is False
                 assert json.loads(send("disable"))["next_due"] is None
@@ -153,7 +168,7 @@ def test_dreaming_coalesces_slots_atomically(tmp_path):
     expected = _legacy(tmp_path / "legacy", SCHEDULE_ORACLE, {})
     storage = MemoryStorage(root)
     storage.create_initial()
-    catalog = DreamingCatalog(root, set)
+    catalog = DreamingCatalog(root)
     due = "2031-01-01T03:00:00+00:00"
     now = datetime(2031, 1, 4, 3, tzinfo=timezone.utc)
     with storage.connection(write=True) as db:
@@ -169,7 +184,7 @@ def test_dreaming_coalesces_slots_atomically(tmp_path):
     assert status["current_configuration"]["cron"] == "0 3 * * *"
     with storage.connection(write=True) as db:
         db.execute("DROP TRIGGER fail_due")
-    receipt = DreamingCatalog(root, set).claim_due(now)
+    receipt = DreamingCatalog(root).claim_due(now)
     assert receipt.run_id and catalog.claim_due(now).run_id is None
     with storage.connection() as db:
         (slot, generation, config), = db.execute("SELECT slot, source_generation, config_json FROM dreaming_runs")
@@ -190,7 +205,7 @@ def test_dreaming_failure_projection_keeps_durable_catalogue(tmp_path):
 
     storage = MemoryStorage(tmp_path)
     storage.create_initial()
-    catalog = DreamingCatalog(tmp_path, set)
+    catalog = DreamingCatalog(tmp_path)
     with storage.connection(write=True) as db:
         db.execute("INSERT INTO dreaming_runs(run_id,status,created_at,updated_at) VALUES('../outside','sleeping','a','b')")
     catalog.recover_interrupted()

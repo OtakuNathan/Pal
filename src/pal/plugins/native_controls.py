@@ -14,6 +14,15 @@ from pal.control.contracts import (
     ControlAction, ControlCommandInvocation, ControlCommandSpec, ControlInteractionSpec, InteractionResult,
 )
 from pal.core.control_action_registry import ControlActionSpec
+from pal.shared.isolated_text import TextEndpoint
+from pal.shared.native_text_endpoint import text_endpoint_from_capture
+
+
+@dataclass(frozen=True)
+class TextControlAction(ControlAction):
+    """A parser requests names. Only the resident supplies endpoint observations."""
+    text_endpoints: tuple[str | None, ...] = ()
+    captures: tuple[TextEndpoint, ...] = ()
 
 
 @dataclass
@@ -88,15 +97,30 @@ class Callbacks:
             action.native_action_binding is not None or action.trusted_actor or type(action.requires_user_confirmation) is not bool
         ):
             raise ValueError("unsupported plugin action")
-        return json.dumps({"kind": action.action_kind, "scope": action.target_scope, "args": action.args,
-                           "target": action.target_id, "notes": action.notes, "confirm": action.requires_user_confirmation}, allow_nan=False)
+        wire: dict[str, Any] = {"kind": action.action_kind, "scope": action.target_scope, "args": action.args,
+                                "target": action.target_id, "notes": action.notes, "confirm": action.requires_user_confirmation}
+        if isinstance(action, TextControlAction):
+            if action.captures or not 1 <= len(action.text_endpoints) <= 2 or any(
+                name is not None and (type(name) is not str or not name or "\x00" in name) for name in action.text_endpoints
+            ):
+                raise ValueError("invalid endpoint observation request")
+            wire["text_endpoints"] = action.text_endpoints
+        return json.dumps(wire, allow_nan=False)
 
-    async def execute(self, slot: int, payload: dict[str, Any]) -> str:
+    async def execute(self, slot: int, payload: dict[str, Any], captures: list[list[str]] | None = None) -> str:
         kind, spec = self.actions[slot - 1]
         if kind != payload["kind"]:
             raise ValueError("action binding mismatch")
         action = ControlAction(kind, payload["scope"], target_id=payload["target"],
                                args=payload["args"], notes=payload["notes"], requires_user_confirmation=payload["confirm"])
+        if captures is not None:
+            if type(captures) is not list or len(captures) > 2 or any(
+                type(row) is not list or len(row) != 2 or any(type(item) is not str or not item for item in row) for row in captures
+            ):
+                raise ValueError("invalid endpoint observation")
+            action = TextControlAction(kind, payload["scope"], target_id=payload["target"], args=payload["args"],
+                                       notes=payload["notes"], requires_user_confirmation=payload["confirm"],
+                                       captures=tuple(text_endpoint_from_capture(row[0], row[1]) for row in captures))
         delivery = _Delivery(action, [])
         token = _delivery.set(delivery)
         try:

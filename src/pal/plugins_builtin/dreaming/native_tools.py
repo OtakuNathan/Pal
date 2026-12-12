@@ -2,17 +2,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import closing, nullcontext
+from contextlib import nullcontext
 import json
 from pathlib import Path
-import sqlite3
 
 from pal.control.contracts import ControlAction, ControlCommandInvocation, ControlCommandSpec
 from pal.core.control_action_registry import ControlActionSpec
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeadline, FacetDestinations, FacetToolSession
 from pal.memory.dreaming.catalog import DreamingCatalog, DreamingConfigurationError
 from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
-from pal.plugins.native_controls import reply
+from pal.plugins.native_controls import TextControlAction, reply
 from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER, SilentOnceSchedulerPort
@@ -22,33 +21,38 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
                                   *, enabling: bool = False) -> FacetToolSession:
     check_service_root(root, "dreaming", enabling=enabling)
 
-    def enabled_endpoints() -> set[str]:
-        # Configuration validation only. The model owner captures and binds the
-        # actual endpoint at run admission, never from this list.
-        with closing(sqlite3.connect((root / "pal.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
-            return {row[0] for row in db.execute("SELECT endpoint_id FROM llm_endpoints WHERE enabled=1")}
-
-    catalog = DreamingCatalog(root, enabled_endpoints)
+    catalog = DreamingCatalog(root)
     # Bootstrap has recovered the Memory fence. A reload retires the prior
     # generation before opening this service, so no live run belongs to it.
     catalog.recover_interrupted()
 
     def command(invocation: ControlCommandInvocation) -> ControlAction:
-        return ControlAction("memory_dreaming", "dreaming", args={"argv": list(invocation.argv), "raw_text": invocation.raw_text})
+        argv = list(invocation.argv) or ["status"]
+        args: dict[str, object] = {"argv": argv}
+        if argv[0] == "configure":
+            raw = invocation.raw_text.split(None, 2)
+            material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
+            args["material"] = material
+            try:
+                queries = catalog.endpoint_queries(json.loads(material))
+            except json.JSONDecodeError:
+                queries = ()
+            if queries:
+                return TextControlAction("memory_dreaming", "dreaming", args=args, text_endpoints=queries)
+        return ControlAction("memory_dreaming", "dreaming", args=args)
 
     async def execute(action: ControlAction) -> None:
         argv = action.args["argv"] or ["status"]
         operation = argv[0]
         if operation in {"configure", "enable", "disable"}:
             try:
-                raw = action.args["raw_text"].split(None, 2)
-                material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
-                changes = json.loads(material) if operation == "configure" else {"enabled": operation == "enable"}
+                changes = json.loads(action.args["material"]) if operation == "configure" else {"enabled": operation == "enable"}
             except json.JSONDecodeError as exc:
                 await reply(action, f"Invalid dreaming configuration: {exc}")
                 return
             try:
-                result = catalog.configure(changes)
+                enabled = frozenset(item.endpoint_id for item in action.captures) if isinstance(action, TextControlAction) else frozenset()
+                result = catalog.configure(changes, enabled=enabled)
             except DreamingConfigurationError as exc:
                 await reply(action, f"Invalid dreaming configuration: {exc}")
                 return

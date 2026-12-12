@@ -73,6 +73,8 @@ struct NativeToolExecutionHost::Management {
     PublishPluginCommands publish_controls{};
     ResolvePluginAction resolve_action{};
     PluginControlDone control_done{};
+    std::map<std::string, ControlTextCapture> control_captures{};
+    std::vector<model::replay::CatalogBinding> captured{};
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
@@ -84,6 +86,7 @@ struct NativeToolExecutionHost::Management {
     std::string wire;
   };
   void control_finish(PluginControlReply reply) const {
+    state->captured.clear();
     auto done = std::exchange(state->control_done, {});
     done(std::move(reply));
   }
@@ -101,6 +104,56 @@ struct NativeToolExecutionHost::Management {
     }
     ir::Json request{
         {"operation", "execute"}, {"owner", call.owner}, {"binding", call.binding_generation}, {"slot", grant->slot}, {"action", std::move(action)}};
+    auto& payload = request["action"];
+    if(!payload.contains("text_endpoints")) return execute_control(std::move(request));
+    auto queries = std::move(payload["text_endpoints"]);
+    payload.erase("text_endpoints");
+    if(!queries.is_array() || queries.empty() || queries.size() > 2 || !state->control_captures.contains(call.owner))
+      return control_finish({false, "Plugin endpoint capture refused."});
+    std::vector<std::optional<std::string>> names;
+    for(auto const& query : queries) {
+      if(query.is_null()) names.emplace_back();
+      else if(query.is_string() && !query.get_ref<std::string const&>().empty() && query.get_ref<std::string const&>().find('\0') == std::string::npos)
+        names.emplace_back(query.get<std::string>());
+      else return control_finish({false, "Invalid plugin endpoint query."});
+    }
+    request["captures"] = ir::Json::array();
+    capture_control(std::move(request), std::move(names));
+  }
+
+  // The command retains its exclusive route across the asynchronous gap
+  // between parse and execute. Each observation also holds a shutdown ticket.
+  void capture_control(ir::Json request, std::vector<std::optional<std::string>> names) const {
+    if(names.empty()) return execute_control(std::move(request));
+    auto capture = state->control_captures.find(request["owner"].get<std::string>());
+    if(capture == state->control_captures.end() || !state->host->reserve_continuation()) return control_finish({false, "Plugin endpoint capture closed."});
+    auto name = std::move(names.front());
+    names.erase(names.begin());
+    auto expected = name;
+    auto code = capture->second(std::move(name), [port = continuation, request = std::move(request), names = std::move(names),
+                                                  expected = std::move(expected)](ControlTextResult result) mutable {
+      port->captured_control(std::move(request), std::move(names), std::move(expected), std::move(result));
+      port->state->host->release_continuation();
+    });
+    if(code != Enqueue::queued) {
+
+      control_finish({false, "Plugin endpoint capture not submitted (" + std::to_string(static_cast<int>(code)) + ")."});
+      state->host->release_continuation();
+    }
+  }
+  void captured_control(ir::Json request, std::vector<std::optional<std::string>> names, std::optional<std::string> expected, ControlTextResult result) const {
+    if(auto* fault = std::get_if<ControlTextFault>(&result)) return control_finish({false, std::move(fault->diagnostic)});
+    if(auto* value = std::get_if<ControlTextEndpoint>(&result)) {
+      auto binding = std::move(value->binding);
+      if((expected && *expected != binding.endpoint) ||
+         (!state->captured.empty() && (binding.owner != state->captured.front().owner || binding.generation != state->captured.front().generation)))
+        return control_finish({false, "Model catalogue changed during endpoint capture."});
+      request["captures"].push_back(ir::Json::array({binding.endpoint, std::move(value->metadata)}));
+      state->captured.push_back(std::move(binding));
+    }
+    capture_control(std::move(request), std::move(names));
+  }
+  void execute_control(ir::Json request) const {
     auto admitted = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {
       auto response = ir::Json::parse(wire, nullptr, false);
       if(!response.is_object() || !response.contains("replies") || !response["replies"].is_array())
@@ -541,7 +594,7 @@ struct NativeToolExecutionHost::Management {
     if(found == state->entries.end()) return Enqueue::invalid;
     bool channel = !found->second.channel_version.empty();
     if(channel) {
-      if(!state->host->reserve_channel_change()) return Enqueue::closed;
+      if(!state->host->reserve_continuation()) return Enqueue::closed;
       done = [owner = continuation, done = std::move(done)](ToolPluginReceipt receipt) mutable {
         owner->state->host->settle_channel_change(std::move(done), std::move(receipt));
       };

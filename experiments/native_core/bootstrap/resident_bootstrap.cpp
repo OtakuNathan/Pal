@@ -1512,8 +1512,22 @@ public:
         if(dreaming_enabled && review_bound() && review_selection_->provider == "sqlite_vec_l3") {
           auto registration = language_->review(review_selection_->provider);
           if(registration && registration->plugin == "sqlite_vec_l3" && registration->module == "pal.plugins.l3.native_review_facade" &&
-             registration->version == "0.1.1" && registration->index_refresh)
+             registration->version == "0.1.1" && registration->index_refresh) {
             tool_services_.candidates.push_back({"dreaming", "1.0.0", *dreaming_enabled, {}, true});
+            tool_options.control_captures.emplace("dreaming", [this](std::optional<std::string> preferred, ControlTextDone done) {
+              return effects_.capture_text_endpoint({std::move(preferred)}, [done = std::move(done)](TextCaptureResult result) {
+                if(auto* failure = std::get_if<Fault>(&result))
+                  return done(ControlTextFault{"Endpoint capture failed (" + std::to_string(static_cast<int>(failure->kind)) + ")."});
+                if(auto* failure = std::get_if<DialogueFault>(&result))
+                  return done(ControlTextFault{"Endpoint observation failed (" + std::to_string(static_cast<int>(failure->code)) + ")."});
+                auto receipt = std::get<m::HostTextEndpointReceipt>(std::move(result));
+                if(receipt.code == m::HostCatalogCode::invalid) return done(ControlTextMissing{});
+                if(receipt.code != m::HostCatalogCode::ok || !receipt.endpoint)
+                  return done(ControlTextFault{"Model catalogue unavailable (" + std::to_string(static_cast<int>(receipt.code)) + ")."});
+                done(ControlTextEndpoint{std::move(receipt.endpoint->binding), std::move(receipt.endpoint->public_metadata)});
+              });
+            });
+          }
         }
         std::set<std::string> available;
         for(auto& candidate : tool_services_.candidates) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "plugin_change.hpp"
+#include <pal_native/replay_policy_values.hpp>
 #include "../history/memory_mutation_facet.hpp"
 #include "tool_execution_port.hpp"
 #include "tool_facet.hpp"
@@ -36,6 +37,18 @@ struct TaskEventPort {
   std::string plugin;
   std::unique_ptr<TaskEventSink> sink;
 };
+// Only the public projection crosses the language boundary.
+struct ControlTextEndpoint {
+  model::replay::CatalogBinding binding;
+  std::string metadata;
+};
+struct ControlTextMissing {};
+struct ControlTextFault {
+  std::string diagnostic;
+};
+using ControlTextResult = std::variant<ControlTextEndpoint, ControlTextMissing, ControlTextFault>;
+using ControlTextDone = std::function<void(ControlTextResult)>;
+using ControlTextCapture = std::function<Enqueue(std::optional<std::string>, ControlTextDone)>;
 struct NativeToolHostOptions {
   std::vector<NativeToolSpec> native_tools;
   std::unique_ptr<ToolFacet> facet{};
@@ -52,6 +65,7 @@ struct NativeToolHostOptions {
   ChannelPluginPort channel_plugins{};
   PublishPluginCommands publish_controls{};
   ResolvePluginAction resolve_action{};
+  std::map<std::string, ControlTextCapture> control_captures{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };
@@ -65,7 +79,8 @@ class NativeToolExecutionHost final : public ToolExecutionPort {
   std::function<void(bool)> deadline_changed_;
   [[nodiscard]] Enqueue submit_deadline(channel::TaskDestinations, std::function<void(int)>) const noexcept;
   [[nodiscard]] Enqueue submit_control(PluginControlInput, std::string, PluginControlDone) const noexcept;
-  [[nodiscard]] bool reserve_channel_change() noexcept;
+  [[nodiscard]] bool reserve_continuation() noexcept;
+  void release_continuation() noexcept;
   void settle_channel_change(PluginChangeDone, ToolPluginReceipt) noexcept;
   struct Impl;
   template <class Work, class Result> Enqueue submit_lane(Work, std::function<void(Result)>) const noexcept;
