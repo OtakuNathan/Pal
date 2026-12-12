@@ -5131,6 +5131,13 @@ private:
         return;
       }
       purpose = GenerationPurpose::side_question;
+    } else if(value.kind == HumanGenerateKind::isolated_text) {
+      if(seed.right->logical_scope_id.empty() || seed.right->logical_scope_id == "pal:resident" || value.prompt_debug || value.input.stream ||
+         value.input.opening.poll || seed.hot_compact || seed.semantic_handoff) {
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid isolated text generation")));
+        return;
+      }
+      purpose = GenerationPurpose::isolated_text;
     } else if(value.kind == HumanGenerateKind::tool_transform) {
       if(!seed.right->logical_scope_id.starts_with("transform:") || value.prompt_debug || value.input.stream || value.input.opening.poll) {
         done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid isolated tool transform")));

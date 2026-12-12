@@ -1,21 +1,22 @@
 ---- MODULE DialogueTransientSafety ----
 EXTENDS SideQuestionPhase, Naturals
-\* A one-shot human side projection borrows a closed semantic selection.
+\* Side questions borrow a closed selection. Isolated text carries its own input.
 \* Main history and checkpoint are not effect targets of this operation.
 \* The generated side-question phase governs the physical receipt sequence.
-VARIABLES credit, next, ready, measured, stopped, stream, terminal, joined,
+VARIABLES credit, next, ready, measured, measureOnly, stopped, stream, terminal, joined,
           accepted, historyWrites, checkpointWrites, last
 Limit == 8
-vars == <<state,event,credit,next,ready,measured,stopped,stream,terminal,joined,
+vars == <<state,event,credit,next,ready,measured,measureOnly,stopped,stream,terminal,joined,
           accepted,historyWrites,checkpointWrites,last>>
 SideInit ==
   /\ state="Idle" /\ event="NONE" /\ credit=0 /\ next=1 /\ ready=FALSE
-  /\ measured=FALSE /\ stopped=FALSE /\ stream=FALSE /\ terminal=FALSE /\ joined=FALSE
+  /\ measureOnly=FALSE /\ measured=FALSE /\ stopped=FALSE /\ stream=FALSE /\ terminal=FALSE /\ joined=FALSE
   /\ accepted=FALSE /\ historyWrites=0 /\ checkpointWrites=0 /\ last="init"
 Arm == /\ credit=0 /\ next<=Limit /\ credit'=next /\ next'=next+1 /\ ready'=FALSE
 Take == /\ credit#0 /\ ready /\ credit'=0 /\ ready'=FALSE /\ UNCHANGED next
 Begin ==
   /\ state="Idle" /\ credit=0 /\ Next /\ event'="Begin"
+  /\ measureOnly' \in BOOLEAN
   /\ measured'=FALSE /\ stopped'=FALSE /\ stream'=FALSE /\ terminal'=FALSE /\ joined'=FALSE /\ accepted'=FALSE
   /\ last'="begin" /\ UNCHANGED <<credit,next,ready>>
 Measure ==
@@ -28,7 +29,7 @@ TakeMeasure ==
   /\ state="Preparing" /\ Take /\ measured'\in BOOLEAN /\ last'="take"
   /\ UNCHANGED <<state,event,stopped,stream,terminal,joined,accepted>>
 Open ==
-  /\ state="Preparing" /\ measured /\ ~stopped /\ Next /\ event'="Open" /\ Arm /\ last'="open"
+  /\ state="Preparing" /\ measured /\ ~measureOnly /\ ~stopped /\ Next /\ event'="Open" /\ Arm /\ last'="open"
   /\ UNCHANGED <<measured,stopped,stream,terminal,joined,accepted>>
 TakeOpen ==
   /\ state="Opening" /\ Take /\ stream'\in BOOLEAN /\ last'="take"
@@ -54,13 +55,17 @@ Finish ==
   /\ Next /\ event'="Finish"
   /\ accepted'= (joined /\ terminal /\ ~stopped)
   /\ last'="finish" /\ UNCHANGED <<credit,next,ready,measured,stopped,stream,terminal,joined>>
-SideNext ==
-  /\ (Begin \/ Measure \/ Physical \/ TakeMeasure \/ Open \/ TakeOpen \/ Observe
+ContinueSide ==
+  /\ UNCHANGED measureOnly
+  /\ (Measure \/ Physical \/ TakeMeasure \/ Open \/ TakeOpen \/ Observe
       \/ TakeObserve \/ Join \/ TakeJoin \/ Stop \/ Finish)
+SideNext ==
+  /\ (Begin \/ ContinueSide)
   /\ UNCHANGED <<historyWrites,checkpointWrites>>
 SideSpec == SideInit /\ [][SideNext]_vars
 NoPublication == historyWrites=0 /\ checkpointWrites=0 /\ state#"Saving"
 ExactPhysicalFinish == accepted => joined /\ terminal /\ ~stopped /\ ~stream /\ state="Idle"
 NoOpenAfterStop == last="open" => ~stopped
+NoSubmissionOnMeasure == measureOnly => state \in {"Idle","Preparing"} /\ ~stream /\ ~accepted /\ ~joined
 SingleCredit == (ready => credit#0) /\ (state="Idle" => credit=0 /\ ~stream)
 ====

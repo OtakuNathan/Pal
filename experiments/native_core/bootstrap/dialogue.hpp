@@ -188,6 +188,7 @@ struct DialogueTurn {
   bool history_accepted = false;
   bool history_opened = false;
   model::PromptDebugCode debug_failure = model::PromptDebugCode::not_requested;
+  std::optional<std::uint64_t> measured_input{};
 };
 // The user names a committed target. Advice carries no access descriptor,
 // provider submission or setting-write authority.
@@ -300,6 +301,14 @@ struct DialoguePaidCancelTaken {
   model::PollStatus status;
   std::optional<model::PaidHeartbeatCancelReceipt> receipt;
 };
+// Detached text only. No history, tool, interactive selection or cache authority.
+struct IsolatedText {
+  std::string id, scope, system, user, endpoint, digest;
+  std::uint64_t generation, output;
+  std::optional<ir::Thinking> effort;
+  std::uint32_t timeout_ms;
+};
+enum class TextOperation { measure, generate };
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -351,6 +360,7 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] DialogueStep isolated_text(IsolatedText, TextOperation);
   [[nodiscard]] DialogueStep transform(DialogueTicket, std::string call_id, ToolTransform);
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);
   [[nodiscard]] DialogueStep checkpoint_opening(DialogueTicket);

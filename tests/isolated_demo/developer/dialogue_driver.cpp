@@ -151,7 +151,9 @@ public:
     auto stale = wait.ticket;
     ++stale.sequence;
     check(take<b::DialogueFault>(owner.advance(stale)).code == b::DialogueCode::stale);
-    check(!owner.close().closed && take<b::DialogueFault>(owner.epoch()).code == b::DialogueCode::busy);
+    check(!owner.close().closed);
+    if(owner.side_waiting(wait.ticket, wait.fd)) check(std::holds_alternative<pr::EpochObservation>(owner.epoch()));
+    else check(take<b::DialogueFault>(owner.epoch()).code == b::DialogueCode::busy);
     if(wait.ticket.operation == b::DialogueOperation::restore || wait.ticket.operation == b::DialogueOperation::save) {
       auto stopped = owner.stop(wait.ticket);
       check(stopped && stopped->code == b::DialogueCode::busy);
@@ -783,7 +785,7 @@ void human_session(std::string directory, m::MountInput config) {
   check(setting(db, "active_llm_endpoint_id") == "endpoint-b" && setting(db, "think_level:endpoint-b") == "low");
   check(owner.close().closed);
 }
-void controls(std::string directory, m::MountInput config) {
+void controls(std::string directory, m::MountInput config, bool isolated) {
   Consumer consumer;
   config.headers.push_back({"X-Fixture-Binding", "first"});
   auto db = directory + "/settings.sqlite";
@@ -818,6 +820,51 @@ void controls(std::string directory, m::MountInput config) {
           effort.setting.storage.extent == m::settings::Extent::committed && setting(db, "think_level:endpoint-b") == "high");
     successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'b', "first", "first question")))), 1,
                "private first answer");
+    if(isolated) {
+      using Op = b::TextOperation;
+      b::IsolatedText request{"proposal",           "memory:dreaming:fixture",
+                              "Merge instructions", R"({"clusters":[]})",
+                              "endpoint-b",         std::string(64, 'b'),
+                              generation,           48,
+                              ir::Thinking::low,    3000};
+      auto invalid = request;
+      invalid.scope = "pal:resident";
+      check(take<b::DialogueFault>(owner.isolated_text(invalid, Op::generate)).code == b::DialogueCode::invalid);
+      auto invoke = [&](b::IsolatedText input, Op operation) {
+        auto step = owner.isolated_text(std::move(input), operation);
+        check(take<b::DialogueFault>(owner.isolated_text(request, Op::measure)).code == b::DialogueCode::busy);
+        auto report = take<b::DialogueTurn>(consumer.finish(owner, std::move(step)));
+        check(report.transient && !report.history_opened && !report.history_accepted && !report.memory_closed && !report.checkpoint && !report.cleanup &&
+              !report.persistence && !report.cancelled);
+        return report;
+      };
+      auto stale = request;
+      ++stale.generation;
+      auto rejected = invoke(stale, Op::generate);
+      check(rejected.failure && rejected.extent == m::Extent::not_submitted && !rejected.response && !rejected.measured_input);
+      for(bool review : {false, true}) {
+        if(review) {
+          request.id = "review";
+          request.system = "Review instructions";
+          request.user = R"({"candidate":"merged"})";
+          request.endpoint = "endpoint-c";
+          request.digest = std::string(64, 'c');
+          request.output = 32;
+          request.effort = ir::Thinking::off;
+        }
+        auto measured = invoke(request, Op::measure);
+        check(!measured.failure && measured.measured_input && *measured.measured_input > 0 && measured.extent == m::Extent::not_submitted && !measured.joined &&
+              !measured.response);
+        if(review) {
+          auto partial = invoke(request, Op::generate);
+          check(!partial.failure && partial.joined && partial.response && partial.response->finish_reason == ir::Finish::length);
+        }
+        auto generated = invoke(request, Op::generate);
+        check(!generated.failure && generated.joined && generated.response && !generated.measured_input);
+        check(std::get<ir::Text>(generated.response->message.parts.front()).text == (review ? "review answer" : "merge answer"));
+        check(setting(db, "active_llm_endpoint_id") == "endpoint-b" && setting(db, "think_level:endpoint-b") == "high");
+      }
+    }
     auto incompatible = advice(consumer, owner, generation, 'a', "off", false);
     check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{incompatible.ticket, std::string(when)})).code == b::DialogueCode::advice_required);
     check(setting(db, "active_llm_endpoint_id") == "endpoint-b");
@@ -2355,8 +2402,8 @@ int main(int argc, char** argv) {
     std::cout << "native dialogue lifecycle passed\n";
     return 0;
   }
-  if(mode == "controls") {
-    controls(directory, mount(argv[1], argv[2]));
+  if(mode == "controls" || mode == "isolated-text") {
+    controls(directory, mount(argv[1], argv[2]), mode == "isolated-text");
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";

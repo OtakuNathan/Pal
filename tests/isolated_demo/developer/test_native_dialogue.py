@@ -56,7 +56,7 @@ def assert_native_control_panel(panel, *, common=False):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "isolated-text", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
     configured_sink = mode in ("cli-common-configured-null", "cli-common-configured-null-disabled")
     sink_disabled = mode == "cli-common-configured-null-disabled"
@@ -146,6 +146,9 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                     assert socket_disconnected_release.wait(10)
                 answer = {1: "/reset", 2: "private second answer", 3: "private third answer",
                           4: "durable undeliverable reply", 5: "x" * (512 * 1024)}[number]
+            if mode == "isolated-text":
+                answer = {1: "private first answer", 2: "merge answer", 3: "truncated", 4: "review answer",
+                          5: "private second answer", 6: "private third answer"}[number]
             if mode == "controls":
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "cli-compact":
@@ -242,7 +245,8 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                     data = b"".join(encoded) + b"data: [DONE]\n\n"
             else:
                 data = json.dumps({"id": f"provider-{number}", "model": body["model"], "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
+                    {"index": 0, "message": {"role": "assistant", "content": answer},
+                     "finish_reason": "length" if mode == "isolated-text" and number == 3 else "stop"}],
                     "usage": {"prompt_tokens": 20, "completion_tokens": 4}}).encode()
             self.send_response(status)
             self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
@@ -2756,6 +2760,26 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return
+        if mode == "isolated-text":
+            assert len(seen) == 6 and bindings == ["first"] * 4 + ["second"] * 2
+            assert seen[2] == seen[3]
+            for index, (system, user, tokens) in enumerate([
+                ("Merge instructions", '{"clusters":[]}', 48),
+                ("Review instructions", '{"candidate":"merged"}', 32),
+            ], 1):
+                path, body = seen[index]
+                assert path == "/v1/chat/completions" and body["model"] == "offline-b"
+                assert not body.get("tools") and not body.get("stream")
+                assert body.get("max_completion_tokens", body.get("max_tokens")) == tokens
+                assert [item["role"] for item in body["messages"]] == ["system", "user"]
+                for item, expected in zip(body["messages"], (system, user)):
+                    content = item["content"]
+                    assert (content if isinstance(content, str) else "".join(p["text"] for p in content)) == expected
+            assert seen[1][1]["reasoning_effort"] == "low"
+            assert seen[2][1].get("reasoning_effort") in (None, "none", "off")
+            # Continue through all normal control, checkpoint and restart assertions.
+            del seen[1:4], bindings[1:4]
+            mode = "controls"
         assert len(seen) == (6 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact", "owner-compact-modules") else 2)
         assert all(path == "/v1/chat/completions" and body["model"] == ("offline-b" if mode == "controls" else "offline") and not body.get("tools")
                    for path, body in seen)

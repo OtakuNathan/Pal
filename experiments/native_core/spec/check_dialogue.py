@@ -569,6 +569,7 @@ def main() -> int:
         transient = SPEC / "DialogueTransientSafety.tla"
         check(transient, "transient", side_phase)
         for name, before, after, invariant in (
+            ("transient_measure_submits", r"/\ measured /\ ~measureOnly /\ ~stopped", r"/\ measured /\ ~stopped", "NoSubmissionOnMeasure"),
             ("transient_without_join", r"/\ accepted'= (joined /\ terminal /\ ~stopped)", r"/\ accepted'=TRUE", "ExactPhysicalFinish"),
             ("transient_history_write", r"/\ UNCHANGED <<historyWrites,checkpointWrites>>",
              r"/\ historyWrites'=historyWrites+1 /\ UNCHANGED checkpointWrites", "NoPublication"),

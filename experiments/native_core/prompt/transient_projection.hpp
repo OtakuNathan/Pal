@@ -54,13 +54,25 @@ public:
   }
   [[nodiscard]] static Result transform(std::string scope, std::string instruction, std::string source, std::uint64_t output_tokens, double temperature,
                                         model::HostGenerationPolicyQuery policy, model::budget::Limits limits) {
+    policy.request = {output_tokens, {}, {}, {}, ir::ThinkingSelection::configured, {model::policy::Configured::unresolved, {}}};
+    policy.persist = false;
+    return text(std::move(scope), std::move(instruction), std::move(source), temperature, std::move(policy), limits, true);
+  }
+  [[nodiscard]] static Result isolated(std::string scope, std::string instruction, std::string source, model::HostGenerationPolicyQuery policy,
+                                       model::budget::Limits limits) {
+    return text(std::move(scope), std::move(instruction), std::move(source), 0.0, std::move(policy), limits, false);
+  }
+
+private:
+  static Result text(std::string scope, std::string instruction, std::string source, double temperature, model::HostGenerationPolicyQuery policy,
+                     model::budget::Limits limits, bool require_active) {
     ir::Message system;
     system.role = ir::Role::system;
     system.prompt_region = ir::Region::stable_system;
     system.message_id = scope + ":system";
     system.parts.emplace_back(ir::Text{std::move(instruction)});
     auto fixed = ir::NativeValues::seal_messages({std::move(system)});
-    if(!std::holds_alternative<ir::MessageBatch>(fixed)) return history::TableOutcome{history::TableCode::schema, "transform instruction refused"};
+    if(!std::holds_alternative<ir::MessageBatch>(fixed)) return history::TableOutcome{history::TableCode::schema, "isolated instruction refused"};
     ir::Message user;
     user.message_id = scope + ":source";
     user.prompt_region = ir::Region::active_input;
@@ -70,14 +82,13 @@ public:
     surface.logical_scope_id = std::move(scope);
     surface.policy.tool_choice = "none";
     surface.policy.temperature = temperature;
-    policy.request = {output_tokens, {}, {}, {}, ir::ThinkingSelection::configured, {model::policy::Configured::unresolved, {}}};
-    policy.persist = false;
-    return assemble(std::move(user), ir::StableBatchList{std::get<ir::MessageBatch>(std::move(fixed))}, std::move(policy), std::move(surface), limits);
+    return assemble(std::move(user), ir::StableBatchList{std::get<ir::MessageBatch>(std::move(fixed))}, std::move(policy), std::move(surface), limits,
+                    require_active);
   }
 
 private:
   static Result assemble(ir::Message user, ir::StableBatchList stable, model::HostGenerationPolicyQuery policy, model::budget::Surface surface,
-                         model::budget::Limits limits) {
+                         model::budget::Limits limits, bool require_active = true) {
     auto sealed = ir::NativeValues::seal_messages({std::move(user)});
     if(auto* error = std::get_if<ir::Error>(&sealed)) return history::TableOutcome{history::TableCode::schema, "side-question message refused"};
     auto frozen = ir::NativeValues::compose_input({{std::get<ir::MessageBatch>(std::move(sealed)), 0, 1, ir::Region::active_input}});
@@ -93,7 +104,7 @@ private:
     model::CountProjection layout{0, "[]", std::move(stable)};
     layout.active_input = right;
     model::HostCataloguePreparation preparation{std::move(policy), {std::move(budget), limits}, false, true, true, true};
-    preparation.require_active_route = true;
+    preparation.require_active_route = require_active;
     return TransientProjection(std::move(preparation), std::move(layout));
   }
 

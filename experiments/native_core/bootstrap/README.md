@@ -3550,3 +3550,28 @@ interrupt the facet drops the route. A provider declaring deadline writes
 must own those aliases in the same registration. The host rechecks the
 currently published deadline after the physical callback, even for an
 uncertain write. It never retries the write itself.
+
+### Isolated text requests
+
+`DialogueOwner::isolated_text` accepts an owning instruction, user text,
+scope and exact endpoint identity (catalogue generation, endpoint ID and
+digest). The caller chooses measurement or generation. Both operations
+reuse the generated SideQuestionPhase and the asynchronous ModelHost
+ticket. Measurement ends after successful binding in Preparing. A
+successful measurement returns `measured_input` with no stream, usage
+charge or submission. Generation prepares the bound input again and
+joins the physical stream before delivering a response. Text-only
+length receipts retain their finish reason for the caller's batch
+policy. A length receipt cannot authorize a tool operation.
+
+TransientProjection builds a fresh system and user pair. No L1 selection,
+tool definitions, interactive effort mutation, prompt logging, ordinary
+turn cache capture or checkpoint belongs to this operation. A named
+endpoint may differ from the interactive selection. The catalogue
+identity and replay checks still apply. Tool transforms and human side
+questions continue to require the selected endpoint.
+
+This internal entry expects a trusted caller with a captured catalogue
+binding. Plugin scope authorization and translating a bound plugin
+request into this call belong at the service boundary. A plugin must not
+supply its own digest as proof or access the resident implementation.

@@ -67,8 +67,9 @@ bool archive_complete(MemoryArchiveReconcileJoin const& value) noexcept {
   return value.transport.ok() && value.checkpoint.ok() && value.archive && value.archive->stage == archive::ReconcileStage::complete &&
          value.archive->receipt.code == archive::Code::ok && !value.archive->receipt.system && !value.archive->receipt.cleanup;
 }
-bool text_only(ir::ResponseRef const& response) noexcept {
-  if(!response || response->finish_reason != ir::Finish::stop || response->message.role != ir::Role::assistant ||
+bool text_only(ir::ResponseRef const& response, bool isolated = false) noexcept {
+  const bool truncated = isolated && response && response->finish_reason == ir::Finish::length;
+  if(!response || (!truncated && response->finish_reason != ir::Finish::stop) || response->message.role != ir::Role::assistant ||
      response->message.state != ir::State::complete)
     return false;
   bool text = false;
@@ -76,7 +77,7 @@ bool text_only(ir::ResponseRef const& response) noexcept {
     if(auto* item = std::get_if<ir::Text>(&part)) text |= !item->text.empty();
     else if(!std::holds_alternative<ir::Reasoning>(part)) return false;
   }
-  return text;
+  return text || truncated;
 }
 std::optional<std::vector<ir::ToolCallLocator>> extract_tool_calls(ir::ResponseRef const& response) {
   if(!response || response->message.role != ir::Role::assistant || response->message.state != ir::State::complete) return {};
@@ -128,7 +129,7 @@ struct TextWave {
   bool more;
   std::optional<m::TextDelta> delta{};
 };
-TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, m::Observed value, bool tools_enabled = false) {
+TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, m::Observed value, bool tools_enabled = false, bool isolated = false) {
   auto* observation = std::get_if<m::HostObservation>(&value);
   if(!observation) {
     report.failure = fault(DialogueCode::unsupported_response);
@@ -137,7 +138,7 @@ TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, 
   auto& semantic = observation->value;
   if(auto* result = std::get_if<m::Completed>(&semantic)) {
     report.extent = m::Extent::submitted;
-    bool valid = tools_enabled ? valid_tool_or_text_response(result->response) : text_only(result->response);
+    bool valid = tools_enabled ? valid_tool_or_text_response(result->response) : text_only(result->response, isolated);
     if(valid) staged = std::move(result->response);
     else report.failure = fault(DialogueCode::unsupported_response);
     return {false};
@@ -211,6 +212,7 @@ class SideOwner {
     ir::ResponseRef staged;
     bool prompt_debug = false;
     m::HumanGenerateKind kind = m::HumanGenerateKind::side_question;
+    bool measure_only = false;
   };
   std::optional<Current> current_;
   template <E Event, class Input> std::variant<DialogueWait, DialogueFault> arm(m::ModelHostPort& model, DialogueOperation operation, Input input) {
@@ -228,7 +230,7 @@ class SideOwner {
     if(healthy && turn.stream) return {fault(DialogueCode::invariant)};
     if(turn.stop) turn.report.cancelled = true;
     if(healthy && turn.staged && !turn.report.failure && !turn.report.cancelled && turn.report.joined) turn.report.response = std::move(turn.staged);
-    else if(healthy && !turn.report.failure && !turn.report.cancelled) turn.report.failure = fault(DialogueCode::invariant);
+    else if(healthy && !turn.report.failure && !turn.report.cancelled && !turn.report.measured_input) turn.report.failure = fault(DialogueCode::invariant);
     if(!(healthy ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>())) return {fault(DialogueCode::invariant)};
     turn.report.outstanding_stream = turn.stream;
     auto report = std::move(turn.report);
@@ -264,10 +266,15 @@ class SideOwner {
   SideStep prepared(m::ModelHostPort& model, m::HostCataloguePrepared value) {
     auto& turn = *current_;
     if(turn.stop) return finish(true);
+    const auto estimate = value.prepared ? value.prepared->budget.count.plan.measured.estimate : 0;
     auto bound = turn.projection.bind(std::move(value), turn.timeout, turn.streaming);
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refused = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refused)));
+    if(turn.measure_only) {
+      turn.report.measured_input = estimate;
+      return finish(true);
+    }
     auto result =
         arm<E::Open>(model, DialogueOperation::open,
                      m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.response, turn.streaming}, turn.kind, turn.prompt_debug});
@@ -292,7 +299,7 @@ class SideOwner {
   }
   SideStep observed(m::ModelHostPort& model, m::Observed value) {
     auto& turn = *current_;
-    auto wave = reduce_text_observation(turn.report, turn.staged, std::move(value));
+    auto wave = reduce_text_observation(turn.report, turn.staged, std::move(value), false, turn.kind == m::HumanGenerateKind::isolated_text);
     return wave.more ? observe(model, std::move(wave.delta)) : join(model);
   }
   SideStep joined(m::HumanCloseReceipt value) {
@@ -313,13 +320,14 @@ public:
   [[nodiscard]] bool busy() const noexcept { return current_.has_value() || pending_.has_value(); }
   [[nodiscard]] bool faulted() const noexcept { return phase_.state() == S::Faulted; }
   [[nodiscard]] SideStep begin(m::ModelHostPort& model, pr::TransientProjection projection, std::string turn, std::string response, std::uint32_t timeout,
-                               bool stream, bool prompt_debug, m::HumanGenerateKind kind = m::HumanGenerateKind::side_question) {
+                               bool stream, bool prompt_debug, m::HumanGenerateKind kind = m::HumanGenerateKind::side_question, bool measure_only = false) {
     if(busy() || phase_.state() != S::Idle) return {fault(DialogueCode::busy)};
     if(!phase_.dispatch<E::Begin>()) return {fault(DialogueCode::invariant)};
     current_.emplace(Current{std::move(projection), std::move(response), timeout, stream, {std::move(turn)}});
     current_->report.transient = true;
     current_->prompt_debug = prompt_debug;
     current_->kind = kind;
+    current_->measure_only = measure_only;
     auto result = arm<E::Measure>(model, DialogueOperation::prepare, current_->projection.preparation());
     if(auto* error = std::get_if<DialogueFault>(&result)) return fail_before_stream(std::move(*error));
     return {std::get<DialogueWait>(std::move(result))};
@@ -2119,6 +2127,29 @@ public:
     }
     return std::move(result.value);
   }
+  DialogueStep isolated_text(IsolatedText input, TextOperation operation) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!side_available() || side_.busy()) return fault(DialogueCode::busy);
+    if(!settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
+    if((operation != TextOperation::measure && operation != TextOperation::generate) || !valid_identity(input.id) || !valid_identity(input.scope) ||
+       input.scope == "pal:resident" || !valid_identity(input.endpoint) || !valid_identity(input.digest) || !input.generation || !input.timeout_ms ||
+       !input.output || !valid_identity(input.system) || input.user.empty() || !ir::valid_utf8(input.user))
+      return fault(DialogueCode::invalid);
+    m::HostGenerationPolicyQuery policy{std::move(input.endpoint),
+                                        std::move(input.digest),
+                                        input.generation,
+                                        {input.output, input.effort, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
+                                        {},
+                                        false,
+                                        {}};
+    auto captured = pr::TransientProjection::isolated(std::move(input.scope), std::move(input.system), std::move(input.user), std::move(policy),
+                                                      {0, 0, 0, 16, 0, 0, false, false, false, true});
+    if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
+    if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);
+    auto response = input.id + ":answer";
+    return side_result(side_.begin(*model_, std::get<pr::TransientProjection>(std::move(captured)), std::move(input.id), std::move(response), input.timeout_ms,
+                                   false, false, m::HumanGenerateKind::isolated_text, operation == TextOperation::measure));
+  }
   DialogueStep begin_side(DialogueInput input) {
     if(!side_available() || side_.busy()) return fault(DialogueCode::busy);
     if(!settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
@@ -2965,6 +2996,7 @@ std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() { r
 std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_->cancel_reset_offer(); }
 DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }
 std::optional<bool> DialogueOwner::prompt_log(std::optional<bool> setting) { return impl_->prompt_log(setting); }
+DialogueStep DialogueOwner::isolated_text(IsolatedText input, TextOperation operation) { return impl_->isolated_text(std::move(input), operation); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) { return impl_->checkpoint_opening(ticket); }
 DialogueStep DialogueOwner::preflight(DialogueTicket ticket, bool finalization) { return impl_->preflight(ticket, finalization); }
