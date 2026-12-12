@@ -130,7 +130,10 @@ async def dialogue(root: Path, lines: list[str], *, measure: bool = False, check
                     async for frame in session.stream_response(response_to or request):
                         frames.append(frame)
                     terminal = time.perf_counter_ns()
-                    while handle.core.state.active_turns:
+                    # Terminal delivery precedes owner cleanup. Match the legacy
+                    # model switch admission boundary before the next command.
+                    while (handle.core.turn_manager.latest_active_turn_id() is not None
+                           or any(not turn.done() for turn in handle.core.state.turn_tasks.values())):
                         if task.done():
                             task.result()
                         await asyncio.sleep(.01)
