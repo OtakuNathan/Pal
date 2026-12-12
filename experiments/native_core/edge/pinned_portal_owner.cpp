@@ -6,6 +6,7 @@
 #include <atomic>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -13,6 +14,10 @@
 #include "portal/backends/python_api.h"
 
 namespace pal::native_v1::edge {
+struct SessionRelease {
+  void operator()(PyObject* value) const noexcept { Py_DECREF(value); }
+};
+using SessionHandle = std::unique_ptr<PyObject, SessionRelease>;
 struct GenerationId {
   std::uint64_t value;
 };
@@ -23,9 +28,18 @@ struct GenerationId {
 #include "portal/portal.h"
 #include "portal/backends/python.h"
 
-// The only nonstandard argument type is local to this binding. A native generation
-// is never narrowed to Portal's built-in unsigned converter or passed as a float.
+// The pinned backend has no bool converter. Gate decisions must be Python bools.
+// Keep native generation IDs at full width.
 namespace portal {
+template <> struct py_backend::converter<pal::native_v1::edge::SessionHandle> {
+  static optional<pal::native_v1::edge::SessionHandle> from(context_t&, PyObject* value) {
+    if(!value || value == Py_None) return {};
+    return optional<pal::native_v1::edge::SessionHandle>(pal::native_v1::edge::SessionHandle(Py_NewRef(value)));
+  }
+};
+template <> struct py_backend::converter<bool> {
+  static PyObject* to(context_t&, bool accepted) noexcept { return PyBool_FromLong(accepted); }
+};
 template <> struct py_backend::converter<pal::native_v1::edge::GenerationId> {
   static PyObject* to(context_t&, pal::native_v1::edge::GenerationId generation) {
     auto* value = PyLong_FromUnsignedLongLong(generation.value);
@@ -156,15 +170,15 @@ public:
           import_method<SessionSymbols::shutdown>(cls),
       };
       auto factory = portal::import_from<portal::import_symbols::open_session, Backend::import_context_t>("pal_native_edge");
-      auto arrive = [&gates](std::string const& name) -> bool {
+      auto arrive = [&gates](std::string name) -> bool {
         using enum Gate;
         return gates.arrive(tag<Gate>(name, {{"model_stream_open", model_stream_open},
                                              {"first_tool_in_flight", first_tool_in_flight},
                                              {"accepted_round_saved", accepted_round_saved},
                                              {"delivery_pending", delivery_pending}}));
       };
-      auto* handle = portal::call_open_session(factory, launch_config(config_), arrive);
-      session_.emplace(context_, Session::object_t(handle, Backend::ref_policy::owned));
+      auto handle = portal::call_open_session(factory, launch_config(config_), arrive);
+      session_.emplace(context_, Session::object_t(handle.release(), Backend::ref_policy::owned));
     });
   }
 

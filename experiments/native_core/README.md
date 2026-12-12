@@ -18,9 +18,9 @@ artifact is unavailable.
 
 The independent [native CLI entry](bootstrap/README.md) is opt-in via
 `PAL_NATIVE_BUILD_BOOTSTRAP=ON`. It shares the actual configuration
-owner, key owner and journal codec, with Python-free read-only
-`check-config` and `check-checkpoint` commands; complete resident
-composition is not yet implemented there.
+owner, key owner and journal codec. The public `pal run` command
+executes this installed binary. The optional Python plugin image must
+match its ABI. Use the independent CLI tests for resident acceptance.
 
 The driver is `pal-native-demo <native|differential|measure> <script> <wire>`
 (`pal_native/demo.hpp`). It creates a fresh private experiment directory, selects the
@@ -62,9 +62,9 @@ cmake -S experiments/native_core -B build/native_core -G Ninja \
 cmake --build build/native_core -j 4
 ```
 
-Every `*.cpp` under `experiments/native_core` except this module's `demo/` directory is
-composed into the executable, so a missing sibling implementation surfaces as an
-unresolved symbol instead of a silently reduced experiment.
+The `pal-native-demo` target lists its fixture, edge, reference and evidence
+sources explicitly. The standalone resident has its own build graph.
+Adding a resident translation unit does not add its dependencies to the demo.
 
 The developer corpus (this module only, no pinned externals required):
 

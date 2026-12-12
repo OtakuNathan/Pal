@@ -381,30 +381,22 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
 endif()
 
 if(PAL_NATIVE_BUILD_APP)
-    # Compose every module of this experiment tree, including the driver translation
-    # units that need the dependency implementations. The units this library already
-    # provides, plus the CLI entry point, are filtered out so nothing is compiled twice;
-    # a missing sibling implementation surfaces as an unresolved symbol instead of a
-    # silently reduced experiment.
-    file(GLOB_RECURSE PAL_NATIVE_MODULE_SOURCES CONFIGURE_DEPENDS
-        ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX
-        "/demo/(demo_input|evidence_compare|observable_compare|memory_metrics|report|run_plan|stale_receipts|supervisor|main)\\.cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/(live|transport|ir|model|bootstrap)/")
-
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/kernel/resident[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/config/runtime_config[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/identity/(profile_codec|service)[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/(resident_manifest|legacy_display)[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/memory_checkpoint_metadata[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_plan[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_range[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_outbox[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_calendar[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_reference[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/runtime_key[.]cpp$")
-    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/security/archive_redaction[.]cpp$")
-    add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
+    # The isolated differential consumer links only its own implementations.
+    # Production-only translation units have separate targets and dependency pins.
+    add_executable(pal-native-demo
+        corpus/fixture_corpus.cpp
+        demo/incarnation.cpp
+        demo/main.cpp
+        demo/plan_driver.cpp
+        demo/run.cpp
+        edge/edge_session.cpp
+        edge/pinned_portal_owner.cpp
+        edge/portal_owner.cpp
+        edge/sha256.cpp
+        evidence/evidence_format.cpp
+        evidence/evidence_reader.cpp
+        evidence/resident_projection.cpp
+        reference/reference_launch.cpp)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(pal-native-demo PRIVATE
         pal_native_demo_core

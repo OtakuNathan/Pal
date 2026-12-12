@@ -3,11 +3,11 @@
 //
 // open_session is a factory returning a Session object. Portal has no descriptor
 // return for objects and an object_ref must not cross the value channel, so the
-// declaration takes the raw handle and the adapter wraps it in Session::object_t.
+// converter retains the factory result until Session::object_t takes ownership.
 // Everything else is declarative: the adapter calls the declared member symbols only.
 
 BEGIN_CALLABLE_GROUP(open_session)
-    DECL_CALLABLE(PyObject*, const std::string&, CALLABLE(gate_arrive))
+    DECL_CALLABLE(::pal::native_v1::edge::SessionHandle, const std::string&, CALLABLE(gate_arrive))
 END_CALLABLE_GROUP
 
 BEGIN_CLASS(Session)
