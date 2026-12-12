@@ -58,6 +58,7 @@ class FacetToolDescriptor:
     family: str = ""
     module_id: str = "python"
     inspect_registry: bool = False
+    resident_recall: bool = False
 
 
 @dataclass
@@ -234,6 +235,12 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             or descriptor.provider_id != "builtin:execution" or descriptor.mode != "indirect"
         ):
             raise ValueError("invalid native registry inspection owner")
+        if type(descriptor.resident_recall) is not bool or (descriptor.resident_recall and (
+            entry != "pal.plugins_builtin.memory.native_tools" or descriptor.requires_approval
+            or descriptor.provider_id != "builtin:memory" or descriptor.mode != "direct"
+            or descriptor.alias != "recall_memory" or descriptor.canonical != "op_memory_recall"
+        )):
+            raise ValueError("invalid resident recall owner")
         if descriptor.alias in pending:
             raise ValueError(f"duplicate tool alias: {descriptor.alias}")
         snapshot = replace(
@@ -309,6 +316,7 @@ def describe_tool_facet(root: str) -> str:
             "tags": list(desc.tags),
             "input_schema": desc.input_schema,
             "inspect_registry": desc.inspect_registry,
+            "resident_recall": desc.resident_recall,
         })
     described: dict[str, Any] = {
         "ok": True,

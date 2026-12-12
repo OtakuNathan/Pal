@@ -738,11 +738,22 @@ class PythonReviewFactory final : public ReviewProviderFactory {
   std::string module_;
   ReviewProviderSelection selection_;
   const bool refresh_;
+  std::optional<bool> recall_available_;
 
 public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
   std::unique_ptr<recall::Operation> make_recall() noexcept override {
+    // Optional for review-only providers. Probe once per mounted factory
+    // when the resident actually declares the tool.
+    if(selection_.generation.empty()) return {};
+    if(!recall_available_)
+      recall_available_ = checked(false, [&] {
+        auto name = module_.c_str();
+        auto port = portal::import_from<portal::import_symbols::recall_facet, Backend::context_t>(name);
+        return true;
+      });
+    if(!*recall_available_) return {};
     return std::unique_ptr<recall::Operation>(new(std::nothrow) PythonRecallOperation(module_, selection_));
   }
   std::unique_ptr<ReviewBindingOperation> make_binding() noexcept override {
@@ -950,6 +961,15 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     auto module_id = item.value("module_id", std::string("python"));
     auto mode = mode_str == "indirect" ? execution::Mode::indirect : execution::Mode::direct;
     const bool provider_visible = (mode == execution::Mode::direct);
+    if(item.contains("resident_recall")) {
+      if(!item["resident_recall"].is_boolean()) return std::string("invalid resident recall flag");
+      if(item["resident_recall"].get<bool>()) {
+        if(manifest.resident_recall || !provider_visible || alias != "recall_memory" || canonical != "op_memory_recall" || space != "operation" ||
+           module_id != "memory")
+          return std::string("invalid resident recall route");
+        manifest.resident_recall = true;
+      }
+    }
     if(item.contains("inspect_registry")) {
       if(!item["inspect_registry"].is_boolean()) return std::string("invalid registry inspection flag");
       if(item["inspect_registry"].get<bool>()) {

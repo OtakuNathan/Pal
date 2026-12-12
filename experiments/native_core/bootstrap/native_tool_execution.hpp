@@ -1,6 +1,7 @@
 #pragma once
 #include "tool_execution_port.hpp"
 #include "tool_facet.hpp"
+#include "../history/memory_recall_facet.hpp"
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,6 +20,11 @@ struct ToolHostError {
   std::string diagnostic;
 };
 
+struct RecallBinding {
+  std::string provider;
+  std::unique_ptr<memory::recall::Operation> operation;
+};
+using BindRecall = std::function<RecallBinding()>;
 struct NativeToolHostOptions {
   std::vector<NativeToolSpec> native_tools;
   std::unique_ptr<ToolFacet> facet{};
@@ -26,6 +32,7 @@ struct NativeToolHostOptions {
   std::size_t max_inline_chars = 65536;
   std::string snapshot_root;
   bool expose_snapshot_reader = false;
+  BindRecall bind_recall{};
 };
 
 class NativeToolExecutionHost final : public ToolExecutionPort {

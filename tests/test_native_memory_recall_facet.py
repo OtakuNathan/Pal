@@ -53,3 +53,32 @@ def test_stale_result_cannot_escape_after_switch(tmp_path, monkeypatch):
     monkeypatch.setattr(facet.SQLiteVecL3Plugin, "recall", switch)
     reply = facet.recall_facet(str(tmp_path), generation, REQUEST, EMBEDDING)
     assert called and reply[:4] == (False, PROVIDER, "", "") and reply[-1]
+
+
+def test_recall_query_reads_published_fact_without_usage_writes(tmp_path, monkeypatch):
+    from pal.memory.contracts import L3CommitRequest
+    from pal.memory.embedding import HashingEmbedder
+
+    storage = MemoryStorage(tmp_path)
+    generation = storage.create_initial()
+    embedder = HashingEmbedder()
+    writer = facet.SQLiteVecL3Plugin(
+        service=facet._ProjectionWithoutL2(), repository=storage.open(), embedder=embedder,
+    )
+    try:
+        ref = writer.commit(L3CommitRequest(
+            kind="fact", title="Pal architecture", summary="Native owner", search_text="Pal native owner source",
+        )).document_id
+        before = writer.repository.get_document(ref)
+    finally:
+        writer.close()
+    monkeypatch.setattr(facet, "build_ollama_embedding_provider_from_config", lambda _: embedder)
+    query = (PROVIDER, "", "warm", "", "summary", "", ("Pal native owner",), (), "fact", 5)
+    ok, provider, hits, metadata, diagnostic = facet.recall_facet(str(tmp_path), generation, query, EMBEDDING)
+    assert ok and provider == PROVIDER and not diagnostic
+    assert [item["document_id"] for item in json.loads(hits)] == [ref]
+    reader = storage.open(generation, read_only=True)
+    try:
+        assert reader.get_document(ref) == before
+    finally:
+        reader.close()

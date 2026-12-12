@@ -26,6 +26,7 @@ struct ToolFacetManifest {
   std::optional<execution::search::Manifest> search_rank;
   bool expose_discovery_builtins = false;
   bool inspect_registry = false;
+  bool resident_recall = false;
 };
 
 struct ToolFacetInvokeRequest {

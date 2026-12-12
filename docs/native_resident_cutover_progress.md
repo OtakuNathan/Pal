@@ -21200,3 +21200,22 @@ fails Memcheck. No dependency downgrade, suppression or host activation.
 These measure the local path with simulated inference. Tool counts (11 vs
 8) and request sizes differ. The native fixture mounts only the execution
 provider and lacks the legacy memory actions. Recheck after surface parity.
+
+### Resident tool registration and generation-bound memory reads
+
+* 01549b9e and 9df7efe4 limit approval and search publication to a single
+  registration scope. A later permissive plugin cannot authorize another
+  module's tool. Retained callbacks expire, and rejection is not-started.
+  The staged package and installation checks passed 45 before ABI 28.
+* 8dec0b62 and 8495e0cb introduced a physical SQLite read operation.
+  Direct Portal projection of legacy-seeded hits and misses matched the
+  pinned oracle for text and structured output. The initial hit found a
+  review-only L2 callback, now separated from read projection.
+* ABI 29 binds the resident operation through the explicit
+  pal.plugins_builtin.memory.native_tools declaration. The FF worker
+  receives the prepared query and its owning operation. Real socket test
+  covers invalid input, wrong provider and a successful exact read in
+  one batch followed by the next model response. Role roots are excluded.
+  A separate hashed-embedding fixture checks semantic reads. Local focused
+  regression passed 117. This read path does not increment usage, refresh
+  indexes or expose writes. A new package is required after ABI changes.

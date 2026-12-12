@@ -436,3 +436,22 @@ def test_foreign_search_record_rolls_back_both_mounts(tmp_path, monkeypatch):
     assert facet.open_tool_facet(str(tmp_path)) == 1
     assert closed == ["second", "first"]
     assert not json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"]
+
+
+def test_resident_memory_contract_excludes_role_roots_and_legacy_execution(tmp_path):
+    root = str(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({
+        "modules": ["pal.plugins_builtin.memory.native_tools"],
+    }))
+    (tmp_path / "role_pack.json").write_text("{}")
+    assert facet.open_tool_facet(root) == 1
+    (tmp_path / "role_pack.json").unlink()
+    assert facet.open_tool_facet(root) == 0
+    try:
+        tool, = json.loads(facet.describe_tool_facet(root))["tools"]
+        assert tool["resident_recall"] and tool["canonical"] == "op_memory_recall"
+        result = facet.invoke_tool_facet(root, ("turn", "call", tool["alias"], tool["canonical"], "{}", "direct", 0, 0, 1))
+        assert not result[1] and "resident provider binding" in result[3]
+    finally:
+        facet.close_tool_facet(root)

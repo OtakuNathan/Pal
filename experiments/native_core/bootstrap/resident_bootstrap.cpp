@@ -1396,6 +1396,12 @@ public:
           return false;
         }
         tool_options.facet = std::move(scope.facet);
+        // Resolve on the owner loop for each invocation. The FF worker
+        // receives an owning operation, never this or the mutable directory.
+        tool_options.bind_recall = [this]() -> RecallBinding {
+          if(!review_bound() || swap_busy()) return {};
+          return {review_selection_->provider, review_provider_->make_recall()};
+        };
         tool_options.snapshot_root = (std::filesystem::path(root_) / "data/result-snapshots").string();
         tool_retirement_ = std::move(scope.retirement);
       }
