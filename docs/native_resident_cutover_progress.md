@@ -22538,3 +22538,24 @@ with three warnings and no skips. Domain mypy passed 148 files. The
 installed binary SHA-256 matches iso147. The source probe returned
 no_known_blockers and release_ready=false. No full release run or
 production activation. Stages 5 and 6 remain open.
+
+### 2026-12-12 — Stage 5 scoped MCP artifact inputs
+
+An installed service can bind several artifact consumers in one immutable
+generation. Browser retains the single-consumer registration. Artifact
+owns active-turn lookup and access to its records. MCP owns conversion
+and validation. No mutable resolver on a shared Manager, new resident
+operation, state transition or ABI change.
+
+The iso152 installed socket fixture imported a file, replaced the MCP
+Manager through manage_plugin and delivered its base64 representation to
+the stdio peer in the same turn. Direct declarations stayed identical.
+A second fixture proved inactive turn rejection, withdrawal without peer
+dispatch, literal input without a producer, original binding lifetime,
+reattachment and independent base64 and data URL consumers.
+
+Focused suites passed 255 cases with 19 warnings. All four initial browser
+skips passed on rerun with the private Chromium assets. The expanded MCP
+fixture passed all 12 cases. Domain mypy passed 148 files. Source probe
+no_known_blockers, release_ready=false. Live projection changes, prompt
+skill publication and full composition remain open. No activation.

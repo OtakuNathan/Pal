@@ -295,7 +295,13 @@ locally. A successful call with invalid declared output reports an applied
 effect and prohibits retry. Only the projected output enters the validation
 diagnostic.
 
+Each configured artifact input binds to the Artifact service for that
+generation. Artifact derives the scope from the active turn. MCP converts
+the owned local representation, checks the original server schema and
+enforces the transport size limit. With no Artifact service, literal
+parameters still work. Artifact references fail before dispatch. Removing
+or replacing Artifact leaves outstanding calls on their original binding.
+
 This path does not yet publish changes from in-place rescans, management
-operations or quarantine, register declared prompt skills, or resolve
-scoped artifact inputs. The broader lifecycle described above applies to
-the legacy host.
+operations or quarantine, or register declared prompt skills. The broader
+lifecycle described above applies to the legacy host.

@@ -104,8 +104,15 @@ def resolve_artifact_input(context, artifact_id: str, representation: str, call:
     service = context.port_registry.get('artifact:artifact')
     if service is None:
         raise McpArtifactInputError('Artifact service is unavailable')
+    return resolve_local_input(lambda: service.info(artifact_id, str(scope)), representation)
+
+
+def resolve_local_input(info: Callable[[], dict[str, Any]], representation: str) -> str:
+    """Convert only the representation returned by a scoped Artifact lookup."""
+    if representation not in _REPRESENTATIONS:
+        raise McpArtifactInputError('Unsupported artifact representation')
     try:
-        artifact = dict(service.info(artifact_id, str(scope)).get('artifact') or {})
+        artifact = dict(info().get('artifact') or {})
         local = dict((artifact.get('metadata') or {}).get('local_file') or {})
         path_text = str(local.get('preferred_path') or '')
         if not path_text:

@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from pal.artifact.capabilities import ArtifactIntrospectionProvider
 from pal.artifact.models import ArtifactHotStateModel, ArtifactRecordModel, ArtifactRepresentationModel
@@ -90,11 +91,17 @@ def register_native_tools(
             raise NativeToolMountError("artifact: invalid stored import result")
         return result
 
+    def info_for_turn(artifact_id: str, turn_id: str) -> dict[str, Any]:
+        scope = host.artifact_scope_for_turn(turn_id)
+        if not scope:
+            raise ValueError("artifact_scope_unavailable")
+        return service.info(artifact_id, scope)
+
     session = mount_native_tool_provider(
         register, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
         actions=NATIVE_ARTIFACT_ALIASES, run_coroutines=True, custody={"import_artifact": custody},
     )
-    return replace(session, artifacts=native_tool_facet.FacetArtifactPort(import_stored, custody))
+    return replace(session, artifacts=native_tool_facet.FacetArtifactPort(import_stored, custody, info_for_turn))
 
 
 def _prepare_tables(path: Path) -> None:

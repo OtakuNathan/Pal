@@ -199,6 +199,7 @@ class FacetTaskEvents:
 class FacetArtifactPort:
     import_stored: Callable[[StoredArtifact, str, str], Awaitable[CapabilityResult]]
     custody: Callable[[CapabilityResult], FacetDeliveryHandle | None]
+    info_for_turn: Callable[[str, str], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -218,6 +219,7 @@ class FacetToolSession:
     control_commands: tuple[ControlCommandSpec, ...] = ()
     control_action_handlers: Mapping[str, ControlActionSpec] = field(default_factory=dict)
     control_interactions: tuple[ControlInteractionSpec, ...] = ()
+    artifact_consumers: Mapping[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -529,7 +531,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         session.close_callbacks[entry] = closer
     if pending.keys() & session.tools.keys():
         raise ValueError("duplicate tool alias across providers")
-    consumer = None
+    consumers = {}
     if isinstance(result, FacetToolSession):
         if result.control_commands or result.control_action_handlers or result.control_interactions:
             if entry not in session.control_providers:
@@ -537,15 +539,21 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             from pal.plugins.native_controls import Callbacks
             session.controls[entry] = Callbacks(session.generation, tuple(result.control_commands),
                                                 tuple(result.control_action_handlers.items()), tuple(result.control_interactions))
-        consumer = result.artifact_consumer
-        if consumer is not None and (
-            entry not in session.service_providers or consumer[0] not in pending or not callable(consumer[1])
-        ):
+        consumers = dict(result.artifact_consumers)
+        if result.artifact_consumer is not None:
+            alias, bind = result.artifact_consumer
+            if alias in consumers:
+                raise ValueError("duplicate artifact consumer attachment")
+            consumers[alias] = bind
+        if consumers and (entry not in session.service_providers or any(
+            alias not in pending or not callable(bind) for alias, bind in consumers.items()
+        )):
             raise ValueError("invalid artifact consumer attachment")
         if result.artifacts is not None:
             if (entry != _ARTIFACT_PROVIDER or session.artifacts is not None
                     or not isinstance(result.artifacts, FacetArtifactPort)
-                    or not callable(result.artifacts.import_stored) or not callable(result.artifacts.custody)):
+                    or not callable(result.artifacts.import_stored) or not callable(result.artifacts.custody)
+                    or not callable(result.artifacts.info_for_turn)):
                 raise ValueError("invalid artifact owner attachment")
             session.artifacts = result.artifacts
         if result.events is not None:
@@ -572,7 +580,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         transform = service.transform if service.transform and service.transform.alias == alias else None
         session.tools[alias] = _RegisteredTool(
             descriptor, handler, policy, background_reader, service.publish_captures, transform,
-            _ArtifactConsumer(handler, consumer[1]) if consumer and consumer[0] == alias else None,
+            _ArtifactConsumer(handler, consumers[alias]) if alias in consumers else None,
         )
 
 

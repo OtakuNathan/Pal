@@ -13,11 +13,12 @@ from tests.isolated_demo.developer.test_native_active_tools import (
     _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
 from tests.native_service_fixture import installed_services
+from tests.test_native_artifact_read_repository import native_module  # noqa: F401
 
 MCP = "pal.plugins_builtin.mcp.native_tools"
 
 
-def _server(root):
+def _server(root, *, artifacts=False):
     server = root / "peer.py"
     server.write_text(r'''import json, sys
 from pathlib import Path
@@ -30,8 +31,8 @@ for line in sys.stdin:
         result = {"protocolVersion":"2025-06-18", "capabilities":{"tools":{}, "prompts":{}},
                   "serverInfo":{"name":"demo", "version":"1"}}
     elif method == "tools/list":
-        result = {"tools":[{"name":"echo", "inputSchema":{"type":"object", "properties":{"word":{"type":"string"}},
-                  "required":["word"], "additionalProperties":False}}]}
+        result = {"tools":[{"name":name, "inputSchema":{"type":"object", "properties":{"word":{"type":"string"}},
+                  "required":["word"], "additionalProperties":False}} for name in ("echo", "copy")]}
     elif method == "prompts/list":
         result = {"prompts":[{"name":"brief"}]}
     elif method == "tools/call":
@@ -49,6 +50,7 @@ for line in sys.stdin:
     folder.mkdir(parents=True)
     (folder / "demo.json").write_text(json.dumps({
         "server_id": "demo", "command": sys.executable, "args": [str(server)],
+        "artifact_inputs": {"echo": {"word": "base64"}, "copy": {"word": "data_url"}} if artifacts else {},
         "request_timeout_ms": 3000, "startup_timeout_ms": 3000,
     }))
 
@@ -222,3 +224,91 @@ def test_mcp_existing_manager_retains_ownership():
             assert owner.process.poll() is None
         finally:
             owner.stop_manager()
+
+
+def test_mcp_scoped_artifacts_follow_binding_generation(native_module):
+    artifact = "pal.plugins_builtin.artifact.native_tools"
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        root = Path(d)
+        _server(root, artifacts=True)
+        _declare(root)
+        (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": [MCP, artifact]}))
+        source = root / "sample.txt"
+        source.write_text("abc")
+        assert facet.open_installed_tool_facet(d, "", (("mcp", "0.1.0"), ("artifact", "1.0.0"))) == 0
+        try:
+            assert facet.lifecycle_tool_facet(d, 1, "turn") == 0
+            tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(d))["tools"]}
+
+            def invoke(generation, alias, args, turn="turn"):
+                row = tools[alias]
+                return facet.invoke_tool_generation(d, generation, (
+                    turn, "call", alias, row["canonical"], json.dumps(args), row["mode"], 0, 0, 1,
+                ))
+
+            imported = invoke(1, "import_artifact", {"path": str(source)})
+            assert imported[1], imported
+            assert facet.settle_tool_delivery_facet(d, imported[11], 1) == 0
+            assert facet.settle_tool_delivery_facet(d, imported[11], 3) == 0
+            args = {"word": {"artifact_id": json.loads(imported[4])["artifact_id"]}}
+            echo = "call_mcp_demo_echo"
+            refused = ("rejected", "not_started", "correct_input")
+            assert invoke(1, echo, args, "inactive")[-1] == refused
+            assert json.loads(facet.stage_tool_generation(d, 1, 2, artifact, False))["ok"]
+            assert invoke(2, echo, args)[-1] == refused
+            assert not (root / "calls").exists()
+            assert invoke(1, echo, args)[1]
+            assert invoke(2, echo, {"word": "literal"})[1]
+            assert facet.release_tool_generation(d, 1) == 0
+            assert json.loads(facet.stage_tool_generation(d, 2, 3, artifact, True))["ok"]
+            assert invoke(2, echo, args)[-1] == refused
+            assert invoke(3, echo, args)[1]
+            assert invoke(3, "call_mcp_demo_copy", args)[1]
+            assert (root / "calls").read_text().splitlines() == [
+                "YWJj", "literal", "YWJj", "data:text/plain;base64,YWJj",
+            ]
+        finally:
+            assert facet.close_tool_facet(d) == 0
+
+
+def test_installed_mcp_uses_artifact_after_manager_reload():
+    import re
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        root = Path(d)
+        _server(root, artifacts=True)
+        source = root / "sample.txt"
+        source.write_text("abc")
+        requests = []
+
+        def respond(req):
+            requests.append(req)
+            index = len(requests)
+            if index == 1:
+                alias, args = "import_artifact", {"path": str(source)}
+            elif index == 2:
+                alias, args = "manage_plugin", {"name": "mcp", "operation": "reload"}
+            elif index == 3:
+                match = re.search(r"\bart_[0-9a-f]{16}\b", _message_texts(req))
+                if not match:
+                    return _text_reply("missing", "Missing artifact.")
+                alias, args = "call_mcp_demo_echo", {"word": {"artifact_id": match.group()}}
+            else:
+                return _text_reply("done", "Artifact complete.")
+            return _tool_calls_reply(f"op{index}", [(f"call{index}", "call_tool", {"alias": alias, "arguments": args})])
+
+        server, url = _start_model_server(respond)
+        try:
+            client = McpManagerClient(root, request_timeout_seconds=5)
+            with installed_services(root, url, "artifact", "mcp", management=True):
+                pid = client.health_sync()["manager_pid"]
+                frames = _send_socket_turn(root / "pal.sock", "Process the local fixture.")
+                assert "Artifact complete." in str(frames), (frames, _message_texts(requests[-1])[-1800:])
+                assert client.health_sync()["manager_pid"] != pid
+                texts = _message_texts(requests[-1])
+                assert "peer-returned-YWJj" in texts, texts[-1800:]
+                assert (root / "calls").read_text().splitlines() == ["YWJj"]
+                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        finally:
+            server.shutdown()
+            server.server_close()

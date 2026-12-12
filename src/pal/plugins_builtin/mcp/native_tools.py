@@ -13,10 +13,12 @@ from referencing.exceptions import Unresolvable
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.contracts import CapabilityCall
 from pal.execution.native_tool_facet import (
-    FacetApprovalPolicy, FacetReceipt, FacetToolHandler, FacetToolOutcome, FacetToolSession,
+    FacetApprovalPolicy, FacetArtifactPort, FacetToolDescriptor, FacetReceipt, FacetToolHandler, FacetToolOutcome, FacetToolSession,
 )
 from pal.execution.tool_facade import EffectReceipt, McpToolOutput, render_invalid_arguments
 from pal.execution.tool_registry import CompiledToolRecord, ToolRegistryGeneration, compile_registry_generation
+from pal.mcp.artifact_inputs import resolve_local_input
+from pal.mcp.compiler import McpToolCall
 from pal.mcp.model import McpDiscoverySnapshot
 from pal.mcp.plugin import McpManagerPluginProvider, _STARTUP_RESCAN_TIMEOUT_SECONDS
 from pal.plugins_builtin.native_service_guard import check_service_root
@@ -92,9 +94,19 @@ class _ResidentMcp(McpManagerPluginProvider):
         self.last_error = str(payload.get("last_error") or "")
 
 
-def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration) -> FacetToolHandler:
+def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
+             artifacts: FacetArtifactPort | None = None) -> FacetToolHandler:
     if not record.is_mcp:
         raise NativeToolMountError("mcp: unexpected internal record")
+    action = record.binding.callable
+    if artifacts is not None:
+        if not isinstance(action, McpToolCall) or not action.inputs.fields:
+            raise NativeToolMountError("mcp: unexpected artifact binding")
+
+        def resolve(artifact_id: str, representation: str, call: CapabilityCall) -> str:
+            return resolve_local_input(lambda: artifacts.info_for_turn(artifact_id, call.meta["turn_id"]), representation)
+
+        action = replace(action, artifact_resolver=resolve)
     # A service schema must never cause a network fetch on the resident lane.
     registry = Registry()
     inputs = Draft202012Validator(record.input_schema, registry=registry)
@@ -129,7 +141,7 @@ def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration) -> 
             )
         call = CapabilityCall(name=record.canonical_path, args=args,
                               meta={"turn_id": ctx["turn_id"], "call_id": ctx["call_id"]})
-        result = record.binding.callable(call)
+        result = action(call)
         if tool and result.status == RuntimeStatus.OK:
             # A successful tools/call is already externally applied. A
             # contract failure cannot make it safe to repeat the effect.
@@ -169,10 +181,22 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
         subtree = projection.mounted_subtree
         generation = compile_registry_generation(generation_id=1, mounted_subtrees={"mcp": subtree})
         search = dict(static.search_records)
-        for alias, record in {**generation.direct_aliases, **generation.indirect_aliases}.items():
+        records = {**generation.direct_aliases, **generation.indirect_aliases}
+
+        def bind(port: FacetArtifactPort, descriptor: FacetToolDescriptor) -> FacetToolHandler:
+            record = records[descriptor.alias]
+            if facet_descriptor(record, generation) != descriptor:
+                raise NativeToolMountError("mcp: changed artifact consumer declaration")
+            return _handler(record, generation, port)
+
+        consumers = {}
+        for alias, record in records.items():
+            action = record.binding.callable
+            if isinstance(action, McpToolCall) and action.inputs.fields:
+                consumers[alias] = bind
             register(facet_descriptor(record, generation), _handler(record, generation))
             search[alias] = generation.search_records[alias]
-        return FacetToolSession(close=close, search_records=search)
+        return FacetToolSession(close=close, search_records=search, artifact_consumers=consumers)
     except BaseException:
         close()
         raise
