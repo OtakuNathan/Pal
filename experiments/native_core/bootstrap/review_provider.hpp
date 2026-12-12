@@ -1,4 +1,5 @@
 #pragma once
+#include "../history/memory_recall_facet.hpp"
 #include "../history/review_facet.hpp"
 #include "../history/memory_index_refresh.hpp"
 #include "../history/memory_swap_facet.hpp"
@@ -53,6 +54,7 @@ public:
 };
 class ReviewProviderFactory {
 public:
+  virtual std::unique_ptr<memory::recall::Operation> make_recall() noexcept { return {}; }
   virtual std::unique_ptr<ReviewBindingOperation> make_binding() noexcept = 0;
   virtual std::unique_ptr<ReviewProviderOperation> make() noexcept = 0;
   virtual std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept { return {}; }

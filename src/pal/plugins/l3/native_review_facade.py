@@ -58,6 +58,22 @@ class _ProjectionWithoutL2:
         raise RuntimeError("review-only provider does not admit recall")
 
 
+class _ReadWithoutL2:
+    """C++ projects the returned hits. This resident has no L2 heat or entries."""
+
+    def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
+        _ = entries, touch, top_of_mind
+
+    def record_l3_recall(self, entries: list[L2Entry], hits: list[dict[str, Any]]) -> None:
+        _ = entries, hits
+
+    def project_mutation(self, result: L3MutationResult) -> None:
+        raise RuntimeError("recall-only provider cannot publish mutations")
+
+    def remove_projected_entries(self, entry_ids: list[str]) -> None:
+        raise RuntimeError("recall-only provider cannot remove entries")
+
+
 def _reply(code: int, *, digest: str = "", refs: str = "", result: str = "",
            status: str = "", diagnostic: str = "") -> ReviewReceipt:
     return code, digest, refs, result, status, diagnostic
@@ -101,7 +117,7 @@ def recall_facet(root: str, generation: str, request: RecallQuery, embedding_val
             if repository.generation_id != generation or storage.committed_binding() != binding:
                 return refused
             provider = SQLiteVecL3Plugin(
-                service=_ProjectionWithoutL2(), repository=repository, provider_id=provider_id,
+                service=_ReadWithoutL2(), repository=repository, provider_id=provider_id,
                 embedding_provider=embedding, use_default_embedding=False, read_only=True,
             )
             result = provider.recall(query)

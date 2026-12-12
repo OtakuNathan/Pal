@@ -1,4 +1,5 @@
 #pragma once
+#include "memory_recall_facet.hpp"
 #include "../persistence/legacy_display.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/text_trim.hpp"
@@ -15,16 +16,6 @@ struct Input {
   std::vector<std::string> queries, topic_scope;
   std::optional<std::string> kind;
   int limit{5};
-};
-struct Query {
-  std::string provider, mem_ref, level, task_id, view, scope;
-  std::vector<std::string> queries, topic_scope;
-  std::optional<std::string> kind;
-  int limit;
-};
-struct FacetReply {
-  bool accepted{};
-  std::string provider, hits, metadata, diagnostic;
 };
 struct Receipt {
   Code code{};

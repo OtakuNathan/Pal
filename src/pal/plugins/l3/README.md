@@ -63,3 +63,12 @@ lineages, and the physical mount imports only the selected provider.
 Changing an observed plugin/module/version requires image retirement,
 not a silently reused Python module. This does not install packages or
 reload an existing interpreter module.
+
+The independent resident's physical language ABI 28 adds a typed recall
+operation to the selected provider factory. The operation captures a
+generation and embedding configuration by value. The SQLite plugin checks
+the committed binding before opening, after acquiring its reader lease and
+before returning the result. It opens read-only, never provisions storage,
+and returns hits and metadata for C++ projection. There is no L2 heat
+publication. This read path does not refresh indexes or increment usage.
+The operation alone does not advertise a tool or authorize mutations.

@@ -1,4 +1,5 @@
 #include "resident_bootstrap.hpp"
+#include "../history/memory_recall.hpp"
 #include "python_human_queue.hpp"
 #include "memory_swap_work.hpp"
 #include "runtime_root_lease.hpp"
@@ -41,6 +42,20 @@ int swap_worker(std::string root, std::string id, std::string mode) {
         cfg.embedding_ollama_remote_timeout_seconds, cfg.embedding_ollama_fallback_cooldown_seconds}},
       true);
   if(!factory) return 2;
+  if(mode == "recall") {
+    namespace recall = n::memory::recall;
+    auto operation = factory->make_recall();
+    if(!operation) return 2;
+    recall::Input input{};
+    input.active_provider = "sqlite_vec_l3";
+    input.mem_ref = std::move(id);
+    input.kind = "fact";
+    auto* state = PyEval_SaveThread();
+    auto result = recall::run(std::move(input), [&operation](recall::Query q) { return operation->invoke(std::move(q)); });
+    PyEval_RestoreThread(state);
+    return output({{"code", static_cast<int>(result.code)}, {"text", result.text}, {"structured", result.structured}, {"diagnostic", result.diagnostic}}) ? 0
+                                                                                                                                                          : 2;
+  }
   uv_loop_t loop{};
   if(uv_loop_init(&loop)) return 2;
   std::optional<w::Receipt> joined;

@@ -112,3 +112,52 @@ def test_real_native_swap_worker_owns_postpublication_receipts(tmp_path, provide
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+RECALL_ORACLE = """
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from pal.memory.capabilities import MemoryIntrospectionProvider
+from pal.memory.storage import MemoryStorage
+from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+from pal.shared import IntrospectionCall
+
+repo = MemoryStorage(Path(sys.argv[1]), read_only=True).open("initial", read_only=True)
+provider = SQLiteVecL3Plugin(service=SimpleNamespace(project_l3_entries=lambda *a, **k: None),
+    repository=repo, read_only=True, use_default_embedding=False)
+try:
+    selector = SimpleNamespace(active_provider_id="sqlite_vec_l3", resolver=lambda _: provider)
+    result = MemoryIntrospectionProvider(SimpleNamespace(l3_selector=selector), None).recall(
+        IntrospectionCall("recall_memory", {"mem_ref": json.load(sys.stdin), "kind": "fact"}))
+    print(json.dumps({"text": result.llm_text, "structured": result.structured}))
+finally:
+    provider.close()
+"""
+
+
+def test_recall_published_legacy_fact_through_native_provider(tmp_path, provider):
+    url, _ = provider
+    root = tmp_path / "runtime"
+    _seed(root, url)
+    _legacy(root, SEED, {})
+    refs = _index_rows(root)
+    assert refs
+    driver = _build() / "native_python_channel_driver"
+    if not driver.is_file():
+        pytest.skip("actual native language worker build not supplied")
+    for ref, count in [(refs[0][0], 1), ("fact:missing", 0)]:
+        result = subprocess.run(
+            [str(driver), "--swap-worker", str(root), ref, "recall"],
+            env=_edge_environment(), text=True, capture_output=True, timeout=30,
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        reply = json.loads(result.stdout)
+        assert reply["code"] == 0, reply
+        payload = json.loads(reply["structured"])
+        assert {"structured": payload, "text": reply["text"]} == _legacy(root, RECALL_ORACLE, ref)
+        assert payload["hit_count"] == count
+        assert payload["metadata"]["lookup_status"] == ("found" if count else "not_found")
+        if count:
+            assert ref in reply["text"]
+    assert _index_rows(root) == refs

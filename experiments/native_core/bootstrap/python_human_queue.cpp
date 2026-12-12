@@ -13,6 +13,7 @@
 namespace b = pal::native_v1::bootstrap;
 namespace c = pal::native_v1::channel;
 namespace h = pal::native_v1::history;
+namespace recall = pal::native_v1::memory::recall;
 namespace review = pal::native_v1::memory::review_coordinator;
 namespace portal {
 namespace {
@@ -53,6 +54,38 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       std::move(frame));
 }
 }
+template <> struct py_backend::converter<recall::Query> {
+  static PyObject* to(context_t& ctx, recall::Query value) {
+    auto text = [&](std::string field) { return converter<std::string>::to(ctx, std::move(field)); };
+    auto strings = [&](std::vector<std::string> values) -> PyObject* {
+      Ref items(PyTuple_New(static_cast<Py_ssize_t>(values.size())), Backend::ref_policy::owned);
+      if(!items) return nullptr;
+      for(std::size_t i = 0; i < values.size(); ++i) {
+        auto* item = text(std::move(values[i]));
+        if(!item) return nullptr;
+        PyTuple_SET_ITEM(items.get(), static_cast<Py_ssize_t>(i), item);
+      }
+      return items.release();
+    };
+    return Py_BuildValue("(NNNNNNNNNi)", text(std::move(value.provider)), text(std::move(value.mem_ref)), text(std::move(value.level)),
+                         text(std::move(value.task_id)), text(std::move(value.view)), text(std::move(value.scope)), strings(std::move(value.queries)),
+                         strings(std::move(value.topic_scope)), value.kind ? text(std::move(*value.kind)) : Py_NewRef(Py_None), value.limit);
+  }
+};
+template <> struct py_backend::converter<recall::FacetReply> {
+  static optional<recall::FacetReply> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 5 || !PyBool_Check(PyTuple_GET_ITEM(row, 0))) return {};
+    std::array<std::string, 4> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto* field = PyTuple_GET_ITEM(row, i + 1);
+      if(!PyUnicode_CheckExact(field)) return {};
+      auto text = string_value(ctx, field);
+      if(!text) return {};
+      fields[i] = std::move(*text);
+    }
+    return recall::FacetReply{PyTuple_GET_ITEM(row, 0) == Py_True, std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3])};
+  }
+};
 template <> struct py_backend::converter<b::ReviewEmbeddingConfiguration> {
   static PyObject* to(context_t& ctx, b::ReviewEmbeddingConfiguration value) {
     Ref urls(PyTuple_New(static_cast<Py_ssize_t>(value.remote_urls.size())), Backend::ref_policy::owned);
@@ -627,6 +660,22 @@ public:
     });
   }
 };
+class PythonRecallOperation final : public recall::Operation {
+  std::string module_;
+  ReviewProviderSelection selection_;
+
+public:
+  PythonRecallOperation(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  recall::FacetReply invoke(recall::Query request) noexcept override {
+    recall::FacetReply unavailable{false, selection_.provider, {}, {}, "Memory recall provider unavailable."};
+    if(request.provider != selection_.provider || selection_.generation.empty()) return unavailable;
+    return checked(std::move(unavailable), [&] {
+      auto module = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::recall_facet, Backend::context_t>(module);
+      return portal::call_recall_facet(port, selection_.root, selection_.generation, std::move(request), selection_.embedding);
+    });
+  }
+};
 class PythonReviewOperation final : public ReviewProviderOperation {
   std::string module_;
   ReviewProviderSelection selection_;
@@ -693,6 +742,9 @@ class PythonReviewFactory final : public ReviewProviderFactory {
 public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
+  std::unique_ptr<recall::Operation> make_recall() noexcept override {
+    return std::unique_ptr<recall::Operation>(new(std::nothrow) PythonRecallOperation(module_, selection_));
+  }
   std::unique_ptr<ReviewBindingOperation> make_binding() noexcept override {
     return std::unique_ptr<ReviewBindingOperation>(new(std::nothrow) PythonReviewBinding(module_, selection_));
   }
