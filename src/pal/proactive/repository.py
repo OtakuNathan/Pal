@@ -10,6 +10,21 @@ from pal.proactive.contracts import ProactiveDefinition
 from pal.proactive.models import ProactiveDefinitionModel, ProactiveRunModel
 from pal.shared import ProactiveTriggerEvent
 
+
+class _DefinitionRow(Protocol):
+    """Instance values returned by Peewee after descriptor lookup."""
+    proactive_id: str
+    goal: str
+    method: str
+    skill_refs_blob: list[str]
+    out_channel_id: str | None
+    schedule_blob: dict[str, object]
+    out_reply_target_blob: dict[str, object]
+    enabled: bool
+    next_due_at_utc: str | None
+    last_run_at_utc: str | None
+
+
 class ProactiveRepositoryPort(Protocol):
     def upsert_definition(self, definition: ProactiveDefinition, *, next_due_at_utc: str | None = None) -> object:
         ...
@@ -115,26 +130,25 @@ class ProactiveRepository(ProactiveRepositoryPort):
         return instance
 
     def list_definitions(self) -> list[StoredProactiveDefinition]:
-        items: list[StoredProactiveDefinition] = []
         query = self.definitions.select().order_by(self.definitions.proactive_id)
-        for row in query:
-            items.append(
-                StoredProactiveDefinition(
-                    definition=ProactiveDefinition(
-                        proactive_id=row.proactive_id,
-                        goal=row.goal,
-                        method=row.method,
-                        skill_refs=list(row.skill_refs_blob or []),
-                        out_channel_id=row.out_channel_id,
-                        schedule=dict(row.schedule_blob or {}),
-                        out_reply_target=dict(row.out_reply_target_blob or {}),
-                        enabled=bool(row.enabled),
-                    ),
-                    next_due_at_utc=row.next_due_at_utc,
-                    last_run_at_utc=row.last_run_at_utc,
-                )
-            )
-        return items
+        return [self._stored_definition(row) for row in query]
+
+    @staticmethod
+    def _stored_definition(row: _DefinitionRow) -> StoredProactiveDefinition:
+        return StoredProactiveDefinition(
+            definition=ProactiveDefinition(
+                proactive_id=row.proactive_id,
+                goal=row.goal,
+                method=row.method,
+                skill_refs=list(row.skill_refs_blob or []),
+                out_channel_id=row.out_channel_id,
+                schedule=dict(row.schedule_blob or {}),
+                out_reply_target=dict(row.out_reply_target_blob or {}),
+                enabled=bool(row.enabled),
+            ),
+            next_due_at_utc=row.next_due_at_utc,
+            last_run_at_utc=row.last_run_at_utc,
+        )
 
     def update_schedule_state(
         self,
@@ -142,12 +156,17 @@ class ProactiveRepository(ProactiveRepositoryPort):
         *,
         next_due_at_utc: str | None = None,
         last_run_at_utc: str | None = None,
+        occurrence: tuple[str, ProactiveDefinition] | None = None,
     ) -> ProactiveDefinitionModel | None:
         instance = self.definitions.get_or_none(self.definitions.proactive_id == proactive_id)
+        if occurrence is not None:
+            scheduled, definition = occurrence
+            if (instance is None or not scheduled or not definition.enabled
+                    or instance.next_due_at_utc != scheduled or self._stored_definition(instance).definition != definition):
+                raise ValueError("stale proactive schedule occurrence")
         if instance is None:
             return None
-        if next_due_at_utc is not None or next_due_at_utc is None:
-            instance.next_due_at_utc = next_due_at_utc
+        instance.next_due_at_utc = next_due_at_utc
         if last_run_at_utc is not None:
             instance.last_run_at_utc = last_run_at_utc
         instance.updated_at = utc_now()
@@ -156,16 +175,21 @@ class ProactiveRepository(ProactiveRepositoryPort):
 
     def queue_background_run(self, trigger: ProactiveTriggerEvent, definition: ProactiveDefinition,
                              *, next_due: str | None) -> str:
+        if trigger.proactive_id != definition.proactive_id:
+            raise ValueError("trigger and definition identity mismatch")
         scheduled = str(trigger.metadata.get("scheduled_for") or "")
         identity = scheduled if trigger.trigger_kind == "scheduled" else str(trigger.metadata.get("request_id") or uuid4())
         run_id = "pr_" + hashlib.sha256(f"{trigger.proactive_id}:{trigger.trigger_kind}:{identity}".encode()).hexdigest()
         with self.runs._meta.database.atomic():
-            self.runs.get_or_create(
+            _, created = self.runs.get_or_create(
                 proactive_run_id=run_id, defaults={"proactive_id": definition.proactive_id,
                     "trigger_kind": trigger.trigger_kind, "status": "queued",
                     "trigger_metadata": {**trigger.metadata, "background_protocol": 1, "definition": asdict(definition)}})
-            if trigger.trigger_kind == "scheduled":
-                self.update_schedule_state(definition.proactive_id, next_due_at_utc=next_due)
+            # A replay acknowledges the original occurrence without touching a
+            # cursor that a newer generation may already have advanced.
+            if created and trigger.trigger_kind == "scheduled":
+                self.update_schedule_state(definition.proactive_id, next_due_at_utc=next_due,
+                                           occurrence=(scheduled, definition))
         return run_id
 
     def run_count(self) -> int:

@@ -22772,3 +22772,21 @@ mypy still reports the same 28 diagnostics as HEAD via --shadow-file.
 Source probe no_known_blockers, release_ready=false. Same native binary
 as iso160. No activation. Timer admission, destination resolution,
 workflow reconciliation and write operations are still outstanding.
+
+### Proactive admission and receipt recovery (iso164)
+
+Separated the plugin's one-occurrence dispatch from MainContext and
+EventHandler. It takes the existing BackgroundWorkflowPort and a destination
+resolver. The legacy event adapter delegates to it. A first insert checks
+the definition and due cursor under the same SQLite write transaction.
+Replays acknowledge the existing run without moving a replacement cursor.
+A blank workflow id cannot advance a submission to dispatched.
+
+135 focused and boundary tests passed, including two database owners,
+stale timer rollback, dropped and malformed receipts, busy retry, and a
+real in-process BunshinManager admission followed by a lost ACK and a new
+Manager instance over the same storage. Only one workflow id existed.
+The contract mypy suite and dispatch module passed. Separate repository
+mypy diagnostics matched the existing 28. No native state machine changed.
+Native timer wake, cross-process dispatch and destination wiring remain
+open. Installed reader remains read-only. No activation.
