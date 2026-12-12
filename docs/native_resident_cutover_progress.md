@@ -24089,3 +24089,61 @@ man_tool the only additional name was read_result_snapshot. This is
 an inventory check, not a timing claim or full semantic comparison.
 Evidence under build/cutover-ci-659cf5c3/check-c4c46a5e/iso243.
 The raw evidence, prompt comparison and whole-process memory gates remain open.
+
+### Installed request audit — output budgets and compiled schemas
+
+The public CLI with opted-in resident tools revealed differences outside
+the standalone demo. With the same 8192 limit on the Responses endpoint
+the legacy host sent 8192 and iso243 sent 4096 on all three requests
+(cold, effort change, restored). The session supplied the runtime fallback
+as an explicit request. Commit 156743ad distinguishes the two sources
+in the model host contract (SONAME 168). Binding now resolves defaults
+using the same endpoint snapshot as replay and effort. It considers the
+endpoint output limit, context watermark and runtime fallback in order,
+subject to the existing 65535 maximum. Explicit isolated requests keep
+their budgets. Rebuild the host and its callers together.
+
+The independent switch fixture now varies the limits. Responses uses
+8192, Messages 3072, Completion 6144 and Interactions omits its output
+limit with a 200000 context. The pinned legacy process established
+65535 for the last case, including after restart. Both release cases
+passed on iso244. Five rebuilt CTests passed. The wrapper's final log
+display pointed to the old filename and failed after the pytest run.
+See iso244/output.log and iso244/ctest.log.
+
+The same paired audit found that full validation schemas had been used
+as model declarations. The new test failed on iso244 at close_checklist
+(EmptyToolInput title). At 44204e63 the facet passes the precompiled
+presentation separately. Frozen active and dormant definitions use that
+presentation while validation and contract lookup retain the full schema.
+The separate legacy and installed processes now agree exactly on all 16
+plugin parameter objects on the Responses wire, including the expanded
+memory star object. Discovery controls are separate. Their argument
+shapes and descriptions still need review, including call_tool, man_tool
+and search_tools. No schema fields were filtered by the comparator.
+
+The iso245 private install passed pip check and 93 focused checks
+(including the paired schema test), with three jieba syntax warnings.
+It also passed the other eight independent installed CLI cases and the
+isolated text driver with explicit 48 and 32 token requests. The source
+probe reported no known blockers. This does not certify release.
+The installed pal-native SHA-256 is
+01cfd7ae03fc2984df90e17499a7d640f91bf944cbb3ca7b0233e4826ff1ad1a.
+Evidence under build/cutover-ci-659cf5c3/check-c4c46a5e/iso245.
+
+The installed request audit also found missing capability-dependent
+prompt contributions. The initial native preamble contained the persona,
+five core system policies and repository guidance. The reference also
+included system_map, tool_policy, additional operating guidance,
+task_flow, tool_routing, tool_efficiency, memory_guide, skill_guide and
+knowledge_storage_boundary. This gap is broader than the standalone
+demo's two intentional text changes. Preserve committed warm prefixes
+when addressing it. No rollout or changes to operator roots.
+
+Four real paid hot Compact driver cases passed under Memcheck (success,
+cancel during opening, cancel during joining and late cancellation).
+Each retained the 64-token ordinary request and the 16-token keepalive.
+All four reported zero memory errors and zero definite and indirect loss.
+Three installed skill sanitizer cases passed separately in the same
+selection, outside Memcheck. This driver evidence does not clear the
+whole-process default plugin import finding. See iso245/hot.log.
