@@ -16,8 +16,9 @@ Exposes:
 - the single provider-neutral Tool Protocol IR and tagged invocation result
 
 `tool_protocol.py` owns tool definitions, calls, transcript results, execution
-results, effect/retry outcomes, and recovery affordances. The shared
-`tool_outcomes.py` leaf defines its two receipt enums so a Portal adapter
+results, effect/retry outcomes, and recovery affordances. The `tool_call.py` leaf keeps the
+immutable call type available to channel updates without loading result
+validators. The shared `tool_outcomes.py` leaf defines its two receipt enums so a Portal adapter
 can validate receipts without importing Pydantic. Public protocol imports
 re-export those same types. LLM, Execution,
 Memory, and Bunshin consume this protocol; none may define a private

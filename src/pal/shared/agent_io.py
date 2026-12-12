@@ -7,7 +7,7 @@ from typing import Any, Literal, NoReturn, Protocol, Self
 from pal.foundation import EventEnvelope
 from pal.foundation.attachment import AttachmentSpec
 from pal.shared.enums import ChannelStreamUpdateKind
-from pal.shared.tool_protocol import ToolCallIR
+from pal.shared.tool_call import ToolCallIR
 
 
 class _FrozenJsonDict(dict):
