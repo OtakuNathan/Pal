@@ -21793,3 +21793,9 @@ focused LSP, Bunshin, tool and boundary checks with three dependency
 warnings. The source inventory found no known blockers. This does not
 cover a real language server workspace, external activation, or the
 full release gates.
+
+The subsequent Linux installed test ran clangd 23.1.0 against a temporary
+C++ project with a compile database. One Manager prepared the workspace,
+attached one server, and returned the declared function name through the
+socket turn. Both observed child PIDs disappeared on resident shutdown.
+All eleven LSP checks passed, including the offline model peer.

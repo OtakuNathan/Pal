@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
+import sys
 import sqlite3
 import subprocess
 import tempfile
@@ -122,7 +124,10 @@ def test_bad_server_config_does_not_disable_the_resident():
             assert facet.close_tool_facet(d) == 0
 
 
-def test_installed_lsp_resident():
+@pytest.mark.parametrize("workspace", [False, True], ids=["status", "clangd"])
+def test_installed_lsp_resident(workspace):
+    if workspace and (sys.platform != "linux" or not shutil.which("clangd")):
+        pytest.skip("requires Linux procfs and clangd for child lifetime checks")
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -135,18 +140,30 @@ def test_installed_lsp_resident():
     env = {k: v for k, v in os.environ.items() if not k.startswith("PAL_NATIVE_") and k not in {"PYTHONPATH", "PYTHONHOME"}}
     env.update(PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
     requests = []
+    actions = [("inspect_lsp_status", {}), ("rescan_lsp_servers", {})]
 
     def respond(req):
         requests.append(req)
-        if len(requests) <= 2:
-            alias = ("inspect_lsp_status", "rescan_lsp_servers")[len(requests) - 1]
-            return _tool_calls_reply(alias, [(alias, "call_tool", {"alias": alias, "arguments": {}})])
+        if len(requests) <= len(actions):
+            alias, args = actions[len(requests) - 1]
+            return _tool_calls_reply(alias, [(alias, "call_tool", {"alias": alias, "arguments": args})])
         return _text_reply("final", "LSP complete.")
 
     server, url = _start_model_server(respond)
     try:
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
+            if workspace:
+                project = root / "project"
+                project.mkdir()
+                (project / "sample.cpp").write_text("int resident_fixture_symbol() { return 42; }\n")
+                (project / "compile_commands.json").write_text(json.dumps([{
+                    "directory": str(project), "file": "sample.cpp", "arguments": ["clang++", "-c", "sample.cpp"],
+                }]))
+                actions.extend([
+                    ("prepare_lsp_workspace", {"workspace_root": str(project), "primary_language": "cpp"}),
+                    ("list_lsp_document_symbols", {"workspace_root": str(project), "file": "sample.cpp"}),
+                ])
             with sqlite3.connect(_seed(root, url)) as conn:
                 conn.execute("UPDATE llm_endpoints SET context_window=65536")
                 conn.execute("DELETE FROM channel_endpoints")
@@ -167,17 +184,27 @@ def test_installed_lsp_resident():
                 assert pid != proc.pid
                 frames = _send_socket_turn(root / "pal.sock", "Check and rescan LSP.")
                 assert "LSP complete." in "".join(f.get("text") or "" for f in frames), frames
-                assert client.health_sync()["manager_pid"] == pid
+                health = client.health_sync()
+                assert health["manager_pid"] == pid
+                if workspace:
+                    assert "resident_fixture_symbol" in _message_texts(requests[-1]), _message_texts(requests[-1])[-2500:]
+                    assert health["attached_count"] == health["prepared_workspace_count"] == 1
+                    manager = Path("/proc") / str(pid)
+                    children = [Path("/proc") / child for f in (manager / "task").glob("*/children")
+                                for child in f.read_text().split()]
+                    clangd, = [child for child in children if (child / "exe").resolve().name == "clangd"]
             finally:
                 proc.send_signal(signal.SIGINT)
                 out, err = proc.communicate(timeout=25)
             assert proc.returncode == 0, (out, err)
+            if workspace:
+                assert not manager.exists() and not clangd.exists()
             assert not client.socket_path.exists() and not client.port_path.exists()
     finally:
         server.shutdown()
         server.server_close()
-    assert len(requests) == 3
+    assert len(requests) == len(actions) + 1
     assert "LSP host status:" in _message_texts(requests[1])
     assert "LSP rescan:" in _message_texts(requests[2])
-    assert requests[0]["tools"] == requests[1]["tools"] == requests[2]["tools"]
+    assert all(req["tools"] == requests[0]["tools"] for req in requests)
     assert not any("lsp" in t["function"]["name"] for t in requests[0]["tools"])
