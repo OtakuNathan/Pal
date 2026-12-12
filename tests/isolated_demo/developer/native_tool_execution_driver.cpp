@@ -1050,6 +1050,108 @@ public:
   bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
 };
 
+class ReloadFacet final : public b::ToolFacet {
+public:
+  static b::ToolFacetManifest manifest(std::uint64_t generation, bool weather) {
+    auto m = take<b::ToolFacetManifest>(RankedFacet(0).describe());
+    m.generation = m.catalog.generation = m.dispatch.generation = generation;
+    if(weather) m.transform_routes.push_back({"facet_weather", "plugin:weather.report", {512, 0.7}});
+    else {
+      m.surface.rows.pop_back();
+      m.dispatch.aliases.pop_back();
+      m.dispatch.bindings.pop_back();
+      m.catalog.rows.pop_back();
+    }
+    return m;
+  }
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override { return manifest(1, true); }
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
+    b::ToolFacetInvokeReply reply;
+    reply.transport_ok = true;
+    if(req.call_id == "transform" && !req.transform) {
+      reply.transform = b::ToolTransform{"summarize", "forecast"};
+      return reply;
+    }
+    reply.ok = true;
+    reply.content = std::to_string(req.generation);
+    if(req.call_id == "hold") reply.delivery_token = "old-delivery";
+    return reply;
+  }
+  bool lifecycle(b::ToolFacetLifecycleKind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override { return true; }
+  bool settle_delivery(std::string token, b::ToolFacetDeliveryAction) noexcept override { return token == "old-delivery"; }
+};
+
+void test_live_registry() {
+  uv_loop_t loop;
+  check(uv_loop_init(&loop) == 0);
+  b::NativeToolHostOptions options;
+  options.facet = std::make_unique<ReloadFacet>();
+  auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+  auto frozen = host->frozen_tools();
+  auto identity = ir::tool_definitions(frozen).data();
+  check(identity && host->generation() == 1 && host->begin_turn("live"));
+  std::vector<std::uint64_t> drained;
+  auto retire = [&](std::uint64_t generation) { drained.push_back(generation); };
+  auto changed = ReloadFacet::manifest(2, false);
+  changed.provider_tools[0].description += "changed";
+  check(host->publish_routes(1, std::move(changed), retire)->code == b::ToolHostCode::surface_error);
+  check(host->publish_routes(0, ReloadFacet::manifest(2, false), retire).has_value());
+  check(host->publish_routes(1, ReloadFacet::manifest(1, false), retire).has_value());
+  check(host->generation() == 1 && drained.empty());
+  auto weather = [](std::string call) {
+    return b::ToolCallRequest{"live", std::move(call), "call_tool", {{"alias", "facet_weather"}, {"arguments", ir::Json::object()}}, 0, {0, 1, 0}, true};
+  };
+  auto invoke = [&](b::ToolCallRequest request) {
+    std::optional<b::ToolCallOutcome> outcome;
+    check(host->submit_call(std::move(request), [&](b::ToolCallOutcome result) { outcome.emplace(std::move(result)); }) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(outcome.has_value());
+    return std::move(*outcome);
+  };
+  check(std::holds_alternative<b::ToolTransform>(invoke(weather("transform"))));
+  std::optional<b::ToolCallResult> old;
+  check(host->submit_call(weather("hold"), [&](b::ToolCallOutcome result) { old.emplace(take<b::ToolCallResult>(std::move(result))); }) == n::Enqueue::queued);
+  check(!host->publish_routes(1, ReloadFacet::manifest(2, false), retire));
+  check(host->generation() == 2 && drained.empty() && host->indirect_tool_count() == 0);
+  auto current = host->frozen_tools();
+  check(ir::tool_definitions(current).data() == identity);
+  auto absent = take<b::ToolCallResult>(invoke(weather("absent")));
+  check(!absent.result.value.ok && old && old->result.value.content == "1");
+  auto direct = take<b::ToolCallResult>(invoke({"live", "direct", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
+  check(direct.result.value.content == "2" && old->commit_delivery() && old->acknowledge());
+  old.reset();
+  check(drained.empty());
+  auto resume = weather("transform");
+  resume.transform = b::ToolTransformResult{true, "answer"};
+  auto stale = resume;
+  stale.round_index++;
+  check(take<n::Fault>(invoke(std::move(stale))).kind == n::FaultKind::stale);
+  auto result = take<b::ToolCallResult>(invoke(resume));
+  check(result.result.value.content == "1" && drained == std::vector<std::uint64_t>{1});
+  check(take<n::Fault>(invoke(std::move(resume))).kind == n::FaultKind::stale);
+  check(!host->publish_routes(2, ReloadFacet::manifest(3, true), retire));
+  check(take<b::ToolCallResult>(invoke(weather("new"))).result.value.content == "3");
+  check(std::holds_alternative<b::ToolTransform>(invoke(weather("transform"))));
+  check(!host->publish_routes(3, ReloadFacet::manifest(4, false), retire));
+  check(drained == std::vector<std::uint64_t>({1, 2}));
+  host->end_turn("live");
+  check(drained == std::vector<std::uint64_t>({1, 2, 3}));
+  check(host->begin_turn("next"));
+  auto delivery = take<b::ToolCallResult>(invoke({"next", "hold", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
+  auto acknowledge = delivery.acknowledge;
+  delivery = {};
+  check(!host->publish_routes(4, ReloadFacet::manifest(5, true), retire));
+  check(drained.back() == 3 && acknowledge());
+  acknowledge = {};
+  check(drained.back() == 4);
+  host->end_turn("next");
+  bool joined = false;
+  host->quiesce([&] { joined = true; });
+  check(joined && host->publish_routes(5, ReloadFacet::manifest(6, true), retire).has_value());
+  host.reset();
+  check(uv_loop_close(&loop) == 0);
+}
+
 void test_transform_scope() {
   uv_loop_t loop;
   check(uv_loop_init(&loop) == 0);
@@ -1192,8 +1294,9 @@ int main(int argc, char** argv) {
   test_async_facet_worker_delivery_and_truncation(lib_dir);
   test_snapshot_spill_and_native_read_result_snapshot(lib_dir);
   test_all_four_shapes_active_tool_roundtrip(lib_dir);
+  test_live_registry();
   test_transform_scope();
   test_facet_search_rank();
-  std::cout << "native tool execution host passed (7/7 incl. 4 shapes + snapshot spill + facet search rank)\n";
+  std::cout << "native tool execution host passed (8/8 incl. 4 shapes + snapshot spill + facet search rank)\n";
   return 0;
 }

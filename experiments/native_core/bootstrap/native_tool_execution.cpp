@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cerrno>
 #include <limits>
+#include <map>
 #include <fcntl.h>
 #include <filesystem>
 #include <new>
@@ -326,6 +327,42 @@ struct SharedFacetState {
   std::atomic<bool> alive{true};
   flux_foundry::detail::close_gate calls;
   std::vector<std::function<void()>> waiters;
+  // The owner loop accounts for accepted calls, including jobs still queued
+  // on the worker and delivery handles retained by history publication.
+  struct Pins {
+    std::size_t count{};
+    std::function<void(std::uint64_t)> retired;
+  };
+  std::map<std::uint64_t, Pins> pins;
+  using TransformKey = std::pair<std::string, std::string>;
+  std::map<TransformKey, ToolFacetInvokeRequest> suspended;
+  void release_generation(std::uint64_t generation) noexcept {
+    auto found = pins.find(generation);
+    if(--found->second.count || !found->second.retired) return;
+    auto done = std::move(found->second.retired);
+    pins.erase(found);
+    done(generation);
+  }
+  void retire(std::uint64_t generation, std::function<void(std::uint64_t)> done) noexcept {
+    auto found = pins.find(generation);
+    if(found != pins.end()) {
+      if(found->second.count) {
+        found->second.retired = std::move(done);
+        return;
+      }
+      pins.erase(found);
+    }
+    done(generation);
+  }
+  void discard_transforms(std::optional<std::string_view> turn) noexcept {
+    for(;;) {
+      auto found = std::ranges::find_if(suspended, [&](auto const& item) { return !turn || item.first.first == *turn; });
+      if(found == suspended.end()) return;
+      auto generation = found->second.generation;
+      suspended.erase(found);
+      release_generation(generation);
+    }
+  }
   void notify_drained() noexcept {
     if(!calls.drained()) return;
     // All physical work and escaped delivery closures have released custody.
@@ -348,14 +385,22 @@ struct SharedFacetState {
 struct FacetReceiptCustody {
   std::shared_ptr<SharedFacetState> state;
   std::atomic<bool> worker_done{false};
-  explicit FacetReceiptCustody(std::shared_ptr<SharedFacetState> value) : state(std::move(value)) {}
-  ~FacetReceiptCustody() { state->complete(); }
+  std::uint64_t generation;
+  FacetReceiptCustody(std::shared_ptr<SharedFacetState> value, std::uint64_t id) : state(std::move(value)), generation(id) { ++state->pins[generation].count; }
+  ~FacetReceiptCustody() {
+    state->release_generation(generation);
+    state->complete();
+  }
 };
 
 } // namespace
 
 struct NativeToolExecutionHost::Impl {
   uv_loop_t* loop_ = nullptr;
+  uv_thread_t owner_ = uv_thread_self();
+  std::uint64_t generation_{};
+  std::vector<NativeToolSpec> native_specs_;
+  static std::variant<std::unique_ptr<Impl>, ToolHostError> assemble(ToolFacetManifest, NativeToolHostOptions, bool);
   std::shared_ptr<SharedFacetState> shared_facet_;
   std::optional<execution::FrozenSurface> surface_;
   std::optional<execution::DispatchIndex> dispatch_;
@@ -675,7 +720,7 @@ struct NativeToolExecutionHost::Impl {
   }
 
   Enqueue dispatch_facet_call(ToolCallRequest req, std::string alias, std::string canonical, std::string args_json, std::string mode,
-                              std::function<void(ToolCallOutcome)> finish) noexcept {
+                              std::function<void(ToolCallOutcome)> finish, std::uint64_t resumed_generation = 0) noexcept {
     if(!shared_facet_ || !shared_facet_->facet) {
       return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "no tool facet attached for alias: " + alias));
     }
@@ -715,13 +760,15 @@ struct NativeToolExecutionHost::Impl {
       delete job;
       return Enqueue::closed;
     }
-    job->custody = std::make_shared<FacetReceiptCustody>(job->shared);
+    const auto generation = resumed_generation ? resumed_generation : generation_;
+    job->custody = std::make_shared<FacetReceiptCustody>(job->shared, generation);
     job->recall = std::move(recall);
     job->mutation = std::move(mutation);
     auto route = transform_routes_.find(alias);
     if(route != transform_routes_.end() && route->second.canonical == canonical && mode == "indirect") job->transform_policy = route->second.policy;
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
-                       std::move(mode), req.round_index, req.position.index, req.position.count,   std::move(req.transform)};
+                       std::move(mode), req.round_index, req.position.index, req.position.count,   std::move(req.transform),
+                       generation};
     job->original = std::move(req);
     job->max_inline_chars = max_inline_chars_;
     job->snapshot_root = snapshot_root_;
@@ -771,6 +818,12 @@ struct NativeToolExecutionHost::Impl {
              cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid tool transform" : "invalid tool transform; abort failed"});
              return;
            }
+           auto key = SharedFacetState::TransformKey{self->invoke_req.turn_id, self->invoke_req.call_id};
+           if(shared->calls.closing() || !shared->suspended.emplace(std::move(key), std::move(self->invoke_req)).second) {
+             cb(Fault{FaultKind::stale, Extent::not_applied, "tool transform no longer admissible"});
+             return;
+           }
+           ++shared->pins[custody->generation].count;
            reply.transform->policy = *self->transform_policy;
            cb(std::move(*reply.transform));
            return;
@@ -862,6 +915,8 @@ struct NativeToolExecutionHost::Impl {
       return schedule_deferred(std::move(finish), Fault{FaultKind::schema, Extent::not_applied, "invalid tool invocation identity encoding"});
     if(!req.arguments.is_object() || ir::validate_wire_json(req.arguments))
       return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "expected a JSON object with valid wire values"));
+    if(req.transform && (!discovery_builtins_ || req.tool_name != "call_tool"))
+      return schedule_deferred(std::move(finish), Fault{FaultKind::stale, Extent::not_applied, "invalid transform route"});
     if(snapshot_reader_builtin_ && req.tool_name == "read_result_snapshot") { return schedule_deferred(std::move(finish), handle_read_snapshot(req)); }
     if(discovery_builtins_) {
       if(req.tool_name == "search_tools") return schedule_deferred(std::move(finish), handle_search_tools(req));
@@ -877,6 +932,19 @@ struct NativeToolExecutionHost::Impl {
         auto alias = trim_whitespace(req.arguments[key].get<std::string>());
         if(alias.empty()) return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "call_tool requires a nonempty alias"));
         ir::Json inner_args = supplied ? std::move(req.arguments[args]) : ir::Json::object();
+        if(req.transform) {
+          auto state = shared_facet_;
+          auto found = state->suspended.find({req.turn_id, req.call_id});
+          if(found == state->suspended.end() || found->second.alias != alias || found->second.arguments_json != inner_args.dump() ||
+             found->second.round_index != req.round_index || found->second.call_index != req.position.index || found->second.batch_size != req.position.count)
+            return schedule_deferred(std::move(finish), Fault{FaultKind::stale, Extent::not_applied, "invalid transform continuation"});
+          auto prior = std::move(found->second);
+          state->suspended.erase(found);
+          auto queued = dispatch_facet_call(std::move(req), std::move(alias), std::move(prior.canonical), std::move(prior.arguments_json), "indirect",
+                                            std::move(finish), prior.generation);
+          state->release_generation(prior.generation);
+          return queued;
+        }
         if(!dispatch_) return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "dispatch index unavailable"));
         auto route = dispatch_->resolve(alias, execution::Mode::indirect);
         if(!route.outcome) {
@@ -931,6 +999,7 @@ void NativeToolExecutionHost::quiesce(std::function<void()> joined) noexcept {
   auto guard = impl_->shared_facet_;
   if(joined) guard->waiters.push_back(std::move(joined));
   (void)guard->calls.request_close();
+  guard->discard_transforms({});
   guard->notify_drained();
 }
 
@@ -940,25 +1009,39 @@ NativeToolExecutionHost::~NativeToolExecutionHost() {
 
 NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) noexcept {
   if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
-  auto impl = std::unique_ptr<Impl>(new(std::nothrow) Impl{});
-  if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
-  impl->loop_ = loop;
-  impl->max_inline_chars_ = options.max_inline_chars;
-  impl->snapshot_root_ = std::move(options.snapshot_root);
-  impl->shared_facet_ = std::make_shared<SharedFacetState>();
-  impl->shared_facet_->facet = std::move(options.facet);
-
+  auto facet = std::move(options.facet);
   ToolFacetManifest merged;
-  if(impl->shared_facet_->facet) {
-    auto described = impl->shared_facet_->facet->describe();
-    if(auto* err = std::get_if<std::string>(&described)) { return ToolHostError{ToolHostCode::facet_error, std::move(*err)}; }
+  if(facet) {
+    auto described = facet->describe();
+    if(auto* err = std::get_if<std::string>(&described)) return ToolHostError{ToolHostCode::facet_error, std::move(*err)};
     merged = std::get<ToolFacetManifest>(std::move(described));
   } else {
-    merged.generation = 1;
-    merged.dispatch.generation = 1;
-    merged.catalog.generation = 1;
+    merged.dispatch.generation = merged.catalog.generation = merged.generation;
     merged.catalog.domains = "[]";
   }
+  auto assembled = Impl::assemble(std::move(merged), std::move(options), false);
+  if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
+  auto impl = std::get<std::unique_ptr<Impl>>(std::move(assembled));
+  impl->loop_ = loop;
+  impl->shared_facet_ = std::make_shared<SharedFacetState>();
+  impl->shared_facet_->facet = std::move(facet);
+  if(impl->shared_facet_->facet) {
+    impl->shared_facet_->worker = std::make_unique<FacetWorkerLane>();
+    if(auto code = impl->shared_facet_->worker->error(); code)
+      return ToolHostError{ToolHostCode::facet_error, std::string("tool FF worker initialization failed: ") + uv_strerror(code)};
+  }
+  auto host = std::unique_ptr<NativeToolExecutionHost>(new(std::nothrow) NativeToolExecutionHost(std::move(impl)));
+  if(!host) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
+  return host;
+}
+
+std::variant<std::unique_ptr<NativeToolExecutionHost::Impl>, ToolHostError>
+NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHostOptions options, bool replacing) {
+  auto impl = std::unique_ptr<Impl>(new(std::nothrow) Impl{});
+  if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
+  impl->generation_ = merged.generation;
+  impl->max_inline_chars_ = options.max_inline_chars;
+  impl->snapshot_root_ = std::move(options.snapshot_root);
   if(!merged.generation || merged.dispatch.generation != merged.generation || merged.catalog.generation != merged.generation ||
      (merged.search_rank && merged.search_rank->generation != merged.generation))
     return ToolHostError{ToolHostCode::invalid_manifest, "inconsistent tool facet generation"};
@@ -972,11 +1055,11 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
        !impl->transform_routes_.emplace(std::move(route.alias), Impl::TransformBinding{std::move(route.canonical), route.policy}).second)
       return ToolHostError{ToolHostCode::facet_error, "invalid isolated transform binding"};
   }
-  if(merged.resident_recall) {
+  if(!replacing && merged.resident_recall) {
     if(!options.bind_recall || !options.bind_recall().operation) return ToolHostError{ToolHostCode::facet_error, "resident memory recall binding unavailable"};
     impl->bind_recall_ = std::move(options.bind_recall);
   }
-  if(!merged.resident_mutations.empty()) {
+  if(!replacing && !merged.resident_mutations.empty()) {
     if(!merged.resident_recall || !options.bind_mutation || !options.bind_mutation().operation)
       return ToolHostError{ToolHostCode::facet_error, "resident memory mutation binding unavailable"};
     impl->mutation_aliases_ = std::move(merged.resident_mutations);
@@ -1011,7 +1094,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   }
 
   for(auto& spec : options.native_tools) {
-    if(spec.definition.name.empty() || spec.canonical.empty() || !spec.handler) {
+    if(spec.definition.name.empty() || spec.canonical.empty() || (!replacing && !spec.handler)) {
       return ToolHostError{ToolHostCode::invalid_manifest, "invalid native tool spec"};
     }
     if(spec.mode == execution::Mode::indirect) any_indirect = true;
@@ -1037,6 +1120,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     impl->native_handlers_.emplace(spec.definition.name, std::move(spec.handler));
   }
 
+  impl->native_specs_ = std::move(options.native_tools);
   impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
   impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
   auto const registered_direct = merged.provider_tools.size();
@@ -1100,12 +1184,53 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     impl->frozen_tools_ = std::get<ir::ToolBatch>(std::move(sealed));
   }
 
-  if(impl->shared_facet_->facet) {
-    impl->shared_facet_->worker = std::make_unique<FacetWorkerLane>();
-    if(auto code = impl->shared_facet_->worker->error(); code)
-      return ToolHostError{ToolHostCode::facet_error, std::string("tool FF worker initialization failed: ") + uv_strerror(code)};
+  return impl;
+}
+
+std::uint64_t NativeToolExecutionHost::generation() const noexcept { return impl_->generation_; }
+
+std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
+                                                                     std::function<void(std::uint64_t)> retired) noexcept {
+  auto caller = uv_thread_self();
+  if(!uv_thread_equal(&caller, &impl_->owner_) || !retired || !impl_->shared_facet_->facet || impl_->shared_facet_->calls.closing() ||
+     expected != generation() || candidate.generation <= expected)
+    return ToolHostError{ToolHostCode::invalid_manifest, "stale or unavailable tool registry"};
+  if(candidate.resident_recall != bool(impl_->bind_recall_) || !std::ranges::is_permutation(candidate.resident_mutations, impl_->mutation_aliases_))
+    return ToolHostError{ToolHostCode::invalid_manifest, "resident memory ownership changed"};
+
+  NativeToolHostOptions options;
+  options.expose_discovery_builtins = impl_->discovery_builtins_;
+  options.expose_snapshot_reader = impl_->snapshot_reader_builtin_;
+  options.max_inline_chars = impl_->max_inline_chars_;
+  options.snapshot_root = impl_->snapshot_root_;
+  options.native_tools = impl_->native_specs_;
+  auto assembled = Impl::assemble(std::move(candidate), std::move(options), true);
+  if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
+  auto next = std::get<std::unique_ptr<Impl>>(std::move(assembled));
+  auto before = ir::tool_definitions(impl_->frozen_tools_);
+  auto after = ir::tool_definitions(next->frozen_tools_);
+  if(next->discovery_builtins_ != impl_->discovery_builtins_ ||
+     !std::ranges::equal(before, after, [](auto const& a, auto const& b) { return make_signature(a) == make_signature(b); }))
+    return ToolHostError{ToolHostCode::surface_error, "direct tool surface changed"};
+  for(auto const& tool : before) {
+    auto binding = [&](auto const& index) { return index ? index->canonical(tool.name).canonical : std::string{}; };
+    if(binding(impl_->dispatch_) != binding(next->dispatch_)) return ToolHostError{ToolHostCode::surface_error, "direct tool binding changed"};
   }
-  return std::unique_ptr<NativeToolExecutionHost>(new(std::nothrow) NativeToolExecutionHost(std::move(impl)));
+
+  // Only no-fail moves from here. Keep the original frozen IR, service
+  // callbacks, physical worker and resident handlers (including their state).
+  next->loop_ = impl_->loop_;
+  next->frozen_tools_ = std::move(impl_->frozen_tools_);
+  next->shared_facet_ = std::move(impl_->shared_facet_);
+  next->bind_recall_ = std::move(impl_->bind_recall_);
+  next->bind_mutation_ = std::move(impl_->bind_mutation_);
+  next->mutation_aliases_ = std::move(impl_->mutation_aliases_);
+  for(auto const& spec : next->native_specs_)
+    next->native_handlers_.find(spec.definition.name)->second = std::move(impl_->native_handlers_.find(spec.definition.name)->second);
+  impl_.swap(next);
+  auto owner = impl_->shared_facet_;
+  owner->retire(expected, std::move(retired));
+  return {};
 }
 
 bool NativeToolExecutionHost::has_tools() const noexcept { return impl_ && bool(impl_->frozen_tools_); }
@@ -1126,7 +1251,9 @@ void NativeToolExecutionHost::interrupt_turn(std::string const& turn_id) noexcep
     (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::interrupt_turn, turn_id);
 }
 void NativeToolExecutionHost::end_turn(std::string const& turn_id) noexcept {
-  if(impl_ && impl_->shared_facet_ && impl_->shared_facet_->facet) (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id);
+  auto state = impl_->shared_facet_;
+  if(state->facet) (void)state->facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id);
+  state->discard_transforms(turn_id);
 }
 
 Enqueue NativeToolExecutionHost::submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept {

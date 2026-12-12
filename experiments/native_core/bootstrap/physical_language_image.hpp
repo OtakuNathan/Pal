@@ -19,6 +19,9 @@ struct EmbeddingScope {
   std::unique_ptr<EmbeddingRetirement> retirement;
 };
 // A service owner has no turn delivery or task-event authority.
+struct ToolGeneration {
+  std::uint64_t value;
+};
 struct ToolServiceProviders {
   struct Candidate {
     std::string id, version;
@@ -43,7 +46,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 43;
+inline constexpr std::uint32_t physical_language_abi = 44;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

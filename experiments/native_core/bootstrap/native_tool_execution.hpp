@@ -51,6 +51,11 @@ public:
   NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;
   NativeToolExecutionHost& operator=(NativeToolExecutionHost const&) = delete;
 
+  // Owner loop only. The caller stages physical callbacks by generation first.
+  // A refusal leaves the current routes untouched. Retirement can run inline.
+  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
+                                                            std::function<void(std::uint64_t)> retired) noexcept;
+  [[nodiscard]] std::uint64_t generation() const noexcept;
   [[nodiscard]] bool has_tools() const noexcept;
   [[nodiscard]] std::size_t direct_tool_count() const noexcept;
   [[nodiscard]] std::size_t indirect_tool_count() const noexcept;

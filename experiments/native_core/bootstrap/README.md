@@ -3083,7 +3083,7 @@ independent legacy handler for the source hash and normalized content.
 
 ### Service attachments and LSP
 
-Physical language ABI 43 passes enabled first-party candidate IDs and
+Physical language ABI 44 passes enabled first-party candidate IDs and
 versions to `open_installed_tool_facet` alongside the separate Bunshin
 delivery owner. Candidates must have matching module IDs, no outstanding
 removal, no dependencies or ports and no channel or native memory role.
@@ -3219,8 +3219,23 @@ at bootstrap. The Portal description must include a positive generation,
 an explicit discovery flag and a tool array. A malformed declaration
 fails before readiness and the caller retires the opened attachment.
 The dispatch table, catalogue and optional search index must carry the
-same generation. Reopening an existing root with the same attachment
-returns the same session. It does not reload changed code. The
+same generation. The invocation carries that generation across Portal.
+An unknown generation fails before any callback lookup.
+
+`NativeToolExecutionHost::publish_routes` accepts an expected generation,
+a detached candidate manifest and a retirement callback on the owner loop.
+The caller must first stage physical callbacks under the candidate ID.
+The host builds all indexes privately and checks the sorted direct tool
+contracts, bindings and resident Memory ownership. Success preserves the
+sealed provider tool batch and FF worker. Subsequent admissions see the
+new routes immediately. A retirement callback can run inline or after the
+last old physical job, delivery closure and isolated continuation leave.
+The host pins the original operation and arguments during a transform.
+End of turn or shutdown abandons any outstanding continuation. A refused
+publication leaves the caller responsible for disposing of its candidate.
+
+Reopening an existing root with the same attachment returns the same
+session. It does not reload changed code. The
 PluginHost management and detach owners used from Python have not yet
 been connected to this independent route table. Live acceptance must
 exercise attach, detach, reload, enable and disable without a process

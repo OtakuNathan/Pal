@@ -281,6 +281,9 @@ template <> struct py_backend::converter<gf::Reply> {
                      std::move(fields[2]),         std::move(fields[3]), std::move(fields[4])};
   }
 };
+template <> struct py_backend::converter<b::ToolGeneration> {
+  static PyObject* to(context_t&, b::ToolGeneration id) { return PyLong_FromUnsignedLongLong(id.value); }
+};
 template <> struct py_backend::converter<b::ToolFacetInvokeRequest> {
   static PyObject* to(context_t& ctx, b::ToolFacetInvokeRequest value) {
     if(value.transform)
@@ -1330,8 +1333,8 @@ public:
     fallback.diagnostic = "tool facet invoke unavailable";
     return checked(std::move(fallback), [&] {
       const char* module = tool_facet_module;
-      auto port = portal::import_from<portal::import_symbols::invoke_tool_facet, Backend::context_t>(module);
-      return portal::call_invoke_tool_facet(port, root_, std::move(request));
+      auto port = portal::import_from<portal::import_symbols::invoke_tool_generation, Backend::context_t>(module);
+      return portal::call_invoke_tool_generation(port, root_, ToolGeneration{request.generation}, std::move(request));
     });
   }
   bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id, std::optional<channel::UserRoute> origin,
@@ -1465,7 +1468,7 @@ public:
       const char* module = tool_facet_module;
       auto open = portal::import_from<portal::import_symbols::open_installed_tool_facet, Backend::context_t>(module);
       auto describe = portal::import_from<portal::import_symbols::describe_tool_facet, Backend::context_t>(module);
-      auto invoke = portal::import_from<portal::import_symbols::invoke_tool_facet, Backend::context_t>(module);
+      auto invoke = portal::import_from<portal::import_symbols::invoke_tool_generation, Backend::context_t>(module);
       auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       auto settle = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);
       auto close = portal::import_from<portal::import_symbols::close_tool_facet, Backend::context_t>(module);

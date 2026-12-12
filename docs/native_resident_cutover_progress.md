@@ -21932,3 +21932,25 @@ private root and verified refusal before readiness plus provider cleanup.
 The known source gate passed. This checks one candidate at startup.
 Live replacement and retirement across overlapping generations remain
 open. No production activation.
+
+### 2026-12-12 — Native execution registry replacement and callback custody
+
+Physical language ABI 44 stamps each Portal invocation with the admitted
+generation. The native host can publish a detached generation on the owner
+loop using the startup assembler without replacing the worker or the
+original sealed tool batch. Prior jobs, delivery closures and isolated
+transforms keep their original generation until release. The native driver
+exercised five generations, failed candidates, indirect withdrawal and
+return, held delivery acknowledgement, old-generation transform resume,
+stale replay, cancellation by turn end and shutdown. This uses the existing
+FF close gate and tool/side lifecycles. No new transition relation.
+
+Private executable SHA-256
+0a805220358db2ada556281e84ed82c9d951068884ff5a68adc63a7da61a4b4b.
+196 focused tests passed with 15 warnings, strict facet mypy passed and
+11 CTests passed. The expanded tool execution driver ran under Valgrind
+without default suppressions. Zero errors, zero definite, indirect and
+possible loss, 896 bytes reachable in four blocks. This measurement covers
+the native driver only. The Python facet currently refuses generations it
+does not host. The independent management route still needs to stage and
+release callback tables and drive publication. No production activation.

@@ -535,12 +535,18 @@ def describe_tool_facet(root: str) -> str:
 
 
 def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
+    return invoke_tool_generation(root, 1, request)
+
+
+def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest) -> ToolFacetReply:
     key = _canonical_root(root)
     with _LOCK:
         session = _SESSIONS.get(key)
     if session is None:
         return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, (), None)
 
+    if type(generation) is not int or generation != session.generation:
+        return (False, False, "error", "", "", "python.tool_facet", "unknown tool generation", False, False, None, None, None, (), None)
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request[:9]
     resumed = request[-1] if len(request) == 10 else None
     registered = session.tools.get(alias)
