@@ -591,10 +591,40 @@ contains the private `pal-native` binary or install the bundle in the CLI
 prefix. Run these scripts with the development interpreter.
 
 - `benchmark_runtime.py --workload sse --messages 100` measures the two
-  resident processes with the same local HTTP server. The stub workload
+  resident processes with identical local HTTP fixtures. The stub workload
   emits one text delta over the same transport. Each process has a separate
   freshly initialized root. Compare the settled text history before using
   timing samples. Python and native load different plugin sets.
+- `benchmark_runtime.py --workload read-file --messages 25 --no-builtins`
+  mounts the native execution provider and disables the pinned first-party
+  plugins in both roots. Every turn performs a read of the same temporary
+  file and a second request. The first receipt must include the marker.
+  Later receipts must confirm that the range is already in context. The
+  report retains both histories and checks call identity, visible results,
+  final replies, request count and stable aliases. Compare the recorded
+  request sizes and aliases before interpreting latencies. The two
+  residents still have different built-in tool contracts and system prompts.
+- `benchmark_runtime.py --workload sse --native-execution` mounts the same
+  provider for a text workload without invoking a tool.
+- `benchmark_runtime.py --memcheck --workload read-file --messages 3` runs
+  just the private native process under unsuppressed Memcheck. Use
+  `--workload sse` without `--native-execution` to measure the independent
+  text path. Inspect the printed directory's `native/memcheck.log`. A
+  failing Memcheck status remains a failure even after a clean checkpoint.
+  To compare against the same interpreter and dependencies without Pal,
+  run the following from the same virtual environment.
+
+  ```sh
+  valgrind --tool=memcheck --leak-check=full --default-suppressions=no \
+    --errors-for-leak-kinds=definite,indirect,possible --error-exitcode=91 \
+    --track-origins=yes --num-callers=32 python -I - <<'PYTHON'
+  from pydantic import BaseModel, Field
+  class Input(BaseModel):
+      file_path: str = Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_.]*$")
+  Input.model_validate({"file_path": "note.txt"})
+  Input.model_json_schema()
+  PYTHON
+  ```
 - `check_roundtrip.py` and `check_roundtrip.py --first-native` alternate
   three processes. In the private root only, the fixture imports v1
   offline, stages the current SQLite memory declaration and exports to

@@ -21022,3 +21022,49 @@ also included CCTZ, the loader and Lease. This does not establish a
 steady-state bound. No plugin images or sidecar processes were profiled.
 The ordinary dual-process single-delta fixture also passed with strict
 stop and exact answer checks. Repeat on the final release candidate.
+
+### Foreground loop removal, tool startup and a paired execution workload
+
+884fb161 moved the Python event loop and shutdown coordinator to the
+private comparison fixtures. Manifest parsing and scoring now import
+without runtime composition. The execution part of tools eval still
+calls open_runtime. The source gate still rejects 14 matches. Of 373
+focused comparisons, 367 passed and 6 skipped without the optional
+shell plugin. All six passed separately with the sibling development
+plugin and phase6-wheel-install extension (13 deprecation warnings).
+The independent launch, import and score checks passed 38 tests.
+
+756f32d7 refuses a directory or broken link at the tools declaration
+before readiness. The facade rejects string-valued discovery flags.
+Absent declarations still support the empty native surface. Public
+launch, real tool, facade, dynamic access and audit checks passed 51
+tests. No generated transition topology changed. Rebuilt direct binary
+SHA256 07619a984a4049897e5a2a5627642fb984b9858387459a679cd03170dcfbb856.
+
+Paired read-file run on that binary and 27874658, one warmup plus 25
+timed turns, 52 local SSE requests on each side. Each read of the common
+fixture after warmup reported the unchanged range. Tool call IDs, visible
+results, user and assistant messages matched. Private delivery bookkeeping
+differs. All 14 legacy first-party plugins were disabled in both roots.
+
+| Process | p50 / p95 / p99 ms | RSS / PSS KiB | Direct tools | First request bytes |
+| --- | --- | --- | --- | --- |
+| Legacy | 168.81 / 314.23 / 321.71 | 205476 / 181919 | 11 | 39369 |
+| Native + execution facet | 4.33 / 5.80 / 6.42 | 79720 / 59636 | 8 | 17302 |
+
+These are end-to-end observations of two private processes with a local
+model fixture. Different prompts, Memory tools, snapshot access and
+read_tool/man_tool mean these are not equal-surface CPU comparisons.
+Native has no visible memory aliases in this execution-only fixture.
+No inference latency, installed user plugins or sidecar RSS is included.
+
+On this build unsuppressed Memcheck passed six text turns with zero errors
+and 6010 reachable bytes. With the execution provider, four read turns
+settled and shutdown completed, but Memcheck failed with 240 definite
+bytes (three 80-byte blocks), 0 indirect and 1104 possible bytes, four
+contexts. All four allocation stacks enter pydantic_core. The independent
+Python 3.13 pattern schema example in live/README.md using Pydantic 2.14.4
+and pydantic_core 2.50.5 reproduced all four sizes and an additional
+64 possible bytes. The first allocation frames agree after module relocation.
+No suppressions applied. This is an open whole-process gate, not a claim
+of zero loss. No activation or changes to the installed runtime.

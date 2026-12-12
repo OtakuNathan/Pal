@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import threading
+import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
@@ -109,10 +110,20 @@ def provision(root: Path, provider_url: str) -> None:
 
 
 async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str,
-                  *, memcheck: bool = False) -> dict:
+                  *, memcheck: bool = False, native_execution: bool = False, disabled_plugins: tuple[str, ...] = ()) -> dict:
     if memcheck and backend != "native":
         raise ValueError("Memcheck requires the standalone resident")
     provision(root, provider_url)
+    if native_execution and backend == "native":
+        manifest = root / "config/native_tool_providers.json"
+        manifest.parent.mkdir(exist_ok=True)
+        manifest.write_text(json.dumps({"expose_discovery_builtins": True,
+                                        "modules": ["pal.execution.native_tools"]}), encoding="utf-8")
+    if disabled_plugins:
+        from pal.plugins.settings import PluginSettings
+        settings = PluginSettings(root)
+        for name in disabled_plugins:
+            settings.set("plugin.enabled:" + name, False)
     socket = default_socket_path(root)
     latencies: list[float] = []
     pss_samples: list[int] = []
@@ -196,7 +207,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
                 except subprocess.TimeoutExpired:
                     child.kill()
                     await asyncio.to_thread(child.wait)
-            if child.returncode != 0:
+            if child.returncode != 0 and not (memcheck and child.returncode == 91):
                 raise RuntimeError(f"{backend} exited {child.returncode}; see {root / 'benchmark.log'}")
     store = ResidentJournalStore(root, read_only=True)
     try:
@@ -211,11 +222,20 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
              for message in turn["messages"]]) for turn in memory["l1_turns"]]
     if len(turns) != messages + 1 or any(turn["state"] != "settled" for turn in turns):
         raise AssertionError(f"{backend} did not settle every benchmark turn")
+    if workload == "read-file":
+        for index, turn in enumerate(turns, 1):
+            row = turn["messages"]
+            if [m["role"] for m in row] != ["user", "assistant", "tool", "assistant"]:
+                raise AssertionError("Missing settled tool round")
+            call, result = row[1]["parts"][0], row[2]["parts"][0]
+            if (call["name"] != "read_file" or result["name"] != call["name"] or not result["ok"]
+                    or call["call_id"] != f"read_{index}" or result["call_id"] != call["call_id"]):
+                raise AssertionError("Mismatched settled read receipt")
     if memcheck:
         # Instrumented process metrics are meaningless as benchmark data.
         report = root / "memcheck.log"
-        if "ERROR SUMMARY: 0 errors" not in report.read_text():
-            raise AssertionError(f"Missing clean Memcheck summary in {report}")
+        if child.returncode != 0 or "ERROR SUMMARY: 0 errors" not in report.read_text():
+            raise AssertionError(f"Memcheck failed after {len(turns)} settled turns, see {report}")
         return dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report))
     ordered = sorted(latencies)
     p95 = ordered[(95 * len(ordered) + 99) // 100 - 1]
@@ -229,7 +249,10 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
 
 
 @contextlib.contextmanager
-def loopback_sse(workload: str = "sse"):
+def loopback_sse(workload: str = "sse", *, fixture_root: Path | None = None, requests: list[dict[str, object]] | None = None):
+    tool_calls = 0
+    tool_results = 0
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
@@ -238,8 +261,14 @@ def loopback_sse(workload: str = "sse"):
             pass
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            assert body["model"] == "loopback" and body["stream"] is True
+            length = int(self.headers["Content-Length"])
+            body = json.loads(self.rfile.read(length))
+            if requests is not None:
+                requests.append({"bytes": length, "tools": len(body.get("tools") or []),
+                                 "aliases": sorted(tool["function"]["name"] for tool in body.get("tools") or []),
+                                 "messages": len(body["messages"])})
+            if body["model"] != "loopback" or body["stream"] is not True:
+                raise AssertionError("Incorrect loopback model or stream mode")
             base = {"id": "loopback", "model": "loopback", "object": "chat.completion.chunk"}
             frames = [
                 {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "private "}, "finish_reason": None}]},
@@ -247,6 +276,27 @@ def loopback_sse(workload: str = "sse"):
                 {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                 {**base, "choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}},
             ]
+            nonlocal tool_calls, tool_results
+            if workload == "read-file":
+                last = body["messages"][-1]
+                if last["role"] == "user":
+                    if tool_calls != tool_results or not any(t["function"]["name"] == "read_file" for t in body["tools"]):
+                        raise AssertionError("Missing read_file capability or unjoined tool round")
+                    tool_calls += 1
+                    call = {"index": 0, "id": f"read_{tool_calls}", "type": "function",
+                            "function": {"name": "read_file", "arguments": json.dumps({"file_path": str(target)})}}
+                    frames[0]["choices"][0]["delta"] = {"role": "assistant", "tool_calls": [call]}
+                    frames[2]["choices"][0]["finish_reason"] = "tool_calls"
+                    del frames[1]
+                else:
+                    if (tool_calls != tool_results + 1 or last["role"] != "tool"
+                            or last["tool_call_id"] != f"read_{tool_calls}"):
+                        raise AssertionError("Mismatched read_file follow-up")
+                    expected = ("PAL_PRIVATE_READ_OK" if tool_calls == 1 else
+                                "File unchanged; this line range is already available in the current context.")
+                    if expected not in str(last["content"]):
+                        raise AssertionError("Missing read receipt")
+                    tool_results += 1
             if workload == "stub":
                 # The original in-process Python stub is unavailable to the standalone resident.
                 # Use the same single-delta HTTP fixture for both processes.
@@ -265,6 +315,11 @@ def loopback_sse(workload: str = "sse"):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+    if workload == "read-file":
+        if fixture_root is None:
+            raise ValueError("A private file fixture is required")
+        target = fixture_root / "note.txt"
+        target.write_text("PAL_PRIVATE_READ_OK\n", encoding="utf-8")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -276,13 +331,39 @@ def loopback_sse(workload: str = "sse"):
         thread.join(2)
 
 
-async def run(messages: int, workload: str = "stub") -> None:
+async def run(messages: int, workload: str = "stub", *, no_builtins: bool = False, native_execution: bool = False) -> None:
     root = Path(tempfile.mkdtemp(prefix="p.bench."))
     results = []
-    with loopback_sse(workload) as url:
-        for backend in ("python", "native"):
-            results.append(await measure(root / backend, backend, messages, url, workload))
-    if results[0]["history_turns"] != results[1]["history_turns"]:
+    disabled = ()
+    if no_builtins:
+        legacy = Path(os.environ["PAL_NATIVE_CATALOGUE_LEGACY_ROOT"])
+        manifests = sorted((legacy / "src/pal/plugins_builtin").glob("*/plugin.toml"))
+        disabled = tuple(tomllib.loads(path.read_text(encoding="utf-8"))["plugin_id"] for path in manifests)
+        if not disabled:
+            raise RuntimeError("No pinned first-party plugin manifests found")
+    for backend in ("python", "native"):
+        requests: list[dict[str, object]] = []
+        with loopback_sse(workload, fixture_root=root, requests=requests) as url:
+            result = await measure(root / backend, backend, messages, url, workload, disabled_plugins=disabled,
+                                   native_execution=native_execution)
+        if len(requests) != (messages + 1) * (2 if workload == "read-file" else 1):
+            raise AssertionError(f"{backend} made {len(requests)} requests for {messages + 1} turns")
+        if any(row["aliases"] != requests[0]["aliases"] for row in requests):
+            raise AssertionError(f"{backend} changed the visible tools during the run")
+        if native_execution and not {"read_file", "write_file", "edit_file", "run_shell"} <= set(requests[0]["aliases"]):
+            raise AssertionError(f"{backend} is missing execution tools: {requests[0]['aliases']}")
+        results.append({**result, "disabled_plugins": disabled, "provider_requests": requests})
+
+    def observable(result):
+        if workload != "read-file":
+            return result["history_turns"]
+        # Compare the model-visible result and call identity. Retain both
+        # versions of owner-local delivery/snapshot metadata in the raw report.
+        return [[(m["role"], m["parts"] if m["role"] != "tool" else [
+            {key: part[key] for key in ("kind", "name", "call_id", "ok", "status", "content")}
+            for part in m["parts"]]) for m in turn["messages"]] for turn in result["history_turns"]]
+
+    if observable(results[0]) != observable(results[1]):
         raise AssertionError("The two private workloads have different settled L1 content")
     print(json.dumps(results, indent=2))
 
@@ -290,16 +371,26 @@ async def run(messages: int, workload: str = "stub") -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--messages", type=int, default=5)
-    parser.add_argument("--workload", choices=("stub", "sse"), default="stub")
-    parser.add_argument("--memcheck", action="store_true",
-                        help="Run only the private native resident under Valgrind without timing comparisons")
+    parser.add_argument("--workload", choices=("stub", "sse", "read-file"), default="stub")
+    parser.add_argument("--native-execution", action="store_true",
+                        help="Mount the execution facet in the private native root and require common file and shell aliases")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-builtins", action="store_true",
+                      help="Disable all pinned legacy first-party plugins via settings in both private roots")
+    mode.add_argument("--memcheck", action="store_true",
+                      help="Run only the private native resident under Valgrind without timing comparisons")
     args = parser.parse_args()
     if args.messages < 1:
         parser.error("--messages must be positive")
+    if args.workload == "read-file":
+        args.native_execution = True
     if args.memcheck:
         root = Path(tempfile.mkdtemp(prefix="p.mem."))
         print(f"Private resident logs in {root}", file=sys.stderr)
-        with loopback_sse(args.workload) as url:
-            print(json.dumps(asyncio.run(measure(root, "native", args.messages, url, args.workload, memcheck=True))))
+        with loopback_sse(args.workload, fixture_root=root) as url:
+            result = asyncio.run(measure(root / "native", "native", args.messages, url, args.workload,
+                                         memcheck=True, native_execution=args.native_execution))
+            print(json.dumps(result))
     else:
-        asyncio.run(run(args.messages, args.workload))
+        asyncio.run(run(args.messages, args.workload, no_builtins=args.no_builtins,
+                        native_execution=args.native_execution))
