@@ -135,6 +135,7 @@ class WorkerExecution:
                 lambda: memory_storage.worker_read_lease(snapshot.workflow_id)
             ) if memory_storage.catalog_path.exists() else None,
             control_route=native.driver.cancel if native is not None else None,
+            drain_at_attempt_end=native is not None,
         )
         events: list[dict[str, Any]] = []
         worker_error = ""

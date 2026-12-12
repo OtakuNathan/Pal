@@ -22870,3 +22870,25 @@ This is a clean completion check. During investigation a role startup
 failure and interruption mid-attempt both exposed a 25-second shutdown
 timeout in the isolated fixture. Those shutdown paths still need coverage.
 No deployment or release gate change.
+
+### Native role shutdown and receipt recovery
+
+The Manager sent restart_requested to a cancel-only role channel. The
+unsupported control raised in a detached drain task and left run() waiting.
+Native owners now declare that they drain at attempt exit. Shutdown waits
+for the admitted attempt and background settlement, keeping the existing
+deadline. Other owners retain restart requests. A drain failure wakes run()
+and propagates after cleanup.
+
+Iso175 exercised ordinary completion, SIGINT while the role model reply
+was withheld, and a failed skill mount followed by a stop during backoff,
+repair and restart. The same occurrence and workflow completed once.
+All three cases also passed the extended check for a discarded channel
+delivery, one durable inbox result and a single history entry across two
+subsequent socket turns. The broader focused run passed 139 tests with
+three jieba warnings. A failed drain test checked both listeners closed.
+TLC passed WorkerProcessLifecycle, RoleAssignmentRecovery and
+BackgroundHandoffLifecycle (drain-tlc-DHgFbF). Contract mypy passed 148
+files. Additional strict checking of the four touched implementation
+files returned the same 46 diagnostics as dbbc5357 with shadow files.
+Source gate no_known_blockers, release_ready=false. No activation.

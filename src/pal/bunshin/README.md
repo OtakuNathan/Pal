@@ -839,6 +839,13 @@ its PID and native contracts, and joins the child on rollback or shutdown.
 A live incumbent refuses this attachment. The child handles SIGTERM by
 draining workers before closing the Manager and role sockets.
 
+Each native role process runs one admitted attempt. During a graceful stop
+the Manager stops admitting work, keeps the role gateway open and waits for
+the attempt and its durable settlement. The existing drain deadline still
+applies. Explicit cancellation continues through the role channel. Only
+workers with a restart control path receive a restart request. A control
+failure wakes the Manager and propagates after endpoint cleanup.
+
 Tool evaluation and mounts without an admitted owner borrow an existing
 native Manager via RPC. They cannot attach, replace or shut it down. A
 disabled plugin rejects ordinary mounting. The installed resident can

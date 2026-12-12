@@ -422,12 +422,18 @@ print(json.dumps([handlers[name](IntrospectionCall(name=name, args=args, meta={"
         assert facet.close_tool_facet(str(root)) == 0
 
 
-def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
+@pytest.mark.parametrize("restart", [None, "inflight", "startup_failure"])
+def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart):
+    from contextlib import ExitStack, closing
     from datetime import datetime, timedelta, timezone
+    import signal
+    import threading
     import time
-    from pal.foundation import PalV2Database
-    from pal.proactive import ProactiveRepository
 
+    from pal.bunshin.ipc import BunshinManagerClient
+    from pal.foundation import PalV2Database
+    from pal.foundation.background_inbox import BackgroundInbox
+    from pal.proactive import ProactiveRepository
     from pal.skill.models import SkillModel
 
     def role_schema(root, conn):
@@ -435,6 +441,8 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
         for column in ("created_at", "updated_at"):
             conn.execute(f"ALTER TABLE llm_endpoints ADD COLUMN {column} TEXT DEFAULT '2025-01-01T00:00:00+00:00'")
 
+    held = threading.Event()
+    release = threading.Event()
     requests = []
 
     def respond(req):
@@ -447,6 +455,9 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
             return _tool_calls_reply("update", [("update", "call_tool", {"alias": "update_proactive_schedule",
                 "arguments": {"name": "timer", "schedule": {"cadence": "once", "run_at_utc": due}}})])
         if len(requests) == 4:
+            if restart == "inflight":
+                held.set()
+                assert release.wait(10)
             return _tool_calls_reply("done", [("candidate", "submit_candidate", {"result_text": "Notes checked."})])
         return _text_reply(f"r{len(requests)}", "Checked.")
 
@@ -458,10 +469,16 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
             try:
                 repo = ProactiveRepository(owner=owner)
                 owner.peewee_db.create_tables([repo.definitions, repo.runs])
-                with owner.peewee_db.bind_ctx([SkillModel]):
-                    owner.peewee_db.create_tables([SkillModel])
-                with installed_services(root, url, "proactive", "bunshin", channel_fixture=role_schema,
-                                        passive_plugins=("null_channel",)):
+                def install_skills():
+                    with owner.peewee_db.bind_ctx([SkillModel]):
+                        owner.peewee_db.create_tables([SkillModel])
+
+                if restart != "startup_failure":
+                    install_skills()
+                with ExitStack() as stack:
+                    proc = stack.enter_context(installed_services(
+                        root, url, "proactive", "bunshin", channel_fixture=role_schema, passive_plugins=("null_channel",),
+                    ))
                     frames = _send_socket_turn(root / "pal.sock", "Schedule a silent task.")
                     assert "Checked." in str(frames), frames
                     assert len(requests) == 3, requests
@@ -469,6 +486,40 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
                     assert len(repo.list_definitions()) == 1, _message_texts(requests[1])
                     task, = repo.list_definitions()
                     assert task.definition.out_channel_id == "null" and task.next_due_at_utc, _message_texts(requests[2])
+                    if restart == "startup_failure":
+                        # The Manager admits the workflow but the role cannot mount
+                        # its reader. Stop during backoff, then repair and recover.
+                        until = time.monotonic() + 15
+                        with closing(sqlite3.connect(root / "data/bunshin/bunshin.sqlite3")) as db:
+                            while not (failed := db.execute(
+                                "SELECT error_text FROM bunshin_role_attempts WHERE error_kind='worker_process_failed'"
+                            ).fetchone()):
+                                assert time.monotonic() < until
+                                time.sleep(.05)
+                        assert "native_tool_facet_open" in failed[0]
+                        assert len(requests) == 3
+                        original = repo.latest_run("timer")
+                    if restart == "inflight":
+                        client = BunshinManagerClient(root, request_timeout_seconds=2)
+                        try:
+                            assert held.wait(15)
+                            original = repo.latest_run("timer")
+                            proc.send_signal(signal.SIGINT)
+                            until = time.monotonic() + 5
+                            while not (health := client.health_sync())["draining"]:
+                                assert time.monotonic() < until, health
+                                time.sleep(.02)
+                            assert health["active_count"] == 1
+                        finally:
+                            release.set()
+                        assert proc.wait(timeout=15) == 0
+                    if restart:
+                        stack.close()
+                        if restart == "startup_failure":
+                            install_skills()
+                        assert not (root / "data/bunshin/manager.sock").exists()
+                        assert not (root / "data/bunshin-role/role.sock").exists()
+                        stack.enter_context(installed_services(root, url, restart=True))
                     until = time.monotonic() + 20
                     while time.monotonic() < until:
                         run = repo.latest_run("timer")
@@ -478,11 +529,25 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
                     assert run and run.trigger_metadata.get("workflow_id"), run
                     assert run.trigger_metadata["dispatch_request"]["discard_output"] is True
                     assert run.status == "completed" and run.completed_at and not run.error_text, run
+                    if restart:
+                        assert run.proactive_run_id == original.proactive_run_id
+                        assert run.trigger_metadata["workflow_id"] == original.trigger_metadata["workflow_id"]
                     assert run.output_summary == "Notes checked."
                     assert len(requests) == 5
                     assert "submit_candidate" in {tool["function"]["name"] for tool in requests[3]["tools"]}
                     assert "submit_candidate" not in {tool["function"]["name"] for tool in requests[0]["tools"]}
                     assert repo.run_count() == 1
+                    inbox = BackgroundInbox(root)
+                    handoff, = inbox.pending()
+                    assert handoff["delivery_status"] == "discarded"
+                    assert handoff["result_text"] == run.output_summary
+                    assert handoff["workflow_id"] == run.trigger_metadata["workflow_id"]
+                    for index in (1, 2):
+                        frames = _send_socket_turn(root / "pal.sock", "Any news?", f"next-{index}")
+                        assert frames[-1]["type"] == "llm_done"
+                        assert not inbox.pending()
+                        assert len(requests) == 5 + index
+                        assert _message_texts(requests[-1]).count(json.dumps(handoff, ensure_ascii=False)) == 1
             finally:
                 owner.close()
     finally:

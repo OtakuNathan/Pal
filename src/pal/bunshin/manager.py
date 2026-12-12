@@ -210,6 +210,14 @@ class BunshinManager:
             self._outbox_task = asyncio.create_task(self._run_outbox(), name="bunshin-outbox")
             try:
                 await self._shutdown_event.wait()
+                if self._drain_task is not None:
+                    if not self._drain_task.done():
+                        # Immediate shutdown superseded a graceful request.
+                        self._drain_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await self._drain_task
+                    else:
+                        await self._drain_task
             finally:
                 remove_signals()
                 self.semantic_orchestrator.request_stop()
@@ -1375,7 +1383,7 @@ class BunshinManager:
         self.semantic_orchestrator.request_stop()
         if graceful:
             self._drain_requested.set()
-            if self._drain_task is None or self._drain_task.done():
+            if self._drain_task is None and not self._shutdown_event.is_set():
                 self._drain_task = asyncio.create_task(
                     self._drain_for_shutdown(),
                     name="bunshin-manager-graceful-drain",
@@ -1392,6 +1400,14 @@ class BunshinManager:
         }
 
     async def _drain_for_shutdown(self) -> None:
+        try:
+            await self._wait_for_workers()
+        finally:
+            # Wake run() even on control failure. It observes the exception
+            # and closes both servers before propagating it to the owner.
+            self._shutdown_event.set()
+
+    async def _wait_for_workers(self) -> None:
         deadline = asyncio.get_running_loop().time() + self.graceful_shutdown_timeout_seconds
         notified_runs: set[str] = set()
         while True:
@@ -1399,6 +1415,7 @@ class BunshinManager:
                 process = state.process
                 if (
                     run_id in notified_runs
+                    or self.semantic_orchestrator.processes.drains_at_attempt_end(run_id)
                     or not state.active
                     or process is None
                     or process.returncode is not None
@@ -1440,7 +1457,6 @@ class BunshinManager:
                 )
                 break
             await asyncio.sleep(0.05)
-        self._shutdown_event.set()
 
     async def close_all(self) -> None:
         self._host_tools_closing = True

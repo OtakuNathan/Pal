@@ -570,6 +570,29 @@ class ManagerWorkerAccountingTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.runtime_root, ignore_errors=True)
 
+    async def test_drain_failure_reaches_owner_after_endpoint_cleanup(self) -> None:
+        manager = self.manager
+        with patch.object(manager, "_wait_for_workers", side_effect=RuntimeError("control rejected")):
+            task = asyncio.create_task(manager.run())
+            try:
+                async with asyncio.timeout(5):
+                    while manager._outbox_task is None:
+                        if task.done():
+                            await task
+                        await asyncio.sleep(.01)
+                    manager.request_shutdown(reason="reload", timeout_seconds=1)
+                    with self.assertRaisesRegex(RuntimeError, "control rejected"):
+                        await asyncio.shield(task)
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(manager._shutdown_event.is_set())
+        self.assertFalse(manager.server.is_serving())
+        self.assertFalse(manager.role_server.is_serving())
+        self.assertFalse((self.runtime_root / "data/bunshin/manager.sock").exists())
+        self.assertFalse((self.runtime_root / "data/bunshin-role/role.sock").exists())
+
     def process_shell(self) -> RoleProcessShell:
         orchestrator = self.manager.semantic_orchestrator
         pack = BunshinInvocationPack(invocation_id="inv-accounting")
