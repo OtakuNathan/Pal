@@ -20936,3 +20936,38 @@ Verified:
   `test_native_skill_tools.py`, `test_native_artifact_tools.py`,
   `test_native_web_search_tools.py`, `test_native_facet_settlement.py`,
   `test_native_active_tools.py`): all passed.
+
+## 2026-12-12 — Active tool publication and encoding review
+
+Reviewed the tool and role integration boundaries after `186dcc6e` through
+`881b7554`. Fixes are in `6e6923c6` and `76dab5d6`.
+
+- A one-byte read of a Chinese snapshot reproduced SIGABRT. Snapshot reads
+  now return whole UTF-8 scalars within the byte budget, report a bad start
+  or insufficient limit, and preserve the byte count for the next page.
+  Preview edges and fallback summaries use scalar boundaries. Failed
+  snapshot writes carry an explicit notice without changing the tool effect.
+- Direct arguments serialize before moving the request. A malformed nested
+  arguments value is refused before dispatch.
+- Settlement follows synchronous L1 publication. A subsequent context
+  failure acknowledges the published result. A failing acknowledgement
+  ends the turn with an applied fault. Malformed unpublished facet replies
+  release custody before returning a transport failure.
+- The architecture gate found five unreviewed dynamic accesses in the role,
+  capability and refusal adapters. They now consume declared contracts.
+  The dynamic-access baseline was unchanged.
+
+Focused Linux verification used the rebuilt native-resident-cutover-direct
+entry, the existing native-resident-cutover-full Portal test extension and
+a clean detached legacy checkout at `27874658`. Both native tool drivers
+passed CTest. The combined launch, tool, Bunshin, prompt and architecture
+selection passed 135 tests with no skips. Contract mypy passed 145 files.
+Unsuppressed Memcheck on native_tool_execution_driver and
+native_dialogue_tool_loop_driver found zero errors and zero definite,
+indirect or possible loss. Respectively 896 and 656 bytes remained reachable.
+
+The source gate still refuses release with 14 legacy construction matches
+in main.py, bootstrap/service.py and core/native_host.py. This count describes
+source matches, not calls observed in a native turn. The four CI batches,
+full TLC, full resident Memcheck and release acceptance were outside this
+focused check. No generated transition relation changed. No live activation.

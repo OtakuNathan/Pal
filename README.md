@@ -91,10 +91,11 @@ tests. The independent executable is being completed under the
 On this development tree, `pal run --native-core` (or a native installation's
 default `pal run`) hands off to the independent executable in the CLI's
 installation prefix. An absent or incomplete bundle refuses rather than
-running the mixed Python/native business host. The current native artifact
-does not yet provide a production `run` command. Use the existing stable
-legacy release for a real runtime; `--python-core` remains an explicit
-portable rollback on the development tree. See the
+running the mixed Python/native business host. The independent executable now provides
+`pal-native run`. Its private integration tests cover the CLI handoff,
+dialogue, tool invocation and shutdown. Release acceptance is still open.
+Keep existing live runtimes on the stable legacy release. The development
+tree retains the explicit `--python-core` rollback. See the
 [native build and verification guide](experiments/native_core/live/README.md).
 
 ## Explore the Documentation

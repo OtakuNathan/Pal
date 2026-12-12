@@ -2,10 +2,10 @@
 
 `pal-native` is the independent entry target for the resident cutover,
 separate from the Python-linked differential driver and Portal extension.
-It currently implements read-only startup configuration and checkpoint
-checks and, in the full native owner/IR build, detached Memory/History
-recovery. It is not installed as a replacement for `pal run` and explicitly
-refuses unimplemented commands.
+The full build implements `pal-native run`, including the resident owner
+graph, checkpoint recovery and optional language adapters. The native CLI
+hands off to the executable in its own installation prefix. Use a private
+runtime root while the release gates in the cutover plan remain open.
 
 Build the implemented entry without the Python, transport, plugin, or
 provider graph:
@@ -1832,9 +1832,8 @@ standalone executable is a failure, not permission to import a portable
 configuration Owner. A genuinely portable installation still keeps
 its existing commands. The legacy flag-based add and other unported
 configuration operations remain cutover debt.
-The present independent executable explicitly refuses production
-`run` because the complete graph is not linked; neither `dialogue` nor
-`dialogue-socket` is advertised as a replacement. The existing portable
+The full independent executable accepts `run`. The private
+`dialogue` and `dialogue-socket` fixtures remain separate commands. The existing portable
 release remains separate, and the development tree retains explicit
 `--python-core` rollback. The transitional mixed comparison fixture is
 invoked explicitly by its isolated test entry, not the public launcher.
