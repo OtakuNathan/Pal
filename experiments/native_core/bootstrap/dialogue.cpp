@@ -426,6 +426,7 @@ class DialogueOwner::Impl {
     h::TableNumber active;
     bool record = false, stop = false, clarified = false;
     std::optional<pr::ModelProjection> projection;
+    std::optional<std::string> root_effort;
     struct ReadyGeneration {
       DialogueTicket ticket;
       m::BoundGenerateOpening opening;
@@ -476,6 +477,14 @@ class DialogueOwner::Impl {
   std::optional<std::string> observed_active_, observed_effort_;
   std::optional<m::settings::EffortRouteRules> effort_route_;
   m::usage::Observation usage_observed_;
+  std::uint64_t public_generation_{};
+  std::optional<std::vector<std::string>> public_summaries_;
+  void observe_catalogue(m::HostCatalogReceipt const& receipt) {
+    if(receipt.code != m::HostCatalogCode::ok) return;
+    public_generation_ = receipt.generation;
+    if(receipt.public_summaries && receipt.public_summaries->size() == receipt.count) public_summaries_ = receipt.public_summaries;
+    else public_summaries_.reset();
+  }
   std::optional<m::keepalive::DeadlineKey> paid_key_;
   std::optional<m::ModelAsyncTicket> paid_cancel_;
   struct SwitchIntent {
@@ -800,6 +809,7 @@ class DialogueOwner::Impl {
         if(!root.outcome) return root.outcome;
         turn.input.policy.request.level = root.payload ? m::policy::level_index(*root.payload) : std::nullopt;
         if(root.payload && !turn.input.policy.request.level) return h::TableOutcome{h::TableCode::schema, "invalid pinned generation effort"};
+        turn.root_effort = std::move(root.payload);
       }
       return pr::ModelProjection::capture(
           *state.records, *state.cut, {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits, turn.input.frozen_tools});
@@ -1762,6 +1772,25 @@ public:
     journal_ = std::make_unique<MemoryCheckpoint>(std::move(root), std::move(key), std::move(descriptors));
     model_ = std::make_unique<m::ModelHostPort>(capacity);
   }
+  std::variant<ModelObservation, DialogueFault> inspect_model(std::uint64_t generation) const {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!settings_observed_) return fault(DialogueCode::settings_unobserved);
+    if(!generation || generation != public_generation_ || !public_summaries_) return fault(DialogueCode::stale);
+    ModelObservation result{*public_summaries_, observed_active_, observed_effort_, {}, {}, usage_observed_.view()};
+    if(turn_ && effort_route_) {
+      result.root = turn_->root_effort;
+      auto const& r = *effort_route_;
+      auto pin = memory_->read([&](ColdMemory const& state) { return state.records->latest_effort_pin({r.model, r.shape, r.origin, r.endpoints}); });
+      if(!pin.outcome) result.pin_unavailable = true;
+      else if(!pin.payload.empty()) {
+        auto doc = ir::parse_json(pin.payload);
+        auto* value = std::get_if<ir::Json>(&doc);
+        if(!value || !value->contains("effective") || !(*value)["effective"].is_string()) result.pin_unavailable = true;
+        else result.applied = (*value)["effective"].get<std::string>();
+      }
+    }
+    return result;
+  }
   std::variant<DialogueStatus, DialogueFault> status() const {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     auto phase = phase_.state();
@@ -1826,6 +1855,7 @@ public:
     input.require_bound_sources = true;
     advice_.reset();
     auto receipt = model_->configure_catalog(std::move(input));
+    observe_catalogue(receipt);
     if(settings_bound_) settings_observed_ = false;
     return receipt;
   }
@@ -1835,6 +1865,7 @@ public:
     reset_offer_.reset();
     advice_.reset();
     auto receipt = model_->configure_persisted_catalogue(std::move(input));
+    if(auto* published = std::get_if<m::HostCatalogReceipt>(&receipt)) observe_catalogue(*published);
     if(settings_bound_) settings_observed_ = false;
     return receipt;
   }
@@ -2727,6 +2758,12 @@ public:
           if(entry.endpoint == *observed_active_) observed_effort_ = entry.effective;
       }
     } else if(auto* refreshed = std::get_if<m::HostCatalogueRefreshReceipt>(&result)) {
+      if(refreshed->published) {
+        public_summaries_.reset();
+        if(refreshed->catalogue)
+          if(auto* receipt = std::get_if<m::HostCatalogReceipt>(&*refreshed->catalogue); receipt && receipt->generation == refreshed->generation)
+            observe_catalogue(*receipt);
+      }
       if(!refreshed->ready || !refreshed->selection || refreshed->selection->active != observed_active_ || refreshed->selection->observed != observed_active_) {
         settings_observed_ = false;
         observed_active_.reset();
@@ -2986,6 +3023,7 @@ public:
 DialogueOwner::DialogueOwner(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity)
     : impl_(std::make_unique<Impl>(std::move(root), std::move(key), std::move(descriptors), capacity)) {}
 DialogueOwner::~DialogueOwner() = default;
+std::variant<ModelObservation, DialogueFault> DialogueOwner::inspect_model(std::uint64_t generation) const { return impl_->inspect_model(generation); }
 std::variant<DialogueStatus, DialogueFault> DialogueOwner::status() const { return impl_->status(); }
 DialogueStep DialogueOwner::start() { return impl_->start(); }
 std::variant<m::HostCatalogReceipt, DialogueFault> DialogueOwner::configure(m::HostCatalogUpdate input) { return impl_->configure(std::move(input)); }

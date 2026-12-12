@@ -1,5 +1,6 @@
 #pragma once
 #include "tool_transform.hpp"
+#include "../model/inspection.hpp"
 #include "memory_checkpoint.hpp"
 #include "cache_hot_cancel.hpp"
 #include "passive_checkpoint_modules.hpp"
@@ -167,6 +168,7 @@ struct DialogueStatus {
   std::optional<CheckpointObservation> history{};
   std::optional<std::string> history_timezone{};
 };
+using ModelObservation = model::inspection::Observation;
 [[nodiscard]] std::optional<std::string> dialogue_timestamp();
 struct DialogueStarted {
   std::uint64_t sequence;
@@ -356,6 +358,7 @@ public:
   DialogueOwner(DialogueOwner const&) = delete;
   DialogueOwner& operator=(DialogueOwner const&) = delete;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
+  [[nodiscard]] std::variant<ModelObservation, DialogueFault> inspect_model(std::uint64_t generation) const;
   [[nodiscard]] DialogueStep start();
   [[nodiscard]] std::variant<model::HostCatalogReceipt, DialogueFault> configure(model::HostCatalogUpdate);
   [[nodiscard]] std::variant<model::HostPersistedCatalogueReceipt, DialogueFault> configure_persisted(model::HostPersistedCatalogueQuery);

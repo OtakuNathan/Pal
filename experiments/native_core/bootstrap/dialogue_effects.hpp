@@ -199,6 +199,7 @@ public:
   [[nodiscard]] Enqueue begin_side(DialogueTextDelivery, DialogueSideDone) noexcept;
   [[nodiscard]] bool stop_side(std::string binding, std::string message) noexcept;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
+  [[nodiscard]] std::variant<ModelObservation, DialogueFault> inspect_model() const;
   // Stop ingress first and defer physical detach until an admitted
   // catalogue receipt has been joined, even during Resident shutdown.
   bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept;

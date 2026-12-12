@@ -710,3 +710,17 @@ def test_independent_installed_discovery_results(legacy_root):
                     assert "man_tool" in after[key]
             else:
                 assert before[key] == after[key], (query, key)
+
+
+def test_independent_installed_model_discovery(legacy_root):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    queries = ({"domain": "llm", "query": "inspect_llm"}, {"domain": "llm", "query": "current model usage"})
+    legacy = run_discovery_queries(legacy_root, None, queries)
+    resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
+    for before, after in zip(legacy, resident, strict=True):
+        assert [item["alias"] for item in before["hits"]] == ["inspect_llm"]
+        assert before["hits"] == after["hits"]
+        assert before["applied_filters"] == after["applied_filters"]
+        assert before["total_count"] == after["total_count"]

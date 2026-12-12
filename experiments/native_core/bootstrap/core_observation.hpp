@@ -1,6 +1,6 @@
 #pragma once
 #include "dialogue.hpp"
-#include "tool_facet.hpp"
+#include "observation_tool.hpp"
 #include <pal_native/resident.hpp>
 
 namespace pal::native_v1::bootstrap::core_observation {
@@ -82,31 +82,11 @@ inline NativeToolSpec declaration(Observe observe) {
        {"use_when",
         "Diagnosing core health: event backlog, stuck turns, or checking which modules are detached. Queue backlog and active turns are current workload observations. The mode label alone does not prove maintenance or draining; defer activation while Pal is busy."},
        {"do_not_use_when", "Checking control plane status (use pal control status). Checking execution tool count (use inspect_execution_state)."}}};
-  tool.handler = [observe = std::move(observe)](ToolCallRequest request) -> ToolCallOutcome {
-    ToolCallResult result;
-    result.provider_id = "builtin:core";
-    auto& value = result.result.value;
-    value.call_id = std::move(request.call_id);
-    value.name = std::move(request.tool_name);
-    if(!request.arguments.is_object() || !request.arguments.empty()) {
-      value.ok = false;
-      value.status = "error";
-      value.effect = ir::Effect::not_started;
-      value.content = R"({"ok":false,"error":{"code":"invalid_arguments","message":"observe_core takes no arguments","retry":"correct_input"}})";
-      result.receipt = InvocationReceipt{InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input};
-    } else {
-      auto snapshot = observe();
-      auto timestamp = dialogue_timestamp();
-      if(!snapshot || !timestamp) return Fault{FaultKind::unavailable, Extent::not_applied, "core observation unavailable"};
-      value.content = render(std::move(*snapshot), std::move(*timestamp)).dump();
-      value.ok = true;
-      value.status = "ok";
-      value.effect = ir::Effect::none;
-      result.receipt = InvocationReceipt{InvocationKind::complete, ir::Effect::none};
-    }
-    result.result.structured_json = value.content;
-    return result;
-  };
+  tool.handler = observation_handler(tool.domain, tool.definition.name, [observe = std::move(observe)](std::string timestamp) -> ObservationPayload {
+    auto snapshot = observe();
+    if(!snapshot) return Fault{FaultKind::unavailable, Extent::not_applied, "core observation unavailable"};
+    return render(std::move(*snapshot), std::move(timestamp));
+  });
   return tool;
 }
 }

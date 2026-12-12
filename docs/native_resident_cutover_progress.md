@@ -24275,3 +24275,35 @@ installed and architecture group passed 151 tests, including eight
 independent discovery queries and the detach/attach observation sequence.
 The five initial probes are included in that group. Full release gates
 and activation remain open.
+
+### Published model inspection through installed tool dispatch
+
+Model Host SOVERSION 169 carries the public endpoint summaries in the
+successful catalogue receipt. The dialogue owner checks the exact
+published generation. Its read-only projection joins the existing
+selection, history effort pin, active projection root and usage ledger.
+The model module selects the public fields. No Python model runtime or
+endpoint probes are involved. Native deployment needs a matching host
+and consumer build. The private CLI links libpal_native_model_host.so.169.
+
+The private installed socket test runs five dialogue turns against a
+loopback completion peer. It exercises malformed tool arguments, a new
+database row before refresh, a refused unknown shape, successful refresh,
+a confirmed endpoint switch and a thinking level change. The refusal
+preserved generation 1 and allowed another turn. The final tool result
+reported the second endpoint and high requested, applied and root effort.
+Its usage included nine completed requests at observation time. The
+closing model response was request ten. No credential reference or URL
+appeared and the direct tool definitions stayed identical.
+
+The legacy process and installed CLI returned equal search hits for both
+the exact alias and current model usage. The catalogue audit at
+`build/cutover-ci-659cf5c3/check-c4c46a5e/iso258/owners.json` still
+exited 1. The LLM directory matches. Native advertises 92 entries in
+17 domains. Remaining gaps are 7 Channel, 7 plugin/package, 4 Memory
+and 1 Failure entries plus the rename and recall purpose difference.
+Ten focused native CTests passed. No lifecycle topology changed.
+The 155-test focused group passed, including the private install,
+independent search comparisons, common bundle restore and refresh,
+plugin management, prompt guidance and architecture checks. These
+offline tests do not replace the final live dialogue or release gates.

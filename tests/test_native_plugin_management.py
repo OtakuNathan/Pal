@@ -903,3 +903,100 @@ def test_installed_discovery_controls_describe_the_frozen_wire_contracts(tmp_pat
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_inspect_llm_tracks_committed_catalogue_and_selection(tmp_path):
+    import socket
+    import sqlite3
+
+    from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+
+    requests = []
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index % 2 == 0:
+            calls = [(f"snapshot-{index}", "call_tool", {"name": "inspect_llm"})]
+            if not index:
+                calls.append(("bad", "call_tool", {"name": "inspect_llm", "args": {"endpoint": "other"}}))
+            return _tool_calls_reply(f"op-{index}", calls)
+        return _text_reply(f"done-{index}", "Observed.")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        with installed_services(root, url, "checklist", management=True), socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(20)
+            sock.connect(str(root / "pal.sock"))
+            with sock.makefile("rb") as stream:
+                def send(number, line, *, expect_error=False):
+                    sock.sendall(pack_sidecar_message({
+                        "type": "user_message", "request_id": f"query-{number}", "text": line, "attachments": [],
+                    }))
+                    frames = []
+                    while True:
+                        frame = read_sidecar_message_sync(stream)
+                        frames.append(frame)
+                        if frame["type"] in {"done", "error", "llm_done"}:
+                            break
+                    if expect_error:
+                        assert frame["type"] == "error", frames
+                        error, = json.loads(frame["error_text"])
+                        return error
+                    if line.startswith("/"):
+                        assert frame["type"] == "done", frames
+                        return json.loads(frames[0]["text"].splitlines()[0])
+                    assert "Observed." in str(frames), frames
+                    results = {msg["tool_call_id"]: _message_texts({"messages": [msg]})
+                               for msg in requests[-1]["messages"] if msg["role"] == "tool"}
+                    if not number:
+                        assert "invalid_arguments" in results["bad"]
+                    raw = results[f"snapshot-{len(requests) - 2}"]
+                    for private in (url, "private-fixture-key", "PAL_SYNTHETIC_HOST_KEY", "base_url", "capabilities_wire"):
+                        assert private not in raw
+                    return json.loads(raw)
+
+                first = send(0, "Inspect active endpoints.")
+                assert first["endpoint_count"] == 1 and first["effective_primary_endpoint_id"] == "fixture-offline"
+                assert first["usage"]["request_count"] == 1 and first["usage"]["input_tokens"] == 20, first
+                assert first["thinking"]["current"] == "off"
+                assert first["endpoints"][0]["context_window"] == 65536
+                with sqlite3.connect(root / "pal.sqlite3") as db:
+                    _insert_endpoint(db, url, "mirror")
+                    db.execute("UPDATE llm_endpoints SET context_window=65536")
+                assert send(1, "Check before refresh.")["endpoint_count"] == 1
+                with sqlite3.connect(root / "pal.sqlite3") as db:
+                    db.execute("UPDATE llm_endpoints SET wire_shape='unknown' WHERE provider='mirror'")
+                refused = send(2, "/refresh_llm_endpoints", expect_error=True)
+                assert refused["event"] == "model_refresh_failed" and refused["published"] is False
+                assert refused["generation"] == 1 and refused["ready"] and refused["refused"] == "mirror-offline"
+                retained = send(3, "Inspect after refused refresh.")
+                assert retained["endpoint_count"] == 1 and retained["effective_primary_endpoint_id"] == "fixture-offline"
+                with sqlite3.connect(root / "pal.sqlite3") as db:
+                    db.execute("UPDATE llm_endpoints SET wire_shape='openai_completion' WHERE provider='mirror'")
+                assert send(4, "/refresh_llm_endpoints")["ready"]
+                refreshed = send(5, "Check enabled endpoints.")
+                assert refreshed["endpoint_count"] == 2
+                mirror = next(item for item in refreshed["endpoints"] if item["provider"] == "mirror")
+                assert mirror["usage"]["status"] == "not_recorded"
+                assert send(6, "/model mirror-offline low")["confirmable"]
+                assert send(7, "/confirm")["endpoint"] == "mirror-offline"
+                assert send(8, "/think high")["level"] == "high"
+                last = send(9, "Which endpoint and effort are current?")
+                assert last["configured_active_endpoint_id"] == last["effective_primary_endpoint_id"] == "mirror-offline"
+                assert last["thinking"] == {
+                    "available": True, "current": "high", "requested": "high", "applied": "high",
+                    "root_effort": "high", "pending": False,
+                }
+                assert last["usage"]["request_count"] == 9
+                active, = [item for item in last["endpoints"] if item["label"].endswith(" (active)")]
+                assert active["endpoint_id"] == "mirror-offline" and active["usage"]["request_count"] == 1
+                assert not last["diagnostics"]["partial"]
+        assert len(requests) == 10
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        assert "inspect_llm" not in {tool["function"]["name"] for tool in requests[0]["tools"]}
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -1131,6 +1131,11 @@ public:
     if(!owner_ || poisoned_ || !catalogue_done_) return DialogueHotCancel::stale;
     return owner_->cancel_hot_compact(std::move(permit));
   }
+  std::variant<ModelObservation, DialogueFault> inspect_model() const {
+    if(!on_owner()) return DialogueFault{DialogueCode::wrong_owner};
+    if(!owner_ || poisoned_ || unresolved_control_) return DialogueFault{DialogueCode::settings_unobserved};
+    return owner_->inspect_model(catalogue_generation_);
+  }
   std::variant<DialogueStatus, DialogueFault> status() const {
     if(!on_owner()) return DialogueFault{DialogueCode::wrong_owner};
     auto result = owner_->status();
@@ -1465,6 +1470,7 @@ Enqueue DialogueTextEffects::cancel_paid(model::PaidHeartbeatCancel value,
 DialogueHotCancel DialogueTextEffects::cancel_hot_compact(model::budget::PaidHotCompact permit) noexcept {
   return impl_->cancel_hot_compact(std::move(permit));
 }
+std::variant<ModelObservation, DialogueFault> DialogueTextEffects::inspect_model() const { return impl_->inspect_model(); }
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
 std::optional<bool> DialogueTextEffects::prompt_log(std::optional<bool> setting) noexcept { return impl_->prompt_log(setting); }
 bool DialogueTextEffects::retire_reset_offer() noexcept { return impl_->retire_reset_offer(); }

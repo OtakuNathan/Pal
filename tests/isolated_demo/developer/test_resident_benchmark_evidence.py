@@ -27,7 +27,7 @@ def test_standalone_and_tool_image_boundaries(tmp_path):
     binary = tmp_path / "bin/pal-native"
     library = tmp_path / "lib/pal-native"
     images = {str(binary): "digest"}
-    for name in ("libpal_native_model_host.so.168", "libpal_native_ir.so.36",
+    for name in ("libpal_native_model_host.so.169", "libpal_native_ir.so.36",
                  "pal_model_openai_completion.so", "pal_model_default_assembly.so", "pal_model_common_strategies.so"):
         images[str(library / name)] = "digest"
     verify_images(images, binary, False)

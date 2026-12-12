@@ -9,6 +9,25 @@
 The four shape images and their offline codec/image regressions can be built
 and tested independently of the resident. See [standalone shape module](shapes/README.md).
 
+### Passive inspection in an installed dialogue
+
+Model Host SOVERSION 169 adds ordered public endpoint summaries to the
+successful catalogue commit receipt. Rebuild the host and its consumers
+together. No endpoint image API changed. The candidate owns the summaries
+until publication. A refused refresh leaves the prior observation intact.
+Older explicit fixture declarations with no public presentation leave the
+field absent. A missing field cannot stand for an empty inventory.
+
+The resident serves `inspect_llm` through indirect tool dispatch. Dialogue
+checks the current generation before joining the public summaries with
+its observed selection, effort and committed usage. The requested level
+comes from the settings receipt, the applied level from the latest
+matching history pin and the root from the active generation projection.
+Only inspection projection in `inspection.hpp` defines the returned model
+fields. The tool never launches a model request, probes an endpoint or
+opens the settings database. A newly enabled endpoint with no committed
+usage reports `not_recorded`. Missing usage is reported as unavailable.
+
 ### Independent ModelHostPort consumer
 
 With `PAL_NATIVE_BUILD_IR=ON` and `PAL_NATIVE_BUILD_HTTP=ON`, the

@@ -1,6 +1,7 @@
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
 #include "core_observation.hpp"
+#include "model_observation.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
@@ -87,6 +88,7 @@ class CommonTextService final : public LoopService {
     void finish(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) const {
       owner->review_finished(std::move(run), std::move(done), std::move(result));
     }
+    std::variant<ModelObservation, DialogueFault> inspect_model() const { return owner->effects_.inspect_model(); }
     std::optional<core_observation::Snapshot> observe() const {
       if(!owner->resident_view_) return {};
       auto observed = owner->effects_.status();
@@ -1661,7 +1663,10 @@ public:
         }
         events = std::move(scope.events);
         tool_options.facet = std::move(scope.facet);
-        if(installed) tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
+        if(installed) {
+          tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
+          tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->inspect_model(); }));
+        }
         // Resolve on the owner loop for each invocation. The FF worker
         // receives an owning operation, never this or the mutable directory.
         tool_options.bind_recall = [this]() -> RecallBinding {

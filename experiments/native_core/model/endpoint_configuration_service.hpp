@@ -261,6 +261,7 @@ public:
     HostCatalogReceipt receipt;
     std::map<std::string, HostEndpointFacts, std::less<>> entries;
     std::vector<std::string> order;
+    std::optional<std::vector<std::string>> summaries{std::in_place};
     std::optional<std::string> cache_snapshot;
   };
   [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
@@ -537,6 +538,8 @@ public:
       }
       if(before == entries_.end()) receipt.added.push_back(row.endpoint);
       auto key = row.endpoint;
+      if(!row.public_summary) candidate.summaries.reset();
+      else if(candidate.summaries) candidate.summaries->push_back(*row.public_summary);
       candidate.order.push_back(key);
       candidate.entries.emplace(std::move(key), std::move(row));
     }
@@ -577,6 +580,7 @@ public:
     cache_snapshot_ = std::move(plan.cache_snapshot);
     plan.receipt.generation = ++generation_;
     plan.receipt.count = entries_.size();
+    plan.receipt.public_summaries = std::move(plan.summaries);
     return std::move(plan.receipt);
   }
 };

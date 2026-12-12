@@ -202,6 +202,8 @@ struct HostCatalogReceipt {
   std::string refused;
   bool keepalive_cleared = false, transports_retired = false;
   std::optional<Failure> failure;
+  // Ordered, bounded public descriptor JSON only. Absent for unbound catalogues.
+  std::optional<std::vector<std::string>> public_summaries{};
 };
 // Passive capture on the catalogue owner. Only the public snapshot may
 // cross the plugin boundary. The service retains the exact binding.
