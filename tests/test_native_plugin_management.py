@@ -1,5 +1,6 @@
 """Plugin management through the installed resident and an offline model."""
 import json
+import os
 from pathlib import Path
 import tempfile
 
@@ -362,6 +363,109 @@ def test_installed_dependency_order_and_restore(scenario):
                 expect("+leaf")
             expect("-leaf", "-middle", "-base")
             assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _check_installed_images(proc, *, plugins):
+    process = Path(f"/proc/{proc.pid}")
+    if not (process / "maps").is_file():
+        return
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"]).resolve()
+    assert (process / "exe").samefile(prefix / "bin/pal-native")
+    loaded = (process / "maps").read_text()
+    images = prefix / "lib/pal-native"
+    for image in ("libpal_native_model_host.so", "pal_model_openai_completion.so", "libpal_native_ir.so"):
+        assert str(images / image) in loaded
+    assert ("libpython" in loaded) == plugins
+    assert (str(images / "libpal_native_python_channel_image.so") in loaded) == plugins
+    assert "_pal_native_resident" not in loaded
+
+
+def test_installed_composition_without_plugins_restores_native_history():
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        return _text_reply(f"reply{len(requests)}", f"Receipt {len(requests)}.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            for index in (1, 2):
+                with installed_services(root, url, public_cli=True, restart=index == 2) as proc:
+                    frames = _send_socket_turn(root / "pal.sock", f"Check {index}.", f"turn-{index}")
+                    assert f"Receipt {index}." in str(frames), frames
+                    _check_installed_images(proc, plugins=False)
+        assert len(requests) == 2
+        assert "Receipt 1." in _message_texts(requests[1])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_installed_composition_preserves_memory_and_tool_surface_across_reload_and_restart():
+    from tests.isolated_demo.developer.test_native_memory_index_refresh import _index_rows
+    from tests.test_native_mcp_tools import _server
+
+    plugins = ("artifact", "bunshin", "checklist", "lsp", "mcp", "skill", "web_fetch", "web_search")
+    requests = []
+    actions = []
+    expected = {}
+
+    def schedule(alias, args, marker):
+        call_id = f"call{len(expected)}"
+        expected[call_id] = marker
+        if alias == "recall_memory":
+            actions.append((call_id, alias, args))
+        else:
+            actions.append((call_id, "call_tool", {"alias": alias, "arguments": args}))
+
+    def respond(req):
+        requests.append(req)
+        index = len(requests)
+        if not actions:
+            return _text_reply(f"done{index}", "Checked composition.")
+        return _tool_calls_reply(f"op{index}", [actions.pop(0)])
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            _server(root)
+            for restart in (False, True):
+                with installed_services(root, url, *plugins, management=True, memory=True,
+                                        restart=restart, public_cli=restart) as proc:
+                    if not restart:
+                        before = _index_rows(root)
+                        ref = before[0][0]
+                        schedule("manage_plugin", {"name": "skill", "operation": "reload"},
+                                 '"logical_unload_committed":true')
+                    schedule("inspect_lsp_status", {}, "LSP host status:")
+                    schedule("inspect_artifact_state", {}, "record_count")
+                    schedule("read_skill", {"name": "mcp_demo_prompt_brief"}, "MCP prompt: brief")
+                    schedule("recall_memory", {"mem_ref": ref}, "lookup_status: found")
+                    frames = _send_socket_turn(root / "pal.sock", "Check services.", f"check-{restart}")
+                    assert "Checked composition." in str(frames), frames
+                    assert not actions
+                    _check_installed_images(proc, plugins=True)
+                    assert _index_rows(root) == before
+        assert len(requests) == len(expected) + 2
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        names = {t["function"]["name"] for t in requests[0]["tools"]}
+        assert {"recall_memory", "start_bunshin_workflow", "read_browser_page", "search_web", "upsert_checklist"} <= names
+        assert not names.intersection({"manage_plugin", "read_skill"})
+        results = {}
+        for req in requests:
+            for message in req["messages"]:
+                if message.get("role") == "tool":
+                    results.setdefault(message["tool_call_id"], _message_texts({"messages": [message]}))
+        for call_id, marker in expected.items():
+            assert marker in results[call_id], results[call_id]
+            if marker == "lookup_status: found":
+                assert ref in results[call_id]
     finally:
         server.shutdown()
         server.server_close()

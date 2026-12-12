@@ -22622,3 +22622,27 @@ and targeted mypy passed nine adapter and contract files. Installed binary
 hash unchanged from iso154, source probe no_known_blockers with
 release_ready=false. Other service lifecycles, final composition and
 release gates remain open. No production activation.
+
+### 2026-12-12 — Stages 5–6 installed composition and restart
+
+Two socket regressions use the same iso156 installation and a loopback
+model. Without a provider list, pal run restored the previous reply on the
+next launch. With explicit manifests and a provider list, pal-native run
+mounted Artifact, Bunshin, Checklist, LSP, MCP, Skill, Web Fetch and Web
+Search together with management and resident Memory recall. After Skill
+reload and again after restart via pal run, the model received LSP status,
+Artifact inventory, the MCP manual and the exact legacy-seeded SQLite Vec
+fact. The embedding index rows stayed unchanged. All eleven requests had
+identical direct tool declarations. This checks composition and selected
+operations, not every plugin's workflow or fresh-install provisioning.
+
+Linux /proc on both launches in each case identified the installed
+executable, model host, Completion shape and IR. Only the plugin case
+mapped libpython and the physical language image. Neither mapped the
+transitional resident extension. This is loaded-image evidence, not a
+complete audit of Python callbacks.
+
+35 focused plugin management, declaration and memory tests passed, then
+both composition cases passed with the image checks. The iso156 hash
+remains unchanged. Source gate no_known_blockers, release_ready=false.
+Non-tool lifecycle work and the final candidate gates remain open.

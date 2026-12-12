@@ -15,7 +15,8 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 
 @contextmanager
-def installed_services(root, url, *plugins, restart=False, management=False, package_fixture=None, channel_fixture=None):
+def installed_services(root, url, *plugins, restart=False, management=False,
+                       memory=False, public_cli=False, package_fixture=None, channel_fixture=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -46,17 +47,28 @@ def installed_services(root, url, *plugins, restart=False, management=False, pac
                           "{}", "{}", "created", "original", None))
             if channel_fixture:
                 channel_fixture(root, conn)
+        if memory:
+            from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED
+            from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+
+            _legacy(root, SEED, {})
         (root / "config").mkdir(exist_ok=True)
-        (root / "config/native_tool_providers.json").write_text(json.dumps({
-            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name in plugins]
-                       + (["pal.plugins.native_tools"] if management else []),
-        }))
-        for name in plugins:
+        modules = [f"pal.plugins_builtin.{name}.native_tools" for name in plugins]
+        if memory:
+            modules.append("pal.plugins_builtin.memory.native_tools")
+        if management:
+            modules.append("pal.plugins.native_tools")
+        if modules:
+            (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
+        for name in plugins + (("sqlite_vec_l3",) if memory else ()):
             manifest = root / f"plugins/_builtin/{name}/plugin.toml"
             manifest.parent.mkdir(parents=True)
             manifest.write_bytes((package_site / f"pal/plugins_builtin/{name}/plugin.toml").read_bytes())
     cmd = [prefix / "bin/pal-native", "run", "--runtime-root", root,
            "--installed-language-python", python, "--installed-language-path", site]
+    if public_cli:
+        assert not package_fixture
+        cmd = [prefix / "bin/pal", "run", "--runtime-root", root]
     if package_fixture:
         cmd[-1:] = [package_site, "--installed-language-path", site]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
