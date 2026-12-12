@@ -89,6 +89,10 @@ ir::ToolDefinition builtin_search_tools_def() {
                       {"properties",
                        {{"query", {{"type", "string"}, {"description", "English keyword or tool alias query"}}},
                         {"domain", {{"type", "string"}, {"description", "Optional domain filter"}}},
+                        {"namespace", {{"type", "string"}, {"enum", ir::Json::array({"inspect", "action", "introspection", "operation"})}}},
+                        {"family", {{"type", "string"}}},
+                        {"module_name", {{"type", "string"}}},
+                        {"top_k", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5}}},
                         {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
                         {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}}}},
                       {"additionalProperties", false}};
@@ -225,6 +229,10 @@ ToolCallResult make_error_result(ToolCallRequest const& req, std::string code, s
   out.result.value.call_id = req.call_id;
   out.result.value.name = req.tool_name;
   out.result.value.content = body.dump();
+  const bool rejected = code == "invalid_arguments" || code == "invalid_route" || code == "unknown_tool" || code == "unknown_alias";
+  out.receipt = InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, rejected ? ir::Effect::not_started : ir::Effect::none,
+                                  retry == "inspect_storage" ? execution::Retry::do_not_retry : execution::Retry::correct_input};
+  out.result.value.effect = out.receipt->effect;
   out.result.value.ok = false;
   out.result.value.status = "error";
   out.result.structured_json = out.result.value.content;
@@ -238,6 +246,8 @@ ToolCallResult make_ok_result(ToolCallRequest const& req, ir::Json structured, s
   out.result.value.call_id = req.call_id;
   out.result.value.name = req.tool_name;
   out.result.value.content = dumped;
+  out.receipt = InvocationReceipt{InvocationKind::complete, ir::Effect::none};
+  out.result.value.effect = out.receipt->effect;
   out.result.value.ok = true;
   out.result.value.status = "ok";
   out.result.structured_json = std::move(dumped);
@@ -428,22 +438,34 @@ struct NativeToolExecutionHost::Impl {
     std::string raw_query;
     std::size_t limit = 10;
     bool explicit_limit = false;
-    if(req.arguments.is_object()) {
-      if(req.arguments.contains("domain") && req.arguments["domain"].is_string()) query.domain = req.arguments["domain"].get<std::string>();
-      if(req.arguments.contains("query") && req.arguments["query"].is_string()) {
-        raw_query = req.arguments["query"].get<std::string>();
-        query.lower_query = to_lower_ascii(raw_query);
-      }
-      if(req.arguments.contains("tags") && req.arguments["tags"].is_array()) {
-        for(auto const& item : req.arguments["tags"])
-          if(item.is_string()) query.tags.push_back(item.get<std::string>());
-      }
-      if(req.arguments.contains("limit") && req.arguments["limit"].is_number_integer()) {
-        auto raw = req.arguments["limit"].get<std::int64_t>();
-        if(raw >= 1 && raw <= 50) {
-          limit = static_cast<std::size_t>(raw);
-          explicit_limit = true;
+    auto invalid = [&] {
+      return make_error_result(req, "invalid_arguments", "Invalid search_tools arguments. Inspect man_tool for the search_tools contract.");
+    };
+    for(auto const& [key, value] : req.arguments.items()) {
+      if(key == "limit" || key == "top_k") {
+        if(!value.is_number_integer() || value < 1 || value > (key == "limit" ? 50 : 5)) return invalid();
+        if(key == "top_k" || !req.arguments.contains("top_k")) limit = value.get<std::size_t>();
+        explicit_limit = true;
+      } else if(key == "tags") {
+        if(!value.is_array()) return invalid();
+        for(auto const& tag : value) {
+          if(!tag.is_string()) return invalid();
+          query.tags.push_back(tag.get<std::string>());
         }
+      } else {
+        if(!value.is_string()) return invalid();
+        auto text = value.get<std::string>();
+        if(key == "domain") query.domain = std::move(text);
+        else if(key == "query") {
+          raw_query = std::move(text);
+          query.lower_query = to_lower_ascii(raw_query);
+        } else if(key == "family") query.family = std::move(text);
+        else if(key == "module_name") query.module = std::move(text);
+        else if(key == "namespace") {
+          if(text == "inspect" || text == "introspection") query.name_space = "introspection";
+          else if(text == "action" || text == "operation") query.name_space = "operation";
+          else return invalid();
+        } else return invalid();
       }
     }
     auto selected = catalog_->select(query);
@@ -544,10 +566,18 @@ struct NativeToolExecutionHost::Impl {
 
   ToolCallOutcome handle_man_tool(ToolCallRequest const& req) const {
     if(!catalog_) return make_error_result(req, "unavailable", "discovery catalog unavailable");
-    if(!req.arguments.is_object() || !req.arguments.contains("alias") || !req.arguments["alias"].is_string()) {
-      return make_error_result(req, "invalid_arguments", "man_tool requires string argument 'alias'");
+    const auto key = req.arguments.contains("alias") ? "alias" : "name";
+    if(req.arguments.size() != 1 || !req.arguments.contains(key) || !req.arguments[key].is_string())
+      return make_error_result(req, "invalid_arguments", "man_tool requires one tool alias");
+    auto alias = trim_whitespace(req.arguments[key].get<std::string>());
+    if(alias.empty()) return make_error_result(req, "invalid_arguments", "man_tool requires a nonempty tool alias");
+    // Discovery builtins are frozen on the wire but have no provider dispatch row.
+    if(alias == "search_tools" || alias == "man_tool" || alias == "call_tool" || (snapshot_reader_builtin_ && alias == "read_result_snapshot")) {
+      for(auto const& def : ir::tool_definitions(frozen_tools_))
+        if(def.name == alias)
+          return make_ok_result(
+              req, {{"ok", true}, {"alias", alias}, {"contract", {{"alias", alias}, {"description", def.description}, {"input_schema", def.input_schema}}}});
     }
-    auto alias = trim_whitespace(req.arguments["alias"].get<std::string>());
     auto raw = catalog_->payload(alias, static_cast<int>(execution::CatalogView::contract));
     if(raw.code != execution::CatalogCode::ok) { return make_error_result(req, "unknown_tool", "unknown tool alias: " + alias); }
     auto parsed = ir::parse_json(raw.value);
@@ -754,6 +784,7 @@ struct NativeToolExecutionHost::Impl {
 
   Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish) noexcept {
     if(!loop_ || shared_facet_->calls.closing()) return Enqueue::closed;
+    if(!req.allow_tools) return schedule_deferred(std::move(finish), Fault{FaultKind::revoked, Extent::not_applied, "tool invocation disabled for this round"});
     if(!ir::valid_utf8(req.tool_name) || !ir::valid_utf8(req.call_id) || !ir::valid_utf8(req.turn_id))
       return schedule_deferred(std::move(finish), Fault{FaultKind::schema, Extent::not_applied, "invalid tool invocation identity encoding"});
     if(!req.arguments.is_object() || ir::validate_wire_json(req.arguments))
@@ -763,13 +794,16 @@ struct NativeToolExecutionHost::Impl {
       if(req.tool_name == "search_tools") return schedule_deferred(std::move(finish), handle_search_tools(req));
       if(req.tool_name == "man_tool") return schedule_deferred(std::move(finish), handle_man_tool(req));
       if(req.tool_name == "call_tool") {
-        if(!req.arguments.is_object() || !req.arguments.contains("alias") || !req.arguments["alias"].is_string()) {
-          return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "call_tool requires string argument 'alias'"));
-        }
-        auto alias = trim_whitespace(req.arguments["alias"].get<std::string>());
-        if(req.arguments.contains("arguments") && !req.arguments["arguments"].is_object())
-          return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "call_tool arguments must be an object"));
-        ir::Json inner_args = req.arguments.contains("arguments") ? std::move(req.arguments["arguments"]) : ir::Json::object();
+        const bool named = req.arguments.contains("name");
+        const auto key = named ? "name" : "alias";
+        const auto args = named ? "args" : "arguments";
+        const bool supplied = req.arguments.contains(args);
+        if(!req.arguments.contains(key) || !req.arguments[key].is_string() || req.arguments.size() != (supplied ? 2u : 1u) ||
+           (supplied && !req.arguments[args].is_object()))
+          return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "call_tool requires one alias and its arguments object"));
+        auto alias = trim_whitespace(req.arguments[key].get<std::string>());
+        if(alias.empty()) return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "call_tool requires a nonempty alias"));
+        ir::Json inner_args = supplied ? std::move(req.arguments[args]) : ir::Json::object();
         if(!dispatch_) return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "dispatch index unavailable"));
         auto route = dispatch_->resolve(alias, execution::Mode::indirect);
         if(!route.outcome) {
@@ -931,6 +965,8 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     }
   }
   if(!merged.dispatch.aliases.empty() || !merged.dispatch.bindings.empty()) {
+    impl->indirect_count_ =
+        std::count_if(merged.dispatch.aliases.begin(), merged.dispatch.aliases.end(), [](auto const& item) { return item.mode == execution::Mode::indirect; });
     auto compiled = execution::DispatchIndex::compile(std::move(merged.dispatch));
     if(auto* err = std::get_if<execution::Outcome>(&compiled)) { return ToolHostError{ToolHostCode::dispatch_error, std::string(err->diagnostic)}; }
     impl->dispatch_.emplace(std::get<execution::DispatchIndex>(std::move(compiled)));
@@ -942,16 +978,6 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   }
 
   impl->direct_count_ = merged.provider_tools.size();
-  impl->indirect_count_ = 0;
-  for(auto const& spec : options.native_tools) {
-    if(spec.mode == execution::Mode::indirect) ++impl->indirect_count_;
-  }
-  if(impl->catalog_) {
-    // Total indirect count includes facet indirect rows.
-    auto all = impl->catalog_->select({});
-    if(all.code == execution::CatalogCode::ok && all.selected.size() >= impl->direct_count_) { impl->indirect_count_ = all.selected.size(); }
-  }
-
   if(!merged.provider_tools.empty()) {
     auto sealed = ir::NativeValues::seal_tools(std::move(merged.provider_tools));
     if(auto* err = std::get_if<ir::Error>(&sealed)) { return ToolHostError{ToolHostCode::seal_error, std::string(err->diagnostic)}; }

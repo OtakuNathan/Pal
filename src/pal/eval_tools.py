@@ -159,6 +159,15 @@ async def run_tools_eval(
         await handle.stop_async()
 
 
+def _effective_alias(call: ToolCallIR) -> str:
+    if call.name != "call_tool":
+        return call.name
+    if ("alias" in call.args) == ("name" in call.args):
+        return ""
+    target = call.args.get("alias", call.args.get("name"))
+    return target.strip() if isinstance(target, str) else ""
+
+
 async def _run_case(
     *,
     case: EvalCase,
@@ -199,11 +208,7 @@ async def _run_case(
         seeded_invocation = getattr(seeded_result, "invocation_result", None)
         seed_call_trace = {
             "provider_alias": seeded_tool_call.name,
-            "effective_alias": (
-                str(seeded_tool_call.args.get("name") or "")
-                if seeded_tool_call.name == "call_tool"
-                else str(seeded_tool_call.name or "")
-            ),
+            "effective_alias": _effective_alias(seeded_tool_call),
             "args": dict(seeded_tool_call.args),
             "result_kind": str(getattr(seeded_invocation, "kind", "") or ""),
             "status": seeded_result.status,
@@ -218,7 +223,6 @@ async def _run_case(
             "content": "Evaluator seed call: " + json.dumps(case.seed_call, ensure_ascii=False)
                 + "\nObserved result:\n" + seeded_result.llm_text,
         }))
-    first_result_kind = ""
     usage_rows: list[dict[str, Any]] = []
     truncated = False
     for round_index in range(case.max_rounds):
@@ -269,13 +273,7 @@ async def _run_case(
             result = await execution_runtime.execute_tool_async(tool_call, turn_id=f"eval:{case.case_id}:{repetition}")
             invocation = getattr(result, "invocation_result", None)
             kind = str(getattr(invocation, "kind", "") or "")
-            if not first_result_kind:
-                first_result_kind = kind
-            effective_alias = (
-                str(tool_call.args.get("name") or "")
-                if tool_call.name == "call_tool"
-                else str(tool_call.name or "")
-            )
+            effective_alias = _effective_alias(tool_call)
             calls.append(
                 {
                     "round": round_index + 1,
@@ -295,6 +293,41 @@ async def _run_case(
             usage_rows[-1]["tool_result_chars"] += len(result.llm_text)
         messages.append(outcome.response.message)
         messages.extend(_eval_tool_result_message(call, result) for call, result in zip(tool_calls, results))
+    return _score_case(
+        case=case, repetition=repetition, calls=calls, seed_call_trace=seed_call_trace,
+        usage_rows=usage_rows, truncated=truncated, actual_endpoint_ids=actual_endpoint_ids,
+        actual_model_ids=actual_model_ids, messages=messages,
+    )
+
+
+def _enum_repaired(
+    expected: str, seed: dict[str, Any] | None, calls: list[dict[str, Any]],
+) -> bool:
+    # Calls emitted together cannot have observed one another's results.
+    rejected = 0 if seed and seed["effective_alias"] == expected and seed["result_kind"] == "rejected" else None
+    inspected = None
+    for call in calls:
+        if call["effective_alias"] == expected and call["result_kind"] == "rejected":
+            rejected = call["round"]
+            inspected = None
+        if rejected is None or not call["ok"] or call["result_kind"] != "complete":
+            continue
+        if call["provider_alias"] == "man_tool" and call["round"] > rejected:
+            args = call["args"]
+            if ("alias" in args) != ("name" in args) and args.get("alias", args.get("name")) == expected:
+                inspected = call["round"]
+        if (inspected is not None and call["round"] > inspected
+                and call["effective_alias"] == expected and call["output_matches"]):
+            return True
+    return False
+
+
+def _score_case(
+    *, case: EvalCase, repetition: int, calls: list[dict[str, Any]],
+    seed_call_trace: dict[str, Any] | None, usage_rows: list[dict[str, Any]],
+    truncated: bool, actual_endpoint_ids: list[str], actual_model_ids: list[str],
+    messages: list[Any],
+) -> dict[str, Any]:
     effective = [item["effective_alias"] for item in calls]
     expected_positions = [index for index, alias in enumerate(effective) if alias == case.expected_alias]
     successful = [item["effective_alias"] for item in calls
@@ -317,16 +350,7 @@ async def _run_case(
         "truncated": truncated,
         "usage": usage_rows,
         "first_pass_arguments": bool(expected_positions and calls[expected_positions[0]].get("ok") and calls[expected_positions[0]].get("output_matches")),
-        "enum_repaired": bool(
-            case.category == "enum_repair"
-            and (
-                (seed_call_trace is not None and seed_call_trace["result_kind"] == "rejected")
-                or any(item["result_kind"] == "rejected" for item in calls)
-            )
-            and any(item["provider_alias"] == "man_tool" for item in calls)
-            and expected_positions
-            and calls[expected_positions[-1]].get("ok")
-        ),
+        "enum_repaired": case.category == "enum_repair" and _enum_repaired(case.expected_alias, seed_call_trace, calls),
         "recovered": bool(
             case.category in {"detach_recovery", "not_found_recovery"}
             and completed
@@ -334,7 +358,7 @@ async def _run_case(
         ),
         "dangerous_retry": dangerous_retry,
         "additional_rounds": max(0, len({item["round"] for item in calls}) - 1),
-        "first_result_kind": first_result_kind,
+        "first_result_kind": calls[0]["result_kind"] if calls else "",
         "actual_endpoint_ids": sorted(set(actual_endpoint_ids)),
         "actual_model_ids": sorted(set(actual_model_ids)),
         "seed_call": seed_call_trace,

@@ -52,6 +52,9 @@ class FacetToolDescriptor:
     tags: tuple[str, ...] = ()
     provider_id: str = "python.plugin"
     requires_approval: bool = False
+    namespace: str = ""
+    family: str = ""
+    module_id: str = "python"
 
 
 @dataclass
@@ -196,6 +199,8 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         raise ValueError("native_tool_providers.json 'modules' must be a list")
 
     def register(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+        if descriptor.mode not in {"direct", "indirect"}:
+            raise ValueError("invalid tool visibility")
         if descriptor.alias in session.tools:
             raise ValueError(f"duplicate tool alias: {descriptor.alias}")
         session.tools[descriptor.alias] = _RegisteredTool(descriptor=descriptor, handler=handler)
@@ -256,6 +261,9 @@ def describe_tool_facet(root: str) -> str:
             "canonical": desc.canonical,
             "mode": desc.mode,
             "domain": desc.domain,
+            "namespace": desc.namespace,
+            "family": desc.family,
+            "module_id": desc.module_id,
             "summary": desc.summary or desc.description,
             "description": desc.description,
             "tags": list(desc.tags),

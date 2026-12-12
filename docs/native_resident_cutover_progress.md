@@ -21068,3 +21068,32 @@ and pydantic_core 2.50.5 reproduced all four sizes and an additional
 64 possible bytes. The first allocation frames agree after module relocation.
 No suppressions applied. This is an open whole-process gate, not a claim
 of zero loss. No activation or changes to the installed runtime.
+
+### Tool outcomes, discovery and evaluator checks
+
+The physical language image and executable now require ABI 26 together.
+The optional typed invocation receipt travels through Portal. L1 retains the
+effect only. Legacy callback tuples without receipts remain unclassified.
+The private installed read-file fixture verified applied effects after shutdown
+inspection of the checkpoint. Discovery accepts both argument dialects,
+rejects ambiguous targets and invalid namespaces, honours the disabled-tools
+flag and exposes its own frozen contracts. Search filter schema changes
+the frozen prefix. Refresh the tool epoch through the normal compact boundary
+before any activation with old history.
+
+The evaluator now scores indirect aliases consistently and requires a
+rejection, successful inspection of the right contract and a matching retry
+in separate rounds. The scoring function is independent of the runner.
+The public eval runner still uses open_runtime. Focused checks passed
+(68 provider/launch/architecture tests, two native drivers and 14 focused
+evaluation/architecture tests with overlap). No state relation changed.
+
+Local loopback comparison against 27874658, 25 timed turns plus warmup,
+private roots, --no-builtins --native-execution, no inference latency.
+Text SSE (26 requests each) median/p95 in ms and settled RSS in KiB:
+legacy 49.78/77.89 and 203116, native 1.91/3.12 and 78832.
+Read-file (52 requests each): legacy 174.83/315.55 and 205408,
+native 4.01/5.97 and 79588. Settled history comparisons passed.
+Initial payloads differ (11 tools / 39369 bytes vs 8 / 17498).
+These measure the configured processes and do not isolate the language
+or predict latency with a live model. No deployment.

@@ -888,7 +888,14 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     }
     auto alias = item["alias"].get<std::string>();
     auto canonical = item["canonical"].get<std::string>();
-    auto mode_str = item.contains("mode") && item["mode"].is_string() ? item["mode"].get<std::string>() : std::string("direct");
+    if(!item.contains("mode") || !item["mode"].is_string()) return std::string("missing tool visibility");
+    auto mode_str = item["mode"].get<std::string>();
+    if(mode_str != "direct" && mode_str != "indirect") return std::string("invalid tool visibility");
+    for(auto key : {"namespace", "family", "module_id"})
+      if(item.contains(key) && !item[key].is_string()) return std::string("invalid search classification");
+    auto space = item.value("namespace", std::string{});
+    auto family = item.value("family", std::string{});
+    auto module_id = item.value("module_id", std::string("python"));
     auto mode = mode_str == "indirect" ? execution::Mode::indirect : execution::Mode::direct;
     const bool provider_visible = (mode == execution::Mode::direct);
     auto desc = item.contains("description") && item["description"].is_string() ? item["description"].get<std::string>() : std::string{};
@@ -914,10 +921,11 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     }
     manifest.dispatch.bindings.push_back({canonical, std::string(execution::singleton), binding_token++});
     manifest.dispatch.aliases.push_back({alias, canonical, mode, provider_visible, alias_token++});
-    ir::Json search_doc = {{"alias", alias}, {"domain", domain}, {"summary", summary}, {"mode", mode_str}};
+    ir::Json search_doc = {{"alias", alias},     {"domain", domain}, {"summary", summary},    {"mode", mode_str},
+                           {"namespace", space}, {"family", family}, {"module_id", module_id}};
     ir::Json contract_doc = {{"alias", alias}, {"canonical", canonical}, {"description", desc}, {"input_schema", schema}};
-    manifest.catalog.rows.push_back({alias, tool_lower_ascii(alias), domain, "", "", "python", std::move(tags), search_doc.dump(),
-                                     provider_visible ? signature : std::string{}, contract_doc.dump()});
+    manifest.catalog.rows.push_back({alias, tool_lower_ascii(alias), domain, std::move(space), std::move(family), std::move(module_id), std::move(tags),
+                                     search_doc.dump(), provider_visible ? signature : std::string{}, contract_doc.dump()});
   }
   if(doc.contains("search_rank")) {
     auto rank = parse_search_rank(doc["search_rank"]);

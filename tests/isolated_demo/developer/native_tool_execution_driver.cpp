@@ -946,8 +946,8 @@ public:
       m.catalog.rows.push_back({alias,
                                 alias,
                                 domain,
-                                "",
-                                "",
+                                direct ? "operation" : "introspection",
+                                "example",
                                 "python",
                                 {},
                                 std::string(R"({"alias":")") + alias + "\"}",
@@ -1007,6 +1007,36 @@ void test_facet_search_rank() {
     b::NativeToolHostOptions options;
     options.facet = std::make_unique<RankedFacet>(1);
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    check(host->indirect_tool_count() == 1);
+    auto invoke = [&](std::string name, ir::Json args, bool allowed = true) {
+      std::optional<b::ToolCallOutcome> done;
+      check(host->submit_call({"rank", "probe", std::move(name), std::move(args), 0, {0, 1, 0}, allowed},
+                              [&](b::ToolCallOutcome result) { done.emplace(std::move(result)); }) == n::Enqueue::queued);
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(done.has_value());
+      return std::move(*done);
+    };
+    auto revoked = take<n::Fault>(invoke("search_tools", ir::Json::object(), false));
+    check(revoked.kind == n::FaultKind::revoked);
+    auto reject = [&](std::string name, ir::Json args) {
+      auto result = take<b::ToolCallResult>(invoke(std::move(name), std::move(args)));
+      check(!result.result.value.ok && result.receipt && result.receipt->kind == b::InvocationKind::rejected);
+      check(result.receipt->effect == ir::Effect::not_started && result.receipt->retry == ex::Retry::correct_input);
+    };
+    reject("search_tools", {{"namespace", "invalid_namespace"}, {"query", "multiply numbers"}});
+    reject("search_tools", {{"top_k", 6}});
+    reject("search_tools", {{"tags", {"math", 1}}});
+    reject("search_tools", {{"limit", std::numeric_limits<std::uint64_t>::max()}});
+    reject("man_tool", {{"name", "facet_math"}, {"alias", "facet_weather"}});
+    reject("call_tool", {{"alias", "facet_weather"}, {"args", ir::Json::object()}});
+    auto manual = take<b::ToolCallResult>(invoke("man_tool", {{"name", "search_tools"}}));
+    check(manual.result.value.ok && manual.result.value.content.find("introspection") != std::string::npos);
+    for(auto ns : {"inspect", "introspection", "action", "operation"}) {
+      auto result =
+          take<b::ToolCallResult>(invoke("search_tools", {{"namespace", ns}, {"query", "multiply numbers"}, {"family", "example"}, {"module_name", "python"}}));
+      auto parsed = take<ir::Json>(ir::parse_json(result.result.value.content));
+      check(result.result.value.ok && parsed["count"] == (std::string_view(ns).starts_with("i") ? 0 : 1));
+    }
     unsigned index = 0;
     auto search = [&](char const* query, ir::Json& out) {
       check(host->submit_call({"rank", "rank-" + std::to_string(index), "search_tools", ir::Json{{"query", query}}, index++, {0, 1, 0}, true},

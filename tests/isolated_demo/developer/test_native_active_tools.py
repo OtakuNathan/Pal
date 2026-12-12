@@ -265,10 +265,10 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             return _tool_calls_reply("c2", [("call-search", "search_tools", {"query": "mul"})])
         if r == 3:
             state["saw_search"] = "py_mul" in dumped
-            return _tool_calls_reply("c3", [("call-man", "man_tool", {"alias": "py_mul"})])
+            return _tool_calls_reply("c3", [("call-man", "man_tool", {"name": "py_mul"})])
         if r == 4:
             state["saw_man"] = "fixture:py.mul" in dumped
-            return _tool_calls_reply("c4", [("call-ind", "call_tool", {"alias": "py_mul", "arguments": {"x": 6, "y": 7}})])
+            return _tool_calls_reply("c4", [("call-ind", "call_tool", {"name": "py_mul", "args": {"x": 6, "y": 7}})])
         state["saw_mul"] = '"product": 42' in dumped or '\\"product\\": 42' in dumped or "42" in dumped
         return _text_reply("c5", "Portal active tools succeeded: 42.")
 

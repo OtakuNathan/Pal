@@ -74,6 +74,9 @@ def test_facet_tools_are_the_legacy_compiled_checklist_surface(tmp_path):
         assert json.loads(json.dumps(descriptor.input_schema)) == json.loads(json.dumps(record.input_schema))
         assert descriptor.description == record.compiled_description
         assert descriptor.domain == legacy.search_records[alias]["domain"] == "checklist"
+        assert descriptor.namespace == legacy.search_records[alias]["namespace"]
+        assert descriptor.family == legacy.search_records[alias]["family"]
+        assert descriptor.module_id == legacy.search_records[alias]["module_id"]
         assert descriptor.summary == record.guidance.purpose
         assert descriptor.provider_id == record.source == "builtin:checklist"
         assert not descriptor.requires_approval
