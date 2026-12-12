@@ -49,6 +49,13 @@ struct ControlTextFault {
 using ControlTextResult = std::variant<ControlTextEndpoint, ControlTextMissing, ControlTextFault>;
 using ControlTextDone = std::function<void(ControlTextResult)>;
 using ControlTextCapture = std::function<Enqueue(std::optional<std::string>, ControlTextDone)>;
+struct ControlTextAccess {
+  int reader;
+  std::string token;
+  std::vector<model::replay::CatalogBinding> endpoints;
+};
+using ControlTextJoin = std::function<void(std::optional<ControlTextFault>)>;
+using ControlTextOpen = std::function<int(ControlTextAccess, ControlTextJoin)>;
 struct NativeToolHostOptions {
   std::vector<NativeToolSpec> native_tools;
   std::unique_ptr<ToolFacet> facet{};
@@ -66,6 +73,7 @@ struct NativeToolHostOptions {
   PublishPluginCommands publish_controls{};
   ResolvePluginAction resolve_action{};
   std::map<std::string, ControlTextCapture> control_captures{};
+  std::map<std::string, ControlTextOpen> control_text{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };

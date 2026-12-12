@@ -1120,13 +1120,15 @@ void test_control_capture() {
     std::string control(std::uint64_t generation, std::string wire) noexcept override {
       check(generation == 1);
       auto value = ir::Json::parse(wire, nullptr, false);
+      if(value["operation"] == "parse" && value["text"] == "/run")
+        return R"({"kind":"inspect","scope":"weather","args":{},"confirm":false,"text_endpoints":[null,"second"],"text_run":true})";
       if(value["operation"] == "parse") return R"({"kind":"inspect","scope":"weather","args":{},"confirm":false,"text_endpoints":[null,"second"]})";
       check(value["operation"] == "execute" && value["captures"].size() == 2 && wire.find("private-digest") == std::string::npos);
       check(value["captures"][0][0] == "first" && value["captures"][1][0] == "second");
       return R"({"replies":["observed"]})";
     }
   };
-  for(auto mode : {"success", "stale", "shutdown", "denied", "busy"}) {
+  for(auto mode : {"success", "stale", "shutdown", "denied", "busy", "loan-first", "loan-last", "loan-refused"}) {
     std::string scenario = mode;
     uv_loop_t loop;
     check(!uv_loop_init(&loop));
@@ -1135,6 +1137,13 @@ void test_control_capture() {
     options.installed_tool_plugins = {"weather"};
     options.publish_controls = [](b::PluginCommands, b::PluginPublishBarrier) { return b::PluginCommandReceipt{ex::GateCode::ok, 9}; };
     options.resolve_action = [](b::PluginActionQuery) -> b::PluginActionResolution { return b::PluginActionDeclaration{"inspect", 1}; };
+    b::ControlTextJoin watch;
+    options.control_text["weather"] = [&](b::ControlTextAccess access, b::ControlTextJoin done) -> int {
+      check(access.endpoints.size() == 2 && access.token.size() == 32 && ::fcntl(access.reader, F_GETFD) >= 0);
+      if(scenario == "loan-refused") return UV_EBUSY;
+      watch = std::move(done);
+      return 0;
+    };
     b::ControlTextDone pending;
     if(scenario != "denied")
       options.control_captures["weather"] = [&](std::optional<std::string> name, b::ControlTextDone done) {
@@ -1145,10 +1154,11 @@ void test_control_capture() {
       };
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     std::optional<b::PluginControlReply> reply;
-    check(host->control_port()(b::PluginCommandCall{"weather", "inspect", 9, 1, 1, {}}, "/inspect", [&](b::PluginControlReply value) {
-      check(!reply);
-      reply.emplace(std::move(value));
-    }) == n::Enqueue::queued);
+    check(host->control_port()(b::PluginCommandCall{"weather", "inspect", 9, 1, 1, {}}, scenario.starts_with("loan") ? "/run" : "/inspect",
+                               [&](b::PluginControlReply value) {
+                                 check(!reply);
+                                 reply.emplace(std::move(value));
+                               }) == n::Enqueue::queued);
     uv_run(&loop, UV_RUN_DEFAULT);
     bool drained = false;
     if(scenario == "denied" || scenario == "busy") check(reply && !reply->ok && !pending);
@@ -1162,11 +1172,25 @@ void test_control_capture() {
         check(!drained);
       }
       std::exchange(pending, {})(b::ControlTextEndpoint{{1, scenario == "stale" ? 2u : 1u, "second", "private-digest"}, "public-2"});
+      if(scenario == "loan-first") {
+        check(!reply && watch);
+        std::exchange(watch, {})(b::ControlTextFault{"watcher failed"});
+        check(!reply);
+      }
       uv_run(&loop, UV_RUN_DEFAULT);
-      check(reply && reply->ok == (scenario == "success"));
+      if(scenario == "loan-last") {
+        check(!reply && watch);
+        check(host->manage_plugin("weather", b::ToolPluginAction::reload, [](b::ToolPluginReceipt) { check(false); }) == n::Enqueue::full);
+        host->quiesce([&] { drained = true; });
+        check(!drained);
+        std::exchange(watch, {})(std::nullopt);
+        check(drained);
+      }
+      check(reply && reply->ok == (scenario == "success" || scenario == "loan-last"));
+      if(scenario == "loan-first") check(reply->text.find("watcher failed") != std::string::npos);
       if(reply->ok) check(reply->text == "observed");
     }
-    if(scenario != "shutdown") host->quiesce([&] { drained = true; });
+    if(!drained) host->quiesce([&] { drained = true; });
     check(drained);
     host.reset();
     check(!uv_loop_close(&loop));

@@ -14,7 +14,9 @@ from pal.control.contracts import (
     ControlAction, ControlCommandInvocation, ControlCommandSpec, ControlInteractionSpec, InteractionResult,
 )
 from pal.core.control_action_registry import ControlActionSpec
-from pal.shared.isolated_text import TextEndpoint
+from pal.shared.isolated_text import IsolatedTextModel, TextEndpoint
+from pal.plugins.native_text import TextInvocationError
+from pal.plugins.native_text_mailbox import NativeTextMailbox
 from pal.shared.native_text_endpoint import text_endpoint_from_capture
 
 
@@ -23,6 +25,9 @@ class TextControlAction(ControlAction):
     """A parser requests names. Only the resident supplies endpoint observations."""
     text_endpoints: tuple[str | None, ...] = ()
     captures: tuple[TextEndpoint, ...] = ()
+    text_run: bool = False
+    model: IsolatedTextModel | None = None
+    session: str = ""
 
 
 @dataclass
@@ -100,33 +105,54 @@ class Callbacks:
         wire: dict[str, Any] = {"kind": action.action_kind, "scope": action.target_scope, "args": action.args,
                                 "target": action.target_id, "notes": action.notes, "confirm": action.requires_user_confirmation}
         if isinstance(action, TextControlAction):
-            if action.captures or not 1 <= len(action.text_endpoints) <= 2 or any(
+            if action.model is not None or action.session or action.captures or not 1 <= len(action.text_endpoints) <= 2 or any(
                 name is not None and (type(name) is not str or not name or "\x00" in name) for name in action.text_endpoints
             ):
                 raise ValueError("invalid endpoint observation request")
             wire["text_endpoints"] = action.text_endpoints
+            if action.text_run:
+                wire["text_run"] = True
         return json.dumps(wire, allow_nan=False)
 
-    async def execute(self, slot: int, payload: dict[str, Any], captures: list[list[str]] | None = None) -> str:
+    async def execute(self, slot: int, payload: dict[str, Any], captures: list[list[str]] | None = None,
+                      text_loan: list[Any] | None = None) -> str:
         kind, spec = self.actions[slot - 1]
         if kind != payload["kind"]:
             raise ValueError("action binding mismatch")
         action = ControlAction(kind, payload["scope"], target_id=payload["target"],
                                args=payload["args"], notes=payload["notes"], requires_user_confirmation=payload["confirm"])
+        mailbox = None
+        if text_loan is not None and (not captures or type(text_loan) is not list or len(text_loan) != 3 or payload.get("text_run") is not True):
+            raise ValueError("invalid text loan")
         if captures is not None:
             if type(captures) is not list or len(captures) > 2 or any(
                 type(row) is not list or len(row) != 2 or any(type(item) is not str or not item for item in row) for row in captures
             ):
                 raise ValueError("invalid endpoint observation")
+            if text_loan is not None:
+                endpoints = dict(captures)
+                if any(endpoints[row[0]] != row[1] for row in captures):
+                    raise ValueError("inconsistent endpoint capture")
+                mailbox = NativeTextMailbox(captures[0][0], tuple(endpoints.items()), loan=(text_loan[0], text_loan[1], text_loan[2]))
+                facts = tuple(mailbox.model.capture(key) for key in endpoints)
+            else:
+                facts = tuple(text_endpoint_from_capture(row[0], row[1]) for row in captures)
             action = TextControlAction(kind, payload["scope"], target_id=payload["target"], args=payload["args"],
-                                       notes=payload["notes"], requires_user_confirmation=payload["confirm"],
-                                       captures=tuple(text_endpoint_from_capture(row[0], row[1]) for row in captures))
+                                       notes=payload["notes"], requires_user_confirmation=payload["confirm"], captures=facts,
+                                       text_run=mailbox is not None, model=mailbox.model if mailbox else None,
+                                       session=mailbox.token if mailbox else "")
         delivery = _Delivery(action, [])
         token = _delivery.set(delivery)
         try:
             if await spec.handler(action) is not None:
                 raise ValueError("unexpected plugin action result")
             return json.dumps({"replies": delivery.replies})
+        except TextInvocationError as error:
+            if mailbox is None:
+                raise
+            return json.dumps({"text_failure": {"submission": error.submission, "kind": error.kind, "diagnostic": error.diagnostic}})
         finally:
             delivery.active = False
             _delivery.reset(token)
+            if mailbox is not None:
+                mailbox.close()

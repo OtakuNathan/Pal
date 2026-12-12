@@ -10,6 +10,7 @@ from pal.control.contracts import ControlAction, ControlCommandInvocation, Contr
 from pal.core.control_action_registry import ControlActionSpec
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeadline, FacetDestinations, FacetToolSession
 from pal.memory.dreaming.catalog import DreamingCatalog, DreamingConfigurationError
+from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
 from pal.plugins.native_controls import TextControlAction, reply
 from pal.plugins_builtin.native_service_guard import check_service_root
@@ -29,6 +30,13 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
     def command(invocation: ControlCommandInvocation) -> ControlAction:
         argv = list(invocation.argv) or ["status"]
         args: dict[str, object] = {"argv": argv}
+        if argv == ["start", "--dry-run"]:
+            config = catalog.inspect("config")
+            args["config"] = config
+            endpoints = (config["endpoint_id"] or None,)
+            if config["review_endpoint_id"] and config["review_endpoint_id"] != endpoints[0]:
+                endpoints += (config["review_endpoint_id"],)
+            return TextControlAction("memory_dreaming", "dreaming", args=args, text_endpoints=endpoints, text_run=True)
         if argv[0] == "configure":
             raw = invocation.raw_text.split(None, 2)
             material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
@@ -44,6 +52,13 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
     async def execute(action: ControlAction) -> None:
         argv = action.args["argv"] or ["status"]
         operation = argv[0]
+        if argv == ["start", "--dry-run"]:
+            if not isinstance(action, TextControlAction) or action.model is None:
+                raise RuntimeError("missing isolated model session")
+            from pal.plugins_builtin.dreaming.preview import preview
+            receipt = await preview(root, DreamingConfig(**action.args["config"]), action.model, action.session)
+            await reply(action, json.dumps(receipt, ensure_ascii=False, indent=2))
+            return
         if operation in {"configure", "enable", "disable"}:
             try:
                 changes = json.loads(action.args["material"]) if operation == "configure" else {"enabled": operation == "enable"}
@@ -75,6 +90,6 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
         deadline=FacetDeadline(SILENT_ONCE_SCHEDULER, reconcile, nullcontext),
         control_commands=(ControlCommandSpec(name="dreaming", handler=command,
             description="Inspect or configure memory duplicate consolidation.",
-            usage="/dreaming status | report [run_id] | config | configure <JSON> | enable | disable"),),
+            usage="/dreaming status | report [run_id] | start --dry-run | config | configure <JSON> | enable | disable"),),
         control_action_handlers={"memory_dreaming": ControlActionSpec(execute, allow_during_maintenance=True)},
     )

@@ -1,11 +1,16 @@
 #pragma once
 #include "native_tool_execution.hpp"
+#include "../persistence/io.hpp"
+#include <openssl/rand.h>
+#include <uv.h>
 #include "../config/plugin_management.hpp"
 #include "../config/plugin_batch.hpp"
 #include "../config/plugin_data.hpp"
 #include "../config/plugin_preferences.hpp"
 #include "../config/plugin_retirement.hpp"
 #include <lease/lease.hpp>
+#define SM_DEF "control_text_join.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::bootstrap {
 namespace pd = config::plugin_data;
@@ -56,6 +61,18 @@ struct NativeToolExecutionHost::Management {
     std::optional<std::unique_ptr<TaskEventSource>> events{};
     std::uint64_t candidate{};
   };
+  struct Join final : jacquard::ControlTextJoinPhase::Machine<Join> {
+    struct Rules {
+      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Join&) const noexcept { return true; }
+    };
+    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  };
+  struct TextLoan {
+    persistence::Descriptor reader, writer;
+    PluginControlReply reply{};
+    std::optional<ControlTextFault> failure{};
+    Join phase{};
+  };
   struct State {
     lease::access::exclusive_access<NativeToolExecutionHost> host;
     std::map<std::string, Registration> entries;
@@ -75,6 +92,8 @@ struct NativeToolExecutionHost::Management {
     PluginControlDone control_done{};
     std::map<std::string, ControlTextCapture> control_captures{};
     std::vector<model::replay::CatalogBinding> captured{};
+    std::map<std::string, ControlTextOpen> control_text{};
+    std::optional<TextLoan> loan{};
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
@@ -85,10 +104,37 @@ struct NativeToolExecutionHost::Management {
     std::uint64_t generation;
     std::string wire;
   };
-  void control_finish(PluginControlReply reply) const {
+  void deliver_control(PluginControlReply reply) const {
     state->captured.clear();
     auto done = std::exchange(state->control_done, {});
     done(std::move(reply));
+  }
+  // The FF action and the libuv watcher may complete in either order.
+  // Retain the command grant until both physical participants have joined.
+  template <Join::Event E> void join_control() const {
+    static_assert(Join::validate_rulebook());
+    auto& loan = *state->loan;
+    if(!loan.phase.dispatch<E>()) loan.failure = ControlTextFault{"Unexpected text join receipt."};
+    if(loan.phase.state() != Join::State::Joined) return;
+    auto reply = std::move(loan.reply);
+    if(loan.failure) {
+      reply.ok = false;
+      reply.text += "\n" + std::move(loan.failure->diagnostic);
+    }
+    state->loan.reset();
+    deliver_control(std::move(reply));
+    state->host->release_continuation();
+  }
+  void control_finish(PluginControlReply reply) const {
+    if(!state->loan) return deliver_control(std::move(reply));
+    auto& loan = *state->loan;
+    int writer = loan.writer.close(), reader = loan.reader.close();
+    if(reader || writer) {
+      reply.ok = false;
+      reply.text += "\nText socket cleanup failed (" + std::to_string(reader) + "," + std::to_string(writer) + ").";
+    }
+    loan.reply = std::move(reply);
+    join_control<Join::Event::Action>();
   }
   void parsed_control(PluginCommandCall call, std::string wire, bool confirmed = false) const {
     auto action = ir::Json::parse(wire, nullptr, false);
@@ -136,13 +182,14 @@ struct NativeToolExecutionHost::Management {
       port->state->host->release_continuation();
     });
     if(code != Enqueue::queued) {
-
       control_finish({false, "Plugin endpoint capture not submitted (" + std::to_string(static_cast<int>(code)) + ")."});
       state->host->release_continuation();
     }
   }
   void captured_control(ir::Json request, std::vector<std::optional<std::string>> names, std::optional<std::string> expected, ControlTextResult result) const {
     if(auto* fault = std::get_if<ControlTextFault>(&result)) return control_finish({false, std::move(fault->diagnostic)});
+    if(std::holds_alternative<ControlTextMissing>(result) && request["action"].contains("text_run"))
+      return control_finish({false, "Requested model endpoint unavailable. No generation was submitted."});
     if(auto* value = std::get_if<ControlTextEndpoint>(&result)) {
       auto binding = std::move(value->binding);
       if((expected && *expected != binding.endpoint) ||
@@ -154,8 +201,49 @@ struct NativeToolExecutionHost::Management {
     capture_control(std::move(request), std::move(names));
   }
   void execute_control(ir::Json request) const {
+    if(request["action"].contains("text_run")) {
+      auto open = state->control_text.find(request["owner"].get<std::string>());
+      if(request["action"]["text_run"] != true || open == state->control_text.end() || state->captured.empty() || state->loan)
+        return control_finish({false, "Plugin text access refused."});
+      std::array<unsigned char, 16> bytes{};
+      if(RAND_bytes(bytes.data(), bytes.size()) != 1) return control_finish({false, "Text session identity unavailable."});
+      std::string token;
+      constexpr char hex[] = "0123456789abcdef";
+      for(auto byte : bytes) {
+        token += hex[byte >> 4];
+        token += hex[byte & 15];
+      }
+      uv_os_sock_t pair[2];
+      if(int code = uv_socketpair(SOCK_STREAM, 0, pair, UV_NONBLOCK_PIPE, UV_NONBLOCK_PIPE))
+        return control_finish({false, "Text socket unavailable (" + std::to_string(code) + ")."});
+      TextLoan loan{persistence::Descriptor(pair[0]), persistence::Descriptor(pair[1])};
+      if(!state->host->reserve_continuation()) return control_finish({false, "Text session closed."});
+      request["text_loan"] = ir::Json::array({token, loan.reader.get(), loan.writer.get()});
+      state->loan.emplace(std::move(loan));
+      auto code = open->second({state->loan->reader.get(), std::move(token), std::move(state->captured)},
+                               [port = continuation](std::optional<ControlTextFault> failure) {
+                                 port->state->loan->failure = std::move(failure);
+                                 port->join_control<Join::Event::Watcher>();
+                               });
+      if(code) {
+        state->loan.reset();
+        control_finish({false, "Text session was not submitted (" + std::to_string(code) + ")."});
+        state->host->release_continuation();
+        return;
+      }
+    }
     auto admitted = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {
       auto response = ir::Json::parse(wire, nullptr, false);
+      if(response.is_object() && response.contains("text_failure")) {
+        auto& failure = response["text_failure"];
+        if(!failure.is_object() || !failure.contains("submission") || !failure.contains("kind") || !failure.contains("diagnostic") ||
+           !failure["submission"].is_string() || !failure["kind"].is_string() || !failure["diagnostic"].is_string())
+          return port->control_finish({false, "Invalid plugin text failure receipt."});
+        auto text = "Plugin text invocation failed (" + failure["submission"].get<std::string>() + ", " + failure["kind"].get<std::string>() +
+                    "): " + failure["diagnostic"].get<std::string>();
+        if(text.find('\0') != std::string::npos) return port->control_finish({false, "Invalid plugin text failure diagnostic."});
+        return port->control_finish({false, std::move(text)});
+      }
       if(!response.is_object() || !response.contains("replies") || !response["replies"].is_array())
         return port->control_finish({false, "Plugin action failed."});
       std::string text;

@@ -23238,3 +23238,49 @@ Source gate no_known_blockers, release_ready=false. No activation.
 Observations do not submit generation. The control still needs to lend
 its captured binding to the text exchange and join both participants.
 Automatic wake, run execution and maintenance composition remain open.
+
+### Installed Dreaming preview through the resident text exchange (iso200–201)
+
+An admitted control action may borrow a private socket pair for the
+duration of its FF callback. Bootstrap grants merge and review against
+their respective captured model bindings. A per-run token isolates the
+preview model scope. The pipeline retains the configuration fingerprint
+for semantic cache identity. The plugin duplicates the sockets and uses
+the existing Portal take/settle interface. Neither the native binding
+nor credentials are carried in the control payload. The new Jacquard
+ControlTextJoinPhase holds the action until both the watcher and worker
+return. Submission refusal closes the loan. A model failure preserves
+its extent and kind in the human error reply.
+
+A public isolated pal run exercised /dreaming start --dry-run through
+the socket. Two local HTTP model requests proposed and reviewed a merge.
+The preview wrote a private report and comparison. An injected provider
+error on another preview issued only one request. The original head,
+documents and embedding index rows matched before and after both runs.
+The following status control completed. No external paid provider was
+used. The preview waits on its control route and uses private SQLite
+storage, existing vector data and lexical discovery. It does not refresh
+embeddings or validate a publishable candidate. Asynchronous background
+ownership, scheduled execution, start/resume, maintenance and publication
+remain open. No active runtime was changed.
+
+The focused dialogue run passed 127 tests on iso200. After mapping text
+failures to the socket error reply, iso201 passed 58 focused tests.
+Contract mypy passed 153 files and formal inventory passed. Generated
+relation conformance and TLC passed for the exchange and control join,
+including the expected counterexamples for all five mutations in
+text-exchange-tlc-FnTUVN. Execution driver Memcheck covered both join
+orders, open refusal, reload and quiescence with zero errors and zero
+lost bytes, 912 bytes reachable, only standard descriptors open.
+
+The installed native resident preview completed under Memcheck with
+only standard descriptors open, but the whole-process gate failed.
+All four allocation stacks enter pydantic_core. Definite loss was
+240 bytes in three blocks and indirect loss was zero. A separate
+isolated Python import of pydantic_core without Pal also lost the same
+three 80-byte blocks. The 1,104-byte possible loss was not reproduced
+by the import alone. No project suppressions were added. Logs under
+build/cutover-ci-659cf5c3 include mem201.log, mem201-driver.log and
+pydantic200.log. Installed binary SHA-256
+d2be3d2c9a30e2e891bc6e04e0531c83c9251a3261f57638b47b49bd6b7ce9fb.
+Source gate no_known_blockers, release_ready=false.

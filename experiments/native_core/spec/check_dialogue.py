@@ -510,6 +510,23 @@ def main() -> int:
             check(module, name, phase, invariant)
 
     def check_text_exchange(work):
+        join = work / "control-text-join"
+        phase = SPEC / "ControlTextJoinPhase.tla"
+        safety = SPEC / "ControlTextJoinSafety.tla"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="control_text_join.inc"', jacquard / "tools/emit_tla.cpp", "-o", join)
+        run(sys.executable, tool, "generate", "--emitter", join, "--output", SPEC, "--check", "--terminals", '{"Joined"}')
+        check(phase, "control_text_join")
+        check(safety, "control_text_join_safety", phase)
+        for event in ("Action", "Watcher"):
+            name = "premature_release_" + event
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / safety.name
+            module.write_text(safety.read_text().replace("(state' # \"Joined\")", f'(event\' # "{event}")'))
+            module.with_suffix(".cfg").write_text("SPECIFICATION SafetySpec\nINVARIANT BothReceipts\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, "BothReceipts")
+
         emitter = work / "text-exchange"
         relation = SPEC / "TextExchangePhase.tla"
         model = SPEC / "TextExchangeSafety.tla"

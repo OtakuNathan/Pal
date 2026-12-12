@@ -1,5 +1,6 @@
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
+#include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
 #include "installed_language_plan.hpp"
@@ -1514,6 +1515,23 @@ public:
           if(registration && registration->plugin == "sqlite_vec_l3" && registration->module == "pal.plugins.l3.native_review_facade" &&
              registration->version == "0.1.1" && registration->index_refresh) {
             tool_services_.candidates.push_back({"dreaming", "1.0.0", *dreaming_enabled, {}, true});
+            tool_options.control_text.emplace("dreaming", [this](ControlTextAccess input, ControlTextJoin joined) -> int {
+              if(!configuration_loop_ || !language_ || !language_->ports || !review_bound() || swap_busy() || review_selection_->provider != "sqlite_vec_l3" ||
+                 input.endpoints.empty() || input.endpoints.size() > 2)
+                return UV_EBUSY;
+              auto port = language_->ports->create_text(input.token);
+              auto scope = "memory:dreaming:" + input.token;
+              std::vector<PluginTextGrant> grants{{scope, "memory_dreaming_merge", input.endpoints.front()},
+                                                  {scope, "memory_dreaming_review", input.endpoints.back()}};
+              return attach_text_exchange(*configuration_loop_, input.reader, std::move(port), lease::access::make_rw(effects_), std::move(grants),
+                                          [joined = std::move(joined)](TextExchangeJoin result) {
+                                            if(result.code == TextExchangeCode::joined && !result.cleanup && !result.disconnect && result.outstanding.empty())
+                                              return joined({});
+                                            joined(ControlTextFault{"Text exchange failed (" + std::to_string(static_cast<int>(result.code)) + "," +
+                                                                    std::to_string(result.system) + "," + std::to_string(result.cleanup) + "," +
+                                                                    std::to_string(result.disconnect) + "). Submission may be unknown."});
+                                          });
+            });
             tool_options.control_captures.emplace("dreaming", [this](std::optional<std::string> preferred, ControlTextDone done) {
               return effects_.capture_text_endpoint({std::move(preferred)}, [done = std::move(done)](TextCaptureResult result) {
                 if(auto* failure = std::get_if<Fault>(&result))

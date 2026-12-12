@@ -525,3 +525,15 @@ def swap_generation_facet(root: str, provider_id: str, source_provider: str, sou
             provider.close()
         elif repo is not None:
             repo.close()
+
+
+def open_dreaming_preview(storage: MemoryStorage) -> SQLiteVecL3Plugin:
+    """Open the private dry-run copy without attaching an L2 or a live writer."""
+    if storage.read_only or storage.root.parent.parent.name != "dry_runs" or storage.deletion_source is None:
+        raise ValueError("Dreaming requires a private preview workspace")
+    repo = storage.open()
+    try:
+        return SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo)
+    except BaseException:
+        repo.close()
+        raise

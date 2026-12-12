@@ -15,14 +15,31 @@ _runs: dict[str, NativeTextMailbox] = {}
 
 
 class NativeTextMailbox:
-    def __init__(self, default: str | None, captures: tuple[tuple[str, str], ...]):
+    def __init__(self, default: str | None, captures: tuple[tuple[str, str], ...], *,
+                 loan: tuple[str, int, int] | None = None):
         self._loop = asyncio.get_running_loop()
-        self.token = uuid4().hex
+        self.token = loan[0] if loan else uuid4().hex
+        if (type(self.token) is not str or len(self.token) != 32 or self.token in _runs
+                or any(c not in "0123456789abcdef" for c in self.token)):
+            raise ValueError("invalid text session identity")
         self.model = NativeTextRun(default, captures, self._exchange)
         self._pending: tuple[str, TextRequestWire] | None = None
         self._active: asyncio.Future[TextResultWire] | None = None
         self._claims: dict[str, asyncio.Future[TextResultWire]] = {}
-        self._reader, self._writer = socket.socketpair()
+        if loan is None:
+            self._reader, self._writer = socket.socketpair()
+        else:
+            # Native owns the originals until the worker returns. The watcher
+            # waits for EOF even if the action fails before its first request.
+            _, reader, writer = loan
+            if type(reader) is not int or type(writer) is not int or reader == writer or min(reader, writer) < 0:
+                raise ValueError("invalid text session descriptors")
+            self._reader = socket.fromfd(reader, socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self._writer = socket.fromfd(writer, socket.AF_UNIX, socket.SOCK_STREAM)
+            except BaseException:
+                self._reader.close()
+                raise
         try:
             self._reader.setblocking(False)
             self._writer.setblocking(False)

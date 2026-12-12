@@ -215,3 +215,71 @@ def test_dreaming_failure_projection_keeps_durable_catalogue(tmp_path):
     assert not (tmp_path / "memory/outside").exists()
     catalog.recover_interrupted()
     assert catalog.inspect("status") == status
+
+
+def test_installed_dreaming_preview():
+    from tests.isolated_demo.developer.test_native_active_tools import _message_texts
+    from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED, _index_rows
+
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) > 2:
+            return {"error": {"message": "preview fixture failed", "type": "server_error"}}
+        payload = json.loads(_message_texts({"messages": req["messages"][-1:]}))
+        if "candidate" in payload:
+            result = {"approved": True, "issues": []}
+        else:
+            result = {"clusters": []}
+            for cluster in payload["clusters"]:
+                refs = [doc["document_id"] for doc in cluster["members"]]
+                result["clusters"].append({"cluster_id": cluster["cluster_id"], "keep_refs": [], "notes": [],
+                    "merges": [{"source_refs": refs, "reason": "Same preference and scope", "entry": {
+                        "title": "Explicit APIs", "summary": "Prefer explicit APIs",
+                        "topics": ["API"], "search_text": "explicit API interfaces"}}]})
+        return _text_reply("preview-" + str(len(requests)), json.dumps(result))
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+
+            def endpoints(root, db):
+                _insert_endpoint(db, url, "review")
+                db.execute("UPDATE llm_endpoints SET context_window=65536, max_output_tokens=16384")
+                _legacy(root, SEED.replace("['first','second']", "['apis','interfaces']").replace(
+                    "search_text=name", "search_text='explicit API interfaces', topics=['API']"), {})
+
+            with installed_services(root, url, "dreaming", memory=True, public_cli=True, channel_fixture=endpoints) as proc:
+                def documents():
+                    from contextlib import closing
+                    from pal.memory.storage import MemoryStorage
+                    source = MemoryStorage(root, read_only=True)
+                    with closing(source.open(read_only=True)) as repo:
+                        return source.current(), [repo.get_document(row["document_id"]) for row in repo.list_projection_rows()]
+
+                original = documents()
+                before = _index_rows(root)
+                config = _send_socket_turn(root / "pal.sock", '/dreaming configure {"review_endpoint_id":"review-offline"}', "configure")
+                assert "review-offline" in str(config), config
+                frames = _send_socket_turn(root / "pal.sock", "/dreaming start --dry-run", "preview")
+                body = "".join(f.get("text", "") for f in frames)
+                assert body.startswith("{"), (frames, len(requests), proc.poll())
+                result = json.loads(body)
+                assert result["dry_run"] and result["report"]["merged_groups"] == 1, result
+                assert result["report"]["usage"]["calls"] == len(requests) == 2
+                assert all(not r.get("tools") for r in requests)
+                assert result["report"]["endpoints"] == {"merge": "fixture-offline", "review": "review-offline"}
+                assert json.loads(Path(result["report_path"]).read_text()) == result
+                change, = json.loads(Path(result["comparison_path"]).read_text())["changes"]
+                assert len(change["before"]) == 2 and change["after"]["title"] == "Explicit APIs"
+                assert documents() == original and _index_rows(root) == before
+                failed = _send_socket_turn(root / "pal.sock", "/dreaming start --dry-run", "failure")
+                assert failed[-1]["type"] == "error" and "Plugin text invocation failed" in failed[-1]["error_text"], failed
+                assert len(requests) == 3
+                assert documents() == original and _index_rows(root) == before
+                assert "idle" in str(_send_socket_turn(root / "pal.sock", "/dreaming status", "after-preview"))
+    finally:
+        server.shutdown()
+        server.server_close()

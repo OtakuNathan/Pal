@@ -58,7 +58,7 @@ class DreamingOutputLimitError(DreamingCapacityError):
 
 
 class DreamingPipeline:
-    def __init__(self, *, model: IsolatedTextModel, config, storage):
+    def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None):
         self.model, self.config, self.storage = model, config, storage
         endpoint = config.endpoint_id or model.capture().endpoint_id
         self.endpoints = {"merge": endpoint, "review": config.review_endpoint_id or endpoint}
@@ -75,6 +75,7 @@ class DreamingPipeline:
         self.config_fingerprint = content_hash({"config": asdict(config), "algorithm_version": "merge_tree_v3", "models": identities,
             "endpoints": self.endpoints, "thinking": self.thinking, "prompts": [COMMON_PROMPT, FACT_PROMPT, CASE_PROMPT, REVIEW_PROMPT],
             "schemas": [BatchResult.model_json_schema(), ReviewResult.model_json_schema()]})
+        self.scope = "memory:dreaming:" + (session or self.config_fingerprint)
         self.phase_callback = None
         self._input_overhead = {}
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
@@ -127,7 +128,7 @@ class DreamingPipeline:
             prompt += "\nPrevious output was invalid. Correct this structural error: " + correction
         facts = self.models[purpose]
         output = min(self.config.output_tokens, facts.max_output_tokens or self.config.output_tokens)
-        return IsolatedTextRequest(facts, "memory:dreaming:" + self.config_fingerprint, "memory_dreaming_" + purpose,
+        return IsolatedTextRequest(facts, self.scope, "memory_dreaming_" + purpose,
                                    prompt, json.dumps(payload, ensure_ascii=False),
                                    TextPolicy(output, self.thinking[purpose], self.config.request_timeout_seconds))
 
