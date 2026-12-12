@@ -32,7 +32,6 @@ from pal.bunshin.ipc import (
 from pal.bunshin.paths import BunshinRuntimeBusy, bunshin_runtime_ownership
 from pal.bunshin.repository import BunshinRepository
 
-from pal.bunshin.source import BunshinControlEventHandler, BunshinEventSource
 from pal.bunshin.event_contracts import channel_result_requested, scheduled_terminal_presentation, terminal_has_user_actions, terminal_is_control_only
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
 from pal.shared import EventKind
@@ -878,6 +877,7 @@ def register_with_core(
     runtime_root: Path | None = None,
     runtime_db_path: Path | None = None,
 ) -> ModuleHandle:
+    from pal.bunshin.source import BunshinControlEventHandler, BunshinEventSource
     from pal.control.runtime_contracts import CORE_CONTROL
     from pal.core.control_action_registry import ControlActionSpec
     _ = service

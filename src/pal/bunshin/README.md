@@ -812,6 +812,12 @@ the common resident's unbound-source refusal.
 
 ## Resident facade import custody
 
+The resident facade reads the passive snapshot schema directly from
+`pal.memory.persistence.contracts`. Loading Manager capabilities must
+leave the legacy snapshot coordinator and journal unopened. The Python
+event source and control event handler load only when registering the
+older Python host. The installed host consumes the native event facade.
+
 The first-party Bunshin manifest declares the generation-owned resident
 facade modules (`capabilities`, `source`, `interactions`,
 `workflow_capabilities`, `service`) rather than the entire `pal.bunshin`

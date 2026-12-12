@@ -621,7 +621,25 @@ for provider in sys.argv[1:]:
     loaded = sorted(name for name in sys.modules
                     if name == "pal.llm" or name.startswith("pal.llm.")
                     or name in {"pal.bunshin.service", "pal.bunshin.workflow_catalog",
-                                "pal.memory.history_contracts", "pal.packages.notifications"})
+                                "pal.memory.history_contracts", "pal.packages.notifications",
+                                "pal.bunshin.source", "pal.core.runtime_state",
+                                "pal.lsp.manager", "pal.lsp.connector", "pal.mcp.connector",
+                                "pal.core.native_resident_manifest", "pal.memory.persistence.checkpoint",
+                                "pal.memory.persistence.journal_fence", "pal.memory.persistence.journal_wire"})
     assert not loaded, (provider, loaded)
 """, *DEFAULT_RESIDENT_TOOL_PROVIDERS], cwd=Path(__file__).resolve().parents[1] / "src",
                    check=True, timeout=30)
+
+
+def test_sidecar_package_exports_keep_the_manager_and_connector_types():
+    from pal.lsp import AsyncLspConnector, LspManager, LspProtocolError
+    from pal.lsp import connector as lsp_connector
+    from pal.lsp import manager
+    from pal.mcp import AsyncStdioMcpConnector, McpConnector
+    from pal.mcp import connector as mcp_connector
+
+    assert LspManager is manager.LspManager
+    assert AsyncLspConnector is lsp_connector.AsyncLspConnector
+    assert LspProtocolError is lsp_connector.LspProtocolError
+    assert AsyncStdioMcpConnector is mcp_connector.AsyncStdioMcpConnector
+    assert McpConnector is mcp_connector.McpConnector

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol
 from uuid import uuid4
 
-from pal.core.runtime_state import validate_runtime_snapshot
+from pal.memory.persistence.contracts import validate_runtime_snapshot
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.bunshin.ipc import bunshin_runtime_dir
 from pal.bunshin.config import bunshin_db_path
