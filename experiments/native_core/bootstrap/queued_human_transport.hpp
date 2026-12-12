@@ -37,7 +37,8 @@ struct QueuedHumanPresentation {
 };
 struct QueuedTaskNotice {
   std::uint64_t ticket;
-  std::string scope, reply_target, delivery_id, text;
+  std::string scope, reply_target, delivery_id;
+  TaskContent content;
 };
 // Fixed Memory maintenance presentation. The provider already owns the
 // selected handle; this is a matching proof rather than an address.

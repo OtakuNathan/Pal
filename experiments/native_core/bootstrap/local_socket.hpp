@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_host.hpp"
+#include "task_event.hpp"
 #include "../persistence/background_inbox.hpp"
 #include "cache_notice_projection.hpp"
 #include "../channel/recovery_endpoint.hpp"
@@ -87,7 +88,7 @@ public:
   virtual std::optional<LocalDeliveryReceipt> take_delivery() noexcept = 0;
   // A notice gets a fresh transport ticket. Its admission and subsequent
   // physical receipt use the same accounting as a human terminal batch.
-  virtual LocalDeliveryAdmission task_notice(channel::UserRoute, std::string, std::string) noexcept { return {LocalDeliveryCode::wrong_route, {}}; }
+  virtual LocalDeliveryAdmission task_notice(channel::UserRoute, std::string, TaskContent) noexcept { return {LocalDeliveryCode::wrong_route, {}}; }
   virtual LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual LocalDeliveryCode cache_notice(channel::UserRoute, CacheNoticeProjection, CacheNoticeDone) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual bool output_pending() const noexcept = 0;
@@ -151,7 +152,7 @@ public:
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
-  [[nodiscard]] LocalDeliveryAdmission task_notice(channel::UserRoute, std::string delivery_id, std::string text) noexcept;
+  [[nodiscard]] LocalDeliveryAdmission task_notice(channel::UserRoute, std::string delivery_id, TaskContent content) noexcept;
   [[nodiscard]] LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept;
   [[nodiscard]] LocalDeliveryCode cache_notice(channel::UserRoute, CacheNoticeProjection, CacheNoticeDone) noexcept;
   [[nodiscard]] bool output_pending() const noexcept;

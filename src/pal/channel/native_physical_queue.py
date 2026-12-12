@@ -28,7 +28,8 @@ NativeInput = tuple[str, str, int, NativeBody]
 NativeFrame = tuple[str, ...]
 NativePresentation = tuple[int, str, int, tuple[NativeFrame, ...], int, str]
 NativeReceipt = tuple[int, int, int]
-NativeTaskNotice = tuple[int, str, str, str, str]
+TaskFile = tuple[str, str, str, str, str]
+NativeTaskNotice = tuple[int, str, str, str, str | TaskFile]
 
 
 class TaskRouteRefused(Exception):
@@ -41,7 +42,7 @@ class _TaskNotice:
     scope: str
     handle: ResponseHandle
     delivery_id: str
-    text: str
+    content: str | TaskFile
 
 
 CacheNoticeShow = tuple[Literal["show"], str, str, str, str, int, int, str]
@@ -131,7 +132,7 @@ class NativePhysicalQueue:
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
                  model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
-                 task_notice: bool = False) -> None:
+                 task_notice: bool = False, task_attachment: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
         self._model_confirmation = model_confirmation
@@ -142,6 +143,7 @@ class NativePhysicalQueue:
         self._model_menu = model_menu
         self._control_panel = control_panel
         self._task_notice = task_notice
+        self._task_attachment = task_attachment
         self._cache_routes: dict[str, _CacheRoute] = {}
         self._observed: _ObservedRoute | None = None
         self._hot_result_admitted = False
@@ -260,10 +262,17 @@ class NativePhysicalQueue:
             self._observed = observed
         return route[2]
 
-    def submit_task_notice(self, ticket: int, scope: str, target: str, delivery_id: str, text: str) -> int:
+    def submit_task_notice(self, ticket: int, scope: str, target: str, delivery_id: str, content: str | TaskFile) -> int:
         if (not self._task_notice or self._closed or self._failed or type(ticket) is not int
                 or not 0 < ticket < 1 << 64 or not _opaque(delivery_id)
-                or not all(isinstance(v, str) and v and "\0" not in v for v in (scope, target, text))):
+                or not all(isinstance(v, str) and v and "\0" not in v for v in (scope, target))):
+            return -1
+        if isinstance(content, tuple):
+            if (not self._task_attachment or len(content) != 5 or not content[0] or not content[1]
+                    or not all(isinstance(v, str) and "\0" not in v for v in content)
+                    or len(content[4]) != 64):
+                return -1
+        elif not isinstance(content, str) or not content or "\0" in content:
             return -1
         try:
             facts = json.loads(target)
@@ -271,7 +280,7 @@ class NativePhysicalQueue:
             return -1
         if not isinstance(facts, dict):
             return -1
-        return self._admit(_TaskNotice(ticket, scope, ResponseHandle(self.endpoint_id, facts), delivery_id, text))
+        return self._admit(_TaskNotice(ticket, scope, ResponseHandle(self.endpoint_id, facts), delivery_id, content))
 
     def submit_sleep_notice(self, ticket: int, request: str, target: str) -> int:
         observed = self._observed
@@ -369,9 +378,13 @@ class NativePhysicalQueue:
         if isinstance(presentation, _TaskNotice):
             ticket = presentation.ticket
             handle = presentation.handle
-            frames = (("task_notice", presentation.scope, presentation.delivery_id, presentation.text),)
+            if isinstance(presentation.content, tuple):
+                kind = "task_attachment"
+                frames = ((kind, presentation.scope, presentation.delivery_id, *presentation.content),)
+            else:
+                kind = "task_notice"
+                frames = ((kind, presentation.scope, presentation.delivery_id, presentation.content),)
             extent = 1
-            kind = "task_notice"
             request = None
         elif isinstance(presentation, _CacheNotice) and presentation.projection[0] == "result":
             result_projection = presentation.projection

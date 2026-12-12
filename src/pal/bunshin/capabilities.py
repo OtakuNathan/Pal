@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import signal
 import subprocess
@@ -323,6 +324,21 @@ class BunshinManagerProvider:
     def validate_memory_proposal_source(self, source: dict[str, Any]) -> bool:
         result = self.client.request_sync("validate_memory_proposal_source", {"source": source})
         return bool(result.get("valid"))
+
+    def verified_delivery_digest(self, path: str) -> str:
+        """Only a published, content-addressed product can be sent as a task file."""
+        source = Path(path)
+        digest = source.name
+        expected = self._event_artifacts.root / digest[:2] / digest
+        if (len(digest) != 64 or not source.is_absolute() or source != expected
+                or source.is_symlink() or source.parent.is_symlink()):
+            raise ValueError("invalid task attachment location")
+        record = self._event_repository.artifacts.read_artifact_record(digest)
+        if (not record or record.get("storage_path") != str(expected)
+                or record.get("artifact_type") not in {"TaskDeliverableArtifact", "VerifiedReportArtifact",
+                                                       "GitFormatPatchArtifact", "VerificationReportArtifact"}):
+            raise ValueError("unavailable task attachment")
+        return hashlib.sha256(self._event_artifacts.read_bytes(digest)).hexdigest()
 
     def delivered_event_parts(self, event: dict[str, Any]) -> set[str]:
         delivery_id = str(event.get("delivery_id") or "").strip()

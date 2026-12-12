@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.15"
+VERSION = "0.3.16"
 
 
 def _endpoint_row(db):
@@ -309,7 +310,7 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
     db = _seed(root, "http://127.0.0.1:1")
     _endpoint_row(db)
     module = load_runtime_channel_provider_module("telegram", "native_physical")
-    queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True, task_notice=True)
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True, task_notice=True, task_attachment=True)
     physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
     endpoint = physical.endpoint
 
@@ -367,6 +368,15 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
         assert queue.take_receipt() == (6, 2, 0)
         assert sent.await_count == count + 1
         sent.side_effect = None
+        source = tmp_path / "verified"
+        source.write_bytes(b"original")
+        file = (str(source), "report.md", "text/markdown", "Task report", hashlib.sha256(b"original").hexdigest())
+        endpoint.application.bot.send_document = AsyncMock()
+        assert queue.submit_task_notice(7, scope, target, "task-4", file) == 0
+        source.write_bytes(b"changed")
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (7, 1, 0)
+        endpoint.application.bot.send_document.assert_not_awaited()
         with pytest.raises(ChannelDeliveryError):
             await physical.render(ResponseHandle("telegram-fixture", {"chat_id": "999", "user_id": "200"}),
                                   (("text", SLEEP_NOTICE_TEXT),), "maintenance")

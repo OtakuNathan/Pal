@@ -63,15 +63,35 @@ template <> struct py_backend::converter<b::TaskRead> {
       return b::TaskRead{static_cast<b::TaskPoll>(*code)};
     }
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 7) return {};
+    auto field = [&](PyObject* item) -> std::optional<std::string> {
+      if(!PyUnicode_CheckExact(item)) return {};
+      auto value = string_value(ctx, item);
+      if(!value || value->size() > 16 * 1024 * 1024 || value->find('\0') != value->npos) return {};
+      return value;
+    };
+    b::TaskContent content;
     std::array<std::string, 7> fields;
     for(Py_ssize_t i = 0; i < 7; ++i) {
-      auto text = string_value(ctx, PyTuple_GET_ITEM(row, i));
-      if(!text || text->empty() || text->find('\0') != text->npos || text->size() > 16 * 1024 * 1024) return {};
-      fields[i] = std::move(*text);
+      auto* item = PyTuple_GET_ITEM(row, i);
+      if(i == 2 && PyTuple_CheckExact(item)) {
+        if(PyTuple_GET_SIZE(item) != 5) return {};
+        std::array<std::string, 5> parts;
+        for(Py_ssize_t k = 0; k < 5; ++k) {
+          auto part = field(PyTuple_GET_ITEM(item, k));
+          if(!part) return {};
+          parts[k] = std::move(*part);
+        }
+        content = b::TaskAttachment{std::move(parts[0]), std::move(parts[1]), std::move(parts[2]), std::move(parts[3]), std::move(parts[4])};
+        continue;
+      }
+      auto text = field(item);
+      if(!text || text->empty()) return {};
+      if(i == 2) content = std::move(*text);
+      else fields[i] = std::move(*text);
     }
     return b::TaskRead{b::TaskNotice{std::move(fields[0]),
                                      std::move(fields[1]),
-                                     std::move(fields[2]),
+                                     std::move(content),
                                      {std::move(fields[3]), std::move(fields[4]), std::move(fields[5]), std::move(fields[6]), {}}}};
   }
 };
@@ -507,8 +527,16 @@ template <> struct py_backend::converter<b::QueuedHumanDelivery> {
 template <> struct py_backend::converter<b::QueuedTaskNotice> {
   static PyObject* to(context_t& ctx, b::QueuedTaskNotice value) {
     auto text = [&](std::string part) { return Backend::converter<std::string>::to(ctx, std::move(part)); };
+    auto body = std::visit(
+        [&](auto item) -> PyObject* {
+          if constexpr(std::is_same_v<decltype(item), std::string>) return text(std::move(item));
+          else
+            return Py_BuildValue("(NNNNN)", text(std::move(item.path)), text(std::move(item.name)), text(std::move(item.mime)), text(std::move(item.caption)),
+                                 text(std::move(item.sha256)));
+        },
+        std::move(value.content));
     return Py_BuildValue("(KNNNN)", static_cast<unsigned long long>(value.ticket), text(std::move(value.scope)), text(std::move(value.reply_target)),
-                         text(std::move(value.delivery_id)), text(std::move(value.text)));
+                         text(std::move(value.delivery_id)), body);
   }
 };
 template <> struct py_backend::converter<b::QueuedSleepNotice> {
@@ -1143,14 +1171,12 @@ public:
       return portal::call_take_task_event(port, root_);
     });
   }
-  TaskPoll settle(std::string claim, TaskDisposition code) noexcept override {
-    int result = checked(-1, [&] {
+  TaskRead settle(std::string claim, TaskDisposition code) noexcept override {
+    return checked(TaskRead{TaskPoll::failed}, [&] {
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::settle_task_event, Backend::context_t>(module);
       return portal::call_settle_task_event(port, root_, std::move(claim), static_cast<unsigned>(code));
     });
-    if(result == static_cast<int>(TaskPoll::advanced) || result == static_cast<int>(TaskPoll::retry)) return static_cast<TaskPoll>(result);
-    return TaskPoll::failed;
   }
 };
 class PythonToolFacet final : public ToolFacet {

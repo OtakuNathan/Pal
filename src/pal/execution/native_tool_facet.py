@@ -141,14 +141,15 @@ class _RegisteredTool:
     background_reader: bool = False
 
 
-TaskEventPacket = tuple[str, str, str, str, str, str, str]
+TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
+TaskEventPacket = tuple[str, str, str | TaskAttachment, str, str, str, str]
 
 
 @dataclass(frozen=True)
 class FacetTaskEvents:
     descriptor: int
     take: Callable[[], int | TaskEventPacket]
-    settle: Callable[[str, int], int]
+    settle: Callable[[str, int], int | TaskEventPacket]
 
 
 @dataclass(frozen=True)
@@ -597,7 +598,7 @@ def take_task_event(root: str) -> int | TaskEventPacket:
     return events.take() if events else 3
 
 
-def settle_task_event(root: str, claim: str, disposition: int) -> int:
+def settle_task_event(root: str, claim: str, disposition: int) -> int | TaskEventPacket:
     events = _task_events(root)
     return events.settle(claim, disposition) if events else 3
 

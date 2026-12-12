@@ -400,3 +400,17 @@ extent 1 confirms provider acceptance. Code 1 with extent 0 is reserved
 for a proven refusal. Code 2 reports uncertain submission. A deadline or
 provider failure while a ticket is outstanding also settles as uncertain.
 Only the resident can return that disposition to the task producer.
+
+### Multipart task receipts
+
+The physical provider may also declare `task_attachment=True` together
+with `task_notice=True`. Each operation carries one detached text or
+file value. File fields are the local path, display filename, MIME type,
+caption and content SHA-256. The file value is accepted only by a provider
+that opted in. The socket adapter keeps its local attachment frame format.
+
+With physical image ABI 36 the settlement reply can contain the next
+part of the same delivery. Each part gets a fresh claim and a physical
+ticket. The resident requires the same delivery ID and original route
+throughout a continuation. A refusal or unknown extent cannot authorize
+the next part. The producer owns the ordered part keys and durable ACKs.

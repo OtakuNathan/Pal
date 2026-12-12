@@ -104,7 +104,10 @@ def _build_repl(
     async def read_message(_reader):
         if read_error is not None:
             raise read_error
-        return next(event_iterator)
+        try:
+            return next(event_iterator)
+        except StopIteration:
+            raise asyncio.IncompleteReadError(partial=b"", expected=4) from None
 
     console = _console()
     repl = TtyRepl(
@@ -120,6 +123,22 @@ def _build_repl(
 
 
 class SocketSessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_task_file_and_summary_render_independently_of_foreground_reply(self):
+        repl, _, console = _build_repl([
+            {"type": "attachment", "request_id": "task-notification:one", "path": "/data/task/abc",
+             "file_name": "[report].md", "caption": "Project\nnotes"},
+            {"type": "text_delta", "request_id": "task-notification:one", "text": "Work finished"},
+            {"type": "done", "request_id": "task-notification:one"},
+            {"type": "text_delta", "request_id": "r1", "text": "Foreground reply"},
+            {"type": "done", "request_id": "r1"},
+        ], ["question", _EOF], ids=["r1"])
+        await repl.run()
+        output = console.file.getvalue()
+        self.assertIn("[report].md", output)
+        self.assertIn("Project�notes", output)
+        self.assertLess(output.index("/data/task/abc"), output.index("Work finished"))
+        self.assertIn("Foreground reply", output)
+
     async def test_unsolicited_task_notifications_do_not_consume_turn_response(self) -> None:
         events = iter(
             [

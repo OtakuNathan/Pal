@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+from pathlib import Path
 import logging
 import re
 from typing import Any, cast
@@ -16,7 +18,7 @@ from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
 from pal.channel.native_endpoint_record import read_physical_endpoint
 from pal.channel.native_physical_provider import IngressOffer, PhysicalBinding, PhysicalRegistration
 from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
-from pal.foundation import EventEnvelope
+from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
 
@@ -24,7 +26,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.15"
+_VERSION = "0.3.16"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -252,16 +254,34 @@ class TelegramPhysical(NativeEndpointAdapter):
         target = handle.reply_target
         chat = _safe_int(target.get("chat_id"))
         actor = _safe_int(target.get("user_id"))
-        if kind == "task_notice":
+        if kind in ("task_notice", "task_attachment"):
             thread = _safe_int(target.get("thread_id"))
             message = _safe_int(target.get("message_id"))
-            if (not chat or not actor or not message or len(frames) != 1 or len(frames[0]) != 4
-                    or frames[0][0] != "task_notice" or not frames[0][2] or not frames[0][3]
+            if (not chat or not actor or not message or len(frames) != 1 or len(frames[0]) != (4 if kind == "task_notice" else 8)
+                    or frames[0][0] != kind or not frames[0][2] or not frames[0][3]
                     or frames[0][1] != f"{handle.endpoint_id}:{chat}:{thread or 'root'}:{actor}"
                     or target != self._telegram._build_reply_target(chat_id=chat, message_id=message, thread_id=thread, user_id=actor)
                     or not self._telegram._matches_binding(chat_id=chat, user_id=actor)):
                 raise TaskRouteRefused("telegram_task_route_invalid")
-            await self._telegram._send_reply_async(handle, frames[0][3])
+            if kind == "task_notice":
+                await self._telegram._send_reply_async(handle, frames[0][3])
+                return
+            path, name, mime, caption, digest = frames[0][3:]
+
+            def pin() -> bytes:
+                content = Path(path).read_bytes()
+                if hashlib.sha256(content).hexdigest() != digest:
+                    raise TaskRouteRefused("task attachment changed")
+                return content
+
+            try:
+                content = await asyncio.to_thread(pin)
+            except OSError as exc:
+                raise TaskRouteRefused("task attachment unavailable") from exc
+            if not self._telegram._matches_binding(chat_id=chat, user_id=actor):
+                raise TaskRouteRefused("telegram_task_route_changed")
+            attachment = AttachmentSpec(path=path, file_name=name, mime_type=mime, caption=caption)
+            await self._telegram._send_attachment_async(handle, attachment, pinned=content)
             return
         if chat is None or actor is None or not self._telegram._matches_binding(chat_id=chat, user_id=actor):
             raise _rejected("telegram_target_invalid")
@@ -364,4 +384,4 @@ class TelegramPhysical(NativeEndpointAdapter):
 
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
-                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True)
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True)

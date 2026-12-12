@@ -8,8 +8,13 @@ namespace pal::native_v1::bootstrap {
 // Only an attached producer can transfer a notification. Each accepted
 // packet carries a private, single-use settlement key distinct from the
 // delivery's stable, public correlation.
+struct TaskAttachment {
+  std::string path, name, mime, caption, sha256;
+};
+using TaskContent = std::variant<std::string, TaskAttachment>;
 struct TaskNotice {
-  std::string claim, id, text;
+  std::string claim, id;
+  TaskContent content;
   channel::UserRoute route;
 };
 enum class TaskPoll : unsigned { empty, advanced, retry, failed };
@@ -20,6 +25,6 @@ public:
   virtual ~TaskEventSource() = default;
   virtual int descriptor() const noexcept = 0;
   virtual TaskRead take() noexcept = 0;
-  virtual TaskPoll settle(std::string claim, TaskDisposition disposition) noexcept = 0;
+  virtual TaskRead settle(std::string claim, TaskDisposition disposition) noexcept = 0;
 };
 }

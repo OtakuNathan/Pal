@@ -227,3 +227,12 @@ The message uses a separate delivery ticket and leaves any streamed answer
 intact. A failed send with unknown extent is reported as uncertain, including
 when an earlier text segment may already have reached Telegram. Task notices
 require the corresponding native channel package and physical image ABI 35.
+
+### Native task attachments (0.3.16)
+
+The optional task attachment capability uses physical image ABI 36. A
+task result can contain several files followed by the final summary.
+The provider checks the original scope, pins the file bytes, verifies the
+producer's content digest and rechecks current pairing before sending to
+the original topic. The SDK receives the requested filename and caption.
+Local artifact paths and delivery tokens stay outside the message.

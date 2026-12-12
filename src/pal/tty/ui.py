@@ -150,6 +150,13 @@ class TtyRepl:
                         self._forget_pending_interaction(interaction.interaction_id)
                     await renderer.interaction(interaction)
                     continue
+                if payload_type == "attachment":
+                    path = payload.get("path")
+                    if isinstance(path, str) and path:
+                        await renderer.task_attachment(path, str(payload.get("file_name") or ""), str(payload.get("caption") or ""))
+                    else:
+                        await renderer.error("protocol", "Task attachment has no local path.")
+                    continue
                 if payload_type == "text_delta":
                     text_by_request.setdefault(request_id, []).append(
                         str(payload.get("text") or "")

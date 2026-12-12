@@ -662,7 +662,7 @@ public:
     }
     return false;
   }
-  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string delivery_id, std::string text) noexcept {
+  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string delivery_id, TaskContent content) noexcept {
     if(profile_ != SocketProfile::human || (phase_.state() != S::Reading && phase_.state() != S::Paused)) return {LocalDeliveryCode::wrong_route, {}};
     if(reserved()) return {LocalDeliveryCode::busy, {}};
     auto parsed = ir::parse_json(std::move(route.reply_target));
@@ -674,8 +674,16 @@ public:
       if(route.scope != expected || target->value("session_id", Json{}) != peer->observed_session || target->value("control_scope_key", Json{}) != expected)
         continue;
       if(!peer->outbox.available() || request_ == std::numeric_limits<std::uint64_t>::max()) return {LocalDeliveryCode::busy, {}};
-      return enqueue(*peer, {peer->scope, ++request_}, "task-notification:" + delivery_id,
-                     {{{"type", "text_delta"}, {"text", std::move(text)}}, {{"type", "done"}, {"finish_reason", "stop"}}});
+      auto request = "task-notification:" + delivery_id;
+      if(auto* file = std::get_if<TaskAttachment>(&content))
+        return enqueue(*peer, {peer->scope, ++request_}, std::move(request),
+                       {{{"type", "attachment"},
+                         {"path", std::move(file->path)},
+                         {"file_name", std::move(file->name)},
+                         {"mime_type", std::move(file->mime)},
+                         {"caption", std::move(file->caption)}}});
+      return enqueue(*peer, {peer->scope, ++request_}, std::move(request),
+                     {{{"type", "text_delta"}, {"text", std::get<std::string>(std::move(content))}}, {{"type", "done"}, {"finish_reason", "stop"}}});
     }
     return {LocalDeliveryCode::wrong_route, {}};
   }
@@ -1018,8 +1026,8 @@ public:
   LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) noexcept override { return transport_.present_delta(route, std::move(text)); }
   std::optional<LocalDeliveryReceipt> take_delivery() noexcept override { return transport_.take_delivery(); }
   bool output_pending() const noexcept override { return transport_.output_pending(); }
-  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, std::string text) noexcept override {
-    return transport_.task_notice(std::move(route), std::move(id), std::move(text));
+  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept override {
+    return transport_.task_notice(std::move(route), std::move(id), std::move(content));
   }
   std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string session,
                                              bool remember) noexcept override {
@@ -1458,17 +1466,24 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
   return admitted;
 }
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
-LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, std::string id, std::string text) noexcept {
+LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept {
   if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return {LocalDeliveryCode::wrong_route, {}};
-  if(id.empty() || id.size() > 256 || id.find('\0') != id.npos || !utf8::valid_utf8(id) || text.empty() || text.find('\0') != text.npos ||
-     !utf8::valid_utf8(text))
-    return {LocalDeliveryCode::invalid_frame, {}};
-  if(text.size() > max_wire) return {LocalDeliveryCode::frame_limit, {}};
+  if(id.empty() || id.size() > 256 || id.find('\0') != id.npos || !utf8::valid_utf8(id)) return {LocalDeliveryCode::invalid_frame, {}};
+  auto valid = [](std::string_view field) { return field.find('\0') == field.npos && utf8::valid_utf8(field); };
+  if(auto* text = std::get_if<std::string>(&content)) {
+    if(text->empty() || !valid(*text)) return {LocalDeliveryCode::invalid_frame, {}};
+    if(text->size() > max_wire) return {LocalDeliveryCode::frame_limit, {}};
+  } else {
+    auto* file = std::get_if<TaskAttachment>(&content);
+    if(!file || file->path.empty() || file->name.empty() || file->sha256.size() != 64 || !valid(file->path) || !valid(file->name) || !valid(file->mime) ||
+       !valid(file->caption) || !valid(file->sha256))
+      return {LocalDeliveryCode::invalid_frame, {}};
+  }
   for(std::size_t index = 0; index < impl_->slots_.size(); ++index) {
     auto& slot = *impl_->slots_[index];
     if(slot.kind != route.channel || !slot.admitted(impl_->directory_) || slot.hub.endpoint() != std::optional<std::string>{route.endpoint}) continue;
     if(slot.credits.size() >= 64) return {LocalDeliveryCode::busy, {}};
-    auto value = slot.transport->task_notice(std::move(route), std::move(id), std::move(text));
+    auto value = slot.transport->task_notice(std::move(route), std::move(id), std::move(content));
     if(!value.accepted()) return value;
     if(!Impl::belongs(index, value.route) || value.kind != LocalDeliveryKind::terminal || slot.credits.contains({value.route.scope, value.route.request}) ||
        !slot.record(value)) {

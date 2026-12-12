@@ -66,7 +66,12 @@ struct EventReply {
   TaskRead result;
 };
 EventReply execute(EventJob job) noexcept {
-  TaskRead result = job.claim.empty() ? job.source->take() : TaskRead{job.source->settle(std::move(job.claim), job.disposition)};
+  const bool settling = !job.claim.empty();
+  TaskRead result = settling ? job.source->settle(std::move(job.claim), job.disposition) : job.source->take();
+  if(settling) {
+    auto* poll = std::get_if<TaskPoll>(&result);
+    if((poll && *poll == TaskPoll::empty) || (!poll && job.disposition != TaskDisposition::accepted)) result = TaskPoll::failed;
+  }
   return {std::move(job.source), std::move(result)};
 }
 template <class Job, class Result> class ChannelWork final : public flux_foundry::fast_awaitable_base<ChannelWork<Job, Result>, Result, UserRouteWriteError> {
@@ -258,6 +263,11 @@ class LocalResidentTextChannel::Impl {
     std::string claim;
   };
   std::optional<NoticeCredit> notice_;
+  struct NoticeBinding {
+    std::string id;
+    channel::UserRoute route;
+  };
+  std::optional<NoticeBinding> notice_binding_;
   std::unique_ptr<TaskEventSource> events_;
   uv_poll_t* event_poll_ = nullptr;
   uv_timer_t* retry_timer_ = nullptr;
@@ -285,14 +295,17 @@ class LocalResidentTextChannel::Impl {
     auto reply = std::move(result.value());
     events_ = std::move(reply.source);
     if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
+      if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) return event_error(UV_EPROTO);
       if(phase_.state() != S::Serving) return event_work(std::move(notice->claim), TaskDisposition::refused);
-      auto sent = socket_->task_notice(std::move(notice->route), std::move(notice->id), std::move(notice->text));
+      if(!notice_binding_) notice_binding_.emplace(NoticeBinding{notice->id, notice->route});
+      auto sent = socket_->task_notice(std::move(notice->route), std::move(notice->id), std::move(notice->content));
       if(sent.accepted()) {
         notice_.emplace(NoticeCredit{sent.route, std::move(notice->claim)});
         admission(sent);
       } else event_work(std::move(notice->claim), sent.code == LocalDeliveryCode::cleanup ? TaskDisposition::uncertain : TaskDisposition::refused);
       return;
     }
+    notice_binding_.reset();
     auto code = std::get<TaskPoll>(reply.result);
     if(code == TaskPoll::failed) return event_error(UV_EPROTO);
     if(phase_.state() != S::Serving) return;

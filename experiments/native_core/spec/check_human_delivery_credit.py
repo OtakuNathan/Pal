@@ -92,6 +92,8 @@ def main() -> int:
             ("notice_route", r"/\ receipt' = pending", "", "ExactNoticeRoute"),
             ("notice_partial", "IF success' THEN", "IF extent' > 0 THEN", "NoPartialAck"),
             ("notice_unknown", "IF extent' # 0 THEN", r"IF extent' \in 1..2 THEN", "NoPartialAck"),
+            ("notice_missing_ack", r'confirmed /\ disposition = "accepted"', 'disposition = "accepted"', "NoUnconfirmedContinuation"),
+            ("notice_after_failure", r'confirmed /\ disposition = "accepted"', "confirmed", "NoUnconfirmedContinuation"),
             ("notice_close", '(event\' = "Close" => Idle)', "TRUE", "NoNoticeDebtAtClose"),
             ("notice_stop", '     \\/ /\\ state = "Serving"', '     \\/ /\\ TRUE', "NoNewNoticeAfterStop"),
         ):

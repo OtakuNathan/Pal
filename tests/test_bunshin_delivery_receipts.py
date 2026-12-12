@@ -185,3 +185,77 @@ def test_native_refusal_preserves_claim_order_and_skips_unsupported_events(tmp_p
         assert not owner._inflight_event_keys
     finally:
         events.close()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_background_parts_resume_after_lost_attachment_ack(tmp_path, delivery, monkeypatch, committed):
+    from pal.foundation.background_inbox import BackgroundInbox
+    from pal.plugins_builtin.bunshin.native_events import ACCEPTED, ADVANCED, EMPTY, FAILED, RETRY, NativeTaskEvents
+
+    store, event, payload = delivery
+    owner = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    inbox = BackgroundInbox(tmp_path)
+    inbox.publish(payload["workflow_id"], {"result_text": "done"}, delivery_status="pending")
+    ref = owner._event_artifacts.put_bytes(b"report", artifact_type="TaskDeliverableArtifact", media_type="text/plain")
+    path = owner._event_repository.artifacts.read_artifact_record(ref.sha256)["storage_path"]
+    files = [{"path": path, "file_name": f"part-{i}.txt"} for i in range(2)]
+    packet = {**event, "payload": {"summary": "done", "attachments": files, "background_handoff": True, "route": {
+        "endpoint_id": "local", "channel_kind": "socket", "control_scope_key": "opaque", "reply_target": {"session_id": "one"},
+    }}}
+    monkeypatch.setattr(owner, "_prepare_delivery_event", lambda item: item)
+    attempts = []
+
+    def request(method, params):
+        key = params["delivery_id"]
+        if method == "list_task_delivery_parts":
+            return {"parts": store.delivered_task_delivery_parts(key)}
+        if method == "ack_task_delivery":
+            return {"acknowledged": store.acknowledge_task_delivery(key)}
+        assert method == "ack_task_delivery_part"
+        attempts.append(params["part_key"])
+        if len(attempts) == 1:
+            if committed:
+                assert store.acknowledge_task_delivery_part(key, params["part_key"])
+            raise TimeoutError("receipt lost")
+        return {"acknowledged": store.acknowledge_task_delivery_part(key, params["part_key"])}
+
+    monkeypatch.setattr(owner.client, "request_sync", request)
+    events = NativeTaskEvents(owner)
+    try:
+        owner._buffer_event(packet)
+        first = events.take()
+        assert first[2][1] == "part-0.txt"
+        assert events.settle(first[0], ACCEPTED) == RETRY
+        second = events.take()
+        assert second[2][1] == "part-1.txt" and second[0] != first[0]
+        assert events.settle(first[0], ACCEPTED) == FAILED
+        primary = events.settle(second[0], ACCEPTED)
+        assert primary[2] == "done"
+        assert inbox.pending()[0]["delivery_status"] == "sending"
+        assert events.settle(primary[0], ACCEPTED) == ADVANCED
+        assert inbox.pending()[0]["delivery_status"] == "delivered"
+        assert events.take() == EMPTY
+        assert attempts == ["attachment:0", "attachment:0", "attachment:1", "primary"]
+    finally:
+        events.close()
+
+
+def test_task_file_requires_canonical_product_and_matching_digest(tmp_path, delivery):
+    import hashlib
+
+    owner = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    for kind in ("TaskDeliverableArtifact", "ProducerReportArtifact"):
+        ref = owner._event_artifacts.put_bytes(b"report", artifact_type=kind, media_type="text/plain")
+        path = owner._event_artifacts.root / ref.sha256[:2] / ref.sha256
+        if kind == "ProducerReportArtifact":
+            with pytest.raises(ValueError):
+                owner.verified_delivery_digest(str(path))
+            continue
+        assert owner.verified_delivery_digest(str(path)) == hashlib.sha256(b"report").hexdigest()
+        foreign = tmp_path / ref.sha256
+        foreign.write_bytes(b"report")
+        with pytest.raises(ValueError):
+            owner.verified_delivery_digest(str(foreign))
+        path.write_bytes(b"changed")
+        with pytest.raises(IOError):
+            owner.verified_delivery_digest(str(path))

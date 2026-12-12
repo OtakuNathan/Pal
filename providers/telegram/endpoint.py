@@ -1751,7 +1751,7 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
             self._tagged_message_targets[key] = new_target
         self.last_delivery_error = ""
 
-    async def _send_attachment_async(self, response_handle: ResponseHandle, attachment: AttachmentSpec) -> None:
+    async def _send_attachment_async(self, response_handle: ResponseHandle, attachment: AttachmentSpec, *, pinned: bytes | None = None) -> None:
         if self.application is None:
             raise ChannelDeliveryError(
                 "telegram application not running",
@@ -1767,7 +1767,7 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
                 reason="telegram_target_invalid",
             )
         path = Path(attachment.path).expanduser()
-        if not path.is_file():
+        if pinned is None and not path.is_file():
             self.last_delivery_error = f"attachment file not found: {path}"
             raise ChannelDeliveryError(
                 self.last_delivery_error,
@@ -1786,13 +1786,14 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
             # Small text artifacts can also serve as an interaction's details.
             # Pin the exact bytes sent so a later card cannot reuse a different
             # file that happened to occupy the same path.
-            content = None
-            if path.suffix.lower() in {".md", ".yaml", ".yml", ".txt", ".json"} and path.stat().st_size <= 4 * 1024 * 1024:
+            content = pinned
+            if content is None and path.suffix.lower() in {".md", ".yaml", ".yml", ".txt", ".json"} and path.stat().st_size <= 4 * 1024 * 1024:
                 content = await asyncio.to_thread(path.read_bytes)
             if content is not None:
                 with io.BytesIO(content) as file_obj:
                     sent = await self.application.bot.send_document(document=file_obj, **kwargs)
-                self._remember_delivered_details(response_handle, content, sent, document=True)
+                if len(content) <= 4 * 1024 * 1024 and (pinned is None or attachment.mime_type.startswith("text/")):
+                    self._remember_delivered_details(response_handle, content, sent, document=True)
             else:
                 with path.open("rb") as file_obj:
                     await self.application.bot.send_document(document=file_obj, **kwargs)

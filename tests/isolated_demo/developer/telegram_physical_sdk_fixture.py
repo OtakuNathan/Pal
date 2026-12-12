@@ -64,6 +64,12 @@ class Bot:
     async def set_chat_menu_button(self, *, menu_button):
         _event("telegram_command_menu_button")
 
+    async def send_document(self, *, document, **kwargs):
+        assert kwargs["chat_id"] == 100 and document.read() == b"private working note"
+        _event("telegram_document", **kwargs)
+        self.next_message += 1
+        return SimpleNamespace(message_id=self.next_message - 1)
+
     async def send_message(self, **kwargs):
         assert kwargs["chat_id"] == 100
         markup = kwargs.pop("reply_markup", None)

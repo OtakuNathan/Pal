@@ -21552,3 +21552,32 @@ Its explicit send starts a new conversation and cannot stand in for an
 unsolicited notification to a human. That provider's native integration
 remains separate. The task text path still excludes interactive actions,
 memory candidates and attachments.
+
+### 2026-12-12 — Ordered task file delivery
+
+The physical image ABI is 36. The Portal task payload now carries either
+text or a typed attachment. The FF settlement reply can lend the next
+part of the same delivery on the original route. An unconfirmed part ACK
+is retried without a new send or a second background reservation. Other
+tasks remain eligible during this retry. A refusal stops the continuation.
+An unknown send records uncertainty with all previously confirmed keys
+intact. Existing durable part keys are skipped when the event reopens.
+
+The Bunshin producer verifies product type, content-addressed path and
+digest. Telegram 0.3.16 rechecks the digest on pinned bytes and sends them
+in the originating topic. The local socket keeps the existing attachment
+frame and the TTY now displays its filename, caption and path literally.
+The local receipt covers socket writes only. A client may read the path
+later. The in-memory ACK retry cannot prove exactly-once delivery across
+process death before a durable receipt.
+
+The final Linux focused run passed 207 tests with 16 unrelated cache
+cases deselected. There were 11 passing native checks, 25 delivery TLC
+checks including two new continuation mutants and clean contract mypy
+over 148 source files. The isolated installation used the real Manager
+and external product flow with a loopback model and offline Telegram SDK.
+It covered successful socket and Telegram attachments and a lost final
+summary response after a confirmed attachment. Separate fixtures covered
+two attachments, a lost part ACK before and after commit, and replacement
+of the file before rendering. Scheduled text-only delivery is unchanged.
+Interactive cards and Memory proposals remain separate integration gates.

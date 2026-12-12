@@ -141,6 +141,18 @@ class TtyRenderer:
             )
         )
 
+    async def task_attachment(self, path: str, file_name: str, caption: str) -> None:
+        # Treat filenames as literal local paths. No Markdown, links or automatic opening.
+        def literal(value: str) -> str:
+            return "".join(char if char.isprintable() else "�" for char in value)
+
+        body = Text("[task attachment] ", style="bold cyan")
+        body.append(literal(file_name or Path(path).name), style="bold")
+        if caption:
+            body.append("\n" + literal(caption), style="default")
+        body.append("\n" + literal(path), style="default")
+        await self._output.render(body)
+
     async def notification(self, text: str) -> None:
         body = str(text or "").strip()
         if body:

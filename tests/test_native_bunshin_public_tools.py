@@ -169,7 +169,7 @@ def test_exclusive_manager_registration_preserves_foreign_owner(tmp_path, monkey
     assert provider.process is None
 
 
-def _submit_product(root, client):
+def _submit_product(root, client, *, file=False):
     from pal.bunshin.contracts import AggregateType
     from pal.bunshin.service import BunshinWorkflowService
     from pal.bunshin.workspace_git import _git
@@ -193,11 +193,12 @@ def _submit_product(root, client):
         "workflow_id": workflow_id, "node_run_id": node.aggregate_id,
         "generation": node.payload["graph_generation"], "submission_id": "external-1",
         "repository": str(clone), "commit_sha": candidate, "result_text": "Observation complete",
+        "deliverable_paths": ["note.md"] if file else [],
     })
     return service, workflow_id
 
 
-def _verify_primary(service, workflow_id, request_id=None, *, lost=False):
+def _verify_primary(service, workflow_id, request_id=None, *, lost=False, file=False):
     store = service.repository.deliveries
     task_id = service.resolve_task_selector(selector="research", actor="pal")
     deadline = time.monotonic() + 10
@@ -206,13 +207,14 @@ def _verify_primary(service, workflow_id, request_id=None, *, lost=False):
         if row and row["status"] == ("uncertain" if lost else "delivered"):
             if request_id is not None:
                 assert request_id == "task-notification:" + row["delivery_id"]
-            assert store.delivered_task_delivery_parts(row["delivery_id"]) == (() if lost else ("primary",))
+            expected = ("attachment:0",) if file else ()
+            assert store.delivered_task_delivery_parts(row["delivery_id"]) == expected + (() if lost else ("primary",))
             break
         assert time.monotonic() < deadline, row and row["status"]
         time.sleep(0.05)
 
 
-def _deliver_external_note(root, client):
+def _deliver_external_note(root, client, *, file=False):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(15)
         peer.connect(str(root / "pal.sock"))
@@ -222,17 +224,23 @@ def _deliver_external_note(root, client):
             while not frames or frames[-1]["type"] not in {"done", "llm_done", "error"}:
                 frames.append(read_sidecar_message_sync(stream))
             assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
-            service, workflow_id = _submit_product(root, client)
+            service, workflow_id = _submit_product(root, client, file=file)
+            if file:
+                attachment = read_sidecar_message_sync(stream)
+                assert attachment["type"] == "attachment" and attachment["file_name"] == "note.md", attachment
+                assert Path(attachment["path"]).read_text() == "private working note"
             text = read_sidecar_message_sync(stream)
+            if file:
+                assert attachment["request_id"] == text["request_id"]
             done = read_sidecar_message_sync(stream)
             assert text["type"] == "text_delta" and text["text"] == "Observation complete", text
             assert text["request_id"].startswith("task-notification:")
             assert done["type"] == "done" and done["request_id"] == text["request_id"]
-            _verify_primary(service, workflow_id, text["request_id"])
+            _verify_primary(service, workflow_id, text["request_id"], file=file)
             return frames
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify", "telegram", "telegram_lost"])
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify", "notify_file", "telegram", "telegram_lost", "telegram_file", "telegram_file_lost"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -249,8 +257,10 @@ def test_installed_resident_owns_declared_manager(scenario):
     for name in ("PYTHONPATH", "PYTHONHOME", "PAL_NATIVE_LIVE_DIR", "PAL_NATIVE_MODEL_BUILD"):
         env.pop(name, None)
     requests = []
-    telegram = scenario in {"telegram", "telegram_lost"}
-    submission = telegram or scenario in {"submit", "notify"}
+    telegram = scenario.startswith("telegram")
+    file = "_file" in scenario
+    lost = scenario.endswith("_lost")
+    submission = telegram or scenario in {"submit", "notify", "notify_file"}
 
     def respond(req):
         requests.append(req)
@@ -299,7 +309,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                 (sdk / "request.py").write_text("from . import HTTPXRequest")
                 (sdk / "error.py").write_text("from . import BadRequest")
                 cmd[-1:] = [sdk.parent, "--installed-language-path", site]
-                env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-notice-lost" if scenario == "telegram_lost" else "task-notice"
+                env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-notice-lost" if lost else "task-notice"
             if scenario == "rollback":
                 (root / "config/native_tool_providers.json").write_text(json.dumps({
                     "modules": ["pal.plugins_builtin.bunshin.native_tools", "missing_after_bunshin"],
@@ -324,15 +334,15 @@ def test_installed_resident_owns_declared_manager(scenario):
                     while len(requests) < 2:
                         assert time.monotonic() < deadline, len(requests)
                         time.sleep(.05)
-                    service, workflow_id = _submit_product(root, client)
-                    _verify_primary(service, workflow_id, lost=scenario == "telegram_lost")
+                    service, workflow_id = _submit_product(root, client, file=file)
+                    _verify_primary(service, workflow_id, lost=lost, file=file)
                     assert len(requests) == 2
                     assert all("telegram-fixture" not in json.dumps(req) and "100:7:200" not in json.dumps(req) for req in requests)
                 elif scenario == "small_window":
                     frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
                     assert not requests and "context capacity" in frames[-1]["error_text"]
                 elif submission:
-                    frames = (_deliver_external_note(root, client) if scenario == "notify" else
+                    frames = (_deliver_external_note(root, client, file=file) if scenario.startswith("notify") else
                               _send_socket_turn(root / "pal.sock", "Create the research task with an external product."))
                     assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
                     assert len(requests) == 2
@@ -365,6 +375,11 @@ def test_installed_resident_owns_declared_manager(scenario):
                 messages = [json.loads(line) for line in out.splitlines()]
                 sent = [m for m in messages if m["event"] == "telegram_send" and m["text"] == "Observation complete"]
                 assert len(sent) == 1 and sent[0]["message_thread_id"] == 7, messages
+                documents = [m for m in messages if m["event"] == "telegram_document"]
+                assert len(documents) == int(file), messages
+                if file:
+                    assert messages.index(documents[0]) < messages.index(sent[0])
+                    assert documents[0]["filename"] == "note.md" and documents[0]["message_thread_id"] == 7
             assert not (root / "data/bunshin/manager.sock").exists()
             assert not (root / "data/bunshin-role/role.sock").exists()
     finally:

@@ -362,14 +362,14 @@ public:
     }
     return HumanRouteFacts{std::move(*snapshot.reply_target), std::move(scope)};
   }
-  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, std::string text) noexcept override {
+  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept override {
     if(!opened_ || closing_ || failure_ || route.endpoint != declaration_.endpoint || route.channel != declaration_.kind || !field(route.scope) ||
-       !field(route.reply_target) || !field(id) || text.empty() || text.size() > extent_limit)
+       !field(route.reply_target) || !field(id))
       return {LocalDeliveryCode::wrong_route, {}};
     if(!next_request_ || !next_ticket_ || next_scope_ > human_scope_mask || pending_.size() >= limit) return {LocalDeliveryCode::busy, {}};
     // A detached notification has its own ticket and never retires a live turn.
     auto ticket = next_ticket_++;
-    auto code = port_->submit_task_notice({ticket, std::move(route.scope), std::move(route.reply_target), std::move(id), std::move(text)});
+    auto code = port_->submit_task_notice({ticket, std::move(route.scope), std::move(route.reply_target), std::move(id), std::move(content)});
     if(code != LocalDeliveryCode::ok) {
       if(code == LocalDeliveryCode::cleanup) fault();
       return {code, {}};
