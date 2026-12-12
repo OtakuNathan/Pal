@@ -112,6 +112,7 @@ class ProactiveIntrospectionProvider:
     degraded: bool = False
     refresh_capabilities: Callable[[], None] | None = None
     context: MainContext | None = None
+    dispatch_available: bool = True
 
     def _current_delivery_binding(self, call: IntrospectionCall) -> dict[str, object]:
         runtime = self.context.execution_runtime if self.context is not None else None
@@ -177,7 +178,7 @@ class ProactiveIntrospectionProvider:
         _ = call
         snapshot = inspect_proactive(self)
         payload = inspection_snapshot({**snapshot.__dict__,
-            "dispatch_available": self.manager.repository is not None,
+            "dispatch_available": self.dispatch_available and self.manager.repository is not None,
         })
         return IntrospectionResult(
             status=RuntimeStatus.OK,

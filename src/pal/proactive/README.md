@@ -111,3 +111,16 @@ admission. Plugin unload cancels timer ownership; it does not cancel the
 independent Bunshin workflow.
 Handlers use the public Core control port, without accessing Core state or its
 turn manager.
+
+## Native resident query surface
+
+The installed service facet opens a private read-only connection per plugin
+generation. It snapshots task definitions at mount and reads run history
+from the ledger on demand. Reload refreshes the definition snapshot.
+A missing ledger fails mount before publication. Mounting the reader never
+advances the schedule or submits queued work.
+
+Only `list_proactive_tasks` is direct. Use `call_tool` for
+`inspect_proactive_status`, `read_proactive_task` and `list_proactive_runs`.
+The reader reports `degraded=true` and `dispatch_available=false` until
+the native timer and workflow admission paths are connected.

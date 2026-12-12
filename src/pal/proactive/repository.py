@@ -5,7 +5,7 @@ import hashlib
 from typing import Protocol
 from uuid import uuid4
 
-from pal.foundation import utc_now
+from pal.foundation import PalV2Database, utc_now
 from pal.proactive.contracts import ProactiveDefinition
 from pal.proactive.models import ProactiveDefinitionModel, ProactiveRunModel
 from pal.shared import ProactiveTriggerEvent
@@ -67,8 +67,29 @@ class StoredProactiveRun:
 
 
 class ProactiveRepository(ProactiveRepositoryPort):
+    def __init__(self, *, owner: PalV2Database | None = None) -> None:
+        self.definitions = ProactiveDefinitionModel
+        self.runs = ProactiveRunModel
+        if owner is None:
+            return
+
+        # A second root or replacement generation must not rebind these models.
+        connection = owner.peewee_db
+        class Definitions(ProactiveDefinitionModel):
+            class Meta:
+                database = connection
+                table_name = "proactive_definitions"
+
+        class Runs(ProactiveRunModel):
+            class Meta:
+                database = connection
+                table_name = "proactive_runs"
+
+        self.definitions = Definitions
+        self.runs = Runs
+
     def upsert_definition(self, definition: ProactiveDefinition, *, next_due_at_utc: str | None = None) -> ProactiveDefinitionModel:
-        instance = ProactiveDefinitionModel.get_or_none(ProactiveDefinitionModel.proactive_id == definition.proactive_id)
+        instance = self.definitions.get_or_none(self.definitions.proactive_id == definition.proactive_id)
         now = utc_now()
         payload = {
             "goal": definition.goal,
@@ -81,7 +102,7 @@ class ProactiveRepository(ProactiveRepositoryPort):
             "next_due_at_utc": next_due_at_utc,
         }
         if instance is None:
-            return ProactiveDefinitionModel.create(
+            return self.definitions.create(
                 proactive_id=definition.proactive_id,
                 created_at=now,
                 updated_at=now,
@@ -95,7 +116,7 @@ class ProactiveRepository(ProactiveRepositoryPort):
 
     def list_definitions(self) -> list[StoredProactiveDefinition]:
         items: list[StoredProactiveDefinition] = []
-        query = ProactiveDefinitionModel.select().order_by(ProactiveDefinitionModel.proactive_id)
+        query = self.definitions.select().order_by(self.definitions.proactive_id)
         for row in query:
             items.append(
                 StoredProactiveDefinition(
@@ -122,7 +143,7 @@ class ProactiveRepository(ProactiveRepositoryPort):
         next_due_at_utc: str | None = None,
         last_run_at_utc: str | None = None,
     ) -> ProactiveDefinitionModel | None:
-        instance = ProactiveDefinitionModel.get_or_none(ProactiveDefinitionModel.proactive_id == proactive_id)
+        instance = self.definitions.get_or_none(self.definitions.proactive_id == proactive_id)
         if instance is None:
             return None
         if next_due_at_utc is not None or next_due_at_utc is None:
@@ -138,8 +159,8 @@ class ProactiveRepository(ProactiveRepositoryPort):
         scheduled = str(trigger.metadata.get("scheduled_for") or "")
         identity = scheduled if trigger.trigger_kind == "scheduled" else str(trigger.metadata.get("request_id") or uuid4())
         run_id = "pr_" + hashlib.sha256(f"{trigger.proactive_id}:{trigger.trigger_kind}:{identity}".encode()).hexdigest()
-        with ProactiveRunModel._meta.database.atomic():
-            ProactiveRunModel.get_or_create(
+        with self.runs._meta.database.atomic():
+            self.runs.get_or_create(
                 proactive_run_id=run_id, defaults={"proactive_id": definition.proactive_id,
                     "trigger_kind": trigger.trigger_kind, "status": "queued",
                     "trigger_metadata": {**trigger.metadata, "background_protocol": 1, "definition": asdict(definition)}})
@@ -148,17 +169,17 @@ class ProactiveRepository(ProactiveRepositoryPort):
         return run_id
 
     def run_count(self) -> int:
-        return int(ProactiveRunModel.select().count())
+        return int(self.runs.select().count())
 
     def pending_background_runs(self) -> list[StoredProactiveRun]:
-        return [self._to_stored_run(row) for row in ProactiveRunModel.select().where(
-            ProactiveRunModel.status.in_(("queued", "submitting", "dispatched"))
-        ).order_by(ProactiveRunModel.started_at, ProactiveRunModel.proactive_run_id)]
+        return [self._to_stored_run(row) for row in self.runs.select().where(
+            self.runs.status.in_(("queued", "submitting", "dispatched"))
+        ).order_by(self.runs.started_at, self.runs.proactive_run_id)]
 
     def set_background_state(self, run_id: str, status: str, *, workflow_id: str = "",
                              result: str | None = None, error: str | None = None,
                              dispatch_request: dict | None = None) -> None:
-        row = ProactiveRunModel.get_by_id(run_id)
+        row = self.runs.get_by_id(run_id)
         metadata = dict(row.trigger_metadata)
         if workflow_id:
             metadata["workflow_id"] = workflow_id
@@ -173,37 +194,37 @@ class ProactiveRepository(ProactiveRepositoryPort):
             row.error_text = error
         if status in {"completed", "failed", "cancelled", "rejected"}:
             row.completed_at = row.updated_at
-        with ProactiveRunModel._meta.database.atomic():
+        with self.runs._meta.database.atomic():
             row.save()
             if status in {"completed", "failed", "cancelled", "rejected"}:
-                ProactiveDefinitionModel.update(last_run_at_utc=row.updated_at).where(
-                    ProactiveDefinitionModel.proactive_id == row.proactive_id).execute()
+                self.definitions.update(last_run_at_utc=row.updated_at).where(
+                    self.definitions.proactive_id == row.proactive_id).execute()
 
     def delete_definition(self, proactive_id: str) -> bool:
-        row = ProactiveDefinitionModel.get_or_none(ProactiveDefinitionModel.proactive_id == proactive_id)
+        row = self.definitions.get_or_none(self.definitions.proactive_id == proactive_id)
         if row is None:
             return False
-        with ProactiveDefinitionModel._meta.database.atomic():
-            ProactiveRunModel.update(status="cancelled", completed_at=utc_now()).where(
-                (ProactiveRunModel.proactive_id == proactive_id) & (ProactiveRunModel.status == "queued")
+        with self.definitions._meta.database.atomic():
+            self.runs.update(status="cancelled", completed_at=utc_now()).where(
+                (self.runs.proactive_id == proactive_id) & (self.runs.status == "queued")
             ).execute()
             row.delete_instance()
         return True
 
     def list_runs(self, proactive_id: str, *, limit: int = 20) -> list[StoredProactiveRun]:
         query = (
-            ProactiveRunModel.select()
-            .where(ProactiveRunModel.proactive_id == proactive_id)
-            .order_by(ProactiveRunModel.started_at.desc(), ProactiveRunModel.proactive_run_id.desc())
+            self.runs.select()
+            .where(self.runs.proactive_id == proactive_id)
+            .order_by(self.runs.started_at.desc(), self.runs.proactive_run_id.desc())
             .limit(max(1, int(limit)))
         )
         return [self._to_stored_run(row) for row in query]
 
     def latest_run(self, proactive_id: str) -> StoredProactiveRun | None:
         row = (
-            ProactiveRunModel.select()
-            .where(ProactiveRunModel.proactive_id == proactive_id)
-            .order_by(ProactiveRunModel.started_at.desc(), ProactiveRunModel.proactive_run_id.desc())
+            self.runs.select()
+            .where(self.runs.proactive_id == proactive_id)
+            .order_by(self.runs.started_at.desc(), self.runs.proactive_run_id.desc())
             .first()
         )
         if row is None:

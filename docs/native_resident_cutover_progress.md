@@ -22755,3 +22755,20 @@ Targeted mypy passed. Same binary as iso159 with an updated plugin wheel.
 Source probe no_known_blockers, release_ready=false. This covers previously
 admitted scheduled results. Live scheduler admission, destination setup
 and the proactive plugin lifecycle still need integration. No activation.
+
+### Proactive query lifecycle (iso163)
+
+Mounted the four existing queries through service.v1 with a private
+read-only repository per generation. No new resident action or direct
+tool alias. Compared against legacy in two simultaneous roots, allowing
+the observation time and explicit degraded dispatch status to differ.
+Missing run ledger fails before publication. Installed socket turns
+covered reload, detach, unavailable lookup and reattach with stable
+wire tools and unchanged due definitions and queued runs.
+
+106 focused tests and 22 boundary checks passed. Contract mypy (148 files)
+and the new facet passed. Separately checking repository.py with strict
+mypy still reports the same 28 diagnostics as HEAD via --shadow-file.
+Source probe no_known_blockers, release_ready=false. Same native binary
+as iso160. No activation. Timer admission, destination resolution,
+workflow reconciliation and write operations are still outstanding.
