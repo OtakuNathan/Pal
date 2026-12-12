@@ -23613,3 +23613,56 @@ The isolated import regression and related skill and boundary tests
 passed 135 cases. Contract mypy passed 153 files.
 The rebuilt iso217 wheel and bundle passed all five installed composition
 cases with three jieba syntax warnings, without profiling instrumentation.
+
+### Stage 6 — Manager-owned workflow queries and default imports
+
+Tracing the installed default graph revealed an eager second
+BunshinWorkflowService in the public tool provider. Even a ledger search
+could rebuild a workflow projection in the resident. In 9d559e6c native
+providers (including borrowed query mounts) now use the Manager for
+actor-scoped task and artifact selection, external product ownership and
+ledger searches. Result polling uses the existing Manager status method.
+Public write RPCs, role gateway permissions and tool aliases are unchanged.
+A native mount requires the Manager health field workflow_query_protocol
+to equal pal.bunshin.queries.v1. An older Manager must be updated before
+mounting. A failed selection never submits a write or constructs a local
+workflow service. A lost write still has uncertain extent.
+
+iso219 passed 143 focused tests including installed Manager lifecycle,
+borrowed queries, role boundary, typed selector failures, owner isolation,
+controls and plugin management. Five selected legacy public workflow tests
+also passed. The isolated profile no longer observed the workflow service
+in the resident. It still observed old model imports through browser
+snapshot contracts and web search configuration. After removing these,
+iso220 exposed one more path through legacy package completion events.
+
+25b27638 moves the shared snapshot capture contract alongside its facts,
+with the original memory exports preserved. Only legacy package job
+startup and legacy web search startup import their respective notification
+and runtime settings dependencies. The fresh interpreter test imports
+all twelve default provider modules and checks after each import for
+legacy owner modules. The installed iso221 fresh-wizard profile saw no
+pal.llm modules, local workflow service, history_contracts or package
+completion source in the embedded interpreter during the tool round.
+It does not cover arbitrary third-party plugins or all background threads.
+Profile logs remain under check-618c7963/audit{216,219,220,221}. Temporary
+instrumented installation copies were removed.
+
+iso221 passed 174 focused tests with private Chromium assets, including
+all four browser cases, package completion, history and snapshot tests.
+Contract mypy passed 153 files. dde44741 applies the native compile mode
+to the language image factory. Both Release profiles passed 131/131
+CTests. Ninja reports 91/94 pal-native compile commands with exceptions
+disabled. The remaining three are artifact_metadata_module.cpp,
+role_guards_module.cpp and python_human_queue.cpp, which instantiate the
+throwing Portal Python backend. The rebuilt checked installation iso222
+passed nine installed composition and Manager tests. No state machine
+changed. No production activation or full CI rerun in this slice.
+
+The 104-turn installed benchmark also passed on iso222, native first.
+Median warm RSS/PSS was 167224/150254 KiB versus 221802/203296 KiB
+on legacy. Socket p50/p95/p99 measured 3.08/5.28/5.61 ms versus
+215.48/403.40/470.58 ms. Tool lists and first/last request lengths
+matched the previous measurements for each host. This single follow-up
+sample has the same scope limitations as the two-order comparison above.
+See installed222-bench-native-first.json.
