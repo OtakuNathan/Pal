@@ -23971,3 +23971,69 @@ still exited 1 on every case. The projected differences remain the same
 Long-history idle and peak tree PSS were unavailable. See
 build/cutover-ci-659cf5c3/check-c4c46a5e/edge238/final and edge238/edge.valgrind.
 The default plugin graph memory gate remains open. No deployment.
+
+### Stage 6 — default plugin import custody and paired Linux socket benchmark
+
+A fresh private wizard run with an import observer in a disposable copy
+of the installed interpreter first loaded Pydantic through L3, Memory
+contracts and shared.tool_protocol. Decorated tools also require it.
+Bunshin checkpoint validation now imports the passive snapshot contract.
+Its legacy event source loads at Python host registration. Dreaming
+imports a small JSON writer independently of resident recovery. The
+writer now refuses to acknowledge a failed directory open and leaves
+a colliding temporary file alone. Lazy LSP and MCP package exports
+preserve the public types while keeping the sidecar implementations
+out of resident imports. The observed module count at shutdown moved
+from 786 to 773. No sidecar protocol or implementation changed.
+
+The focused selections passed 111 boundary and checkpoint cases,
+114 persistence and archive cases, and 235 plugin and architecture
+cases (overlapping selections). Contract mypy checked 153 files.
+The observer was removed before Memcheck. The iso239 default graph
+delivered the reply and closed, but Memcheck still reported 240 bytes
+definitely lost, zero indirect and 1,104 possible. See iso239/vg-fresh.log
+under build/cutover-ci-659cf5c3/check-c4c46a5e. No suppression or removal
+of Pydantic validation was used to clear the gate.
+
+iso240 paired a wheel from 4a2660f4 with the checked Release build.
+The executable SHA-256 was
+693c313d2f48e0897df13e491805a049386f9837fd1d555e80e6ded8c9bc465c.
+Bundle installation, pip check, the source/entry probe and the installed
+fresh wizard socket test passed. No activation. For reproducibility,
+set PAL_NATIVE_RELEASE_TEST_PREFIX to the private installation and
+PAL_NATIVE_LEGACY_ORACLE_ROOT to the clean 27874658 checkout. From the
+repository with the test dependencies and Pal source available, run
+
+```sh
+python -m tests.isolated_demo.developer.benchmark_resident_pair --pairs 4 --turns 25
+```
+
+The benchmark uses the public socket and one persistent connection per
+run. Both hosts start from the legacy stub provisioner. The native
+private root gets the installed default manifests, provider list and
+initial Memory generation. Each run checks the read-only proactive
+inventory, then measures 25 user turns with growing replay and an
+offline Responses SSE peer. The two hosts alternate first position.
+The first inventory and idle checks are outside the timed interval.
+Linux peer credentials identify the resident for smaps_rollup after
+each idle check. Nearest-rank percentiles pool 100 warm turns per host.
+
+| Host | p50 ms | p95 ms | p99 ms | Median RSS KiB | Median PSS KiB | Median request JSON bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 27874658 | 91.94 | 146.11 | 149.65 | 244528 | 226116 | 66551 |
+| iso240 | 3.84 | 4.96 | 5.42 | 164504 | 147593 | 34317 |
+
+iso240/paired.json records individual timings, memory samples and tool
+names. JSON sizes are local re-encodings. The legacy surface had 19
+names, the native surface 12. File and shell actions, three memory
+mutations and show_emotion were absent from this default native roster.
+Native exposed man_tool in place of read_tool and added read_result_snapshot.
+No optional access was enabled to make the benchmark match. These results
+compare the two compositions, including their prompt and payload differences.
+They exclude remote inference, the client and sidecar memory. They do not
+establish equal-surface performance or close the tool parity gate.
+
+The independent release CLI comparisons for effort, restart, Compact
+and switches through Responses, Messages, Chat Completions and
+Interactions passed (iso240/compare.log). The default wizard test
+is recorded separately in iso240/accept.log.

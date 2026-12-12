@@ -26,7 +26,7 @@ from tests.isolated_demo.developer.test_native_independent_legacy_wire import le
 from tests.test_native_operator_dogfood import OperatorProvider
 
 
-async def run_matrix_session(root, actions, *, native, installed=False):
+async def run_matrix_session(root, actions, *, native, installed=False, observe=None):
     from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
 
     reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
@@ -92,9 +92,13 @@ async def run_matrix_session(root, actions, *, native, installed=False):
         output = []
         for action in actions:
             if not isinstance(action, tuple):
+                started = time.perf_counter_ns() if observe else 0
                 _, frames = await command(action)
+                elapsed = time.perf_counter_ns() - started if observe else 0
                 output.append(json.dumps(frames))
                 await idle()
+                if observe:
+                    observe(writer, elapsed)
                 continue
             assert action[0] == "switch"
             if installed:
