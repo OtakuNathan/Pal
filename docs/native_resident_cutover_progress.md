@@ -20842,12 +20842,16 @@ Verified: `tests/test_native_execution_tools.py` tests facet-level active-turn
 rejection, `NOT_READ` rejection before reading, aborted-read custody (no
 authority granted), committed-read -> edit -> follow-up edit, `write_file`
 create vs unread overwrite rejection, `run_shell` execution, role-pack
-capability filtering and workspace write-scope enforcement, plus a complete
-real `pal-native` in-bwrap Coder lifecycle (`read_file` -> `edit_file` ->
-`run_shell` verifying the change -> `update_checklist` -> `submit_candidate` ->
-`WorkerExecution -> ProcessResult -> TerminalValidation -> AttemptCompletion`).
-Three consecutive runs over all 10 native tool/role suites (82 passed each),
-`mypy --config-file mypy-contracts.ini` (144 sources clean), `mypy --strict` on
+capability filtering and workspace write-scope enforcement, plus two complete
+real `pal-native` in-bwrap Coder lifecycles: directory-scoped (`read_file` ->
+`edit_file` -> `run_shell` verifying the change -> `update_checklist` ->
+`submit_candidate` -> `WorkerExecution -> ProcessResult -> TerminalValidation ->
+AttemptCompletion`) and exact single-file-scoped (`coder_repository_read=True`,
+repo mounted read-only proven via shell write refusal, `edit_file` committing
+through the companion `mounted_file_editor` over `bwrap_companion.py`).
+Three consecutive runs over all 10 native tool/role suites (83 passed each),
+`tests/test_bunshin_mounted_editor.py` (2 passed), `mypy --config-file
+mypy-contracts.ini` (144 sources clean), `mypy --strict` on
 `pal.execution.native_tools` and `pal.plugins_builtin.native_tool_support`
 clean, plus architecture boundaries (14 passed) and sandbox regression (51
 passed).

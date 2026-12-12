@@ -386,3 +386,142 @@ def test_native_coder_role_reads_edits_runs_shell_and_submits_end_to_end():
     assert validated.assignment_after_process["state"] == RoleAssignmentState.RESULT_RECORDED.value
     assert terminal["payload"]["status"] == "completed"
     assert terminal_ref.sha256
+
+
+def test_native_coder_role_with_exact_file_scope_edits_through_mounted_editor():
+    """Single-file scoped coder role mounts repo read-only and commits its edit via the companion file editor."""
+    manager = Path(tempfile.mkdtemp(prefix="nm-", dir="/tmp"))
+    requests: list[dict[str, Any]] = []
+    replies: list[dict[str, Any]] = []
+
+    def respond(payload: dict[str, Any]) -> dict[str, Any]:
+        index = len(requests)
+        requests.append(payload)
+        return replies[index]
+
+    server, upstream_url = _start_model_server(respond)
+    database, service, gateway, workspace, binding = _setup_manager_runtime(manager, upstream_url=upstream_url)
+    router_file = workspace / "src" / "router" / "router.py"
+    router_file.write_text("VALUE = 1\n", encoding="utf-8")
+    sibling_file = workspace / "README.md"
+    pack_dict = binding["pack"].to_dict()
+    pack_dict["allowed_capabilities"] = [
+        "op_file_read",
+        "op_file_edit",
+        "op_exec_shell",
+        "op_bunshin_update_checklist",
+        "op_bunshin_candidate_submit",
+    ]
+    pack_dict["workspace"]["coder_repository_read"] = True
+    pack_dict["workspace"]["write_path_scopes"] = [{"kind": "file", "path": "src/router/router.py"}]
+    pack = BunshinInvocationPack.from_dict(pack_dict)
+    replies.extend(
+        [
+            # Prove the repo itself is mounted read-only inside the sandbox (raw shell write fails with EROFS/PermissionError).
+            _tool_calls_reply(
+                "r1",
+                [("c1", "run_shell", {"cmd": f"{sys.executable} -c \"import pathlib\ntry:\n pathlib.Path('{router_file}').write_text('raw')\n raise SystemExit(1)\nexcept OSError:\n print('repo-is-ro')\""})],
+            ),
+            _tool_calls_reply("r2", [("c2", "read_file", {"file_path": str(router_file)})]),
+            _tool_calls_reply(
+                "r3",
+                [("c3", "edit_file", {"file_path": str(router_file), "edits": [{"old_string": "VALUE = 1", "new_string": "VALUE = 99"}]})],
+            ),
+            _tool_calls_reply("r4", [("c4", "update_checklist", {"plan": [{"step": "edit via companion", "status": "completed"}]})]),
+            _tool_calls_reply("r5", [("c5", "submit_candidate", {})]),
+            _text_reply("r6", "Edited through mounted companion editor."),
+        ]
+    )
+
+    try:
+        async def scenario():
+            gateway_server = await _serve_gateway(manager, gateway)
+            async with gateway_server:
+                serve_task = asyncio.create_task(gateway_server.serve_forever())
+                try:
+                    attempt = NativeRoleAttempt.start(
+                        runtime_root=manager,
+                        invocation_id="sess-1",
+                        run_id="run-1",
+                        pack=pack,
+                        model=issue_role_model(manager, pack.metadata),
+                        native_binary=_build() / "pal-native",
+                        manager_database=manager / "pal.sqlite3",
+                        python=Path(sys.executable),
+                        language_paths=_language_paths(),
+                        tool_providers=(
+                            "pal.execution.native_tools",
+                            "pal.plugins_builtin.skill.native_tools",
+                            "pal.bunshin.native_tools",
+                        ),
+                        role_gateway_token=binding["access_token"],
+                    )
+                    assert "bwrap_companion.py" in " ".join(attempt.argv)
+                    checkpoints = RoleCheckpoints(
+                        artifacts=service.artifacts,
+                        inject_skill=None,
+                        repository=service.repository,
+                        runtime_root=manager,
+                    )
+                    worker_exec = _make_worker_exec(service.repository, WorkerProcesses())
+                    command = SimpleNamespace(
+                        effect={"effect_key": "e-mounted"},
+                        invocation_id="sess-1",
+                        fencing_token=binding["invocation_fencing_token"],
+                        lease_resource="node:node-1",
+                        snapshot=SimpleNamespace(workflow_id="wf-1", aggregate_type=AggregateType.DAG_NODE_RUN, aggregate_id="node-1"),
+                    )
+                    admission = SimpleNamespace(
+                        assignment_lease=binding["lease"],
+                        assignment_lease_resource=binding["lease_resource"],
+                        attempt=binding["attempt"],
+                    )
+                    pack_stage = SimpleNamespace(continuation_output_path=manager / "unused-continuation.json")
+                    harness_stage = SimpleNamespace(pal_checkpoint_capable=False)
+                    session_stage = SimpleNamespace(assignment=binding["assignment"])
+                    workspace_stage = SimpleNamespace(role="implementation", run_id="run-1")
+                    publication = SimpleNamespace(
+                        argv=list(attempt.argv),
+                        env=dict(attempt.env),
+                        pack=pack,
+                        prompt_ref=binding["prompt_ref"],
+                        native=attempt,
+                    )
+                    exited = await worker_exec.execute(command, admission, publication, workspace_stage)
+                    collected = await ProcessResult(service.repository, checkpoints).execute(
+                        command, admission, pack_stage, publication, harness_stage, session_stage, exited,
+                    )
+                    validated = await TerminalValidation(service.repository, checkpoints).execute(
+                        command, admission, pack_stage, harness_stage, collected, session_stage,
+                    )
+                    completed = await AttemptCompletion(service.artifacts, service.repository, checkpoints).execute(
+                        command, admission, pack_stage, publication, harness_stage, collected, validated, exited,
+                    )
+                    return exited, validated, completed
+                finally:
+                    serve_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await serve_task
+
+        exited, validated, (terminal, _prompt_ref, terminal_ref) = asyncio.run(scenario())
+        assert router_file.read_text(encoding="utf-8") == "VALUE = 99\n"
+        assert sibling_file.read_text(encoding="utf-8") == "gateway\n"
+        submission = service.artifacts.read_json(validated.assignment_after_process["submission_artifact_ref"])
+        assert submission["files_changed"] == ["src/router/router.py"], submission
+    finally:
+        database.close()
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(manager, ignore_errors=True)
+
+    assert exited.worker_error == "" and exited.owner.returncode == 0
+    assert len(requests) == 6
+    tool_texts = [
+        json.dumps(msg.get("content"), ensure_ascii=False)
+        for msg in requests[1].get("messages", [])
+        if msg.get("role") == "tool"
+    ]
+    assert any("repo-is-ro" in text for text in tool_texts), tool_texts
+    assert validated.assignment_after_process["state"] == RoleAssignmentState.RESULT_RECORDED.value
+    assert terminal["payload"]["status"] == "completed"
+    assert terminal_ref.sha256
