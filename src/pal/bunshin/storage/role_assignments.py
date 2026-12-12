@@ -1,5 +1,6 @@
 from __future__ import annotations
 from pal.bunshin.checkpoint import AgentSessionCheckpointError
+from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID
 from pal.bunshin.storage.serialization import _decode_role_assignment
 from pal.bunshin.storage.serialization import _decode_role_attempt
 from pal.bunshin.storage.serialization import _json
@@ -225,7 +226,7 @@ class RoleAssignmentsStore:
         self,
         assignment_id: str,
         *,
-        harness_id: str = "pal",
+        harness_id: str = NATIVE_ROLE_HARNESS_ID,
         harness_generation: str = "",
         business_lease: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -284,7 +285,7 @@ class RoleAssignmentsStore:
                     identifier,
                     str(assignment_id),
                     attempt_index,
-                    str(harness_id or "pal"),
+                    str(harness_id or NATIVE_ROLE_HARNESS_ID),
                     str(harness_generation or ""),
                     RoleAttemptState.STARTING.value,
                     now,
@@ -327,7 +328,7 @@ class RoleAssignmentsStore:
                 WHERE session_id = ?
                 """,
                 (
-                    str(harness_id or "pal"),
+                    str(harness_id or NATIVE_ROLE_HARNESS_ID),
                     str(harness_generation or ""),
                     now,
                     str(assignment["session_id"]),

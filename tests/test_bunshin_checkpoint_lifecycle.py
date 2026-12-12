@@ -19,7 +19,6 @@ from pal.bunshin.role_protocol import RoleSessionAction
 from pal.bunshin.semantic_orchestration.role_checkpoints import RoleCheckpoints
 from pal.bunshin.service import BunshinWorkflowService
 from tests import test_bunshin_role_protocol as protocol_fixture
-from tests.test_bunshin_completion_resume import make_bundle, make_runner
 
 
 @pytest.fixture
@@ -50,7 +49,7 @@ def restart(role):
 
 def launch(role):
     assignment = role.repository.role_assignments.create_role_assignment(role.request())
-    attempt, fence = role.start_attempt(assignment["assignment_id"])
+    attempt, fence = role.start_attempt(assignment["assignment_id"], harness_id="pal")
     token = role.repository.role_access.issue_role_attempt_access_token(
         assignment_id=assignment["assignment_id"], attempt_id_value=attempt["attempt_id"],
         fencing_token=fence,
@@ -273,82 +272,8 @@ def test_successful_uncheckpointed_submission_requires_continuation(role):
         prepare(role)
 
 
-@pytest.mark.parametrize("ack_result", ["ok", "lost", "wrong_sequence"])
-def test_real_loop_cannot_work_before_durable_checkpoint_ack(role, ack_result):
-    async def scenario():
-        _assignment, attempt, fence, token = launch(role)
-        _restore, output = prepare(role, attempt["attempt_id"])
-        bundle = make_bundle()
-        runner = make_runner(role.runtime_root, output=output, token=fence)
-        runner.pack.metadata["agent_session"].update({
-            "session_id": "session-router", "workflow_id": "workflow-router",
-            "stage_key": "module:router:implementation",
-            "checkpoint_initialization_required": True,
-        })
-        published, release_ack = asyncio.Event(), asyncio.Event()
-
-        class Client:
-            calls = 0
-
-            async def request(self, method):
-                self.calls += 1
-                assert method == "checkpoint_initialize"
-                result = acknowledge(role, token)
-                published.set()
-                await release_ack.wait()
-                if ack_result == "lost":
-                    raise RuntimeError("initial ACK lost")
-                return result if ack_result == "ok" else {"sequence": 999}
-
-        client = Client()
-        try:
-            with patch("pal.bunshin.runner_components.session_checkpoints.role_gateway_client_from_env", return_value=client):
-                task = asyncio.create_task(runner.components.agent_session.run_agent_loop(bundle))
-                await asyncio.wait_for(published.wait(), timeout=5)
-                assert status(role) == "active"
-                assert bundle.llm_runtime.calls == 0
-                assert runner.components.tool_session.observed_tool_call_count == 0
-                release_ack.set()
-                if ack_result != "ok":
-                    expected = RuntimeError if ack_result == "lost" else AgentSessionCheckpointError
-                    with pytest.raises(expected, match="ACK lost|wrong sequence"):
-                        await task
-                    assert bundle.llm_runtime.calls == 0
-                else:
-                    await task
-                    assert bundle.llm_runtime.calls == 1
-                assert client.calls == 1
-            # A process restart after either successful or lost ACK restores.
-            restart(role)
-            assert prepare(role, "process-restart")[0] is not None
-        finally:
-            bundle.execution_runtime.shutdown()
-
-    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["no_gateway", "unsafe"])
-def test_first_loop_requires_ack_and_restart_safe_boundary(role, failure):
-    async def scenario():
-        bundle = make_bundle()
-        output = role.runtime_root / "first-output.json"
-        runner = make_runner(role.runtime_root, output=output)
-        runner.pack.metadata["agent_session"]["checkpoint_initialization_required"] = True
-        try:
-            with patch("pal.bunshin.runner_components.session_checkpoints.role_gateway_client_from_env", return_value=None), patch.object(
-                runner.components.session_checkpoints, "continuation_is_restart_safe",
-                return_value=failure != "unsafe",
-            ):
-                with pytest.raises(AgentSessionCheckpointError, match="acknowledgement|before its initial checkpoint"):
-                    await runner.components.agent_session.run_agent_loop(bundle)
-            assert bundle.llm_runtime.calls == 0
-            assert runner.components.tool_session.observed_tool_call_count == 0
-            if failure == "unsafe":
-                assert not output.exists()
-        finally:
-            bundle.execution_runtime.shutdown()
-
-    asyncio.run(scenario())
 
 
 def test_initial_ack_without_valid_checkpoint_does_not_initialize(role):
@@ -364,31 +289,6 @@ def test_initial_ack_without_valid_checkpoint_does_not_initialize(role):
     assert LogicalCoroutineCheckpointStore(role.runtime_root).read("session-router") is None
 
 
-def test_required_resume_restores_prior_fence_without_initial_ack(role):
-    from tests.test_bunshin_completion_resume import seed_checkpoint
-
-    async def scenario():
-        bundle = make_bundle()
-        output = role.runtime_root / "resumed-output.json"
-        try:
-            restore, previous = await seed_checkpoint(role.runtime_root, bundle)
-            runner = make_runner(role.runtime_root, output=output, restore=restore, token=2)
-            runner.pack.metadata["agent_session"]["checkpoint_initialization_required"] = True
-            with patch(
-                "pal.bunshin.runner_components.session_checkpoints.role_gateway_client_from_env",
-                side_effect=AssertionError("resume must not reinitialize"),
-            ):
-                await runner.components.agent_session.run_agent_loop(bundle)
-            assert bundle.llm_runtime.calls == 1
-            resumed = runner.components.session_checkpoints.agent_session_checkpoint
-            assert resumed["producer_fencing_token"] == 2
-            assert resumed["sequence"] > previous["sequence"]
-            assert resumed["coroutine_state"]["llm_round_count"] == 40
-            assert json.loads(restore.read_text())["producer_fencing_token"] == 1
-        finally:
-            bundle.execution_runtime.shutdown()
-
-    asyncio.run(scenario())
 
 
 @pytest.fixture
@@ -508,156 +408,8 @@ def test_clarification_during_workflow_control(role, workflow_with_delivery, can
         assert role.repository.interaction_waits.get(wait_id)["state"] == "answered"
 
 
-async def _interactive_worker(options):
-    """Subprocess fixture using the built-in tool loop and authenticated gateway."""
-    from contextlib import ExitStack
-    from pathlib import Path
-    from pal.bunshin.interaction_suspend import InteractionParked
-    from pal.bunshin.profiles import BunshinProfileRegistry
-    from pal.bunshin.scoped_execution import BunshinScopedExecutionRuntime
-    from pal.llm import generation_result_from_values
-    from pal.shared.messages import BunshinInvocationPack
-    from pal.shared.tool_protocol import ToolCallIR, ToolExecutionResult
-
-    root = Path(options["root"])
-    bundle = make_bundle()
-    runner = make_runner(root, output=Path(options["output"]), restore=options["restore"], token=options["fence"])
-    runner.pack.metadata["agent_session"].update({
-        "session_id": "session-router", "workflow_id": "workflow-router",
-        "stage_key": "module:router:implementation", "response_key": options["assignment"],
-        "durable_tool_interactions": True, "checkpoint_initialization_required": True,
-    })
-    calls = [ToolCallIR(name="op_read_file", call_id=key, args={"path": key}) for key in ("first", "approval", "last")]
-    if options["clarification"]:
-        profile = BunshinProfileRegistry(runtime_root=root).resolve_pack(
-            BunshinInvocationPack(invocation_id="clarifying-coder", bunshin_profile="software_engineering.v2_coder"),
-        )
-        scoped = BunshinScopedExecutionRuntime(
-            bundle.execution_runtime, profile.allowed_capabilities,
-            workspace={"invocation_id": "coder", "bunshin": {"role": "implementation", "mode": "repair"}},
-            request_user_clarification=runner.components.control.request_architecture_clarification,
-        )
-        calls[1] = ToolCallIR(name="ask_question", call_id="clarification", args={
-            "title": "Scope", "question": "Which limit?",
-            "option_1": "5", "option_2": "6", "option_3": "7",
-        })
-
-    async def perform(_state, _continuation, call, **_kwargs):
-        if call.call_id == "approval":
-            assert await runner.components.control.request_approval(call.name, call) == "accept"
-        elif call.call_id == "clarification":
-            result = await scoped.execute_tool_async(call)
-            (root / "clarification-result").write_text(result.llm_text)
-            payload = (result.structured or {}).get("payload", {})
-            assert result.ok and payload.get("answer") == "5", result.llm_text
-            assert "task_revision" not in payload
-        with (root / "observed-calls").open("a") as observed:
-            observed.write(call.call_id + "\n")
-        return ToolExecutionResult(name=call.name, call_id=call.call_id, ok=True, llm_text="ok")
-
-    try:
-        with ExitStack() as stack:
-            stack.enter_context(patch.object(runner.components.agent_runtime.tool_observation,
-                "execute_bunshin_tool_with_observation", side_effect=perform))
-            if not options["restore"]:
-                stack.enter_context(patch.object(bundle.llm_runtime, "_generate_response",
-                    return_value=generation_result_from_values(tool_calls=calls, finish_reason="tool_calls")))
-                with pytest.raises(InteractionParked):
-                    await runner.components.agent_session.run_agent_loop(bundle)
-            else:
-                await runner.components.agent_session.run_agent_loop(bundle)
-    finally:
-        bundle.execution_runtime.shutdown()
 
 
-@pytest.mark.parametrize("clarification,supersede", [(False, False), (True, False), (False, True)],
-                         ids=["approval", "coder-clarification", "stale-assignment"])
-def test_fresh_worker_process_resumes_through_manager_socket(role, workflow_with_delivery, clarification, supersede):
-    import os
-    import sys
-    from pal.bunshin.manager import BunshinManager
-    from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV, start_role_gateway_server, cleanup_role_gateway_endpoint
-    from pal.bunshin.semantic_orchestration.orchestrator import SemanticOrchestrator
-
-    async def worker(manager, assignment, attempt, fence, token):
-        restore, output = prepare(role, attempt["attempt_id"])
-        options = {"root": str(role.runtime_root), "restore": str(restore) if restore else None,
-                   "output": str(output), "assignment": assignment, "fence": fence, "clarification": clarification}
-        server, _ = await start_role_gateway_server(role.runtime_root, manager._handle_role_client)
-        try:
-            async with server:
-                child = await asyncio.create_subprocess_exec(
-                    sys.executable, "-c",
-                    "import asyncio,json,sys; from tests.test_bunshin_checkpoint_lifecycle import _interactive_worker; "
-                    "asyncio.run(_interactive_worker(json.load(sys.stdin)))",
-                    stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    env={**os.environ, ROLE_GATEWAY_TOKEN_ENV: token},
-                )
-                try:
-                    _, stderr = await asyncio.wait_for(child.communicate(json.dumps(options).encode()), timeout=90)
-                    assert child.returncode == 0, stderr.decode(errors="replace")
-                finally:
-                    if child.returncode is None:
-                        child.kill()
-                        await child.wait()
-        finally:
-            await cleanup_role_gateway_endpoint(role.runtime_root)
-        return output
-
-    async def scenario():
-        if supersede:
-            transition_node(role, "DEPENDENCIES_ACCEPTED")
-            transition_node(role, "START_PRODUCING", {"active_worker_id": "session-router", "fencing_token": 1})
-        assignment, attempt, fence, token = launch(role)
-        key = assignment["assignment_id"]
-        await worker(BunshinManager(role.runtime_root), key, attempt, fence, token)
-        observed = role.runtime_root / "observed-calls"
-        assert observed.read_text().splitlines() == ["first"]
-        row, = role.repository.interaction_waits.pending(assignment_id=key)
-        role.repository.role_retries.queue_role_attempt_retry(
-            assignment_id=key, attempt_id_value=attempt["attempt_id"], error_kind="waiting_for_user", error_text=row["wait_id"],
-        )
-        role.repository.leases.release_lease(f"assignment:{key}", attempt["attempt_id"], fence)
-        replacement = BunshinManager(role.runtime_root)
-        if supersede:
-            transition_node(role, "REQUEST_STALE", {"stale_reason_ref": role.input_ref.to_dict()})
-            effect = next(item for item in role.repository.outbox_claims.claim_outbox("stale-test", limit=100)
-                          if item["effect_type"] == "cancel_role")
-            await SemanticOrchestrator(workflow_with_delivery).execute_semantic_effect(effect)
-            assert role.repository.interaction_waits.get(row["wait_id"])["state"] == "cancelled"
-            with pytest.raises(AgentSessionCheckpointError, match="no committed actionable interaction"):
-                prepare(role, attempt["attempt_id"])
-            transition_node(role, "REQUEUE_STALE", {
-                "unit_contract_ref": role.input_ref.to_dict(), "dependency_fingerprint": "updated-dependencies",
-            })
-            updated = role.repository.role_assignments.create_role_assignment(role.request(key="updated-dependencies"))
-            assert updated["session_id"] == assignment["session_id"]
-            key = updated["assignment_id"]
-        elif clarification:
-            await replacement.send_clarification({
-                "clarification_id": row["wait_id"], "answers": [{"question_id": "architecture-question", "answer": "5"}],
-            })
-        else:
-            await replacement.send_decision({"approval_id": row["wait_id"], "decision": "accept"})
-        successor, next_fence = role.start_attempt(key)
-        next_token = role.repository.role_access.issue_role_attempt_access_token(
-            assignment_id=key, attempt_id_value=successor["attempt_id"], fencing_token=next_fence,
-        )
-        output = await worker(replacement, key, successor, next_fence, next_token)
-        if supersede:
-            assert observed.read_text().splitlines() == ["first"]
-            private = open_agent_session_checkpoint(role.runtime_root, json.loads(output.read_text()))
-            assert private["coroutine_state"]["active_response_key"] == key
-            assert not private["coroutine_state"].get("parked_batch")
-            assert role.repository.interaction_waits.get(row["wait_id"])["state"] == "cancelled"
-            return
-        diagnostic = role.runtime_root / "clarification-result"
-        assert observed.read_text().splitlines() == ["first", "clarification" if clarification else "approval", "last"], (
-            diagnostic.read_text() if diagnostic.exists() else ""
-        )
-        assert role.repository.interaction_waits.get(row["wait_id"])["state"] == "consumed"
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("consume,recover_first", [(False, False), (True, False), (True, True)],
@@ -714,7 +466,7 @@ def test_interaction_rollback_keeps_committed_checkpoint(role, workflow_with_del
                 error_kind="manager_restart", error_text="original worker gone",
             )
             with pytest.raises(AgentSessionCheckpointError, match="requires checkpoint reconciliation"):
-                role.repository.role_assignments.claim_role_assignment(key)
+                role.repository.role_assignments.claim_role_assignment(key, harness_id="pal")
             assert len(role.repository.role_attempts.list_role_attempts(key)) == 1
             role.repository.leases.release_lease(f"assignment:{key}", attempt["attempt_id"], fence)
             assert asyncio.run(SemanticOrchestrator(workflow_with_delivery).recover_background_assignments()) == 0
@@ -875,7 +627,7 @@ def test_unresolved_claimed_interaction_failure_keeps_attempt_lease_record(role,
         assignment_id=key, attempt_id_value=attempt["attempt_id"], error_kind="manager_restart", error_text="lost",
     )
     with pytest.raises(AgentSessionCheckpointError, match="requires checkpoint reconciliation"):
-        role.repository.role_assignments.claim_role_assignment(key)
+        role.repository.role_assignments.claim_role_assignment(key, harness_id="pal")
     failure = role.artifacts.put_json({"reason": "interrupted interaction"}, artifact_type="RoleFailureArtifact")
     role.repository.role_retries.record_role_failure_result(
         assignment_id=key, attempt_id_value=attempt["attempt_id"], error_kind="interrupted_interaction",

@@ -94,41 +94,6 @@ def test_missing_or_incompatible_schema_refuses_without_creation(native_module, 
     assert owner.status()[0] != 0
 
 
-def test_selected_role_cold_binds_actual_native_artifact_repository(native_module, fixture_db, monkeypatch):
-    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV, BUNSHIN_RUNTIME_DB_PATH_ENV
-    from pal.bunshin.runner_components import runtime_build
-    from pal.artifact import native_read_repository
-    from contextlib import ExitStack
-
-    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
-    monkeypatch.setenv(BUNSHIN_RUNTIME_DB_PATH_ENV, str(fixture_db.db_path))
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    bound = []
-    original = NativeReadOnlyArtifactRepository
-
-    def observe(module, path):
-        assert path == fixture_db.db_path
-        repository = original(module, path)
-        bound.append(repository)
-        return repository
-
-    class EndColdObservation(Exception):
-        pass
-
-    def stop_before_runtime(*args, **kwargs):
-        assert kwargs["read_only"] is True
-        assert len(bound) == 1
-        assert bound[0].list_records() == ()
-        raise EndColdObservation
-
-    monkeypatch.setattr(native_read_repository, "NativeReadOnlyArtifactRepository", observe)
-    monkeypatch.setattr(runtime_build, "ArtifactRepository", lambda: pytest.fail("selected role constructed portable artifact owner"))
-    monkeypatch.setattr(runtime_build, "PalV2Database", stop_before_runtime)
-    with ExitStack() as cleanup, pytest.raises(EndColdObservation):
-        runtime_build._build_role_runtime(
-            fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
-            memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
-            cleanup=cleanup)
 
 
 def test_existing_read_only_manager_preserves_scope_and_ttl(native_module, fixture_db, monkeypatch):
@@ -156,69 +121,9 @@ def test_existing_read_only_manager_preserves_scope_and_ttl(native_module, fixtu
     assert old.get_hot_state(hot.hot_id) == hot
 
 
-def test_selected_role_missing_model_read_contract_refuses_before_database(native_module, fixture_db, monkeypatch):
-    from contextlib import ExitStack
-    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV, BUNSHIN_RUNTIME_DB_PATH_ENV
-    from pal.bunshin.runner_components import runtime_build
-
-    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
-    monkeypatch.setenv(BUNSHIN_RUNTIME_DB_PATH_ENV, str(fixture_db.db_path))
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    monkeypatch.setattr(native_module, "ROLE_MODEL_READ_ENABLED", 0)
-    monkeypatch.setattr(runtime_build, "PalV2Database", lambda *a, **kw: pytest.fail("cold refusal entered runtime construction"))
-    with ExitStack() as cleanup, pytest.raises(RuntimeError, match="native role model configuration contract unavailable"):
-        runtime_build._build_role_runtime(
-            fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
-            memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
-            cleanup=cleanup)
 
 
-def test_selected_role_missing_local_settings_contract_refuses_before_database(native_module, fixture_db, monkeypatch):
-    from contextlib import ExitStack
-    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV, BUNSHIN_RUNTIME_DB_PATH_ENV
-    from pal.bunshin.runner_components import runtime_build
-
-    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
-    monkeypatch.setenv(BUNSHIN_RUNTIME_DB_PATH_ENV, str(fixture_db.db_path))
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    monkeypatch.setattr(native_module, "ROLE_SETTINGS_ENABLED", 0)
-    monkeypatch.setattr(runtime_build, "PalV2Database", lambda *a, **kw: pytest.fail("cold refusal entered runtime construction"))
-    with ExitStack() as cleanup, pytest.raises(RuntimeError, match="native role local settings contract unavailable"):
-        runtime_build._build_role_runtime(
-            fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
-            memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
-            cleanup=cleanup)
 
 
-def test_selected_role_missing_semantic_receipt_contract_refuses_before_database(native_module, fixture_db, monkeypatch):
-    from contextlib import ExitStack
-    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV, BUNSHIN_RUNTIME_DB_PATH_ENV
-    from pal.bunshin.runner_components import runtime_build
-
-    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
-    monkeypatch.setenv(BUNSHIN_RUNTIME_DB_PATH_ENV, str(fixture_db.db_path))
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    monkeypatch.setattr(native_module, "ROLE_SEMANTIC_RECEIPT_ENABLED", 0)
-    monkeypatch.setattr(runtime_build, "PalV2Database", lambda *a, **kw: pytest.fail("cold refusal entered runtime construction"))
-    with ExitStack() as cleanup, pytest.raises(RuntimeError, match="native semantic model receipt contract unavailable"):
-        runtime_build._build_role_runtime(
-            fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
-            memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
-            cleanup=cleanup)
 
 
-def test_selected_role_missing_semantic_aux_contract_refuses_before_database(native_module, fixture_db, monkeypatch):
-    from contextlib import ExitStack
-    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV, BUNSHIN_RUNTIME_DB_PATH_ENV
-    from pal.bunshin.runner_components import runtime_build
-
-    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
-    monkeypatch.setenv(BUNSHIN_RUNTIME_DB_PATH_ENV, str(fixture_db.db_path))
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    monkeypatch.setattr(native_module, "ROLE_SEMANTIC_AUX_ENABLED", 0)
-    monkeypatch.setattr(runtime_build, "PalV2Database", lambda *a, **kw: pytest.fail("cold refusal entered runtime construction"))
-    with ExitStack() as cleanup, pytest.raises(RuntimeError, match="native semantic model auxiliary contract unavailable"):
-        runtime_build._build_role_runtime(
-            fixture_db.db_path.parent, run_id="data-fixture", llm_authority="manager_proxy",
-            memory_workflow_id="", snapshot_root=None, max_output_tokens_override=None,
-            cleanup=cleanup)

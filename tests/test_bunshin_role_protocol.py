@@ -213,8 +213,9 @@ class BunshinRoleProtocolTests(unittest.TestCase):
             RoleSessionState.UNINITIALIZED.value,
         )
 
-    def start_attempt(self, assignment_id: str) -> tuple[dict, int]:
-        attempt = self.repository.role_assignments.claim_role_assignment(assignment_id)
+    def start_attempt(self, assignment_id: str, *, harness_id: str | None = None) -> tuple[dict, int]:
+        kwargs = {"harness_id": harness_id} if harness_id is not None else {}
+        attempt = self.repository.role_assignments.claim_role_assignment(assignment_id, **kwargs)
         lease = self.repository.leases.claim_lease(
             f"assignment:{assignment_id}",
             attempt["attempt_id"],
@@ -266,7 +267,7 @@ class BunshinRoleProtocolTests(unittest.TestCase):
         self.assertEqual(settled["state"], "settled")
         completed = self.repository.role_attempts.read_latest_completed_role_harness_attempt(
             session_id="session-router",
-            harness_id="pal",
+            harness_id="pal-native-role",
         )
         self.assertIsNotNone(completed)
         self.assertEqual(completed["attempt_id"], attempt["attempt_id"])

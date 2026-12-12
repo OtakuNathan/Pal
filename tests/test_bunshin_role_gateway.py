@@ -434,7 +434,7 @@ class BunshinRoleGatewayTests(unittest.TestCase):
             {"thread_id": "thread-architect-1"},
         )
         restored = self.call("harness_state_read")
-        self.assertEqual(restored["harness_id"], "pal")
+        self.assertEqual(restored["harness_id"], "pal-native-role")
         self.assertEqual(restored["harness_generation"], "")
         self.assertEqual(
             restored["state"],

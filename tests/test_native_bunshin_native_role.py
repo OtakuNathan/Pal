@@ -604,12 +604,18 @@ def test_a_native_resident_that_does_not_start_is_the_attempts_worker_error():
     assert "the role resident did not start: " in exited.worker_error and "'stage': 'x'" in exited.worker_error
 
 
-def test_the_native_role_harness_outranks_the_python_workers_and_selects_for_every_role():
-    from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID, builtin_harness_generation, native_role_harness_spec, pal_harness_spec
-    from pal.bunshin.semantic_orchestration.attempt_harness_binding import HarnessBinding
+def test_the_native_role_harness_is_the_sole_builtin_harness_for_every_role(monkeypatch):
+    from pal.bunshin.harnesses import (
+        HARNESS_LAUNCH_PAL_SANDBOX,
+        NATIVE_EXECUTABLE_ENV,
+        NATIVE_ROLE_HARNESS_ID,
+        builtin_harness_generation,
+        native_role_harness_spec,
+    )
 
+    monkeypatch.delenv(NATIVE_EXECUTABLE_ENV, raising=False)
     spec = native_role_harness_spec()
-    assert spec.harness_id == NATIVE_ROLE_HARNESS_ID and spec.launch_kind == pal_harness_spec().launch_kind
+    assert spec.harness_id == NATIVE_ROLE_HARNESS_ID and spec.launch_kind == HARNESS_LAUNCH_PAL_SANDBOX
     assert Path(spec.worker_argv[0]).is_absolute() and spec.worker_argv[1] == "dialogue-configured-socket"
     assert spec.config == {
         "tool_providers": [
@@ -619,30 +625,12 @@ def test_the_native_role_harness_outranks_the_python_workers_and_selects_for_eve
         ]
     }
     assert native_role_harness_spec() == spec
-    # A generation holding both launches every role natively; today's built-in generation still holds one.
-    both = BunshinHarnessRegistryGeneration("g", (pal_harness_spec(), spec))
-    assert {both.select(role).harness_id for role in spec.supported_roles} == {NATIVE_ROLE_HARNESS_ID}
-    # The built-in generation launches the Python worker alone, until the cutover's last step turns native roles on.
-    assert {item.harness_id for item in builtin_harness_generation().specs} == {pal_harness_spec().harness_id}
-    assert {item.harness_id for item in builtin_harness_generation(native_roles=False).specs} == {pal_harness_spec().harness_id}
+    generation = builtin_harness_generation()
+    assert [item.harness_id for item in generation.specs] == [NATIVE_ROLE_HARNESS_ID]
+    assert {generation.select(role).harness_id for role in spec.supported_roles} == {NATIVE_ROLE_HARNESS_ID}
 
-
-def test_the_built_in_generation_launches_roles_natively_when_native_roles_are_on(monkeypatch):
-    from pal.bunshin.harnesses import NATIVE_ROLES_ENV, builtin_harness_generation, native_role_harness_spec, pal_harness_spec
-
-    monkeypatch.delenv(NATIVE_ROLES_ENV, raising=False)
-    python_only = builtin_harness_generation()
-    assert [spec.harness_id for spec in python_only.specs] == [pal_harness_spec().harness_id]
-    for value in ("", "0", "true", " yes "):
-        monkeypatch.setenv(NATIVE_ROLES_ENV, value)
-        assert builtin_harness_generation() == python_only, value
-    monkeypatch.setenv(NATIVE_ROLES_ENV, "1")
-    native = builtin_harness_generation()
-    # Both harnesses, in a stable order, and every role launched by the native one.
-    assert [spec.harness_id for spec in native.specs] == [pal_harness_spec().harness_id, native_role_harness_spec().harness_id]
-    assert {native.select(role).harness_id for role in pal_harness_spec().supported_roles} == {native_role_harness_spec().harness_id}
-    assert native.generation_hash != python_only.generation_hash and builtin_harness_generation() == native
-    # The argument decides over the environment, both ways.
-    assert builtin_harness_generation(native_roles=False) == python_only
-    monkeypatch.delenv(NATIVE_ROLES_ENV, raising=False)
-    assert builtin_harness_generation(native_roles=True) == native
+    override = Path("/tmp/custom-pal-native")
+    monkeypatch.setenv(NATIVE_EXECUTABLE_ENV, str(override))
+    assert native_role_harness_spec().worker_argv[0] == str(override)
+    assert builtin_harness_generation().select("implementation").worker_argv[0] == str(override)
+    assert native_role_harness_spec(executable=Path("/tmp/arg-pal-native")).worker_argv[0] == "/tmp/arg-pal-native"

@@ -160,21 +160,9 @@ class WorkerExecution:
         )
         try:
             async with shell:
-                if native is not None:
-                    worker_error = await self._drive_native(owner, native, pack, deliver)
-                else:
-                    async for raw_line in owner.stdout_lines():
-                        try:
-                            item = json.loads(raw_line.decode("utf-8", errors="replace"))
-                        except json.JSONDecodeError:
-                            continue
-                        if str(item.get("kind") or "") == "event" and isinstance(item.get("event"), dict):
-                            await deliver(dict(item["event"]))
-                        elif str(item.get("kind") or "") == "worker_error":
-                            error = append_failure_diagnostic(
-                                str(item.get("error") or ""), item.get("failure_diagnostic"),
-                            )
-                            worker_error = "\n".join(filter(None, (worker_error, error)))
+                if native is None:
+                    raise RuntimeError("Bunshin role execution requires a NativeRoleAttempt")
+                worker_error = await self._drive_native(owner, native, pack, deliver)
                 await owner.wait()
         finally:
             # The model entry was this attempt's; the resident is gone with its process.

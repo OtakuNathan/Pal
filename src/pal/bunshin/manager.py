@@ -1237,7 +1237,7 @@ class BunshinManager:
             return await self._admitted_host_tool_runtime_bundle()
 
     async def _admitted_host_tool_runtime_bundle(self) -> Any:
-        from pal.bunshin.runner_components.host_web_runtime import build_host_web_runtime
+        from pal.bunshin.host_web_runtime import build_host_web_runtime
         from pal.foundation.workers import run_worker
         async with self._host_tool_lock:
             if self._host_tool_bundle is None:

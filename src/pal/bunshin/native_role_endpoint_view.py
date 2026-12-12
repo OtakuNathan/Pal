@@ -7,7 +7,7 @@ from enum import IntEnum
 from typing import Any, Protocol, cast
 
 from pal.bunshin.llm_output_budget import BunshinEndpointResolver
-from pal.bunshin.runner_components.numeric_values import _optional_positive_int
+from pal.bunshin.numeric_values import _optional_positive_int
 from pal.llm import EndpointResolver
 from pal.foundation.native_contracts import bind_native_factory
 from pal.llm.context_budget import OUTPUT_LIMIT

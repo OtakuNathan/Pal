@@ -9,7 +9,7 @@ from pal.bunshin import semantic_evidence as evidence
 from pal.shared import ToolExecutionResult
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.shared.tool_protocol import new_tool_call
-from tests.test_bunshin_verifier_progress_evidence import verifier
+from tests.bunshin_verifier_fixture import verifier
 
 
 TRACE = 'Traceback (most recent call last):\n  File "/private/provider.py", line 7\nOSError: backend offline'

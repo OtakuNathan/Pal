@@ -23,14 +23,14 @@ def measurements(path: Path) -> dict[str, int]:
 
 def owned_modules() -> set[Path]:
     declared = {PACKAGE / name for name in json.loads(BASELINE.read_text())}
-    for directory in ("runner_components", "storage", "semantic_orchestration"):
+    for directory in ("storage", "semantic_orchestration"):
         declared.update((PACKAGE / directory).rglob("*.py"))
     return declared
 
 
 def test_bunshin_ownership_budgets():
     limits = {"file": 800, "class": 400, "function": 150}
-    entries = {"BunshinRunner", "BunshinRepository", "SemanticOrchestrator"}
+    entries = {"BunshinRepository", "SemanticOrchestrator"}
     for path in sorted(owned_modules()):
         for key, size in measurements(path).items():
             kind, _, symbol = key.partition(":")
@@ -41,12 +41,11 @@ def test_bunshin_ownership_budgets():
 
 def test_components_never_import_entrypoints():
     entries = {
-        "pal.bunshin.runner",
         "pal.bunshin.execution",
         "pal.bunshin.semantic_orchestration.orchestrator",
     }
     for path in owned_modules():
-        if path.name in {"__init__.py", "runner.py", "execution.py", "orchestrator.py"}:
+        if path.name in {"__init__.py", "execution.py", "orchestrator.py"}:
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.ImportFrom):
@@ -100,25 +99,6 @@ def test_unit_of_work_publishes_or_rolls_back_all_stores(tmp_path):
     assert repository.cycles.read_plan_cycle(workflow_id="wf-atomic") is not None
     with pytest.raises(RuntimeError, match="already closed"):
         work.snapshots.read_snapshot(AggregateType.WORKFLOW, "wf-atomic")
-
-
-def test_runner_state_is_isolated_between_invocations(tmp_path):
-    from pal.bunshin.runner import BunshinRunner
-    from pal.shared import BunshinInvocationPack
-
-    async def sink(*_args):
-        return None
-
-    first = BunshinRunner(tmp_path, BunshinInvocationPack(invocation_id="one"), "one", "one", sink, sink)
-    second = BunshinRunner(tmp_path, BunshinInvocationPack(invocation_id="two"), "two", "two", sink, sink)
-    first.components.status.block("waiting for approval")
-    first.components.research_budget.restore({"total": 3})
-    first.components.artifacts.restore([{"path": "first.json"}])
-    first.components.tool_session.observe_count(4)
-    assert second.components.status.blocked_summary == ""
-    assert second.components.research_budget.web_research_usage == {}
-    assert second.components.artifacts.produced_artifacts == []
-    assert second.components.tool_session.observed_tool_call_count == 0
 
 
 def test_semantic_components_do_not_import_workflow_facade():

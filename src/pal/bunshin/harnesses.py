@@ -10,10 +10,11 @@ from typing import Any, Mapping
 
 
 HARNESS_PROTOCOL_VERSION = "bunshin_harness.v1"
+# Historical Python-worker harness ID, retained only to recognize pre-cutover DB rows.
 PAL_HARNESS_ID = "pal"
 NATIVE_ROLE_HARNESS_ID = "pal-native-role"
-# Whether Bunshin roles are launched as `pal-native` child processes; off until the cutover's last step.
-NATIVE_ROLES_ENV = "PAL_BUNSHIN_NATIVE_ROLES"
+# Optional explicit path to a private `pal-native` executable (development/test checkouts).
+NATIVE_EXECUTABLE_ENV = "PAL_NATIVE_EXECUTABLE"
 HARNESS_LAUNCH_PAL_SANDBOX = "pal_sandbox"
 HARNESS_LAUNCH_HOST = "host"
 
@@ -148,36 +149,21 @@ class BunshinHarnessRegistryGeneration:
         }
 
 
-def pal_harness_spec() -> BunshinHarnessSpec:
-    return BunshinHarnessSpec(
-        harness_id=PAL_HARNESS_ID,
-        protocol_version=HARNESS_PROTOCOL_VERSION,
-        supported_roles=(
-            "architect",
-            "reviewer",
-            "implementation",
-            "verifier",
-        ),
-        priority=0,
-        launch_kind=HARNESS_LAUNCH_PAL_SANDBOX,
-        worker_argv=(
-            str(Path(sys.executable).resolve()),
-            "-m",
-            "pal.bunshin.worker_main",
-        ),
-        config={},
-    )
+def native_role_harness_spec(*, executable: Path | None = None) -> BunshinHarnessSpec:
+    """The built-in harness: every Bunshin role runs as a `pal-native` child process on a root the Manager built.
 
-
-def native_role_harness_spec() -> BunshinHarnessSpec:
-    """The harness of a role that is a `pal-native` child process on a root the Manager built.
-
-    The executable is the one installed with the CLI. Its launch line is made
-    per attempt (`NativeRoleAttempt`); what the spec carries for every attempt
-    is the tool providers a role mounts. It outranks the Python worker's
-    harness, so a generation holding both launches a role natively.
+    The executable is the one installed with the CLI, or ``PAL_NATIVE_EXECUTABLE``
+    when explicitly supplied for a private development build. Its launch line is
+    made per attempt (`NativeRoleAttempt`); what the spec carries for every
+    attempt is the tool providers a role mounts.
     """
     from pal.native_launch import installed_executable
+
+    if executable is not None:
+        resolved = Path(executable).expanduser()
+    else:
+        override = os.environ.get(NATIVE_EXECUTABLE_ENV, "").strip()
+        resolved = Path(override).expanduser() if override else installed_executable()
 
     return BunshinHarnessSpec(
         harness_id=NATIVE_ROLE_HARNESS_ID,
@@ -190,7 +176,7 @@ def native_role_harness_spec() -> BunshinHarnessSpec:
         ),
         priority=10,
         launch_kind=HARNESS_LAUNCH_PAL_SANDBOX,
-        worker_argv=(str(installed_executable()), "dialogue-configured-socket"),
+        worker_argv=(str(resolved), "dialogue-configured-socket"),
         config={
             "tool_providers": [
                 "pal.execution.native_tools",
@@ -205,22 +191,6 @@ def single_harness_generation(spec: BunshinHarnessSpec) -> BunshinHarnessRegistr
     return BunshinHarnessRegistryGeneration(_stable_hash([spec.to_dict()]), (spec,))
 
 
-def native_roles_enabled() -> bool:
-    """Whether the built-in generation launches roles as `pal-native` child processes.
-
-    Read from one variable, each time a generation is made. Off until the
-    native resident cutover's last step switches it on.
-    """
-    return os.environ.get(NATIVE_ROLES_ENV, "").strip() == "1"
-
-
-def builtin_harness_generation(*, native_roles: bool | None = None) -> BunshinHarnessRegistryGeneration:
-    """The harnesses this installation launches roles with.
-
-    The Python worker's; and beside it, outranking it, the native role's when
-    ``native_roles`` is on, by the argument, else by the environment.
-    """
-    if native_roles is None:
-        native_roles = native_roles_enabled()
-    specs = (pal_harness_spec(), native_role_harness_spec()) if native_roles else (pal_harness_spec(),)
-    return BunshinHarnessRegistryGeneration(_stable_hash([spec.to_dict() for spec in specs]), specs)
+def builtin_harness_generation(*, executable: Path | None = None) -> BunshinHarnessRegistryGeneration:
+    """The built-in harness generation: every role runs natively on `pal-native`."""
+    return single_harness_generation(native_role_harness_spec(executable=executable))

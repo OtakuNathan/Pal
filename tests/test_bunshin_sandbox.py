@@ -27,22 +27,15 @@ from pal.lsp.ipc import LspManagerClient
 from pal.shared import ToolExecutionResult
 from pal.memory import MemoryService
 from pal.bunshin.manager import BunshinManager
-from pal.bunshin.harnesses import pal_harness_spec
 from pal.bunshin.ipc import (
     BUNSHIN_RUNTIME_DB_PATH_ENV,
     ROLE_GATEWAY_TOKEN_ENV,
     BunshinRoleGatewayClient,
 )
 from pal.bunshin.llm_transport import ManagerProxyTransport
-from pal.bunshin.runner import BunshinRunner
-from pal.bunshin.runner_components.models import BunshinRuntimeBundle
-from pal.bunshin.runner_components.llm_settings import _bunshin_temperature, _resolve_bunshin_max_output_tokens
-from pal.bunshin.runner_components.prompt_values import _llm_tools_for_allowed
-from pal.bunshin.runner_components.runtime_build import build_slim_bunshin_runtime
 from pal.bunshin.prompt_adapter import render_bunshin_task_prompt
 from pal.bunshin.git_shim import GIT_TRAP_EXIT_CODE, _RoleGatewayClient, main as git_shim_main
 from pal.bunshin.user_interaction import BunshinUserInteractionPort
-from pal.bunshin.worker_main import _read_control_message
 from pal.bunshin.sandbox import (
     PAL_BUNSHIN_RUNTIME_ROOT_ENV,
     build_sandboxed_runner_invocation,
@@ -88,34 +81,8 @@ class BunshinSandboxTests(unittest.TestCase):
             bind_sources = [Path(argv[i + 1]).resolve() for i, arg in enumerate(argv) if arg == "--bind"]
             self.assertNotIn(Path.cwd().resolve(), bind_sources)
 
-    def test_role_runtime_cannot_select_host_llm_authority(self) -> None:
-        with (
-            tempfile.TemporaryDirectory(prefix="pal_bunshin_llm_authority_") as tmp,
-            patch.dict(os.environ, {"PAL_BUNSHIN_SANDBOXED": "1"}),
-        ):
-            with self.assertRaisesRegex(PermissionError, "cannot construct a host LLM runtime"):
-                build_slim_bunshin_runtime(Path(tmp), run_id="role-1", llm_authority="host")
 
-    def test_manager_proxy_authority_requires_run_identity(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="pal_bunshin_llm_run_id_") as tmp:
-            with self.assertRaisesRegex(ValueError, "requires run_id"):
-                build_slim_bunshin_runtime(Path(tmp), llm_authority="manager_proxy")
 
-    def test_slim_worker_runtime_publishes_read_only_skill_reference_tools(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="pal_bunshin_skill_runtime_") as tmp:
-            bundle = build_slim_bunshin_runtime(
-                Path(tmp),
-                llm_authority="none",
-            )
-            try:
-                published = set(
-                    bundle.execution_runtime.compiled_capability_index.by_canonical
-                )
-                self.assertIn("op_skill_search", published)
-                self.assertIn("op_skill_read", published)
-                self.assertIn("op_skill_inject", published)
-            finally:
-                asyncio.run(bundle.close())
 
     def test_question_waits_for_matching_user_response(self) -> None:
         async def scenario() -> None:
@@ -187,19 +154,6 @@ class BunshinSandboxTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_worker_control_queue_none_timeout_blocks_until_message(self) -> None:
-        async def scenario() -> None:
-            messages: asyncio.Queue[dict[str, object]] = asyncio.Queue()
-            pending = asyncio.create_task(_read_control_message(messages, None))
-            await asyncio.sleep(0.01)
-            self.assertFalse(pending.done())
-            await messages.put({"type": "clarification"})
-            self.assertEqual(
-                await asyncio.wait_for(pending, timeout=1),
-                {"type": "clarification"},
-            )
-
-        asyncio.run(scenario())
 
     def test_sandboxed_broker_requires_assignment_gateway_token(self) -> None:
         runtime = ManagerProxyTransport(
@@ -298,111 +252,10 @@ else:
                     args, root, root / "scratch", (ReadOnlyBind(source, target), ReadOnlyBind(source, target / "file")),
                 )
 
-    def test_bunshin_temperature_accepts_low_deterministic_profile_value(self) -> None:
-        pack = BunshinInvocationPack(invocation_id="temperature", goal="g", metadata={"temperature": 0.05})
-        self.assertEqual(_bunshin_temperature(pack, fallback=0.7), 0.05)
-        invalid = BunshinInvocationPack(invocation_id="temperature-invalid", goal="g", metadata={"temperature": 3})
-        self.assertEqual(_bunshin_temperature(invalid, fallback=0.7), 0.7)
 
-    def test_bunshin_output_budget_uses_endpoint_limit_without_profile_override(self) -> None:
-        class Runtime:
-            def resolve_output_budget(self, **_kwargs):
-                return 12_288
 
-        pack = BunshinInvocationPack(invocation_id="endpoint-output-budget", goal="g")
 
-        self.assertEqual(_resolve_bunshin_max_output_tokens(Runtime(), pack), 12_288)
 
-    def test_role_tool_surface_keeps_reads_and_actions(self) -> None:
-        def record(effect_kind):
-            return SimpleNamespace(execution=SimpleNamespace(effect_kind=effect_kind))
-
-        class Runtime:
-            registry_generation = SimpleNamespace(
-                direct_aliases={
-                    "read_file": record(ToolEffectKind.LOCAL_READ),
-                    "write_file": record(ToolEffectKind.LOCAL_WRITE),
-                    "run_shell": record(ToolEffectKind.LOCAL_WRITE),
-                    "submit_candidate": record(ToolEffectKind.CONTROL),
-                },
-                indirect_aliases={},
-            )
-
-            @staticmethod
-            def build_llm_tool_contracts():
-                return [
-                    {"function": {"name": "read_file"}},
-                    {"function": {"name": "write_file"}},
-                    {"function": {"name": "run_shell"}},
-                    {"function": {"name": "submit_candidate"}},
-                ]
-
-        selected = _llm_tools_for_allowed(Runtime(), [])
-
-        self.assertEqual(
-            [item["function"]["name"] for item in selected],
-            ["read_file", "write_file", "run_shell", "submit_candidate"],
-        )
-
-    def test_role_tool_surface_supports_custom_and_read_only_tools(self) -> None:
-        def record(effect_kind):
-            return SimpleNamespace(execution=SimpleNamespace(effect_kind=effect_kind))
-
-        runtime = SimpleNamespace(
-            registry_generation=SimpleNamespace(
-                direct_aliases={
-                    "inspect_plan": record(ToolEffectKind.LOCAL_READ),
-                    "publish_plan": record(ToolEffectKind.CONTROL),
-                },
-                indirect_aliases={},
-            ),
-            build_llm_tool_contracts=lambda: [
-                {"function": {"name": "inspect_plan"}},
-                {"function": {"name": "publish_plan"}},
-            ],
-        )
-        selected = _llm_tools_for_allowed(runtime, [])
-        self.assertEqual(
-            [item["function"]["name"] for item in selected],
-            ["inspect_plan", "publish_plan"],
-        )
-
-        runtime.registry_generation = SimpleNamespace(
-            direct_aliases={"inspect_plan": record(ToolEffectKind.LOCAL_READ)},
-            indirect_aliases={},
-        )
-        runtime.build_llm_tool_contracts = lambda: [
-            {"function": {"name": "inspect_plan"}}
-        ]
-        self.assertEqual(_llm_tools_for_allowed(runtime, []),
-                         [{"function": {"name": "inspect_plan"}}])
-
-    def test_role_tool_surface_keeps_reads_and_indirect_dispatcher(self) -> None:
-        def record(effect_kind):
-            return SimpleNamespace(execution=SimpleNamespace(effect_kind=effect_kind))
-
-        runtime = SimpleNamespace(
-            registry_generation=SimpleNamespace(
-                direct_aliases={
-                    "read_file": record(ToolEffectKind.LOCAL_READ),
-                    "call_tool": record(ToolEffectKind.NONE),
-                },
-                indirect_aliases={
-                    "publish_plan": record(ToolEffectKind.CONTROL),
-                },
-            ),
-            build_llm_tool_contracts=lambda: [
-                {"function": {"name": "read_file"}},
-                {"function": {"name": "call_tool"}},
-            ],
-        )
-
-        selected = _llm_tools_for_allowed(runtime, [])
-
-        self.assertEqual(
-            [item["function"]["name"] for item in selected],
-            ["read_file", "call_tool"],
-        )
 
     def test_sandbox_metadata_defaults_to_bubblewrap(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pal_bunshin_sandbox_meta_") as tmp:
@@ -729,40 +582,6 @@ else:
         self.assertEqual(params["cwd"], "/repo")
         self.assertEqual(params["access_token"], "assignment-token")
 
-    def test_runner_invocation_uses_broker_env_when_sandboxed(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bubblewrap is not available")
-        with tempfile.TemporaryDirectory(prefix="pal_bunshin_sandbox_invocation_") as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            repo.mkdir()
-            _prepare_role_endpoint(root)
-            pack = BunshinInvocationPack(
-                invocation_id="wo",
-                goal="g",
-                workspace={"repo_path": str(repo)},
-                metadata={"sandbox": {"enabled": True, "backend": "bwrap", "run_id": "run_inv"}},
-            )
-
-            with patch.dict(os.environ, {"PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT": str(root / "tmp_scratch")}):
-                argv, env = build_sandboxed_runner_invocation(
-                    runtime_root=root,
-                    pack=pack,
-                    argv=["python", "-m", "pal.bunshin.worker_main"],
-                    env={"PATH": "/usr/bin", "OPENAI_API_KEY": "secret"},
-                )
-
-            self.assertTrue(argv[0].endswith("bwrap"))
-            self.assertIn("--unshare-user", argv)
-            self.assertIn("--disable-userns", argv)
-            self.assertIn("--unshare-net", argv)
-            self.assertIn("--dev", argv)
-            self.assertNotIn("--share-net", argv)
-            self.assertNotIn("--dev-bind", argv)
-            self.assertIn("--chdir", argv)
-            self.assertNotIn("OPENAI_API_KEY", env)
-            self.assertEqual(env["PAL_BUNSHIN_WEB_BROKER"], "1")
-            self.assertIn("PYTHONPATH", env)
 
     def test_sandbox_projects_writable_temp_and_home_paths(self) -> None:
         if not shutil.which("bwrap"):
@@ -822,122 +641,7 @@ else:
             self.assertEqual(output_lines[0], str(repo.resolve()))
             self.assertTrue(output_lines[1].startswith("/tmp/"))
 
-    def test_sandbox_blocks_host_network_and_nested_user_namespaces(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bubblewrap is not available")
-        with tempfile.TemporaryDirectory(prefix="pal_bunshin_sandbox_network_") as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            repo.mkdir()
-            _prepare_role_endpoint(root)
-            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(1)
-            port = listener.getsockname()[1]
-            pack = BunshinInvocationPack(
-                invocation_id="isolated-network",
-                goal="probe sandbox isolation",
-                workspace={"repo_path": str(repo)},
-                metadata={
-                    "sandbox": {
-                        "enabled": True,
-                        "backend": "bwrap",
-                        "run_id": "isolated-network",
-                    }
-                },
-            )
-            probe = (
-                "import socket,subprocess; "
-                f"s=socket.socket(); s.settimeout(1); rc=0; "
-                f"\ntry: s.connect(('127.0.0.1',{port})); rc=31"
-                "\nexcept OSError: pass"
-                "\nfinally: s.close()"
-                "\nif rc: raise SystemExit(rc)"
-                "\nif subprocess.run(['unshare','-Ur','true']).returncode == 0: "
-                "raise SystemExit(32)"
-                "\nprint('isolated')"
-            )
-            try:
-                argv, env = build_sandboxed_runner_invocation(
-                    runtime_root=root,
-                    pack=pack,
-                    argv=[pal_harness_spec().worker_argv[0], "-c", probe],
-                    env={"PATH": "/usr/bin:/bin"},
-                )
-                result = subprocess.run(
-                    argv,
-                    env=env,
-                    cwd=repo,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                )
-            finally:
-                listener.close()
 
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("isolated", result.stdout)
-
-    def test_unshared_network_keeps_assignment_unix_gateway_reachable(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bubblewrap is not available")
-        with tempfile.TemporaryDirectory(prefix="pal_bunshin_sandbox_uds_") as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            repo.mkdir()
-            endpoint = root / "data" / "bunshin-role" / "role.sock"
-            endpoint.parent.mkdir(parents=True)
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            server.bind(str(endpoint))
-            server.listen(1)
-
-            def serve() -> None:
-                connection, _ = server.accept()
-                with connection:
-                    self.assertEqual(connection.recv(4), b"ping")
-                    connection.sendall(b"pong")
-
-            thread = threading.Thread(target=serve, daemon=True)
-            thread.start()
-            pack = BunshinInvocationPack(
-                invocation_id="uds-network",
-                goal="probe role gateway",
-                workspace={"repo_path": str(repo)},
-                metadata={
-                    "sandbox": {
-                        "enabled": True,
-                        "backend": "bwrap",
-                        "run_id": "uds-network",
-                    }
-                },
-            )
-            probe = (
-                "import socket; "
-                "s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); "
-                f"s.connect({str(endpoint)!r}); s.sendall(b'ping'); "
-                "print(s.recv(4).decode()); s.close()"
-            )
-            try:
-                argv, env = build_sandboxed_runner_invocation(
-                    runtime_root=root,
-                    pack=pack,
-                    argv=[pal_harness_spec().worker_argv[0], "-c", probe],
-                    env={"PATH": "/usr/bin:/bin"},
-                )
-                result = subprocess.run(
-                    argv,
-                    env=env,
-                    cwd=repo,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                )
-            finally:
-                server.close()
-                thread.join(timeout=2)
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "pong")
 
     def test_role_worktree_allows_ordinary_shell_deletion(self) -> None:
         if not shutil.which("bwrap"):
@@ -1659,246 +1363,10 @@ if printf pass > tests/test_router.py 2>/dev/null; then exit 41; fi
                 )
             self.assertEqual(env[PAL_BUNSHIN_RUNTIME_ROOT_ENV], str(runtime_root.resolve()))
 
-    def test_sandboxed_python_can_import_runtime_dependencies(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bubblewrap is not available")
-        with tempfile.TemporaryDirectory(prefix="pal_bunshin_sandbox_import_") as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            repo.mkdir()
-            _prepare_role_endpoint(root)
-            pack = BunshinInvocationPack(
-                invocation_id="wo",
-                goal="g",
-                workspace={"repo_path": str(repo)},
-                metadata={"sandbox": {"enabled": True, "backend": "bwrap", "run_id": "run_import"}},
-            )
 
-            with patch.dict(os.environ, {"PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT": str(root / "tmp_scratch")}):
-                argv, env = build_sandboxed_runner_invocation(
-                    runtime_root=root,
-                    pack=pack,
-                    argv=[pal_harness_spec().worker_argv[0], "-c", "import msgpack; import pal.foundation.sidecar; print('imports-ok')"],
-                    env={"PATH": "/usr/bin:/bin"},
-                )
-            result = subprocess.run(argv, env=env, cwd=str(repo), capture_output=True, text=True, timeout=20)
 
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("imports-ok", result.stdout)
 
-    def test_sandboxed_broker_receives_role_gateway_token(self) -> None:
-        if not shutil.which("bwrap"):
-            self.skipTest("bubblewrap is not available")
-        with tempfile.TemporaryDirectory(prefix="pal_bunshin_sandbox_role_token_") as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            repo.mkdir()
-            _prepare_role_endpoint(root)
-            pack = BunshinInvocationPack(
-                invocation_id="role-token",
-                goal="g",
-                workspace={"repo_path": str(repo)},
-                metadata={"sandbox": {"enabled": True, "backend": "bwrap", "run_id": "run_role_token"}},
-            )
-            script = (
-                "import sys; "
-                "from pathlib import Path; "
-                "from pal.bunshin.llm_transport import ManagerProxyTransport; "
-                "client = ManagerProxyTransport(Path.cwd(), 'run-role-token')._client; "
-                "assert not {'pal.bunshin.capabilities', 'pal.bunshin.service', "
-                "'pal.llm.transport'}.intersection(sys.modules); "
-                "print(client.access_token)"
-            )
 
-            with patch.dict(os.environ, {"PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT": str(root / "tmp_scratch")}):
-                argv, env = build_sandboxed_runner_invocation(
-                    runtime_root=root,
-                    pack=pack,
-                    argv=[pal_harness_spec().worker_argv[0], "-c", script],
-                    env={"PATH": "/usr/bin:/bin", ROLE_GATEWAY_TOKEN_ENV: "assignment-only"},
-                )
-            result = subprocess.run(argv, env=env, cwd=str(repo), capture_output=True, text=True, timeout=20)
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "assignment-only")
-
-    def test_sandboxed_runner_honors_explicit_approval_policy(self) -> None:
-        async def scenario() -> None:
-            calls: list[str] = []
-            events: list[dict] = []
-            pack = BunshinInvocationPack(
-                invocation_id="wo_sandbox_shell",
-                goal="sandbox shell",
-                allowed_capabilities=["op_exec_shell", "op_file_read"],
-                approval_policy={"high_risk_capabilities": ["op_exec_shell"]},
-                metadata={"sandbox": {"enabled": True, "backend": "bwrap"}},
-            )
-
-            class FakeExecution:
-                workspace = pack.workspace
-
-                async def execute_tool_async(self, call, **kwargs):
-                    _ = kwargs
-                    calls.append(str(call.args.get("cmd") or ""))
-                    return ToolExecutionResult(
-                        name=call.name,
-                        ok=True,
-                        text="shell ok",
-                        llm_text="shell ok",
-                        structured={"exit_code": 0},
-                        status=RuntimeStatus.OK,
-                    )
-
-            async def write_event(event):
-                events.append(event)
-
-            async def read_decision(timeout):
-                _ = timeout
-                return {"decision": {"decision": "accept"}}
-
-            runner = BunshinRunner(
-                runtime_root=Path(tempfile.mkdtemp(prefix="pal_bunshin_sandbox_runner_")),
-                pack=pack,
-                bunshin_id="m_sandbox_shell",
-                run_id="r_sandbox_shell",
-                write_event=write_event,
-                read_decision=read_decision,
-                runtime_bundle=BunshinRuntimeBundle(
-                    llm_runtime=SimpleNamespace(),
-                    execution_runtime=SimpleNamespace(),
-                    memory_service=MemoryService(),
-                    module_registry=(registry := ModuleRegistry()),
-                    runtime_state_coordinator=RuntimeSnapshotCoordinator(registry),
-                ),
-            )
-            result = await runner.components.tool_execution.execute_allowed_tool(
-                FakeExecution(),
-                new_tool_call(name="op_exec_shell", args={"cmd": "cat README.md"}, call_id="call_shell"),
-            )
-
-            self.assertTrue(result.ok, result.text)
-            self.assertEqual(calls, ["cat README.md"])
-            self.assertEqual(len([event for event in events if event["event_kind"] == "approval_requested"]), 1)
-
-        asyncio.run(scenario())
-
-    def test_runner_preserves_provider_alias_after_policy_admission(self) -> None:
-        async def scenario() -> None:
-            calls: list[str] = []
-            pack = BunshinInvocationPack(
-                invocation_id="provider_alias",
-                goal="inspect task sources",
-                allowed_capabilities=["op_file_read"],
-            )
-
-            class AliasExecution:
-                workspace = pack.workspace
-
-                def resolve_capability_address(self, name):
-                    return {"read_file": "op_file_read"}.get(str(name), str(name))
-
-                async def execute_tool_async(self, call, **kwargs):
-                    _ = kwargs
-                    calls.append(call.name)
-                    return ToolExecutionResult(
-                        name=call.name,
-                        ok=True,
-                        text="read ok",
-                        llm_text="read ok",
-                        structured={"content": "frame"},
-                        status=RuntimeStatus.OK,
-                    )
-
-            async def write_event(_event):
-                return None
-
-            async def read_decision(_timeout):
-                return None
-
-            runner = BunshinRunner(
-                runtime_root=Path(tempfile.mkdtemp(prefix="pal_bunshin_provider_alias_")),
-                pack=pack,
-                bunshin_id="m_provider_alias",
-                run_id="r_provider_alias",
-                write_event=write_event,
-                read_decision=read_decision,
-                runtime_bundle=BunshinRuntimeBundle(
-                    llm_runtime=SimpleNamespace(),
-                    execution_runtime=SimpleNamespace(),
-                    memory_service=MemoryService(),
-                    module_registry=(registry := ModuleRegistry()),
-                    runtime_state_coordinator=RuntimeSnapshotCoordinator(registry),
-                ),
-            )
-
-            result = await runner.components.tool_execution.execute_allowed_tool(
-                AliasExecution(),
-                new_tool_call(
-                    name="read_file",
-                    args={"file_path": "/pal/references/task.yaml"},
-                    call_id="call_read",
-                ),
-            )
-
-            self.assertTrue(result.ok, result.text)
-            self.assertEqual(calls, ["read_file"])
-
-        asyncio.run(scenario())
-
-    def test_runner_binds_lsp_calls_to_isolated_workspace(self) -> None:
-        workspace = Path(tempfile.mkdtemp(prefix="pal_bunshin_lsp_workspace_"))
-        runner = BunshinRunner(
-            runtime_root=workspace.parent,
-            pack=BunshinInvocationPack(
-                invocation_id="inv_lsp",
-                goal="inspect code",
-                workspace={
-                    "repo_path": str(workspace),
-                    "primary_language": "cpp",
-                    "languages": ["c", "cpp"],
-                },
-            ),
-            bunshin_id="m_lsp",
-            run_id="r_lsp",
-            write_event=lambda _event: None,  # type: ignore[arg-type]
-            read_decision=lambda _timeout: None,  # type: ignore[arg-type]
-        )
-
-        direct = runner.components.tool_execution.tool_call_with_bunshin_defaults(
-            new_tool_call(name="op_lsp_definition", args={"file": "src/main.cpp", "line": 1, "character": 2})
-        )
-        nested = runner.components.tool_execution.tool_call_with_bunshin_defaults(
-            new_tool_call(
-                name="op_tool_call",
-                args={
-                    "name": "op_lsp_diagnostics",
-                    "args": {"file": "src/main.cpp"},
-                },
-            )
-        )
-        status = runner.components.tool_execution.tool_call_with_bunshin_defaults(
-            new_tool_call(name="op_lsp_status", args={})
-        )
-        shell = runner.components.tool_execution.tool_call_with_bunshin_defaults(
-            new_tool_call(name="op_exec_shell", args={"cmd": "pwd"})
-        )
-        explicit_shell = runner.components.tool_execution.tool_call_with_bunshin_defaults(
-            new_tool_call(
-                name="op_exec_shell",
-                args={"cmd": "pwd", "cwd": str(workspace / "src")},
-            )
-        )
-
-        self.assertEqual(direct.args["workspace_root"], str(workspace))
-        self.assertEqual(status.args["workspace_root"], str(workspace))
-        self.assertEqual(shell.args["cwd"], str(workspace))
-        self.assertEqual(explicit_shell.args["cwd"], str(workspace / "src"))
-        self.assertNotIn("primary_language", direct.args)
-        self.assertNotIn("lsp_setup", direct.args)
-        nested_args = dict(nested.args["args"])
-        self.assertEqual(nested_args["workspace_root"], str(workspace))
-        self.assertNotIn("languages", nested_args)
-        self.assertNotIn("lsp_setup", nested_args)
 
 
 class BunshinLLMTransportBoundaryTests(unittest.TestCase):

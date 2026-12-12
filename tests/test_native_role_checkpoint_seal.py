@@ -108,65 +108,8 @@ def test_native_seal_direct_no_exceptions_receipt(native_module, tmp_path, case)
         assert direct["envelope"] == envelope == "" and code != 0
 
 
-def test_selected_worker_checkpoint_data_facade_uses_bound_native_codec(native_module, tmp_path, monkeypatch):
-    from pal.bunshin import checkpoint as legacy
-    from pal.bunshin.runner_components.models import BunshinRuntimeBundle
-    from pal.bunshin.runner_components.session_checkpoints import SessionCheckpoints
-    from pal.memory import MemoryService
-
-    ensure_runtime_snapshot_key(tmp_path)
-    output = tmp_path / "private" / "continuation-output.json"
-    metadata = {"agent_session": {"session_id": "session-1", "workflow_id": "workflow-1",
-                                  "stage_key": "module:module-a:implementation", "fencing_token": 1,
-                                  "continuation_output_path": str(output), "continuation_input_path": str(output)}}
-    private = _private_checkpoint()
-
-    class Snapshot:
-        async def snapshot(self, identity):
-            return {**private["runtime_snapshot"], **identity.to_dict()}
-
-    codec = NativeRoleCheckpointOpener(native_module)
-    bundle = BunshinRuntimeBundle(None, None, MemoryService(l2_store=None), None, Snapshot(), checkpoint_codec=codec)
-    component = SessionCheckpoints(None, None, None, None, None, None, SimpleNamespace(metadata=metadata), tmp_path)
-    monkeypatch.setattr(component, "agent_session_static_identity", lambda _bundle: {
-        "workflow_id": private["workflow_id"], "stage_key": private["stage_key"], "runtime_spec_hash": private["runtime_spec_hash"],
-    })
-    monkeypatch.setattr(component, "capture_coroutine_state", lambda *a, **kw: dict(private["coroutine_state"]))
-    monkeypatch.setattr(component, "continuation_is_restart_safe", lambda *a, **kw: True)
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("selected role checkpoint entered the portable codec")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(legacy, "seal_agent_session_checkpoint", forbidden)
-        patch.setattr(legacy, "open_agent_session_checkpoint", forbidden)
-        patch.setattr(legacy, "normalize_agent_session_checkpoint", forbidden)
-        asyncio.run(component.persist_agent_session_checkpoint(
-            bundle, SimpleNamespace(memory_service=bundle.memory_service), SimpleNamespace(),
-            initial_instruction="private fixture", response_keys=[],
-        ))
-        assert output.is_file()
-        restored = component.load_agent_session_checkpoint({}, session_id="session-1", bundle=bundle)
-        assert restored == private
-    assert open_agent_session_checkpoint(tmp_path, json.loads(output.read_text()), read_only=True) == private
 
 
-def test_selected_role_cold_composition_refuses_pre_sealing_image(native_module, tmp_path, monkeypatch):
-    from pal.bunshin.ipc import BUNSHIN_NATIVE_MODEL_RPC_ENV
-    from pal.bunshin.runner_components import runtime_build
-
-    class PreviousCodecImage:
-        ROLE_CHECKPOINT_AUTH_ENABLED = 5
-
-        def __getattr__(self, name):
-            return getattr(native_module, name)
-
-    monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: PreviousCodecImage())
-    monkeypatch.setattr(runtime_build, "PalV2Database", lambda *args, **kwargs: pytest.fail("codec failure entered runtime construction"))
-    with pytest.raises(RuntimeError, match="native role checkpoint authentication unavailable"):
-        runtime_build.build_slim_bunshin_runtime(tmp_path, llm_authority="manager_proxy", run_id="private-role-fixture")
-    assert not list(tmp_path.iterdir())
 
 
 

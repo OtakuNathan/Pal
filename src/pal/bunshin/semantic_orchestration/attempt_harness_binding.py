@@ -11,7 +11,7 @@ from pal.bunshin.semantic_orchestration.role_environment import (
     _refresh_verified_workspace_inputs,
 )
 from pal.bunshin.sandbox import _workspace_path_from_pack
-from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID, PAL_HARNESS_ID, native_role_harness_spec, pal_harness_spec
+from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID, PAL_HARNESS_ID, native_role_harness_spec
 from pal.bunshin.contracts import SubmissionInvariantError
 from pal.bunshin.semantic_orchestration.attempt_models import AssignmentReuse, BoundRoleHarness, PreparedRoleSession, PreparedRoleWorkspace, RoleAttemptRequest
 
@@ -35,9 +35,8 @@ class HarnessBinding:
         role_session = stage_role_session.role_session
         input_fingerprint = _assignment_input_fingerprint(assignment)
         harness_spec = harness_generation.select(role)
-        # A tuple, not a set: a spec's config is a mapping, and does not hash.
-        if harness_spec not in (pal_harness_spec(), native_role_harness_spec()):
-            raise ValueError("Bunshin role execution requires a built-in Pal harness")
+        if harness_spec != native_role_harness_spec():
+            raise ValueError("Bunshin role execution requires the built-in native Pal harness")
         # A historical Pal session keeps the generation used to encrypt its
         # checkpoint even when the installed Python or worker module moved.
         session_harness_id = str(
@@ -94,5 +93,5 @@ class HarnessBinding:
         return BoundRoleHarness(
             durable_prompt_reused=durable_prompt_reused, effective_harness_generation=effective_harness_generation,
             harness_spec=harness_spec, input_fingerprint=input_fingerprint, pack=pack,
-            pal_checkpoint_capable=(harness_spec.harness_id == PAL_HARNESS_ID),
+            pal_checkpoint_capable=False,
         )

@@ -20899,3 +20899,40 @@ Verified:
   `PYTHONPATH`, real startup, 1 turn over local socket, `/quit` shutdown):
   rc=0, 0 errors from 0 contexts, 0 definite/indirect/possible loss (5,770 bytes
   in 21 blocks still reachable).
+
+### Stage 6 Bunshin cutover: native roles as the sole built-in harness; Python worker retired
+
+Bunshin role execution now runs exclusively on `pal-native` child processes;
+the Python worker entrypoint and its runtime composition have been deleted:
+
+- `src/pal/bunshin/harnesses.py`: `native_role_harness_spec(*, executable=None)`
+  honors `PAL_NATIVE_EXECUTABLE` when explicitly supplied for private
+  development builds and defaults to `installed_executable()`.
+  `builtin_harness_generation()` returns `single_harness_generation(native_role_harness_spec())`
+  only; `pal_harness_spec()` and `PAL_BUNSHIN_NATIVE_ROLES` are removed
+  (`PAL_HARNESS_ID` remains only as a historical DB-row recognition constant).
+- `AttemptHarnessBinding`, `AttemptPublication`, `AttemptWorkerExecution`,
+  `AttemptExecution`, `RoleAssignmentsStore`, and `RoleInvocationsStore` now
+  require and default to `NATIVE_ROLE_HARNESS_ID` (`pal_checkpoint_capable=False`);
+  the Python `worker_main` launch and stdout-JSONL event branches are removed.
+- Shared non-runner utilities (`numeric_values.py`, `host_web_runtime.py`) were
+  moved out of `runner_components/` into `src/pal/bunshin/`.
+- Deleted `src/pal/bunshin/worker_main.py`, `src/pal/bunshin/runner.py`, and
+  the entire `src/pal/bunshin/runner_components/` package (38 files, including
+  `runtime_build.py`, removing all 3 Stage 6 `LLMRuntime`/`MemoryService`
+  worker composition blockers).
+- Retired 18 Python-worker-exclusive test modules and trimmed retired-runner
+  test cases from shared Bunshin test files; updated harness/gateway/ownership
+  fixtures and `mypy-contracts.ini`.
+
+Verified:
+- `mypy --config-file mypy-contracts.ini`: 145 source files clean.
+- Full `tests/test_bunshin_*.py` suite (excluding the pre-existing baseline
+  `test_sandboxed_runner_honors_explicit_approval_policy`): 1,935 passed,
+  64 skipped, 0 failed.
+- All 10 native role/tool suites (`test_native_execution_tools.py`,
+  `test_native_bunshin_role_protocol.py`, `test_native_bunshin_native_role.py`,
+  `test_native_bunshin_role_root.py`, `test_native_bunshin_role_model_front.py`,
+  `test_native_skill_tools.py`, `test_native_artifact_tools.py`,
+  `test_native_web_search_tools.py`, `test_native_facet_settlement.py`,
+  `test_native_active_tools.py`): all passed.

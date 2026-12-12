@@ -14,7 +14,7 @@ from pal.bunshin.submission_drafts import SubmissionDraftContext, SubmissionDraf
 from pal.bunshin.submission_errors import role_gateway_error_kind
 from pal.foundation.sidecar import dispatch_sidecar_request
 from pal.shared.tool_protocol import new_tool_call
-from tests.test_bunshin_verifier_progress_evidence import verifier
+from tests.bunshin_verifier_fixture import verifier
 
 
 @pytest.fixture

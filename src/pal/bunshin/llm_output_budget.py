@@ -6,7 +6,7 @@ from typing import Any
 from pal.llm import EndpointResolver
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import LLMEndpointModel
-from pal.bunshin.runner_components.numeric_values import _optional_positive_int
+from pal.bunshin.numeric_values import _optional_positive_int
 
 
 def with_role_output_budget(endpoint: LLMEndpointModel | LLMEndpointSpec, value: Any) -> LLMEndpointModel | LLMEndpointSpec:

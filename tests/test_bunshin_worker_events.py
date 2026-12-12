@@ -15,97 +15,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pal.bunshin import worker_main
 from pal.bunshin.checkpoint import AgentSessionCheckpointError
 from pal.bunshin.contracts import PermanentEffectError
-from pal.bunshin.runner import BunshinRunner
 from pal.bunshin.semantic_orchestration.attempt_process_result import ProcessResult
 from pal.bunshin.semantic_orchestration.attempt_models import ExitedRoleProcess
 from pal.bunshin.worker_events import JsonLinePipe, WorkerEventDeliveryError, WorkerEventWriter
 from pal.execution.runtime import ExecutionRuntime
 from pal.shared import BunshinInvocationPack
-from tests.test_bunshin_completion_resume import make_bundle, make_runner, noop
-from tests.test_bunshin_failure_recovery import SingleToolModel, tool_results
 
 
 def progress(index):
     return {"event_kind": "progress", "payload": {"round": index}}
 
 
-@pytest.mark.parametrize("tool_fails", [False, True])
-@pytest.mark.parametrize("failure_phase", ["llm_round_started", "llm_round_completed", "invocation_finalizing"])
-def test_queued_progress_failure_preserves_tool_result_in_next_model_request(tmp_path, tool_fails, failure_phase):
-    async def scenario():
-        path = tmp_path / "input.txt"
-        path.write_text("real tool content")
-        bundle = make_bundle()
-        bundle.execution_runtime.mount_subtree(bundle.module_registry.require("execution"))
-        bundle.llm_runtime = SingleToolModel("read_file", path)
-        template = make_runner(tmp_path, output=tmp_path / "checkpoint.json")
-        pack = replace(template.pack, allowed_capabilities=["op_file_read"], workspace={"run_dir": str(tmp_path)})
-        failed = []
-
-        async def write(line):
-            value = json.loads(line)
-            if value["event"]["payload"].get("phase") == failure_phase:
-                failed.append(value)
-                raise OSError("progress-pipe-down")
-
-        executed = []
-        execute = ExecutionRuntime.execute_tool_async
-
-        async def run_tool(runtime, call, **kwargs):
-            executed.append(call.name)
-            if tool_fails:
-                raise ValueError("original tool error")
-            return await execute(runtime, call, **kwargs)
-
-        try:
-            async with WorkerEventWriter(write) as events:
-                runner = BunshinRunner(tmp_path, pack, pack.invocation_id, "queued-progress", events.write_event, noop)
-                with patch.object(ExecutionRuntime, "execute_tool_async", run_tool):
-                    await runner.components.agent_session.run_agent_loop(bundle)
-            assert failed
-            assert executed == ["read_file"]
-            assert len(bundle.llm_runtime.requests) == 2
-            result = next(item for item in tool_results(bundle.llm_runtime.requests[1]) if item.call_id == "call-1")
-            assert result.ok is not tool_fails
-            assert ("original tool error" if tool_fails else "real tool content") in result.content
-            assert "progress-pipe-down" not in result.content
-        finally:
-            bundle.execution_runtime.shutdown()
-
-    asyncio.run(scenario())
 
 
-def test_model_finishes_while_progress_sender_is_blocked(tmp_path):
-    async def scenario():
-        bundle = make_bundle()
-        runner = make_runner(tmp_path, output=tmp_path / "checkpoint.json")
-        blocked, release = asyncio.Event(), asyncio.Event()
-        wire = []
-
-        async def write(line):
-            blocked.set()
-            await release.wait()
-            wire.append(json.loads(line))
-
-        try:
-            async with WorkerEventWriter(write) as events:
-                runner.write_event = events.write_event
-                runner.components.reporter.write_event = events.write_event
-                try:
-                    text = await asyncio.wait_for(runner.components.agent_session.run_agent_loop(bundle), 5)
-                    await asyncio.wait_for(blocked.wait(), 5)
-                    assert text == "local synthetic answer 1"
-                    assert not wire
-                finally:
-                    release.set()
-            assert any(item["event"]["payload"].get("phase") == "llm_round_completed" for item in wire)
-        finally:
-            bundle.execution_runtime.shutdown()
-
-    asyncio.run(scenario())
 
 
 def test_queue_capacity_applies_backpressure_and_preserves_order():
@@ -342,98 +266,10 @@ def test_interrupted_frame_cannot_be_followed_by_another_frame():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("message", ["primary failure", "filename-\udcff"])
-def test_worker_main_flushes_progress_terminal_and_primary_worker_error(monkeypatch, capsys, message):
-    async def run(*args):
-        write_event = args[-1]
-        await write_event({"event_kind": "progress", "payload": {"phase": "llm_round_completed"}})
-        await write_event({"event_kind": "terminal", "payload": {"status": "failed", "error": message}})
-        raise ValueError(message)
-
-    monkeypatch.setattr(worker_main, "_run", run)
-    assert worker_main.main(["--runtime-root", "unused", "--pack-json", "unused",
-        "--bunshin-id", "session", "--run-id", "run"]) == 1
-    wire = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [item["event"]["event_kind"] for item in wire[:-1]] == ["progress", "terminal"]
-    assert wire[-1]["kind"] == "worker_error"
-    assert wire[-1]["error"].endswith(f"ValueError: {message.replace(chr(0xdcff), chr(0xfffd))}")
-    assert "Traceback" in wire[-1]["error"]
-    wire[-1]["error"].encode("utf-8")
-    assert wire[-1]["failure_diagnostic"]["error_type"] == "ValueError"
 
 
-@pytest.mark.parametrize("message", ["primary failure", "filename-\udcff"])
-def test_closed_stdout_preserves_primary_worker_error_on_stderr(monkeypatch, message):
-    class ClosedOutput(io.StringIO):
-        def write(self, text):
-            raise BrokenPipeError("stdout closed")
-
-    async def run(*args):
-        raise ValueError(message)
-
-    errors = io.StringIO()
-    monkeypatch.setattr(worker_main, "_run", run)
-    monkeypatch.setattr("sys.stdout", ClosedOutput())
-    monkeypatch.setattr("sys.stderr", errors)
-    assert worker_main.main(["--runtime-root", "unused", "--pack-json", "unused",
-        "--bunshin-id", "session", "--run-id", "run"]) == 1
-    fallback = json.loads(errors.getvalue().splitlines()[-1])
-    assert fallback["kind"] == "worker_event_fallback"
-    wire = fallback["message"]
-    assert wire["kind"] == "worker_error"
-    assert wire["error"].endswith(f"ValueError: {message.replace(chr(0xdcff), chr(0xfffd))}")
-    assert "Traceback" in wire["error"]
-    wire["error"].encode("utf-8")
 
 
-@pytest.mark.parametrize("permanent", [False, True])
-def test_runner_suppressed_terminal_write_failure_retains_root_and_retry_policy(tmp_path, monkeypatch, permanent):
-    class ClosedOutput(io.StringIO):
-        def write(self, text):
-            raise BrokenPipeError("stdout closed")
-
-    bundle = make_bundle()
-    original = (AgentSessionCheckpointError if permanent else ValueError)("original runner failure")
-    errors = io.StringIO()
-    errors.write("library log without a newline")
-    monkeypatch.setattr("sys.stdout", ClosedOutput())
-    monkeypatch.setattr("sys.stderr", errors)
-
-    async def run(*args):
-        runner = make_runner(tmp_path, output=tmp_path / "checkpoint.json", write_event=args[-1])
-        runner.runtime_bundle = bundle
-        monkeypatch.setattr(runner.components.invocation, "run_invocation", AsyncMock(side_effect=original))
-        return await runner.run()
-
-    monkeypatch.setattr(worker_main, "_run", run)
-    try:
-        assert worker_main.main(["--runtime-root", "unused", "--pack-json", "unused",
-            "--bunshin-id", "session", "--run-id", "run"]) == 1
-        repository = MagicMock()
-        repository.role_assignments.read_role_assignment.return_value = {}
-        checkpoints = MagicMock()
-        checkpoints.publish_agent_session_checkpoint.return_value = None
-        command = SimpleNamespace(fencing_token=1, invocation_id="session")
-        admission = SimpleNamespace(assignment_lease=SimpleNamespace(fencing_token=1),
-            assignment_lease_resource="lease", attempt={"attempt_id": "attempt"})
-        exited = ExitedRoleProcess(events=[], worker_error="", owner=SimpleNamespace(
-            returncode=1, stderr=errors.getvalue().encode("utf-8")))
-        with pytest.raises(PermanentEffectError if permanent else RuntimeError) as caught:
-            asyncio.run(ProcessResult(repository, checkpoints).execute(
-                command, admission, SimpleNamespace(continuation_output_path=None),
-                SimpleNamespace(pack=None), SimpleNamespace(pal_checkpoint_capable=False),
-                SimpleNamespace(assignment={"assignment_id": "assignment"}), exited,
-            ))
-        assert "original runner failure" in str(caught.value)
-        assert "worker_diagnostic=" in str(caught.value)
-        if permanent:
-            repository.role_retries.queue_role_attempt_retry.assert_not_called()
-        else:
-            queued = repository.role_retries.queue_role_attempt_retry.call_args.kwargs
-            assert queued["error_kind"] == "runner_failure"
-            assert "original runner failure" in queued["error_text"]
-    finally:
-        bundle.execution_runtime.shutdown()
 
 
 def test_stdout_terminal_policy_takes_precedence_over_stderr_fallback():
@@ -492,32 +328,3 @@ def test_zero_exit_control_terminal_is_recovered_without_overriding_submission_r
     repository.role_retries.queue_role_attempt_retry.assert_not_called()
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_real_harness_entrypoint_flushes_native_stdout_before_exit(fails):
-    module = "pal.bunshin.worker_main"
-    script = f'''
-import importlib, sys
-module = importlib.import_module({module!r})
-async def run(*args):
-    write = args[-1]
-    for index in range(50):
-        await write({{"event_kind": "progress", "payload": {{"round": index}}}})
-    await write({{"event_kind": "terminal", "payload": {{"status": "completed"}}}})
-    if {fails!r}:
-        raise ValueError("primary harness failure")
-    return 0
-module._run = run
-sys.argv = ["worker", "--runtime-root", "unused", "--pack-json", "unused",
-            "--bunshin-id", "session", "--run-id", "run"]
-sys.exit(module.main())
-'''
-    completed = subprocess.run([sys.executable, "-c", script], capture_output=True,
-        text=True, timeout=30, cwd=Path(__file__).resolve().parents[1])
-    assert completed.returncode == (1 if fails else 0), completed.stderr
-    wire = [json.loads(line) for line in completed.stdout.splitlines()]
-    assert [item["event"]["payload"]["round"] for item in wire[:50]] == list(range(50))
-    assert wire[50]["event"]["event_kind"] == "terminal"
-    assert len(wire) == (52 if fails else 51)
-    if fails:
-        assert wire[-1]["error"].endswith("ValueError: primary harness failure")
-        assert "Traceback" in wire[-1]["error"]

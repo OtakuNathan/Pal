@@ -295,36 +295,6 @@ def test_manager_and_local_case_status_and_input_gates_agree(verifier, case_chan
     assert set(manager).issubset(local['blockers'])
 
 
-def test_runner_records_bound_ordinary_execution_and_edit_invalidates_it(verifier):
-    from pal.bunshin.runner import BunshinRunner
-    fixture, workspace, probe, _, runtime, _ = verifier
-    async def noop(*args, **kwargs):
-        pass
-    from pal.core.runtime import PalCore
-    from pal.execution import register_with_core
-    core = build_core()
-    register_with_core(core.context)
-    core.publish_module_capabilities('execution')
-    real_runtime = core.context.execution_runtime
-    runtime = BunshinScopedExecutionRuntime(real_runtime, [*runtime.allowed_capabilities, 'op_exec_shell'],
-                                            workspace=workspace)
-    pack = BunshinInvocationPack(invocation_id=workspace['invocation_id'], workspace=workspace,
-                                 allowed_capabilities=list(runtime.allowed_capabilities))
-    runner = BunshinRunner(runtime_root=fixture.runtime_root, pack=pack, bunshin_id='test', run_id='test',
-                           write_event=noop, read_decision=noop)
-    refs = runner.components.review_evidence.review_tool_evidence_refs
-    runtime.workspace['review_tool_evidence_refs'] = refs
-    result = asyncio.run(runner.components.tool_execution.execute_allowed_tool(runtime, new_tool_call(
-        name='run_shell', args={'cmd': f'{sys.executable} tests/router/verifier/probe.py'}, call_id='ordinary',
-    )))
-    assert result.ok, result.llm_text
-    assert len(refs) == 1 and refs[0]['ok'] and refs[0]['verification_binding']['corpus']
-    from pal.bunshin.verification_readiness import current_verification_receipts
-    assert not current_verification_receipts(refs, workspace)[0]['stale']
-    probe.write_text('assert 4 == 4\n')
-    assert current_verification_receipts(refs, workspace)[0]['stale']
-    runtime._execution.runtime.shutdown()
-    real_runtime.shutdown()
 
 
 def test_legacy_receipt_history_loads_but_requires_fresh_validation(verifier):

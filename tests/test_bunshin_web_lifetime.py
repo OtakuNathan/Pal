@@ -184,7 +184,7 @@ def test_runtime_close_finishes_once_through_repeated_cancellation(tmp_path, mon
 
 
 def test_admitted_request_finishes_lazy_construction_after_shutdown_starts(tmp_path, monkeypatch):
-    from pal.bunshin.runner_components import host_web_runtime
+    from pal.bunshin import host_web_runtime
     manager = BunshinManager(tmp_path)
     run = add_run(manager)
     monkeypatch.setattr(manager.semantic_orchestrator, 'stop_background_workers', AsyncMock())

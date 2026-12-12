@@ -226,7 +226,7 @@ class PendingSettlementRecoveryTests(unittest.TestCase):
         self.assertEqual(self.repository.role_assignments.read_role_assignment(self.assignment["assignment_id"])["state"], "settled")
 
     async def _new_verifier_assignment(self):
-        from pal.bunshin.harnesses import BunshinHarnessRegistryGeneration, pal_harness_spec
+        from pal.bunshin.harnesses import BunshinHarnessRegistryGeneration, native_role_harness_spec
         from pal.bunshin.semantic_orchestration.attempt_assignment_reuse import AssignmentReuse
         from pal.bunshin.semantic_orchestration.attempt_models import AttemptReplay, PreparedRolePrompt, RoleAttemptRequest
         from pal.bunshin.semantic_orchestration.attempt_prompt_construction import PromptConstruction
@@ -241,7 +241,7 @@ class PendingSettlementRecoveryTests(unittest.TestCase):
             module_work_view_ref=self.artifacts.put_json({"module_name": "archive_verify"}, artifact_type="ModuleWorkViewArtifact"),
             candidate_diff_ref=self.fx.candidate_ref,
         )
-        spec = pal_harness_spec()
+        spec = native_role_harness_spec()
         workspace = SimpleNamespace(
             binding=self.binding, binding_ref=self.binding_ref.to_dict(), bound_input_entries=[], bound_reference_refs=refs,
             contract_authoring=False, family_policies=dict(self.binding.get("policies") or {}), llm_policy={}, mode="module", role="verifier",

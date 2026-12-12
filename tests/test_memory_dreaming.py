@@ -1,7 +1,6 @@
 from __future__ import annotations
 from tests.llm_fakes import NonStreamingLLM
 
-from pal.bunshin.runner_components.results import Results
 
 import asyncio
 import json
@@ -741,35 +740,3 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
             await pipeline.process(clusters)
         self.assertEqual(len(llm.calls), 1)
 
-    async def test_worker_runtime_restarts_with_its_workflow_generation(self):
-        from pal.bunshin.runner_components.artifacts import Artifacts
-        from pal.bunshin.runner_components.memory_results import MemoryResults
-        from pal.bunshin.runner_components.status import Status
-        from pal.shared import BunshinInvocationPack
-        from pal.bunshin.runner_components.runtime_build import build_slim_bunshin_runtime
-        self.storage.pin("workflow")
-        result, _ = await self.run_dream()
-        self.assertEqual(result["status"], "completed", result)
-        for _ in range(2):
-            bundle = build_slim_bunshin_runtime(self.storage.root.parent, llm_authority="none", memory_workflow_id="workflow")
-            try:
-                self.assertEqual(bundle.memory_generation_id, self.head)
-                provider = bundle.memory_service._resolve_l3_provider()
-                self.assertIsNotNone(provider.repository.get_document(self.refs[0]))
-                self.assertTrue(provider.read_only)
-                self.assertFalse(provider.indexes_writable)
-                from pal.memory.contracts import MemoryQuery
-                recalled = provider.recall(MemoryQuery(mem_ref=self.refs[0]))
-                self.assertEqual(recalled.metadata["lookup_status"], "found")
-                self.assertIsNone(bundle.memory_service.l2_store)
-                memory = MemoryResults(run_id="workflow")
-                memory.bind_generation(bundle.memory_generation_id, bundle.memory_service)
-                results = Results(
-                    artifacts=Artifacts(BunshinInvocationPack(invocation_id="workflow")),
-                    memory_results=memory, status=Status(),
-                )
-                payload = results.terminal_payload("completed", "Done")
-                self.assertEqual(payload["memory_generation_id"], self.head)
-                self.assertIn(self.refs[0], payload["memory_refs"])
-            finally:
-                await bundle.close()

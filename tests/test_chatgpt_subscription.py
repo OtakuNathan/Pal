@@ -673,63 +673,8 @@ def test_api_http_errors_keep_existing_retry_classification():
     assert _classify_retry_error(exc) == "rate_limit"
 
 
-def test_bunshin_proxy_preserves_subscription_failure(tmp_path):
-    import asyncio
-    from tests.test_bunshin_llm_transport import _manager
-    from pal.bunshin.manager import BunshinRunState
-    from pal.bunshin.ipc import start_manager_server, cleanup_manager_endpoint
-    from pal.bunshin.llm_transport import ManagerProxyTransport
-    from pal.llm.repository import LLMEndpointRepository
-    from pal.shared import BunshinInvocationPack
-
-    async def scenario():
-        database, manager = _manager(tmp_path)
-        ep = LLMEndpointRepository().upsert(**{**vars(endpoint()), "endpoint_id": "chatgpt-account-model", "provider": "chatgpt"})
-        manager.runs["run-1"] = BunshinRunState(
-            bunshin_id="bunshin-1", run_id="run-1", pack=BunshinInvocationPack(invocation_id="bunshin-1"),
-        )
-        class Transport:
-            def frames(self, ep, req):
-                raise ChatGPTError(QUOTA_CODE, status=429, request_id="request-id")
-                yield
-        manager.llm_proxy.transport = Transport()
-        server, _ = await start_manager_server(tmp_path, manager._handle_client)
-        try:
-            proxy = ShapeEndpointInvoker(transport=ManagerProxyTransport(tmp_path, "run-1", request_timeout_seconds=2))
-            with pytest.raises(ChatGPTError) as error:
-                await asyncio.to_thread(proxy.invoke, ep, request())
-            assert error.value.code == QUOTA_CODE
-            assert error.value.status == 429
-            assert error.value.request_id == "request-id"
-        finally:
-            server.close()
-            await server.wait_closed()
-            await cleanup_manager_endpoint(tmp_path)
-            database.close()
-    asyncio.run(scenario())
 
 
-def test_bunshin_quota_blocks_instead_of_worker_retry():
-    import asyncio
-    from pal.bunshin.runner_components.llm_rounds import LlmRounds
-    from pal.core.turns import EffectResult
-    from pal.llm.runtime import _failure_result
-    from pal.shared import RuntimeStatus
-    blocked = []
-    # Quota must short-circuit before any completion heuristics or reporter.
-    rounds = LlmRounds(
-        completion=None, control=None, heartbeat=None, prompt_context=None, reporter=None,
-        status=SimpleNamespace(block=blocked.append, diagnostics=[]), text_deliverables=None, tool_session=None, pack=None,
-    )
-    failure = ChatGPTError(QUOTA_CODE)
-    state = SimpleNamespace(llm_round_count=1)
-    result = EffectResult(status=RuntimeStatus.OK, payload=_failure_result(failure.user_message, exc=failure))
-    assert asyncio.run(rounds.postprocess_bunshin_llm_round(state, result)) is result
-    assert blocked == [failure.user_message]
-    assert len(rounds.status.diagnostics) == 1
-    assert QUOTA_CODE in rounds.status.diagnostics[0]
-    assert "Provider metadata" in rounds.status.diagnostics[0]
-    assert state.llm_round_count == 0
 
 
 def test_catalog_reasoning_replaces_legacy_off_and_reports_unsupported(monkeypatch, capsys):

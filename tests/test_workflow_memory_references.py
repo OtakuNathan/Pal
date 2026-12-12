@@ -13,7 +13,6 @@ from pal.bunshin.contracts import AggregateSnapshot, AggregateType
 from pal.bunshin.manager import BunshinManager
 from pal.bunshin.memory_binding import workflow_memory_binding, reconcile_workflow_memory_references
 from pal.bunshin.repository import BunshinRepository
-from pal.bunshin.runner_components import runtime_build
 from pal.foundation import utc_now
 from pal.memory.contracts import L3CommitRequest
 from pal.memory.embedding import HashingEmbedder
@@ -40,21 +39,6 @@ def store_workflow(repository, workflow_id, state):
             state=state, version=1, payload={}, created_at=stamp, updated_at=stamp))
 
 
-def test_workflow_borrows_its_generation_without_copying_and_observes_same_generation_writes(tmp_path, generation):
-    storage, provider = generation
-    repository = BunshinRepository(tmp_path)
-    with workflow_memory_binding(tmp_path, repository, 'workflow'):
-        store_workflow(repository, 'workflow', 'CREATED')
-    memory = runtime_build.build_role_memory(tmp_path, service=MemoryService(), workflow_id='workflow')
-    try:
-        assert Path(memory.provider.repository.database.database.removeprefix('file:').removesuffix('?mode=ro')) == storage.path(storage.current())
-        saved = provider.commit(L3CommitRequest(kind='fact', summary='Added after binding', search_text='after binding'))
-        assert memory.provider.repository.get_document(saved.document_id) is not None
-        assert memory.provider.embedding_provider.dimension == 24
-        assert memory.provider.read_only
-        assert not (storage.root / 'workflow_snapshots').exists()
-    finally:
-        memory.close()
 
 
 def test_terminal_workflow_releases_without_dreaming_and_preserves_generic_reader_pins(tmp_path, generation):
@@ -98,24 +82,6 @@ with workflow_memory_binding(root,BunshinRepository(root),'interrupted'):
         storage.pinned('interrupted')
 
 
-def test_failed_role_construction_closes_the_generation_reader(tmp_path, generation, monkeypatch):
-    storage, _ = generation
-    storage.pin('workflow')
-    owned = []
-    original = runtime_build.build_role_memory
-    def remember(*args, **kwargs):
-        result = original(*args, **kwargs)
-        owned.append(result)
-        return result
-    monkeypatch.setattr(runtime_build, 'build_role_memory', remember)
-    monkeypatch.setattr('pal.execution.worker_extensions.activate_worker_extension', lambda *args, **kwargs: None)
-    def fail(*args):
-        raise RuntimeError('publication failed')
-    monkeypatch.setattr(runtime_build, 'register_l3_with_core', fail)
-    with pytest.raises(RuntimeError, match='publication failed'):
-        runtime_build.build_slim_bunshin_runtime(tmp_path, llm_authority='none', memory_workflow_id='workflow')
-    assert owned[0].provider.repository.database.is_closed()
-    assert owned[0].provider.repository.connection_lease is None
 
 
 def test_manager_workflow_creation_does_not_block_its_loop_and_drains_cancellation(tmp_path, monkeypatch):

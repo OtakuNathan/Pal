@@ -18,7 +18,7 @@ import pytest
 
 from pal.bunshin.config import bunshin_db_path
 from pal.bunshin.contracts import ActionEnvelope, AggregateType, SubmissionInvariantError
-from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID, PAL_HARNESS_ID, native_role_harness_spec, pal_harness_spec
+from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID, native_role_harness_spec
 from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV, start_role_gateway_server
 from pal.bunshin.native_role_attempt import NativeRoleAttempt
 from pal.bunshin.native_tools import ROLE_PACK_FILENAME, register_native_tools, write_role_pack
@@ -359,7 +359,6 @@ def test_harness_binding_marks_only_python_worker_checkpoint_capable(tmp_path: P
             )
         )
 
-    assert run_for(pal_harness_spec()).pal_checkpoint_capable is True
     assert run_for(native_role_harness_spec()).pal_checkpoint_capable is False
 
 

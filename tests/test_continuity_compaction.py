@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from pal.bunshin.compact import BunshinCompactionPolicy
-from pal.bunshin.runner_components.adapters import _BunshinLLMRuntimeAdapter
 from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine, CompactionSnapshot
 from pal.llm.continuity_compaction import COMPACTION_SCHEMA_CONTINUITY_V1, CONTINUITY_FIELDS
 from pal.llm.resident_compaction import PalCompactionPolicy
@@ -140,26 +139,6 @@ def test_replay_keeps_prefix_tools_and_resolved_generation_settings(shape, polic
         assert after.get(key) == before.get(key)
 
 
-def test_bunshin_anchor_retention_and_adapter_are_scope_isolated_and_bounded():
-    coordinator = PromptCacheCoordinator(max_scope_count=2)
-    context = _astra_context()
-    requests = {}
-    for scope in ("bunshin:a", "bunshin:b"):
-        request = replace(_request(), logical_scope_id=scope)
-        requests[scope] = request
-        coordinator.plan(request, context, OpenAIResponseCodec().encode(request, context))
-    base = SimpleNamespace(prompt_cache_eligible_anchor_request=coordinator.eligible_anchor_request,
-                           prompt_cache_confirmed_anchor_request=coordinator.confirmed_anchor_request)
-    adapter = _BunshinLLMRuntimeAdapter(None, None, base, None)
-    for scope, request in requests.items():
-        anchor = adapter.prompt_cache_eligible_anchor_request(logical_scope_id=scope)
-        assert anchor["request"] == replace(request, messages=request.messages[:-1])
-        assert anchor["anchor_message_id"] == request.messages[-2].message_id
-        assert anchor["read_confirmed"] is False
-    assert adapter.prompt_cache_eligible_anchor_request(logical_scope_id="pal:resident") == {}
-    request = replace(_request(), logical_scope_id="bunshin:c")
-    coordinator.plan(request, context, OpenAIResponseCodec().encode(request, context))
-    assert len(coordinator._anchor_evidence) <= 2
 
 
 def test_eager_plan_material_reaches_real_compact_without_cache_ack():

@@ -507,7 +507,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             "src/pal/control/routing.py",
             "src/pal/control/handler.py",
             "src/pal/proactive/background_dispatch.py",
-            "src/pal/bunshin/runner.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -596,7 +595,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertFalse((ROOT / "src/pal/llm/adapters.py").exists())
         for relative_path in (
             "src/pal/llm/runtime.py",
-            "src/pal/bunshin/runner.py",
             "src/pal/wizard/runtime.py",
         ):
             content = (ROOT / relative_path).read_text(encoding="utf-8")

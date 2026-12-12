@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 from pal.foundation import utc_now
 from pal.bunshin.contracts import AggregateType
+from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID
 from pal.bunshin.role_protocol import RoleSessionAction
 from pal.bunshin.storage.artifacts import ArtifactsStore
 from pal.bunshin.storage.connection_contracts import DatabasePort
@@ -33,7 +34,7 @@ class RoleInvocationsStore:
         role: str,
         mode: str,
         role_profile_id: str,
-        harness_id: str = "pal",
+        harness_id: str = NATIVE_ROLE_HARNESS_ID,
         harness_generation: str = "",
         family_binding_sha: str,
         authoring_contract_version: str,

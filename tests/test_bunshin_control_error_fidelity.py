@@ -10,11 +10,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from pal.bunshin import worker_main
 from pal.bunshin.contracts import AggregateType, PermanentEffectError
 from pal.bunshin.orchestration import BunshinOutboxProcessor
 from pal.bunshin.process_lifecycle import WorkerProcessOwner
-from pal.bunshin.runner import BunshinRunner, BunshinLLMRetryableError
 from pal.bunshin.semantic_orchestration.attempt_models import CollectedRoleTerminal, ExitedRoleProcess
 from pal.bunshin.semantic_orchestration.attempt_process_result import ProcessResult
 from pal.bunshin.semantic_orchestration.attempt_terminal_validation import TerminalValidation
@@ -31,7 +29,6 @@ from pal.foundation.diagnostics import exception_report
 from pal.llm import generation_result_from_values
 from pal.memory.contracts import MemoryCompactResult
 from pal.memory import MemoryService
-from tests.test_bunshin_completion_resume import make_runner
 
 
 def failure(message="worker failed"):
@@ -49,29 +46,8 @@ def assert_diagnostic(text):
     assert "hidden-secret" not in text
 
 
-def test_worker_wire_preserves_exception_group_and_causes(monkeypatch, capsys):
-    async def run(*args):
-        raise ExceptionGroup("worker shutdown failed", [failure(), ValueError("second cleanup failure")])
-    monkeypatch.setattr(worker_main, "_run", run)
-    assert worker_main.main(["--runtime-root", "/unused", "--pack-json", "/unused",
-                             "--bunshin-id", "b", "--run-id", "r"]) == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert_diagnostic(payload["error"])
-    assert "second cleanup failure" in payload["error"]
 
 
-def test_terminal_delivery_failure_retains_primary_and_cleanup_errors():
-    runner = object.__new__(BunshinRunner)
-    runner.components = SimpleNamespace(
-        invocation=SimpleNamespace(close_execution_work=AsyncMock(side_effect=failure("cleanup failed"))),
-        reporter=SimpleNamespace(emit=AsyncMock(side_effect=OSError("terminal pipe failed"))),
-    )
-    with pytest.raises(RuntimeError) as caught:
-        asyncio.run(runner._report_terminal_after_cleanup(None, {"status": "failed", "error": "original operation failed"}))
-    text = exception_report(caught.value)
-    assert_diagnostic(text)
-    assert "original operation failed" in text
-    assert "cleanup failed" in text and "terminal pipe failed" in text
 
 
 def test_confirmed_writer_failure_keeps_nested_cause():
@@ -230,57 +206,10 @@ def test_zero_exit_missing_terminal_retains_worker_error():
     assert_diagnostic(repository.role_retries.queue_role_attempt_retry.call_args.kwargs["error_text"])
 
 
-def test_blocked_terminal_retains_full_reason_and_secondary_failure(tmp_path):
-    runner = make_runner(tmp_path, output=tmp_path / "checkpoint")
-    runner.components.status.classify_blocker("completion_gate_stalled")
-    full = "x" * 1000 + " root cause at end"
-    payload = runner.components.results.terminal_payload("blocked", full)
-    payload["cleanup_error"] = {"error": "cleanup failed"}
-    _, details, directive = _worker_terminal_failure([{"event_kind": "terminal", "payload": payload}])
-    assert len(payload["summary"]) <= 500
-    assert full in details and "cleanup failed" in details
-    assert directive == "do_not_retry"
 
 
-@pytest.mark.parametrize("completed", [False, True])
-def test_provider_metadata_survives_worker_retry_or_evidence_fallback(tmp_path, monkeypatch, completed):
-    runner = make_runner(tmp_path, output=tmp_path / "checkpoint")
-    rounds = runner.components.llm_rounds
-    monkeypatch.setattr(rounds.completion, "completion_evidence_present", lambda: completed)
-    monkeypatch.setattr(rounds.completion, "artifact_completion_evidence_present", lambda: completed)
-    monkeypatch.setattr(rounds.completion, "completion_evidence_fallback_text", lambda text: "durable submission exists")
-    response = generation_result_from_values(text="provider failed", finish_reason="error").response
-    response = replace(response, message=replace(response.message, metadata={"provider_error": exception_report(failure())}))
-    outcome = SimpleNamespace(response=response, finish_reason="error", text="provider failed")
-    state = SimpleNamespace(llm_round_count=1)
-    call = rounds.postprocess_bunshin_llm_round(state, EffectResult(status="ok", payload=outcome))
-    if completed:
-        result = asyncio.run(call)
-        assert result.payload.finish_reason == "stop"
-        payload = runner.components.results.terminal_payload("completed", "submission exists")
-        assert_diagnostic(json.dumps(payload["diagnostics"]))
-    else:
-        with pytest.raises(BunshinLLMRetryableError) as caught:
-            asyncio.run(call)
-        assert_diagnostic(str(caught.value))
 
 
-def test_item_conflict_blocks_role_with_provider_reason(tmp_path, monkeypatch):
-    runner = make_runner(tmp_path, output=tmp_path / "checkpoint")
-    rounds = runner.components.llm_rounds
-    monkeypatch.setattr(rounds.completion, "completion_evidence_present", lambda: False)
-    # An unrelated artifact must not disguise the deterministic provider error.
-    monkeypatch.setattr(rounds.completion, "artifact_completion_evidence_present", lambda: True)
-    response = generation_result_from_values(text="Provider rejected input (409 item_conflict)",
-                                             finish_reason="error").response
-    response = replace(response, message=replace(response.message,
-        metadata={"failure_kind": "item_conflict"}))
-    outcome = SimpleNamespace(response=response, finish_reason="error", text=response.text)
-    result = asyncio.run(rounds.postprocess_bunshin_llm_round(
-        SimpleNamespace(llm_round_count=1), EffectResult(status="ok", payload=outcome)))
-    assert result.payload.finish_reason == "error"
-    assert runner.components.status.blocked_kind == "provider_item_conflict"
-    assert "409 item_conflict" in runner.components.status.blocked_summary
 
 
 def test_failure_artifact_preserves_nested_cause():
