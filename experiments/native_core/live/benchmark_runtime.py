@@ -25,7 +25,46 @@ from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.socket_client import default_socket_path
 from pal.tty.session import SocketSession
-from pal.wizard import WizardService
+
+
+LEGACY_REVISION = "278746586f47da59a16db6e36b60e8378a3792bf"
+
+
+def resident_command(root: Path, backend: str) -> list[str]:
+    """Run the independent installed entry or a pinned out-of-tree Python oracle."""
+    args = ["run", "--runtime-root", str(root.resolve())]
+    if backend == "native":
+        from pal.native_launch import installed_executable, installed_language_location
+
+        binary = installed_executable()
+        if build := os.environ.get("PAL_NATIVE_MODEL_BUILD"):
+            binary = Path(build).resolve() / "pal-native"
+        if not binary.is_file():
+            raise RuntimeError(f"Missing native resident at {binary}")
+        python, package = installed_language_location()
+        return [str(binary), *args, "--installed-language-python", python, "--installed-language-path", package]
+    if backend != "python":
+        raise ValueError(f"Unknown resident backend {backend!r}")
+    checkout = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not checkout:
+        raise RuntimeError("Set PAL_NATIVE_CATALOGUE_LEGACY_ROOT to the independent legacy checkout")
+    legacy = Path(checkout).resolve()
+    git = ["git", "-C", str(legacy)]
+    if (subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != LEGACY_REVISION
+            or subprocess.check_output([*git, "status", "--porcelain", "--", "src"])):
+        raise RuntimeError("Independent legacy source revision or working tree changed")
+    # Ignore PYTHONPATH and verify the package before starting the private resident.
+    bootstrap = """
+from pathlib import Path
+import runpy, sys
+source = Path(sys.argv.pop(1))
+sys.path.insert(0, str(source))
+import pal
+if not Path(pal.__file__).resolve().is_relative_to(source):
+    raise RuntimeError("legacy import escaped the pinned source")
+runpy.run_module("pal.main", run_name="__main__", alter_sys=True)
+"""
+    return [sys.executable, "-I", "-c", bootstrap, str(legacy / "src"), *args]
 
 
 def process_metrics(pid: int) -> tuple[float, int, int]:
@@ -37,41 +76,50 @@ def process_metrics(pid: int) -> tuple[float, int, int]:
     return cpu_seconds, memory["Pss:"], memory["Rss:"]
 
 
-def provision(root: Path, provider_url: str | None = None) -> None:
-    provisioned = WizardService().provision_stub_runtime(root)
+def provision(root: Path, provider_url: str) -> None:
+    from pal.foundation import PalV2Database
+    from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+    from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
+    import sqlite3
+
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    binary = resident_command(root, "native")[0]
+    subprocess.run([binary, "init-storage", "--runtime-root", str(root)], check=True, stdout=subprocess.PIPE)
+    db = PalV2Database(root / "pal.sqlite3")
     try:
-        endpoint = LLMEndpointRepository().get("stub-stub-model")
-        endpoint.context_window = 200_000
-        endpoint.max_output_tokens = 8192
-        endpoint.save()
-        if provider_url is None:
-            RuntimeSettingRepository().set_active_llm_endpoint_id("stub-stub-model")
-        else:
-            LLMEndpointRepository().upsert(endpoint_id="test-loopback", provider="test", model_id="loopback",
-                display_name="Private loopback", wire_shape="openai_completion", base_url=provider_url,
-                auth_kind="api_key_ref", credential_ref="PAL_BENCHMARK_LOCAL_KEY",
-                context_window=200000, max_output_tokens=8192, thinking_levels_blob=["off"],
-                default_thinking_level="off", supports_tools=True, supports_streaming=True, supports_vision=False,
-                input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0,
-                enabled=True, capabilities_blob={})
-            RuntimeSettingRepository().set_active_llm_endpoint_id("test-loopback")
+        db.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+        LLMEndpointRepository().upsert(
+            endpoint_id="test-loopback", provider="test", model_id="loopback", display_name="Private loopback",
+            wire_shape="openai_completion", base_url=provider_url, auth_kind="api_key_ref",
+            credential_ref="PAL_BENCHMARK_LOCAL_KEY", context_window=200000, max_output_tokens=8192,
+            thinking_levels_blob=["off"], default_thinking_level="off", supports_tools=True, supports_streaming=True,
+            supports_vision=False, input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0,
+            enabled=True, capabilities_blob={"native_model": {"assembly": "default_assembly",
+                "common_strategy": "common_strategies", "replay_contract": "fixture:benchmark", "options": {}}})
+        RuntimeSettingRepository().set_active_llm_endpoint_id("test-loopback")
+        EncryptedFileSecretStore(root / "secrets.json").set_secret(SecretRef("PAL_BENCHMARK_LOCAL_KEY"), "local-only-benchmark")
     finally:
-        provisioned.database.close()
+        db.close()
+    with contextlib.closing(sqlite3.connect(root / "pal.sqlite3")) as conn, conn:
+        conn.execute(
+            "INSERT INTO channel_endpoints(endpoint_id, channel_kind, binding_key, enabled, segment_by_default, "
+            "preserve_code_blocks, supports_typing, supports_receipt_marker, supports_message_edit, binding_metadata, "
+            "send_policy_blob, created_at, updated_at) VALUES ('socket_default', 'socket', ?, 1, 0, 1, 0, 0, 0, "
+            "'{}', '{}', datetime('now'), datetime('now'))", (str(default_socket_path(root)),))
 
 
-async def measure(root: Path, backend: str, messages: int, provider_url: str | None = None) -> dict:
+async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str) -> dict:
     provision(root, provider_url)
     socket = default_socket_path(root)
     latencies: list[float] = []
     pss_samples: list[int] = []
     rss_samples: list[int] = []
     with (root / "benchmark.log").open("w") as log:
-        flags = ["--native-core"] if backend == "native" else ["--python-core"]
         from pal.core.native_profile import _PILOTS
         environment = {name: value for name, value in os.environ.items() if name not in _PILOTS.values()}
         environment.update(PAL_BENCHMARK_LOCAL_KEY="local-only-benchmark", NO_PROXY="127.0.0.1,localhost",
                            no_proxy="127.0.0.1,localhost")
-        child = subprocess.Popen([sys.executable, "-m", "pal.main", "run", *flags, "--runtime-root", str(root)],
+        child = subprocess.Popen(resident_command(root, backend),
                                  stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
             async with asyncio.timeout(90):
@@ -94,7 +142,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
                             if payload.get("type") in {"done", "llm_done", "error"}:
                                 terminal = payload
                         answer = terminal.get("final_text") or "".join(chunks)
-                        expected = "stub response" if provider_url is None else "private loopback response"
+                        expected = "stub response" if workload == "stub" else "private loopback response"
                         if terminal.get("finish_reason") not in {"stub", "stop", "fallback"} or expected not in answer:
                             raise AssertionError(f"{backend} returned {terminal!r}, {answer!r}")
                     finally:
@@ -152,9 +200,11 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
              for message in turn["messages"]]) for turn in memory["l1_turns"]]
     if len(turns) != messages + 1 or any(turn["state"] != "settled" for turn in turns):
         raise AssertionError(f"{backend} did not settle every benchmark turn")
-    p95 = sorted(latencies)[max(0, (95 * len(latencies) + 99) // 100 - 1)]
-    return dict(backend=backend, messages=messages, root=str(root), workload="sse" if provider_url else "stub",
-                response_ms=latencies, median_response_ms=statistics.median(latencies), p95_response_ms=p95,
+    ordered = sorted(latencies)
+    p95 = ordered[(95 * len(ordered) + 99) // 100 - 1]
+    p99 = ordered[(99 * len(ordered) + 99) // 100 - 1]
+    return dict(backend=backend, messages=messages, root=str(root), workload=workload,
+                response_ms=latencies, median_response_ms=statistics.median(latencies), p95_response_ms=p95, p99_response_ms=p99,
                 resident_cpu_seconds=cpu_end-cpu_start, idle_pss_kib=pss_start,
                 settled_pss_kib=pss_end, sampled_peak_pss_kib=max(pss_samples),
                 idle_rss_kib=rss_start, settled_rss_kib=rss_end, sampled_peak_rss_kib=max(rss_samples),
@@ -162,9 +212,11 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
 
 
 @contextlib.contextmanager
-def loopback_sse():
+def loopback_sse(workload: str = "sse"):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
         def log_message(self, *_):
             pass
 
@@ -178,6 +230,11 @@ def loopback_sse():
                 {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                 {**base, "choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}},
             ]
+            if workload == "stub":
+                # The original in-process Python stub is unavailable to the standalone resident.
+                # Use the same single-delta HTTP fixture for both processes.
+                frames[0]["choices"][0]["delta"]["content"] = "stub response"
+                del frames[1]
             data = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n"
             wire = data.encode()
             self.send_response(200)
@@ -205,9 +262,9 @@ def loopback_sse():
 async def run(messages: int, workload: str = "stub") -> None:
     root = Path(tempfile.mkdtemp(prefix="p.bench."))
     results = []
-    with loopback_sse() if workload == "sse" else contextlib.nullcontext(None) as url:
+    with loopback_sse(workload) as url:
         for backend in ("python", "native"):
-            results.append(await measure(root / backend, backend, messages, url))
+            results.append(await measure(root / backend, backend, messages, url, workload))
     if results[0]["history_turns"] != results[1]["history_turns"]:
         raise AssertionError("The two private workloads have different settled L1 content")
     print(json.dumps(results, indent=2))

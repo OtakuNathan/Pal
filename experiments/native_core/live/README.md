@@ -85,10 +85,10 @@ Install the resulting platform-specific wheel into an isolated interpreter for
 verification. Native public launch now requires the independent bundle,
 not this extension. It uses the exact executable in the CLI interpreter's
 installation scripts directory; it does not search PATH, load the extension,
-or fall back to the old mixed host. This development artifact refuses
-production run until its complete graph is implemented. A portable wheel
-without a native installation retains Python behavior, and
-`--python-core` explicitly selects the legacy resident. The transitional
+or fall back to the old mixed host. Install the standalone
+bundle with `cmake --install <build> --prefix <venv> --component NativeBootstrap`.
+Public run always requires this bundle. A separate legacy installation owns
+Python rollback. The transitional
 receipt contract is version 2; rebuild ABI-v1 native extensions before
 using the private comparison fixtures. Optional native HTTP requires
 `PAL_BUILD_NATIVE_HTTP=1` at wheel build and `PAL_NATIVE_HTTP_PILOT=1` in
@@ -581,3 +581,28 @@ what actually completed. It is not a guarantee of immediate interruption or
 rollback. Scope admission queued behind another compatibility callback, Python
 asyncio task cancellation, noninterruptible backend calls and replacement of
 the compatibility callback/thread-pool orchestration remain migration work.
+
+
+## Private process comparisons
+
+Set `PAL_NATIVE_CATALOGUE_LEGACY_ROOT` to an independent clean Python
+checkout at `27874658`. Set `PAL_NATIVE_MODEL_BUILD` to the directory that
+contains the private `pal-native` binary or install the bundle in the CLI
+prefix. Run these scripts with the development interpreter.
+
+- `benchmark_runtime.py --workload sse --messages 100` measures the two
+  resident processes with the same local HTTP server. The stub workload
+  emits one text delta over the same transport. Each process has a separate
+  freshly initialized root. Compare the settled text history before using
+  timing samples. Python and native load different plugin sets.
+- `check_roundtrip.py` and `check_roundtrip.py --first-native` alternate
+  three processes. In the private root only, the fixture imports v1
+  offline, stages the current SQLite memory declaration and exports to
+  a distinct directory before a legacy restart. The original mapped
+  journal stays archived. The full decoded checkpoint must match before
+  the next process starts. Never open an authoritative mapped root with
+  a legacy reader that cannot identify it.
+- `check_foreground_shutdown.py` checks interruptions before response
+  headers and after preview. A dropped response must retain an uncertain
+  effect and report an unclean drain. These checks only signal children
+  created by the fixture.

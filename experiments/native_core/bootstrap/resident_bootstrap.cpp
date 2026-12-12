@@ -1683,9 +1683,16 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
   if(!service.joined || !drained.clean || !service.channel_close.closed || !service.channel_directory_closed || !service.language_retired ||
      !service.cache_owner_clean || !service.host_close.controls_closed || !service.host_close.dialogue.closed || service.signal_cleanup ||
      !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory || service.unresolved_control) {
+    // Report the operation's recorded extent without serializing provider text or credentials.
+    auto unresolved = Json::array();
+    for(auto const& fault : drained.unresolved) {
+      const char* extent = fault.extent == Extent::not_applied ? "not_applied" : fault.extent == Extent::applied ? "applied" : "uncertain";
+      unresolved.push_back({{"kind", static_cast<int>(fault.kind)}, {"extent", extent}});
+    }
     service.report({{"event", "error"},
                     {"stage", "common_resident_close"},
                     {"drain_clean", drained.clean},
+                    {"unresolved_effects", std::move(unresolved)},
                     {"channel_closed", service.channel_close.closed},
                     {"channel_directory_closed", service.channel_directory_closed},
                     {"language_retired", service.language_retired},
