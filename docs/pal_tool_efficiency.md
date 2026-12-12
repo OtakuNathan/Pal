@@ -40,7 +40,7 @@ runtime, run shell commands, or change the online database/configuration.
 Run from a checkout containing the runner:
 
 ```sh
-PYTHONPATH=src python -m pal.tool_efficiency_benchmark \
+PYTHONPATH=src python -m scripts.tool_efficiency_benchmark \
   --runtime-root /path/to/runtime \
   --base /path/to/base-worktree --search /path/to/search-worktree \
   --output /path/to/new-private-report-directory
@@ -153,3 +153,29 @@ python scripts/benchmark_alias_search.py --runtime-root /path/to/runtime \
   --endpoint glm-5.3 --base /path/to/before --candidate /path/to/after \
   --output /path/to/new-private-report-directory --repetitions 3
 ```
+
+## Installed tools evaluation
+
+Run `pal eval tools --runtime-root <private-root> --endpoint-id <enabled-id>`
+with the matching NativeBootstrap installation and an offline, provisioned
+root. The root needs its database, credentials and an explicit
+`config/native_tool_providers.json`. Use a disposable workspace. These
+tools perform real operations and model calls can incur charges.
+Use `--manifest` to select another suite and `--output` for a private
+report path. Reports include the transcript and tool content. Key-based
+redaction cannot remove secrets embedded in arbitrary text.
+
+Each case and repetition starts a fresh `pal-native eval-tools` process.
+The CLI sends one scenario through stdin and scores the versioned trace.
+The first case pins the selected catalogue binding and direct tool definitions
+for subsequent cases. The report generation hash covers these definitions,
+not plugin code or the implementation of indirect tools. Explicit endpoint
+selection does not change the active model. The evaluator keeps its own
+transcript, does not attach a chat channel and does not resume a resident
+checkpoint. Missing execution manifests, changed bindings and failed joins
+abort the suite without an automatic retry. A completed report can still
+fail the acceptance thresholds.
+
+The historical Python comparison harness lives under `scripts/` and is
+only for development. Use the resident socket tests separately to verify
+turn scheduling, checkpoints and context publication.

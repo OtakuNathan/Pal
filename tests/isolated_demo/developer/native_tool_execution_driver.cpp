@@ -1025,6 +1025,9 @@ void test_facet_search_rank() {
     };
     reject("search_tools", {{"namespace", "invalid_namespace"}, {"query", "multiply numbers"}});
     reject("search_tools", {{"top_k", 6}});
+    reject("search_tools", {{"module_name", "python"}, {"module_id", "python"}});
+    auto filtered = take<b::ToolCallResult>(invoke("search_tools", {{"query", "multiply numbers"}, {"module_id", "absent"}}));
+    check(filtered.result.value.ok && take<ir::Json>(ir::parse_json(filtered.result.value.content))["count"] == 0);
     reject("search_tools", {{"tags", {"math", 1}}});
     reject("search_tools", {{"limit", std::numeric_limits<std::uint64_t>::max()}});
     reject("man_tool", {{"name", "facet_math"}, {"alias", "facet_weather"}});

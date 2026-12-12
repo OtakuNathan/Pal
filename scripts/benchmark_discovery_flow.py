@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.benchmark_alias_search import fixture
-from pal.tool_efficiency_benchmark import endpoint_snapshot, build_llm
+from scripts.tool_efficiency_benchmark import endpoint_snapshot, build_llm
 
 CASES = [
     ('llm', '查看你当前正在使用的 LLM endpoint 信息。', 'inspect_llm'),
@@ -98,7 +98,7 @@ async def run_case(llm, values, fx, variant, case, repetition, prior_fragments=N
     from pal.llm.ir import GenerationPolicyIR, LLMRequestIR, TextPartIR
     from pal.llm.serde import message_to_payload
     from pal.shared.json_values import thaw_json
-    from pal.eval_tools import _eval_tool_result_message
+    from scripts.legacy_tools_eval import _eval_tool_result_message
     from pal.execution.tool_facade import InvocationMode, RejectedResult
     from pal.execution.tool_search import _invocation_capability_result
     from pal.shared.tool_protocol import new_tool_call

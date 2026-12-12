@@ -65,6 +65,7 @@ int inspect_plugin_roster(std::string root);
 
 #ifdef PAL_NATIVE_DIALOGUE
 namespace pal::native_v1::bootstrap {
+int run_tools_eval(std::string, std::string, std::vector<std::string>);
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
 #ifdef PAL_NATIVE_COMMON_TEXT
 int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language = {},
@@ -115,6 +116,7 @@ constexpr char usage[] =
     "       pal-native dialogue-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
 #ifdef PAL_NATIVE_COMMON_TEXT
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
+    "       pal-native eval-tools --runtime-root <directory> --installed-language-python <python> --installed-language-path <directory> ...\n"
     "       pal-native run --runtime-root <directory> [--deployment <manifest.json>] [--installed-language-python <python> --installed-language-path <directory> ...]\n"
 #endif
     "       pal-native dialogue-resident-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
@@ -184,7 +186,8 @@ int check_config(std::string root) {
 
 int main(int argc, char** argv) {
 #if defined(PAL_NATIVE_COMMON_TEXT) && defined(PAL_NATIVE_PHYSICAL_LANGUAGE)
-  if(argc >= 4 && argc <= 139 && std::string_view(argv[1]) == "run" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
+  if(argc >= 4 && argc <= 139 && (std::string_view(argv[1]) == "run" || std::string_view(argv[1]) == "eval-tools") &&
+     std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
     std::optional<std::string> deployment, installed_python;
     std::vector<std::string> installed_paths;
     bool valid = true;
@@ -202,6 +205,10 @@ int main(int argc, char** argv) {
         break;
       }
       index += 2;
+    }
+    if(std::string_view(argv[1]) == "eval-tools") {
+      if(!valid || deployment || !installed_python || installed_paths.empty()) return 2;
+      return pal::native_v1::bootstrap::run_tools_eval(argv[3], std::move(*installed_python), std::move(installed_paths));
     }
     if(valid && (bool(installed_python) == !installed_paths.empty()))
       return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::move(deployment), pal::native_v1::channel::LocalMountMode::configured, {},

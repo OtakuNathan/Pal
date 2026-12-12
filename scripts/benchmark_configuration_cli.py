@@ -41,11 +41,11 @@ from pal.web_search.models import WebSearchProviderModel
 from pal.web_search.service import WebSearchService
 from pal.web_search.capabilities import WebSearchIntrospectionProvider
 from pal.shared import IntrospectionCall
-from pal.tool_efficiency_benchmark import endpoint_snapshot, build_llm
+from scripts.tool_efficiency_benchmark import endpoint_snapshot, build_llm
 from pal.llm.conversions import message_ir_from_dict, tool_definition_ir_from_dict
 from pal.llm.ir import GenerationPolicyIR, LLMRequestIR
 from pal.llm.serde import message_to_payload
-from pal.eval_tools import _eval_tool_result_message
+from scripts.legacy_tools_eval import _eval_tool_result_message
 from scripts.benchmark_full_discovery_flow import build_flow_catalog, tool_contract
 from scripts.benchmark_discovery_flow import prompt_messages
 

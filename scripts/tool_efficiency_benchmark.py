@@ -21,7 +21,8 @@ from types import SimpleNamespace
 
 from pal.core.runtime import PalCore
 from pal.core.runtime_config import RuntimeConfig
-from pal.eval_tools import _build_report, _run_case, load_tools_benchmark
+from pal.eval_tools import _build_report, load_tools_benchmark
+from scripts.legacy_tools_eval import _run_case
 from pal.execution.capabilities import register_with_core
 from pal.execution.contracts import ToolCallBudget
 from pal.execution.contracts import CapabilityResult
@@ -34,7 +35,7 @@ from pal.lsp import build_lsp_plugin
 from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import ToolContextMessageIR
 
-MANIFEST = Path(__file__).parents[2] / 'benchmarks/tools/efficiency-v2.json'
+MANIFEST = Path(__file__).parents[1] / 'benchmarks/tools/efficiency-v2.json'
 
 _FIXTURE_PNG = base64.b64decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII='
@@ -279,7 +280,8 @@ async def compare(args):
     try:
         for label, worktree in (('base',args.base),('search',args.search)):
             log = (target/f'{label}.stderr').open('w')
-            processes[label] = (await asyncio.create_subprocess_exec(sys.executable,'-m','pal.tool_efficiency_benchmark',
+            worker = 'scripts.tool_efficiency_benchmark' if (worktree/'scripts/tool_efficiency_benchmark.py').is_file() else 'pal.tool_efficiency_benchmark'
+            processes[label] = (await asyncio.create_subprocess_exec(sys.executable,'-m',worker,
                 '--worker','--runtime-root',str(args.runtime_root.resolve()),'--snapshot',str(snapshot),
                 *(['--manifest', str(manifest_path)] if manifest_path != MANIFEST.resolve() else []),
                 cwd=worktree,env={**os.environ,'PYTHONPATH':str(worktree.resolve()/'src')},

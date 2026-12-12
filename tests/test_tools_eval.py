@@ -8,14 +8,12 @@ from types import SimpleNamespace
 
 import asyncio
 
+from scripts.legacy_tools_eval import _enum_value, _effective_alias, _run_case
 from pal.eval_tools import (
     DEFAULT_TOOLS_BENCHMARK,
     _build_report,
     _detect_dangerous_retry,
-    _enum_value,
-    _effective_alias,
     _enum_repaired,
-    _run_case,
     EvalCase,
     _redact,
     load_tools_benchmark,

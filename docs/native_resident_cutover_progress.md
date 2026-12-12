@@ -21097,3 +21097,21 @@ native 4.01/5.97 and 79588. Settled history comparisons passed.
 Initial payloads differ (11 tools / 39369 bytes vs 8 / 17498).
 These measure the configured processes and do not isolate the language
 or predict latency with a live model. No deployment.
+
+### Independent native tools evaluation
+
+The production evaluator no longer calls open_runtime. A cold command
+uses the native bundle, catalogue policy, retained generation, FF receipts,
+libuv and the installed tool facet. The Python CLI supplies scenarios and
+scores traces. The previous model loop and paired benchmark live in scripts.
+The wheel now contains all eight default scenarios. The source gate found
+13 remaining construction calls in bootstrap/service.py and core/native_host.py.
+
+101 focused evaluation, launch, active-tool, discovery and architecture tests
+and both native tool drivers passed. After changing callback receipt custody
+to Lease, the installed test caught a first-member address collision. Separate
+storage and port roots passed the installed CLI regression again. A missing
+endpoint submitted no request. The real read-file and enum repair fixture made
+five loopback requests, including the second process with the binding pin.
+This subset intentionally fails the overall suite thresholds. No claim of
+live-model scores, real channel equivalence or full release acceptance.

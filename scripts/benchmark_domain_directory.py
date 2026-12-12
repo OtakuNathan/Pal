@@ -22,7 +22,7 @@ from scripts.benchmark_full_discovery_flow import build_flow_catalog, manifest_p
 from scripts.benchmark_discovery_flow import prompt_messages
 from scripts.replay_purpose_discovery import load_matcher
 from pal.execution.runtime import ExecutionRuntime
-from pal.tool_efficiency_benchmark import build_llm, endpoint_snapshot
+from scripts.tool_efficiency_benchmark import build_llm, endpoint_snapshot
 
 
 HELD_OUT = [

@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from jsonschema import Draft202012Validator
 from pal.core.runtime import PalCore
-from pal.eval_tools import _eval_tool_result_message
+from scripts.legacy_tools_eval import _eval_tool_result_message
 from pal.execution.capabilities import register_with_core as register_execution
 from pal.execution.runtime import ExecutionRuntime
 from pal.execution.tool_facade import RejectedResult
@@ -43,7 +43,7 @@ from pal.memory.storage import MemoryStorage
 from pal.plugins.l3 import MockL3Plugin, SQLiteVecL3Plugin, register_with_core as register_l3
 from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import new_tool_call
-from pal.tool_efficiency_benchmark import build_llm, endpoint_snapshot
+from scripts.tool_efficiency_benchmark import build_llm, endpoint_snapshot
 from scripts.benchmark_discovery_flow import prompt_messages
 from scripts.benchmark_full_discovery_flow import build_flow_catalog, tool_contract
 

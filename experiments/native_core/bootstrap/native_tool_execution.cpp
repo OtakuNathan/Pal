@@ -460,8 +460,10 @@ struct NativeToolExecutionHost::Impl {
           raw_query = std::move(text);
           query.lower_query = to_lower_ascii(raw_query);
         } else if(key == "family") query.family = std::move(text);
-        else if(key == "module_name") query.module = std::move(text);
-        else if(key == "namespace") {
+        else if(key == "module_name" || key == "module_id") {
+          if(req.arguments.contains("module_name") && req.arguments.contains("module_id")) return invalid();
+          query.module = std::move(text);
+        } else if(key == "namespace") {
           if(text == "inspect" || text == "introspection") query.name_space = "introspection";
           else if(text == "action" || text == "operation") query.name_space = "operation";
           else return invalid();

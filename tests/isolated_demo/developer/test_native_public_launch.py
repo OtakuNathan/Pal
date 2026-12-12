@@ -440,3 +440,104 @@ def test_public_native_endpoint_declaration_and_presentation(tmp_path):
         refusal = public_configuration(missing, *args)
         assert refusal.returncode == 2 and "configuration executable is unavailable" in refusal.stderr
         assert dump_state(root) == after
+
+
+def test_installed_tools_eval(tmp_path):
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build or not (Path(build) / "pal-native").is_file():
+        pytest.skip("private standalone native bundle not built")
+    source = Path(__file__).resolve().parents[3] / "src"
+    prefix = tmp_path / "installed"
+    installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
+                                "--prefix", str(prefix), "--component", "NativeBootstrap"],
+                               capture_output=True, text=True, timeout=30)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    binary = prefix / "bin" / "pal-native"
+
+    work = tmp_path
+    root = work / "rt"
+    root.mkdir(mode=0o700)
+    target_file = tmp_path / "note.txt"
+    target_file.write_text("hello from native run\n", encoding="utf-8")
+    requests: list[dict] = []
+    replies = [
+        _tool_calls_reply("r1", [("call_read_1", "read_file", {"file_path": str(target_file)})]),
+        _text_reply("r2", "Read note.txt cleanly."),
+    ]
+
+    def respond(payload: dict) -> dict:
+        idx = len(requests)
+        requests.append(payload)
+        return replies[idx]
+
+    server, url = _start_model_server(respond)
+    try:
+        init = subprocess.run([str(binary), "init-storage", "--runtime-root", str(root)],
+                              capture_output=True, text=True, timeout=30)
+        assert init.returncode == 0, (init.stdout, init.stderr)
+        db = PalV2Database(root / "pal.sqlite3")
+        try:
+            db.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+            LLMEndpointRepository().upsert(
+                provider="openai", model_id="resident", wire_shape="openai_completion", base_url=url,
+                auth_kind="api_key_ref", credential_ref="RUN_KEY", thinking_levels_blob=["off"],
+                default_thinking_level="off", capabilities_blob=DECLARATION,
+            )
+            RuntimeSettingRepository().set_active_llm_endpoint_id("openai-resident")
+            EncryptedFileSecretStore(root / "secrets.json").set_secret(SecretRef("RUN_KEY"), "sk-native-run")
+        finally:
+            db.close()
+
+
+        (root / "config").mkdir(exist_ok=True)
+        (root / "config/native_tool_providers.json").write_text(json.dumps({
+            "expose_discovery_builtins": True, "modules": ["pal.execution.native_tools"],
+        }))
+        from pal.eval_tools import DEFAULT_TOOLS_BENCHMARK
+
+        manifest = json.loads(DEFAULT_TOOLS_BENCHMARK.read_text())
+        repair = next(row for row in manifest["cases"] if row["category"] == "enum_repair")
+        manifest.update(repetitions=1, reasoning="off", cases=[manifest["cases"][0], repair])
+        spec = tmp_path / "spec.json"
+        spec.write_text(json.dumps(manifest))
+        output = tmp_path / "report.json"
+        replies.extend([
+            _tool_calls_reply("r3", [("man", "man_tool", {"name": "search_tools"})]),
+            _tool_calls_reply("r4", [("search", "search_tools", {"namespace": "inspect", "query": "file"})]),
+            _text_reply("r5", "Done"),
+        ])
+        launcher = """
+import sys
+from pathlib import Path
+source, binary, *args = sys.argv[1:]
+sys.path.insert(0, source)
+from pal import native_launch, main
+native_launch.installed_executable = lambda: Path(binary)
+sys.argv = ["pal", "eval", "tools", *args]
+code = main.main()
+for module in ("pal.runtime_app", "pal.bootstrap.service", "pal.llm.runtime", "pal.core.runtime", "pal.execution.runtime"):
+    assert module not in sys.modules, module
+raise SystemExit(code)
+"""
+        command = [sys.executable, "-I", "-c", launcher, str(source), str(binary),
+                   "--runtime-root", str(root), "--manifest", str(spec), "--output", str(output)]
+        refused = subprocess.run([*command, "--endpoint-id", "absent"], capture_output=True, text=True, timeout=30)
+        assert refused.returncode and "failed at endpoint" in refused.stderr, refused
+        assert not output.exists() and not requests
+        reply = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert output.exists(), (reply.stdout, reply.stderr, len(requests))
+        report = json.loads(output.read_text())
+        # A partial manifest does not satisfy the global acceptance thresholds.
+        assert reply.returncode == 2 and not json.loads(reply.stdout)["passed"], reply
+        read, repaired = report["runs"]
+        assert read["calls"][0]["effect"] == "applied" and read["eventual_correct"]
+        assert repaired["seed_call"]["result_kind"] == "rejected" and repaired["enum_repaired"]
+        assert report["actual_endpoint_ids"] == ["openai-resident"]
+        assert report["actual_model_ids"] == ["resident"]
+        assert report["metrics"]["tool_description_tokens_estimate"] > 0
+        assert len(requests) == 5 and len(repaired["usage"]) == 3
+        assert "Observed result" in json.dumps(requests[2])
+        assert "sk-native-run" not in output.read_text()
+    finally:
+        server.shutdown()
+        server.server_close()

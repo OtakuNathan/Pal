@@ -18,6 +18,8 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 CASES = (
     ('remember', '记住我偏好简短的中文回答。', 'remember_memory'),
     ('recall', '查一下你记得我对回答风格有什么偏好。', 'recall_memory'),
@@ -33,7 +35,7 @@ CASES = (
 
 
 def fixture(root):
-    from pal.tool_efficiency_benchmark import FixtureExecution
+    from scripts.tool_efficiency_benchmark import FixtureExecution
     from pal.memory.capabilities import register_with_core as memory
     from pal.plugins.capabilities import register_with_core as plugins
     from pal.artifact.capabilities import register_with_core as artifact
@@ -69,7 +71,7 @@ def summarize(rows):
 
 
 async def run_case(llm, values, fx, case, repetition):
-    from pal.eval_tools import _eval_tool_result_message
+    from scripts.legacy_tools_eval import _eval_tool_result_message
     from pal.llm.conversions import message_ir_from_dict, tool_definition_ir_from_dict
     from pal.llm.ir import GenerationPolicyIR, LLMRequestIR
     from pal.shared.json_values import thaw_json
@@ -133,7 +135,7 @@ async def run_case(llm, values, fx, case, repetition):
 
 
 async def worker(args):
-    from pal.tool_efficiency_benchmark import endpoint_snapshot, build_llm
+    from scripts.tool_efficiency_benchmark import endpoint_snapshot, build_llm
     values = endpoint_snapshot(args.runtime_root, args.endpoint)
     if values['model_id'].lower() != 'glm-5.3':
         raise ValueError('This run requires glm-5.3 exactly')
