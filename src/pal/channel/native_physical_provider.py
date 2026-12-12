@@ -71,6 +71,7 @@ class PhysicalRegistration:
     control_panel: bool = False
     task_notice: bool = False
     task_attachment: bool = False
+    task_card: bool = False
 
 
 class PhysicalProviderRuntime:
@@ -78,7 +79,7 @@ class PhysicalProviderRuntime:
 
     def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False,
                  model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
-                 task_notice: bool = False, task_attachment: bool = False) -> None:
+                 task_notice: bool = False, task_attachment: bool = False, task_card: bool = False) -> None:
         self.binding = binding
         self._factory = factory
         self._timeout = timeout
@@ -93,7 +94,7 @@ class PhysicalProviderRuntime:
         self._queue_clean = False
         self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice,
                                          model_confirmation=model_confirmation, cache_notice=cache_notice, cache_hot_result=cache_hot_result, reset_confirmation=reset_confirmation, model_menu=model_menu, control_panel=control_panel, task_notice=task_notice,
-                                         task_attachment=task_attachment)
+                                         task_attachment=task_attachment, task_card=task_card)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
 
@@ -209,6 +210,7 @@ class PhysicalProviderRegistry:
             if (
                 not registration.provider or not registration.version or not registration.kinds
                 or type(registration.task_notice) is not bool
+                or type(registration.task_card) is not bool or (registration.task_card and not registration.task_notice)
                 or type(registration.task_attachment) is not bool or (registration.task_attachment and not registration.task_notice)
                 or type(registration.interactive) is not bool or type(registration.sleep_notice) is not bool
                 or type(registration.model_confirmation) is not bool or type(registration.cache_notice) is not bool
@@ -263,7 +265,7 @@ class PhysicalProviderRegistry:
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
                                         cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu, control_panel=registration.control_panel, task_notice=registration.task_notice,
-                                        task_attachment=registration.task_attachment)
+                                        task_attachment=registration.task_attachment, task_card=registration.task_card)
         self._instances[ticket] = owner
         fd = owner.open()
         if fd >= 0 and registration.task_notice:

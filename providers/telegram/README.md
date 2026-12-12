@@ -236,3 +236,17 @@ The provider checks the original scope, pins the file bytes, verifies the
 producer's content digest and rechecks current pairing before sending to
 the original topic. The SDK receives the requested filename and caption.
 Local artifact paths and delivery tokens stay outside the message.
+
+### Native task interactions (0.3.17)
+
+Physical image ABI 37 adds an opt-in task card presentation. The provider
+checks the paired user and topic on delivery and again on selection.
+Telegram sees an ephemeral callback key. Manager decision tokens, action
+arguments, and workflow identifiers stay in the task domain. Clarifications
+accept one custom answer per line for multiple questions. Architecture
+edits require a reply to the corresponding prompt. A stale reply is
+consumed locally and cannot become a new user turn.
+
+A callback acknowledgement only confirms local admission. Wait for the
+resident's decision receipt. If the receipt is unknown, check task status
+before taking another action. Card handles are local to the current mount.

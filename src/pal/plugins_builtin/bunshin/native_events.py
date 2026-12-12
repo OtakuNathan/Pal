@@ -11,7 +11,8 @@ from uuid import uuid4
 
 from pal.bunshin.capabilities import BunshinManagerProvider
 from pal.bunshin.event_contracts import delivery_payload, terminal_has_user_actions, terminal_is_control_only
-from pal.execution.native_tool_facet import FacetTaskEvents, TaskAttachment, TaskEventPacket
+from pal.bunshin.task_cards import REQUESTS, TaskCard, card_id, task_card
+from pal.execution.native_tool_facet import FacetTaskEvents, TaskAttachment, TaskCardPacket, TaskEventPacket, TaskSelection
 
 
 # Portal task_event.hpp values. Admission alone is never an accepted disposition.
@@ -22,11 +23,15 @@ ACCEPTED, REFUSED, UNCERTAIN = range(1, 4)
 def _eligible(event: dict[str, Any]) -> bool:
     body = event.get("payload") or {}
     kind = event.get("event_kind")
-    if not event.get("delivery_id") or terminal_has_user_actions(body):
+    if not event.get("delivery_id") or body.get("memory_candidates"):
         return False
-    if terminal_is_control_only(kind, body):
+    if terminal_is_control_only(kind, body) and not terminal_has_user_actions(body):
         return True
-    if kind not in {"workflow_terminal", "standalone_review_completed"} or (body.get("attachments") and kind != "workflow_terminal"):
+    if (kind not in REQUESTS and kind not in {"workflow_terminal", "standalone_review_completed",
+                                                "clarification_resolved", "architecture_review_resolved"}
+            and not terminal_is_control_only(kind, body)):
+        return False
+    if body.get("attachments") and kind not in {"workflow_terminal", "architecture_review_pending"} and not terminal_is_control_only(kind, body):
         return False
     files = body.get("attachments") or []
     if not isinstance(files, list) or any(not isinstance(item, dict) or not item.get("path") for item in files):
@@ -37,9 +42,19 @@ def _eligible(event: dict[str, Any]) -> bool:
 
 
 @dataclass
+class _Issued:
+    card: TaskCard
+    tokens: dict[str, int]
+    delivery_id: str
+    binding_version: int
+    route: tuple[str, str, str]
+
+
+@dataclass
 class _Delivery:
     event: dict[str, Any]
     parts: deque[tuple[str, TaskEventPacket]]
+    issued: _Issued | None = None
 
     @property
     def packet(self) -> TaskEventPacket:
@@ -50,12 +65,13 @@ class NativeTaskEvents:
     def __init__(self, owner: BunshinManagerProvider):
         self.owner = owner
         self.claim: _Delivery | None = None
+        self.cards: dict[str, _Issued] = {}
         self.pending_ack: dict[str, _Delivery] = {}
         self.uncertain: set[str] = set()
         self.reader, self.writer = socket.socketpair()
         self.reader.setblocking(False)
         self.writer.setblocking(False)
-        self.port = FacetTaskEvents(self.reader.fileno(), self.take, self.settle)
+        self.port = FacetTaskEvents(self.reader.fileno(), self.take, self.settle, self.select)
         owner.event_notify = self.notify
         self.notify()  # include backlog already received during attachment
 
@@ -73,6 +89,31 @@ class NativeTaskEvents:
             raise RuntimeError("unconfirmed Manager part ACK during detach")
         if self.claim is not None:
             raise RuntimeError("unsettled Manager event during detach")
+
+    def select(self, selection: TaskSelection) -> int:
+        identity, token, value, endpoint, kind, scope = selection
+        issued = self.cards.get(identity)
+        if not issued or issued.route != (endpoint, kind, scope) or token not in issued.tokens:
+            return REFUSED
+        index = issued.tokens[token]
+        try:
+            issued.card.select(index, value)
+        except ValueError:
+            return REFUSED
+        del self.cards[identity]
+        try:
+            result = self.owner.client.request_sync("select_task_card", {
+                "delivery_id": issued.delivery_id, "binding_version": issued.binding_version,
+                "interaction_id": identity, "index": index, "input": value,
+                "channel_id": endpoint, "channel_kind": kind, "control_scope_key": scope,
+            })
+            if result.get("ok") is True:
+                return ACCEPTED
+            if result.get("ok") is False:
+                return REFUSED
+        except Exception as exc:
+            logging.getLogger(__name__).error("Manager card receipt failed (%s)", type(exc).__name__)
+        return UNCERTAIN
 
     def take(self) -> int | TaskEventPacket:
         if self.claim is not None:
@@ -95,7 +136,9 @@ class NativeTaskEvents:
                 return self._confirm(pending)
             if event["delivery_id"] in self.uncertain:
                 return self._uncertain(event)
-            if terminal_is_control_only(event["event_kind"], event):
+            kind = event["event_kind"]
+            control_only = terminal_is_control_only(kind, event)
+            if control_only and not terminal_has_user_actions(event):
                 return ADVANCED if self.owner.settle_event(event, accepted=True) else RETRY
             completed = self.owner.delivered_event_parts(event)
             route = event["route"]
@@ -105,10 +148,28 @@ class NativeTaskEvents:
                 raise ValueError("invalid notification fields")
             parts: deque[tuple[str, TaskEventPacket]] = deque()
 
-            def append(key: str, content: str | TaskAttachment) -> None:
+            def append(key: str, content: str | TaskAttachment | TaskCardPacket) -> None:
+                if isinstance(content, tuple) and len(content) == 2 and len(content[1].encode()) > 1024 * 1024:
+                    raise ValueError("oversize task card")
                 parts.append((key, (uuid4().hex, common[0], content, common[1], common[2], common[3], common[4])))
 
-            for index, item in enumerate(event.get("attachments") or []):
+            issued = None
+
+            def resolve(key: str, interaction: str, raw_id: str) -> None:
+                if interaction not in {"bunshin_approval", "bunshin_clarification", "bunshin_architecture_review"}:
+                    raise ValueError("unknown task interaction")
+                identity = card_id(interaction, raw_id)
+                self.cards.pop(identity, None)
+                if key not in completed:
+                    text = "Bunshin request closed." if control_only else str(event.get("summary") or "Bunshin request closed.")
+                    projection, _ = TaskCard(identity, interaction, text, ()).project(resolved=True)
+                    append(key, ("resolve", json.dumps(projection, ensure_ascii=False)))
+
+            if kind == "workflow_terminal" or control_only:
+                for index, item in enumerate(event.get("resolved_interactions") or []):
+                    resolve(f"interaction:{index}", item["interaction_kind"], item["interaction_id"])
+            files = [] if control_only else event.get("attachments") or []
+            for index, item in enumerate(files):
                 key = f"attachment:{index}"
                 if key in completed:
                     continue
@@ -119,17 +180,36 @@ class NativeTaskEvents:
                 if (not all(isinstance(v, str) and "\0" not in v and len(v.encode()) <= 65536 for v in (path, name, mime, caption))
                         or name in {".", ".."} or "/" in name or "\\" in name):
                     raise ValueError("invalid task attachment")
-                append(key, (path, name, mime, caption, self.owner.verified_delivery_digest(path)))
-            if "primary" not in completed:
+                digest = (self.owner.verified_delivery_digest(path, review=True) if kind == "architecture_review_pending"
+                          else self.owner.verified_delivery_digest(path))
+                append(key, (path, name, mime, caption, digest))
+            if kind in REQUESTS and "primary" not in completed:
+                card = task_card(event)
+                version = event["binding_version"]
+                if type(version) is not int or version < 1:
+                    raise ValueError("invalid task binding")
+                if card.identity not in self.cards and len(self.cards) >= 64:
+                    raise ValueError("too many open task cards")
+                projection, tokens = card.project()
+                issued = _Issued(card, tokens, common[0], version, (common[1], common[2], common[4]))
+                append("primary", ("open", json.dumps(projection, ensure_ascii=False)))
+            elif kind == "clarification_resolved":
+                resolve("primary", "bunshin_clarification", event["clarification_id"])
+            elif kind == "architecture_review_resolved":
+                revision = event["architecture_revision_id"]
+                if not revision:
+                    raise ValueError("missing resolved revision")
+                resolve("primary", "bunshin_architecture_review", f"bunshin_v2_architecture_{revision}")
+            elif not control_only and "primary" not in completed:
                 text = str(event.get("summary") or event.get("status") or "Bunshin workflow completed.")
                 if "\0" in text or len(text.encode()) > 16 * 1024 * 1024:
                     raise ValueError("invalid task summary")
                 append("primary", text)
             if not parts:
                 return ADVANCED if self.owner.settle_event(event, accepted=True) else RETRY
-            if event.get("background_handoff") and not self.owner.begin_background_delivery(event):
+            if not control_only and event.get("background_handoff") and not self.owner.begin_background_delivery(event):
                 return ADVANCED
-            self.claim = _Delivery(event, parts)
+            self.claim = _Delivery(event, parts, issued)
             return self.claim.packet
         except Exception as exc:
             logging.getLogger(__name__).error("Manager notification preparation failed (%s)", type(exc).__name__)
@@ -167,6 +247,8 @@ class NativeTaskEvents:
         if delivery.parts:
             self.claim = delivery
             return delivery.packet
+        if delivery.issued:
+            self.cards[delivery.issued.card.identity] = delivery.issued
         return ADVANCED if self.owner.settle_event(delivery.event, accepted=True) else RETRY
 
     def _uncertain(self, event: dict[str, Any]) -> int:

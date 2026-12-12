@@ -675,6 +675,13 @@ public:
         continue;
       if(!peer->outbox.available() || request_ == std::numeric_limits<std::uint64_t>::max()) return {LocalDeliveryCode::busy, {}};
       auto request = "task-notification:" + delivery_id;
+      if(auto* card = std::get_if<TaskCard>(&content)) {
+        auto parsed = ir::parse_json(std::move(card->projection));
+        auto* projection = std::get_if<Json>(&parsed);
+        if(!projection || !projection->is_object()) return {LocalDeliveryCode::invalid_frame, {}};
+        return enqueue(*peer, {peer->scope, ++request_}, std::move(request),
+                       {{{"type", card->resolve ? "interactive_resolve" : "interactive_open"}, {"interaction", std::move(*projection)}}});
+      }
       if(auto* file = std::get_if<TaskAttachment>(&content))
         return enqueue(*peer, {peer->scope, ++request_}, std::move(request),
                        {{{"type", "attachment"},
@@ -1473,6 +1480,9 @@ LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, s
   if(auto* text = std::get_if<std::string>(&content)) {
     if(text->empty() || !valid(*text)) return {LocalDeliveryCode::invalid_frame, {}};
     if(text->size() > max_wire) return {LocalDeliveryCode::frame_limit, {}};
+  } else if(auto* card = std::get_if<TaskCard>(&content)) {
+    if(card->projection.empty() || !valid(card->projection)) return {LocalDeliveryCode::invalid_frame, {}};
+    if(card->projection.size() > max_wire) return {LocalDeliveryCode::frame_limit, {}};
   } else {
     auto* file = std::get_if<TaskAttachment>(&content);
     if(!file || file->path.empty() || file->name.empty() || file->sha256.size() != 64 || !valid(file->path) || !valid(file->name) || !valid(file->mime) ||

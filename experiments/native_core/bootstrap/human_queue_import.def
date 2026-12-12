@@ -112,3 +112,6 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(settle_task_event)
     DECL_CALLABLE(::pal::native_v1::bootstrap::TaskRead, std::string, std::string, unsigned)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(select_task_action)
+    DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::TaskSelection)
+END_CALLABLE_GROUP

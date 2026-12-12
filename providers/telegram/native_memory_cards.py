@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import io
+import hashlib
 import json
 import secrets
 from typing import Any, Literal, TYPE_CHECKING, cast
@@ -22,11 +23,13 @@ if TYPE_CHECKING:
 
 _SCOPE = tuple[int, int | None, int]
 _PROMPT = "Pal Memory review: reply to this message to replace the value."
+_TASK_PROMPT = "Pal Bunshin: reply to this message with "
+_TASK_KINDS = ("bunshin_approval", "bunshin_architecture_review", "bunshin_clarification")
 _MAX_CARDS = 64
 _MAX_PROJECTION = 1024 * 1024
 _MAX_BUTTONS = 512
 Mode = Literal["open", "update", "resolve"]
-CardKind = Literal["memory_candidate_approval", "model_switch_confirmation", "cache_warm_deadline", "reset_confirmation", "model_menu", "control_panel"]
+CardKind = Literal["memory_candidate_approval", "model_switch_confirmation", "cache_warm_deadline", "reset_confirmation", "model_menu", "control_panel", "bunshin_approval", "bunshin_architecture_review", "bunshin_clarification"]
 
 
 def _bad() -> ChannelDeliveryError:
@@ -78,12 +81,16 @@ def parse_projection(mode: str, raw: str) -> Projection:
     except ValueError:
         raise _bad() from None
     if (not isinstance(value, dict)
-            or value.get("interaction_kind") not in ("memory_candidate_approval", "model_switch_confirmation", "reset_confirmation", "model_menu", "control_panel")
+            or value.get("interaction_kind") not in (*_TASK_KINDS, "memory_candidate_approval", "model_switch_confirmation", "reset_confirmation", "model_menu", "control_panel")
             or set(value) != {"interaction_id", "interaction_kind", "text", "revision", "expires_at", "buttons", "items", "inputs"}
             or value["expires_at"] is not None):
         raise _bad()
     identity, revision = _identity(value["interaction_id"]), _identity(value["revision"])
     kind = cast(CardKind, value["interaction_kind"])
+    if (kind in _TASK_KINDS) != identity.startswith("task_card_"):
+        raise _bad()
+    if kind in _TASK_KINDS and (mode == "update" or value["items"] != []):
+        raise _bad()
     if kind == "model_switch_confirmation":
         if (mode != "open" or not identity.startswith("model_switch_") or revision != identity
                 or value["items"] != [] or value["inputs"] != []):
@@ -108,6 +115,8 @@ def parse_projection(mode: str, raw: str) -> Projection:
         if not isinstance(item, dict) or set(item) != {"label", "token"}:
             raise _bad()
         token = _identity(item["token"])
+        if kind in _TASK_KINDS and not token.startswith("task_action_"):
+            raise _bad()
         label = _text(item["label"], 256)
         if not label or token in tokens or len(tokens) >= _MAX_BUTTONS:
             raise _bad()
@@ -189,7 +198,7 @@ class MemoryCards:
         self._cards: dict[tuple[_SCOPE, str], Card] = {}
 
     def callback(self, scope: _SCOPE, message_id: int | None, data: Any) -> Selection | None:
-        if not isinstance(data, str) or not data.startswith(("mr1:", "mc1:", "cr1:", "rr1:", "mm1:", "cp1:")) or message_id is None:
+        if not isinstance(data, str) or not data.startswith(("mr1:", "mc1:", "cr1:", "rr1:", "mm1:", "cp1:", "tc1:")) or message_id is None:
             return None
         for card in self._cards.values():
             if card.scope == scope and card.selectable:
@@ -202,6 +211,10 @@ class MemoryCards:
                         else "model_menu" if card.kind == "model_menu" else "control_panel" if card.kind == "control_panel" else "interaction")
                     return Selection(card, (tag, card.identity, token, None))
         return None
+
+    @staticmethod
+    def task_prompt(message: Any) -> bool:
+        return str(getattr(getattr(message, "reply_to_message", None), "text", "") or "").startswith(_TASK_PROMPT)
 
     def input(self, scope: _SCOPE, message: Any) -> tuple[bool, Selection | None]:
         replied = getattr(message, "reply_to_message", None)
@@ -218,12 +231,15 @@ class MemoryCards:
                 return True, Selection(card, ("interaction", card.identity, card.prompts[identity], value))
         # A stale prompt on a replaced/retired mount must not turn its
         # correction text into an ordinary model message.
-        return str(getattr(replied, "text", "") or "").startswith(_PROMPT), None
+        return str(getattr(replied, "text", "") or "").startswith((_PROMPT, _TASK_PROMPT)), None
 
     def consume(self, selection: Selection) -> None:
         card = selection.card
         if self._cards.get((card.scope, card.identity)) is card:
             card.selectable = False
+            # Approvals do not have a separate resolution event on success.
+            if card.kind == "bunshin_approval":
+                self._cards.pop((card.scope, card.identity))
 
     def clear(self) -> None:
         self._cards.clear()
@@ -313,16 +329,25 @@ class MemoryCards:
             kwargs["message_thread_id"] = scope[1]
         limit = min(max(int(endpoint.endpoint.send_policy.get("max_message_chars") or 4096), 1), 4096)
 
+        task = projection.kind in _TASK_KINDS
+
         async def send_details(text: str) -> None:
             if len(text.encode("utf-16-le")) // 2 > limit:
                 # Like the legacy provider, send one intact UTF-8 document
                 # rather than splitting a long review into many messages.
                 with io.BytesIO(text.encode("utf-8")) as data:
-                    await endpoint.application.bot.send_document(**kwargs, document=data, filename=("memory-review.md" if projection.kind == "memory_candidate_approval" else "reset-confirmation.md" if projection.kind == "reset_confirmation" else "model-menu.md" if projection.kind == "model_menu" else "control-panel.md" if projection.kind == "control_panel" else "model-switch.md"))
+                    await endpoint.application.bot.send_document(**kwargs, document=data, filename=("bunshin.md" if task else "memory-review.md" if projection.kind == "memory_candidate_approval" else "reset-confirmation.md" if projection.kind == "reset_confirmation" else "model-menu.md" if projection.kind == "model_menu" else "control-panel.md" if projection.kind == "control_panel" else "model-switch.md"))
             else:
                 await endpoint._send_reply_async(handle, text)
 
-        await send_details(projection.details)
+        # Architecture markdown may already have been delivered as a
+        # pinned attachment on this topic immediately before the keyboard.
+        delivered = None
+        if projection.kind == "bunshin_architecture_review" and projection.mode == "open":
+            digest = hashlib.sha256(projection.details.encode()).hexdigest()
+            delivered = endpoint._delivered_details.get((endpoint._typing_key(handle), digest))
+        if not delivered:
+            await send_details(projection.details)
         if projection.mode == "resolve":
             return
         card = Card(scope, projection.identity, projection.revision, projection.kind)
@@ -330,7 +355,7 @@ class MemoryCards:
         mapping: dict[str, str] = {}
 
         async def send_keyboard() -> None:
-            sent = await endpoint.application.bot.send_message(**kwargs, text="Memory review actions" if projection.kind == "memory_candidate_approval" else "Reset confirmation" if projection.kind == "reset_confirmation" else "Model selection" if projection.kind == "model_menu" else "Pal Control Panel" if projection.kind == "control_panel" else "Model switch confirmation",
+            sent = await endpoint.application.bot.send_message(**kwargs, text="Bunshin actions" if task else "Memory review actions" if projection.kind == "memory_candidate_approval" else "Reset confirmation" if projection.kind == "reset_confirmation" else "Model selection" if projection.kind == "model_menu" else "Pal Control Panel" if projection.kind == "control_panel" else "Model switch confirmation",
                                                                        reply_markup=InlineKeyboardMarkup(rows))
             message_id = _safe_int(getattr(sent, "message_id", None))
             if message_id is None or message_id <= 0 or message_id in card.keyboards:
@@ -344,7 +369,7 @@ class MemoryCards:
                 await send_keyboard()
             rendered = []
             for item in row:
-                opaque = ("mr1:" if projection.kind == "memory_candidate_approval" else "rr1:" if projection.kind == "reset_confirmation" else "mm1:" if projection.kind == "model_menu" else "cp1:" if projection.kind == "control_panel" else "mc1:") + secrets.token_urlsafe(12)
+                opaque = ("tc1:" if task else "mr1:" if projection.kind == "memory_candidate_approval" else "rr1:" if projection.kind == "reset_confirmation" else "mm1:" if projection.kind == "model_menu" else "cp1:" if projection.kind == "control_panel" else "mc1:") + secrets.token_urlsafe(12)
                 if opaque in mapping:
                     raise _bad()
                 mapping[opaque] = item.token
@@ -353,8 +378,12 @@ class MemoryCards:
         if rows:
             await send_keyboard()
         for input_spec in projection.inputs:
-            await send_details(f"Current value for {input_spec.label}:\n{input_spec.value}")
-            sent = await endpoint.application.bot.send_message(**kwargs, text=_PROMPT, reply_markup=ForceReply(selective=True))
+            prompt = _PROMPT
+            if task:
+                prompt = _TASK_PROMPT + ("edit instructions." if projection.kind == "bunshin_architecture_review" else "your answer.")
+            else:
+                await send_details(f"Current value for {input_spec.label}:\n{input_spec.value}")
+            sent = await endpoint.application.bot.send_message(**kwargs, text=prompt, reply_markup=ForceReply(selective=True))
             prompt_id = _safe_int(getattr(sent, "message_id", None))
             if prompt_id is None or prompt_id <= 0 or prompt_id in card.keyboards or prompt_id in card.prompts:
                 raise _bad()

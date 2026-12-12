@@ -3032,3 +3032,28 @@ ABI is 21 with an independent model_menu capability; older declarations
 remain text-only. The actual model SO still decides supported effort
 settings and switch/compact requirements. This is the native Model/Think
 menu, not a general plugin control or execution interface.
+
+### Attached task decisions
+
+The optional task source on the owned facet can lend text, verified
+attachments and public interaction projections. The resident routes a
+task card selection only from human interaction ingress. A single FF job
+borrows the event source. A selection received during an existing loan
+waits for its final receipt, including any attachment continuations.
+The libuv loop keeps servicing physical receipts during this wait.
+The task and control reply routes are independent.
+
+The plugin resolves the opaque choice against a bounded, mount-local
+table. The Manager looks up the delivered request, compares the task
+binding generation, endpoint, channel and control scope, and reconstructs
+the action from the durable request. A missing decision receipt has
+unknown extent. The resident never retries the action. The current
+projection table does not survive process replacement. Rebind or recover
+the outstanding workflow from its durable task state in that case.
+
+Run the installed `notify_card` and `telegram_card` cases in
+`tests/test_native_bunshin_public_tools.py` against a private release
+prefix. They exercise a paused role, rebind replay, channel response,
+durable Manager answer and card closure. The Telegram SDK is offline.
+The TaskNoticeSafety model checks serialization, close and receipt
+invariants. Task binding and action validity are runtime obligations.

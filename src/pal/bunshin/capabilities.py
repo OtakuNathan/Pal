@@ -325,7 +325,7 @@ class BunshinManagerProvider:
         result = self.client.request_sync("validate_memory_proposal_source", {"source": source})
         return bool(result.get("valid"))
 
-    def verified_delivery_digest(self, path: str) -> str:
+    def verified_delivery_digest(self, path: str, *, review: bool = False) -> str:
         """Only a published, content-addressed product can be sent as a task file."""
         source = Path(path)
         digest = source.name
@@ -334,9 +334,9 @@ class BunshinManagerProvider:
                 or source.is_symlink() or source.parent.is_symlink()):
             raise ValueError("invalid task attachment location")
         record = self._event_repository.artifacts.read_artifact_record(digest)
-        if (not record or record.get("storage_path") != str(expected)
-                or record.get("artifact_type") not in {"TaskDeliverableArtifact", "VerifiedReportArtifact",
-                                                       "GitFormatPatchArtifact", "VerificationReportArtifact"}):
+        allowed = ({"ArchitectureHumanReviewMarkdownArtifact", "TaskLedgerYamlArtifact"} if review else
+                   {"TaskDeliverableArtifact", "VerifiedReportArtifact", "GitFormatPatchArtifact", "VerificationReportArtifact"})
+        if not record or record.get("storage_path") != str(expected) or record.get("artifact_type") not in allowed:
             raise ValueError("unavailable task attachment")
         return hashlib.sha256(self._event_artifacts.read_bytes(digest)).hexdigest()
 
@@ -409,6 +409,10 @@ class BunshinManagerProvider:
                 "endpoint_id": binding.get("channel_id"), "channel_kind": binding.get("channel_kind"),
                 "reply_target": binding.get("reply_target"), "control_scope_key": binding.get("control_scope_key"),
             }}
+            if item.get("event_kind") in {"approval_requested", "clarification_requested", "architecture_review_pending"}:
+                if not binding_row or item.get("frozen_delivery_binding"):
+                    return None
+                item["payload"]["binding_version"] = binding_row["binding_version"]
             return item
         route = self._live_route_for_binding(binding)
         if route is None and not item.get("frozen_delivery_binding"):

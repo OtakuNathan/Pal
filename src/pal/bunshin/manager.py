@@ -421,6 +421,8 @@ class BunshinManager:
                 if_generation=str(params.get("if_generation") or ""),
             )
         workflow_method = method.removeprefix("v2_")  # Older client processes can finish pending deliveries.
+        if workflow_method == "select_task_card":
+            return await self._select_task_card(params)
         if workflow_method == "wake":
             self._wake_event.set()
             return {"ok": True, "status": "woken"}
@@ -916,6 +918,61 @@ class BunshinManager:
             )
         self.run_ledger.reap(run_id)
 
+    async def _select_task_card(self, params: dict[str, Any]) -> dict[str, Any]:
+        from pal.bunshin.event_contracts import delivery_payload
+        from pal.bunshin.task_cards import task_card
+        from pal.foundation.workers import run_worker
+
+        refused = {"ok": False}
+        version = params.get("binding_version")
+        delivery_id = params.get("delivery_id")
+        if type(version) is not int or not isinstance(delivery_id, str):
+            return refused
+        repo = self.workflow_service.repository
+        row = repo.deliveries.delivered_card(delivery_id, version)
+        if not row or any(row["binding"][key] != params.get(key)
+                          for key in ("channel_id", "channel_kind", "control_scope_key")):
+            return refused
+        event = delivery_payload(_delivery_event_from_row(row))
+        try:
+            card = task_card(event)
+            if card.identity != params.get("interaction_id"):
+                return refused
+            action = card.select(params["index"], params.get("input"))
+        except (KeyError, ValueError, TypeError):
+            return refused
+        if card.kind == "bunshin_architecture_review":
+            token = event["decision_token"]
+            record = repo.human_decisions.inspect_human_decision_token(token)
+            if (not record or record["status"] != "issued" or record["actor_id"] != (event.get("actor_id") or "pal") or
+                    any(record[key] != event[key] for key in ("workflow_id", "architecture_revision_id", "manifest_sha"))):
+                return refused
+            result = await run_worker(lambda: self.workflow_service.submit_human_decision({
+                **action, "decision_token": token, "actor": event.get("actor_id") or "pal", "source_channel": "control",
+            }))
+            self._wake_event.set()
+            return {"ok": result.get("status") == "accepted" and result.get("workflow_id") == event["workflow_id"]
+                    and result.get("revision_id") == event["architecture_revision_id"]}
+        run_id = event.get("run_id")
+        if not run_id:
+            return refused
+        approval = card.kind == "bunshin_approval"
+        key = "approval_id" if approval else "clarification_id"
+        wait = repo.interaction_waits.get(event[key])
+        if wait is None:
+            state = self.runs.get(run_id)
+            if not state or not state.accepts_interactions or state.bunshin_id != event.get("bunshin_id"):
+                return refused
+            pending = state.pending_approval if approval else state.pending_clarification
+            if pending.get(key) != event[key]:
+                return refused
+        elif (wait["state"] != "open" or wait["request"].get("workflow_id") != event["workflow_id"]
+              or wait["request"].get("run_id") != run_id):
+            return refused
+        request = {**action, key: event[key], "run_id": run_id, "bunshin_id": event.get("bunshin_id") or ""}
+        result = await self.send_decision(request) if approval else await self.send_clarification(request)
+        return {"ok": result.get("ok") is True}
+
     async def send_decision(self, payload: dict[str, Any]) -> dict[str, Any]:
         decision = BunshinApprovalDecision.from_dict(payload)
         waits = self.workflow_service.repository.interaction_waits
@@ -931,6 +988,8 @@ class BunshinManager:
                 item
                 for item in self.runs.values()
                 if str(item.pending_approval.get("approval_id") or "") == decision.approval_id
+                and (not decision.run_id or decision.run_id == item.run_id)
+                and (not decision.bunshin_id or decision.bunshin_id == item.bunshin_id)
             ),
             None,
         )

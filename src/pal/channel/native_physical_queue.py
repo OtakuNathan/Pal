@@ -29,7 +29,7 @@ NativeFrame = tuple[str, ...]
 NativePresentation = tuple[int, str, int, tuple[NativeFrame, ...], int, str]
 NativeReceipt = tuple[int, int, int]
 TaskFile = tuple[str, str, str, str, str]
-NativeTaskNotice = tuple[int, str, str, str, str | TaskFile]
+NativeTaskNotice = tuple[int, str, str, str, str | TaskFile | tuple[str, str]]
 
 
 class TaskRouteRefused(Exception):
@@ -42,7 +42,7 @@ class _TaskNotice:
     scope: str
     handle: ResponseHandle
     delivery_id: str
-    content: str | TaskFile
+    content: str | TaskFile | tuple[str, str]
 
 
 CacheNoticeShow = tuple[Literal["show"], str, str, str, str, int, int, str]
@@ -132,7 +132,7 @@ class NativePhysicalQueue:
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
                  model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
-                 task_notice: bool = False, task_attachment: bool = False) -> None:
+                 task_notice: bool = False, task_attachment: bool = False, task_card: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
         self._model_confirmation = model_confirmation
@@ -144,6 +144,7 @@ class NativePhysicalQueue:
         self._control_panel = control_panel
         self._task_notice = task_notice
         self._task_attachment = task_attachment
+        self._task_card = task_card
         self._cache_routes: dict[str, _CacheRoute] = {}
         self._observed: _ObservedRoute | None = None
         self._hot_result_admitted = False
@@ -262,12 +263,16 @@ class NativePhysicalQueue:
             self._observed = observed
         return route[2]
 
-    def submit_task_notice(self, ticket: int, scope: str, target: str, delivery_id: str, content: str | TaskFile) -> int:
+    def submit_task_notice(self, ticket: int, scope: str, target: str, delivery_id: str, content: str | TaskFile | tuple[str, str]) -> int:
         if (not self._task_notice or self._closed or self._failed or type(ticket) is not int
                 or not 0 < ticket < 1 << 64 or not _opaque(delivery_id)
                 or not all(isinstance(v, str) and v and "\0" not in v for v in (scope, target))):
             return -1
-        if isinstance(content, tuple):
+        if isinstance(content, tuple) and len(content) == 2:
+            if (not self._task_card or content[0] not in ("open", "resolve") or not isinstance(content[1], str)
+                    or not content[1] or "\0" in content[1] or len(content[1].encode()) > 1024 * 1024):
+                return -1
+        elif isinstance(content, tuple):
             if (not self._task_attachment or len(content) != 5 or not content[0] or not content[1]
                     or not all(isinstance(v, str) and "\0" not in v for v in content)
                     or len(content[4]) != 64):
@@ -379,7 +384,7 @@ class NativePhysicalQueue:
             ticket = presentation.ticket
             handle = presentation.handle
             if isinstance(presentation.content, tuple):
-                kind = "task_attachment"
+                kind = "task_card" if len(presentation.content) == 2 else "task_attachment"
                 frames = ((kind, presentation.scope, presentation.delivery_id, *presentation.content),)
             else:
                 kind = "task_notice"

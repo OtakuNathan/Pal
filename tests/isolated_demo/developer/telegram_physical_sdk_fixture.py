@@ -156,8 +156,18 @@ class App:
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
-        if mode in ("task-notice", "task-notice-lost"):
+        if mode in ("task-notice", "task-notice-lost", "task-card"):
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Prepare a note.", 11)), None)
+            if mode == "task-card":
+                kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "keyboard" and set(buttons) == {"Public"}
+                assert (await asyncio.wait_for(self.cards.get(), 5))[0] == "prompt"
+                await asyncio.sleep(.1)
+                async def selected(text):
+                    _event("telegram_task_callback", text=text)
+                query = SimpleNamespace(id="task-1", from_user=SimpleNamespace(id=200),
+                                        message=message("", identity), answer=selected, data=buttons["Public"])
+                await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
             return
         unpaired = message("unpaired", 9, 999)
         if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card"):

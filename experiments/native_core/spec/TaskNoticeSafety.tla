@@ -4,10 +4,10 @@ EXTENDS LocalResidentTextPhase, Naturals
 \* One outstanding FF loan or physical delivery. A write has zero, partial
 \* or full extent. Even a full write may lack a successful completion.
 \* 3 denotes unknown physical extent, including provider receipt loss.
-VARIABLES job, pending, receipt, extent, success, disposition, lateAdmission, premature
+VARIABLES queued, overlap, job, pending, receipt, extent, success, disposition, lateAdmission, premature
 payload == <<job, pending, receipt, extent, success, disposition, lateAdmission, premature>>
 Idle == job = "none" /\ pending = 0
-NoticeInit == Init /\ Idle /\ receipt = 0 /\ extent = 0 /\ success = FALSE
+NoticeInit == Init /\ queued = FALSE /\ overlap = FALSE /\ Idle /\ receipt = 0 /\ extent = 0 /\ success = FALSE
               /\ disposition = "none" /\ lateAdmission = FALSE /\ premature = FALSE
 
 Reset(j, d) ==
@@ -17,7 +17,8 @@ Reset(j, d) ==
 PhaseMove ==
   /\ Next
   /\ (event' = "Close" => Idle)
-  /\ UNCHANGED payload
+  /\ UNCHANGED <<payload, overlap>>
+  /\ queued' = (queued /\ state' = "Serving")
 
 Read ==
   /\ state = "Serving" /\ Idle
@@ -63,11 +64,28 @@ Continue ==
   /\ success' = FALSE /\ disposition' = "none"
   /\ lateAdmission' = (state # "Serving")
 
+\* A selection can arrive while a notification is in flight, but waits
+\* for the same FF owner. Stop drops unstarted work and joins active work.
+Select ==
+  /\ state = "Serving" /\ ~queued /\ job # "select"
+  /\ queued' = TRUE /\ UNCHANGED <<payload, overlap>>
+
+Dispatch ==
+  /\ state = "Serving" /\ queued /\ Idle
+  /\ queued' = FALSE /\ overlap' = ~Idle
+  /\ Reset("select", "none")
+
+JoinSelection ==
+  /\ job = "select" /\ Reset("none", "none")
+
 NoticeNext ==
   \/ PhaseMove
   \/ /\ UNCHANGED <<state, event>>
-     /\ (Read \/ JoinRead \/ Written \/ JoinSettlement \/ Continue)
-NoticeSpec == NoticeInit /\ [][NoticeNext]_<<state, event, payload>>
+     /\ \/ Select \/ Dispatch
+        \/ /\ UNCHANGED <<queued, overlap>>
+           /\ ((Read /\ ~queued) \/ JoinRead \/ Written \/ JoinSettlement \/ Continue \/ JoinSelection)
+NoticeSpec == NoticeInit /\ [][NoticeNext]_<<state, event, payload, queued, overlap>>
+OneEventOwner == ~overlap /\ (queued => state = "Serving")
 ExactNoticeRoute == receipt = 0 \/ receipt = pending
 NoPartialAck == /\ (disposition = "accepted" => success /\ extent = 2)
                 /\ (~success /\ extent > 0 => disposition = "uncertain")

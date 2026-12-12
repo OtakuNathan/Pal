@@ -259,3 +259,56 @@ def test_task_file_requires_canonical_product_and_matching_digest(tmp_path, deli
         path.write_bytes(b"changed")
         with pytest.raises(IOError):
             owner.verified_delivery_digest(str(path))
+
+
+@pytest.mark.parametrize("outcome", ["unknown", "lost", "terminal"])
+def test_card_selection_never_retries_an_unconfirmed_action(tmp_path, delivery, monkeypatch, outcome):
+    import json
+    from pal.plugins_builtin.bunshin.native_events import NativeTaskEvents, ADVANCED, REFUSED, UNCERTAIN, ACCEPTED
+
+    store, event, _ = delivery
+    provider = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    calls = []
+
+    def request(method, params):
+        key = params["delivery_id"]
+        if method == "list_task_delivery_parts":
+            return {"parts": store.delivered_task_delivery_parts(key)}
+        if method == "ack_task_delivery_part":
+            return {"acknowledged": store.acknowledge_task_delivery_part(key, params["part_key"])}
+        if method == "ack_task_delivery":
+            return {"acknowledged": store.acknowledge_task_delivery(key)}
+        assert method == "select_task_card"
+        calls.append(params)
+        if outcome == "lost":
+            raise TimeoutError("unknown effect")
+        return {"ok": 1}
+
+    monkeypatch.setattr(provider.client, "request_sync", request)
+    events = NativeTaskEvents(provider)
+
+    def publish(kind, body):
+        row = store.enqueue_task_delivery(task_id=event["task_id"], workflow_id="workflow", event_kind=kind,
+                                          payload={"payload": body}, dedup_key=kind)
+        provider._buffer_event(_delivery_event_from_row(row))
+
+    try:
+        publish("approval_requested", {"approval_id": "private-request", "run_id": "run", "title": "Review"})
+        claim, _, (mode, raw), endpoint, channel, _, scope = events.take()
+        assert mode == "open" and "private-request" not in raw
+        card = json.loads(raw)
+        click = (card["interaction_id"], card["buttons"][0][2]["token"], None, endpoint, channel, scope)
+        assert events.settle(claim, ACCEPTED) == ADVANCED
+        if outcome == "terminal":
+            publish("terminal", {"resolved_interactions": [
+                {"interaction_kind": "bunshin_approval", "interaction_id": "private-request"}]})
+            claim, _, (mode, raw), *_ = events.take()
+            assert mode == "resolve" and json.loads(raw)["interaction_id"] == card["interaction_id"]
+            assert events.settle(claim, ACCEPTED) == ADVANCED
+            assert not calls
+        else:
+            assert events.select(click) == UNCERTAIN
+        assert events.select(click) == REFUSED
+        assert len(calls) == int(outcome != "terminal")
+    finally:
+        events.close()

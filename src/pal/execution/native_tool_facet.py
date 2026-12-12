@@ -142,7 +142,9 @@ class _RegisteredTool:
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
-TaskEventPacket = tuple[str, str, str | TaskAttachment, str, str, str, str]
+TaskCardPacket = tuple[str, str]  # open or resolve, public projection JSON
+TaskSelection = tuple[str, str, str | None, str, str, str]
+TaskEventPacket = tuple[str, str, str | TaskAttachment | TaskCardPacket, str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,7 @@ class FacetTaskEvents:
     descriptor: int
     take: Callable[[], int | TaskEventPacket]
     settle: Callable[[str, int], int | TaskEventPacket]
+    select: Callable[[TaskSelection], int] | None = None
 
 
 @dataclass(frozen=True)
@@ -596,6 +599,11 @@ def task_event_descriptor(root: str) -> int:
 def take_task_event(root: str) -> int | TaskEventPacket:
     events = _task_events(root)
     return events.take() if events else 3
+
+
+def select_task_action(root: str, selection: TaskSelection) -> int:
+    events = _task_events(root)
+    return events.select(selection) if events and events.select else 2
 
 
 def settle_task_event(root: str, claim: str, disposition: int) -> int | TaskEventPacket:

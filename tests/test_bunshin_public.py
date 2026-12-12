@@ -5723,7 +5723,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         self.assertIn("## Task Revision History", view["markdown"])
         self.assertIn("Exact answer: Yes, until reset.", view["markdown"])
 
-    def test_human_review_is_recoverable_without_a_delivery_notification(self) -> None:
+    def _recoverable_human_review(self):
         service = BunshinWorkflowService(self.runtime_root)
         repository = service.repository
         task_id = self._create_task(service, "recover-review-without-delivery")
@@ -5870,6 +5870,48 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             "# Recoverable review",
         )
 
+        return service, task_id, workflow_id, card_ref
+
+    def test_native_architecture_card_keeps_decision_private_and_consumes_once(self) -> None:
+        from pal.bunshin.manager import BunshinManager, _delivery_event_from_row
+        from pal.bunshin.capabilities import BunshinManagerProvider
+        from pal.plugins_builtin.bunshin.native_events import NativeTaskEvents, ACCEPTED, REFUSED, ADVANCED
+
+        service, task_id, workflow_id, card_ref = self._recoverable_human_review()
+        repo = service.repository
+        repo.delivery_bindings.bind_task_delivery(task_id=task_id, binding={
+            "channel_id": "local", "channel_kind": "socket", "reply_target": {"session_id": "one"},
+        })
+        payload = {**service.artifacts.read_json(card_ref), "bunshin": True}
+        row = repo.deliveries.enqueue_task_delivery(
+            task_id=task_id, workflow_id=workflow_id, event_kind="architecture_review_pending",
+            payload={"payload": payload}, dedup_key="review:open",
+        )
+        manager = BunshinManager(self.runtime_root)
+        provider = BunshinManagerProvider(self.runtime_root, native_model_service=True, exclusive_attachment=True)
+        events = NativeTaskEvents(provider)
+        self.addCleanup(events.close)
+        with patch.object(provider.client, "request_sync", side_effect=lambda name, params: asyncio.run(manager._call_method(name, params))):
+            provider._buffer_event(_delivery_event_from_row(row))
+            claim, _, (mode, raw), endpoint, channel, _, scope = events.take()
+            self.assertEqual(mode, "open")
+            for private in ("decision_token", "manifest_sha", "actor_id", "architecture_revision_id", "workflow_id"):
+                self.assertNotIn(payload[private], raw)
+            card = json.loads(raw)
+            accept, reject = card["buttons"][0]
+            self.assertEqual((accept["label"], reject["label"]), ("Accept", "Reject"))
+            choose = (card["interaction_id"], accept["token"], None, endpoint, channel, scope)
+            self.assertEqual(events.select(choose), REFUSED)
+            self.assertEqual(events.settle(claim, ACCEPTED), ADVANCED)
+            self.assertEqual(events.select((*choose[:-1], "wrong")), REFUSED)
+            self.assertEqual(events.select((choose[0], "wrong", *choose[2:])), REFUSED)
+            self.assertEqual(events.select(choose), ACCEPTED)
+            self.assertEqual(events.select(choose), REFUSED)
+        self.assertEqual(repo.cycles.read_plan_cycle(workflow_id=workflow_id).state, PlanCycleState.ACCEPTED)
+
+    def test_human_review_is_recoverable_without_a_delivery_notification(self) -> None:
+        service, _, workflow_id, _ = self._recoverable_human_review()
+        repository = service.repository
         result = service.submit_human_decision(
             {
                 "workflow_id": workflow_id,

@@ -22,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.16"
+VERSION = "0.3.17"
 
 
 def _endpoint_row(db):
@@ -310,7 +310,7 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
     db = _seed(root, "http://127.0.0.1:1")
     _endpoint_row(db)
     module = load_runtime_channel_provider_module("telegram", "native_physical")
-    queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True, task_notice=True, task_attachment=True)
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True, task_notice=True, task_attachment=True, task_card=True)
     physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
     endpoint = physical.endpoint
 
@@ -377,6 +377,34 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
         assert await queue.render_one(physical.render)
         assert queue.take_receipt() == (7, 1, 0)
         endpoint.application.bot.send_document.assert_not_awaited()
+        from pal.bunshin.task_cards import task_card
+        card = task_card({"event_kind": "clarification_requested", "clarification_id": "private-key",
+                          "questions": [{"id": "source", "question": "Where?", "options": [{"label": "Local"}]}]})
+        projection, tokens = card.project()
+        sent.side_effect = [SimpleNamespace(message_id=n) for n in (81, 82, 83)]
+        assert queue.submit_task_notice(8, scope, target, "task-5", ("open", json.dumps(projection))) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (8, 0, 1)
+        keyboard = sent.await_args_list[-2].kwargs["reply_markup"].inline_keyboard
+        callback = keyboard[0][0].callback_data
+        assert callback.startswith("tc1:") and callback not in tokens
+        cards = endpoint.memory_cards
+        assert cards.callback((100, 7, 201), 82, callback) is None
+        assert cards.callback((100, 8, 200), 82, callback) is None
+        choice = cards.callback((100, 7, 200), 82, callback)
+        assert choice and choice.body == ("interaction", card.identity, next(iter(tokens)), None)
+        prompt = SimpleNamespace(message_id=83, text=sent.await_args.kwargs["text"])
+        reply = SimpleNamespace(reply_to_message=prompt, text="Custom")
+        used, choice = cards.input((100, 7, 200), reply)
+        assert used and choice and choice.body[-1] == "Custom"
+        endpoint.application.bot.edit_message_reply_markup = AsyncMock()
+        sent.side_effect = None
+        projection.update(buttons=[], inputs=[], text="Closed")
+        assert queue.submit_task_notice(9, scope, target, "task-6", ("resolve", json.dumps(projection))) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (9, 0, 1)
+        assert cards.callback((100, 7, 200), 82, callback) is None
+        assert cards.input((100, 7, 200), reply) == (True, None)
         with pytest.raises(ChannelDeliveryError):
             await physical.render(ResponseHandle("telegram-fixture", {"chat_id": "999", "user_id": "200"}),
                                   (("text", SLEEP_NOTICE_TEXT),), "maintenance")

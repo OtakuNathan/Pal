@@ -214,7 +214,66 @@ def _verify_primary(service, workflow_id, request_id=None, *, lost=False, file=F
         time.sleep(0.05)
 
 
-def _deliver_external_note(root, client, *, file=False):
+def _replay_task_question(root, client, peer, stream):
+    from pal.bunshin.role_gateway import RoleAssignmentGateway
+    from pal.bunshin.service import BunshinWorkflowService
+    from tests.test_bunshin_checkpoint_lifecycle import launch, write_initial, write_parked
+    from tests.test_bunshin_role_protocol import BunshinRoleProtocolTests
+
+    service = BunshinWorkflowService(root)
+    task_id = service.resolve_task_selector(selector="research", actor="pal")
+    binding = service.repository.delivery_bindings.read_task_delivery(task_id)["current"]
+    role = BunshinRoleProtocolTests()
+    role.initialize_role(root)
+    repo = role.repository
+    with repo.database.write_connection() as db:
+        db.execute("UPDATE bunshin_aggregate_snapshots SET payload_json = json_set(payload_json,"
+                   "'$.task_id',?,'$.owner','pal') WHERE aggregate_type='workflow' AND aggregate_id='workflow-router'", (task_id,))
+    _, attempt, fence, token = launch(role)
+    output, _ = write_initial(role, attempt, fence)
+    wait_id = "clarification_private"
+    write_parked(role, output, fence, wait_id, kind="clarification")
+    row = RoleAssignmentGateway(service).call("interaction_park", {
+        "access_token": token, "kind": "clarification", "wait_id": wait_id, "sequence": 1,
+        "request": {"questions": [{"id": "scope", "question": "Which routes?", "options": [{"label": "Public"}]}]},
+    })["delivery"]
+    assert repo.deliveries.acknowledge_task_delivery(row["delivery_id"])
+    if peer is None:
+        binding["reply_target"]["message_id"] = "12"
+    else:
+        binding["reply_target"]["request_id"] = "req-rebound"
+    assert client.request_sync("rebind_task_delivery", {"task_id": task_id, "binding": binding})["changed"]
+    if peer is None:
+        deadline = time.monotonic() + 10
+        while True:
+            resolved = repo.deliveries.latest_task_delivery(task_id=task_id, workflow_id="workflow-router",
+                                                            event_kind="clarification_resolved")
+            if resolved and resolved["status"] == "delivered":
+                break
+            assert time.monotonic() < deadline, (resolved, repo.interaction_waits.get(wait_id)["state"])
+            time.sleep(.05)
+        assert repo.interaction_waits.get(wait_id)["answer"]["clarification"]["answers"] == [
+            {"question_id": "scope", "answer": "Public"}]
+        return
+    frame = read_sidecar_message_sync(stream)
+    assert frame["type"] == "interactive_open" and wait_id not in json.dumps(frame), frame
+    card = frame["interaction"]
+    assert card["interaction_kind"] == "bunshin_clarification"
+    click = dict(type="interaction_result", interaction_id=card["interaction_id"],
+                 button_token=card["buttons"][0][0]["token"])
+    peer.sendall(pack_sidecar_message(dict(click, request_id="choose")))
+    frames = []
+    while not {"interactive_resolve", "done"}.issubset({f["type"] for f in frames}):
+        frames.append(read_sidecar_message_sync(stream))
+        assert frames[-1]["type"] != "error", frames
+    assert any(f.get("interaction", {}).get("interaction_id") == card["interaction_id"] for f in frames)
+    assert repo.interaction_waits.get(wait_id)["answer"]["clarification"]["answers"] == [
+        {"question_id": "scope", "answer": "Public"}]
+    peer.sendall(pack_sidecar_message(dict(click, request_id="duplicate")))
+    assert read_sidecar_message_sync(stream)["type"] == "error"
+
+
+def _deliver_external_note(root, client, *, file=False, card=False):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(15)
         peer.connect(str(root / "pal.sock"))
@@ -224,6 +283,9 @@ def _deliver_external_note(root, client, *, file=False):
             while not frames or frames[-1]["type"] not in {"done", "llm_done", "error"}:
                 frames.append(read_sidecar_message_sync(stream))
             assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
+            if card:
+                _replay_task_question(root, client, peer, stream)
+                return frames
             service, workflow_id = _submit_product(root, client, file=file)
             if file:
                 attachment = read_sidecar_message_sync(stream)
@@ -240,7 +302,7 @@ def _deliver_external_note(root, client, *, file=False):
             return frames
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify", "notify_file", "telegram", "telegram_lost", "telegram_file", "telegram_file_lost"])
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -260,7 +322,7 @@ def test_installed_resident_owns_declared_manager(scenario):
     telegram = scenario.startswith("telegram")
     file = "_file" in scenario
     lost = scenario.endswith("_lost")
-    submission = telegram or scenario in {"submit", "notify", "notify_file"}
+    submission = telegram or scenario in {"submit", "notify", "notify_card", "notify_file"}
 
     def respond(req):
         requests.append(req)
@@ -309,7 +371,8 @@ def test_installed_resident_owns_declared_manager(scenario):
                 (sdk / "request.py").write_text("from . import HTTPXRequest")
                 (sdk / "error.py").write_text("from . import BadRequest")
                 cmd[-1:] = [sdk.parent, "--installed-language-path", site]
-                env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-notice-lost" if lost else "task-notice"
+                env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = ("task-card" if scenario == "telegram_card" else
+                                                           "task-notice-lost" if lost else "task-notice")
             if scenario == "rollback":
                 (root / "config/native_tool_providers.json").write_text(json.dumps({
                     "modules": ["pal.plugins_builtin.bunshin.native_tools", "missing_after_bunshin"],
@@ -334,15 +397,18 @@ def test_installed_resident_owns_declared_manager(scenario):
                     while len(requests) < 2:
                         assert time.monotonic() < deadline, len(requests)
                         time.sleep(.05)
-                    service, workflow_id = _submit_product(root, client, file=file)
-                    _verify_primary(service, workflow_id, lost=lost, file=file)
+                    if scenario == "telegram_card":
+                        _replay_task_question(root, client, None, None)
+                    else:
+                        service, workflow_id = _submit_product(root, client, file=file)
+                        _verify_primary(service, workflow_id, lost=lost, file=file)
                     assert len(requests) == 2
                     assert all("telegram-fixture" not in json.dumps(req) and "100:7:200" not in json.dumps(req) for req in requests)
                 elif scenario == "small_window":
                     frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
                     assert not requests and "context capacity" in frames[-1]["error_text"]
                 elif submission:
-                    frames = (_deliver_external_note(root, client, file=file) if scenario.startswith("notify") else
+                    frames = (_deliver_external_note(root, client, file=file, card=scenario == "notify_card") if scenario.startswith("notify") else
                               _send_socket_turn(root / "pal.sock", "Create the research task with an external product."))
                     assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
                     assert len(requests) == 2
@@ -357,14 +423,14 @@ def test_installed_resident_owns_declared_manager(scenario):
 
                     service = BunshinWorkflowService(root)
                     task_id = service.resolve_task_selector(selector="research", actor="pal")
-                    assert len(service.repository.queries.workflow_ids()) == 1
+                    assert len(service.repository.queries.workflow_ids()) == (2 if scenario.endswith("_card") else 1)
                     binding = service.repository.delivery_bindings.read_task_delivery(task_id)["current"]
                     if telegram:
                         assert binding["channel_id"] == "telegram-fixture"
                         assert binding["control_scope_key"] == "telegram-fixture:100:7:200"
                     else:
                         assert binding["channel_id"] == "fixture-socket"
-                        assert binding["reply_target"]["request_id"] == "req-1"
+                        assert binding["reply_target"]["request_id"] == ("req-rebound" if scenario == "notify_card" else "req-1")
                     assert requests[0]["tools"] == requests[1]["tools"]
                     assert sum(t["function"]["name"] == "start_bunshin_workflow" for t in requests[0]["tools"]) == 1
             finally:
@@ -374,7 +440,11 @@ def test_installed_resident_owns_declared_manager(scenario):
             if telegram:
                 messages = [json.loads(line) for line in out.splitlines()]
                 sent = [m for m in messages if m["event"] == "telegram_send" and m["text"] == "Observation complete"]
-                assert len(sent) == 1 and sent[0]["message_thread_id"] == 7, messages
+                if scenario == "telegram_card":
+                    assert [m["text"] for m in messages if m["event"] == "telegram_task_callback"] == ["Selection received."], messages
+                    assert len([m for m in messages if m["event"] == "telegram_keyboard_revoked"]) == 1, messages
+                else:
+                    assert len(sent) == 1 and sent[0]["message_thread_id"] == 7, messages
                 documents = [m for m in messages if m["event"] == "telegram_document"]
                 assert len(documents) == int(file), messages
                 if file:

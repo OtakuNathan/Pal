@@ -893,3 +893,52 @@ def test_recovery_never_selects_a_superseded_attempt_output(role):
     restart(role)
     assert not role.repository.role_maintenance.reconcile_retired_role_checkpoint("session-router")
     assert LogicalCoroutineCheckpointStore(role.runtime_root).read("session-router") == initial
+
+
+@pytest.mark.parametrize("kind", ["approval", "clarification"])
+@pytest.mark.parametrize("outcome", ["answer", "cancel", "rebind"])
+def test_native_card_requires_delivered_current_open_request(role, workflow_with_delivery, kind, outcome):
+    from pal.bunshin.manager import BunshinManager
+    from pal.bunshin.task_cards import card_id
+
+    _, attempt, fence, token = launch(role)
+    output, _ = write_initial(role, attempt, fence)
+    wait_id = kind + "_card"
+    write_parked(role, output, fence, wait_id, kind=kind)
+    approval = kind == "approval"
+    request = {"title": "Review"} if approval else {"questions": [
+        {"id": "one", "question": "First?"}, {"id": "two", "question": "Second?"}]}
+    delivery = RoleAssignmentGateway(workflow_with_delivery).call("interaction_park", {
+        "access_token": token, "kind": kind, "wait_id": wait_id, "sequence": 1, "request": request,
+    })["delivery"]
+    manager = BunshinManager(role.runtime_root)
+    params = {"delivery_id": delivery["delivery_id"], "binding_version": 1, "channel_id": "test",
+              "channel_kind": "socket", "control_scope_key": "socket:test",
+              "interaction_id": card_id("bunshin_" + kind, wait_id),
+              "index": 2 if approval else -1, "input": None if approval else "A\nB"}
+
+    def click(**changes):
+        return asyncio.run(manager._call_method("select_task_card", {**params, **changes}))["ok"]
+
+    assert click() is False
+    assert role.repository.deliveries.acknowledge_task_delivery(delivery["delivery_id"])
+    for changes in ({"channel_id": "other"}, {"control_scope_key": "other"}, {"channel_kind": "telegram"},
+                    {"interaction_id": "other"}, {"index": True}, {"index": 99}, {"input": "partial"}):
+        assert click(**changes) is False
+    assert role.repository.interaction_waits.get(wait_id)["state"] == "open"
+    if outcome == "rebind":
+        asyncio.run(manager._call_method("rebind_task_delivery", {
+            "task_id": "task-router", "binding": {"channel_kind": "socket", "channel_id": "test",
+                                                   "reply_target": {"session_id": "other"}},
+        }))
+    elif outcome == "cancel":
+        workflow_with_delivery.control_workflow(workflow_id="workflow-router", actor="test",
+                                                source_channel="socket", command="cancel")
+    else:
+        assert click(decision="accept_all", answers=[]) is True
+        answer = role.repository.interaction_waits.get(wait_id)["answer"]
+        if approval:
+            assert answer["decision"]["decision"] == "reject"
+        else:
+            assert answer["clarification"]["answers"] == [{"question_id": "one", "answer": "A"}, {"question_id": "two", "answer": "B"}]
+    assert click() is False

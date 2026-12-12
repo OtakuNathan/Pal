@@ -26,7 +26,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.16"
+_VERSION = "0.3.17"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -147,7 +147,9 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             handle = self.build_response_handle(reply_target=self._build_reply_target(
                 chat_id=chat_id, user_id=user_id, message_id=message_id, thread_id=thread))
             accepted = self._offer_selection(handle, "callback:" + correlation, selection)
-            if selection.card.kind == "model_switch_confirmation":
+            if selection.card.kind.startswith("bunshin_"):
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Check Bunshin task status.")
+            elif selection.card.kind == "model_switch_confirmation":
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model switch.")
             elif selection.card.kind == "control_panel":
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /control.")
@@ -176,7 +178,10 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             if selection is not None and self._offer_selection(handle, f"{chat_id}:{message_id}", selection):
                 await self._send_receipt_marker_async(handle, {})
             else:
-                await self._send_reply_async(handle, "Memory review input is unavailable. Reopen the review.")
+                if self.memory_cards.task_prompt(message):
+                    await self._send_reply_async(handle, "Bunshin input is unavailable. Check task status.")
+                else:
+                    await self._send_reply_async(handle, "Memory review input is unavailable. Reopen the review.")
             return
         try:
             body = await self._native_body(message)
@@ -254,10 +259,10 @@ class TelegramPhysical(NativeEndpointAdapter):
         target = handle.reply_target
         chat = _safe_int(target.get("chat_id"))
         actor = _safe_int(target.get("user_id"))
-        if kind in ("task_notice", "task_attachment"):
+        if kind in ("task_notice", "task_attachment", "task_card"):
             thread = _safe_int(target.get("thread_id"))
             message = _safe_int(target.get("message_id"))
-            if (not chat or not actor or not message or len(frames) != 1 or len(frames[0]) != (4 if kind == "task_notice" else 8)
+            if (not chat or not actor or not message or len(frames) != 1 or len(frames[0]) != (4 if kind == "task_notice" else 5 if kind == "task_card" else 8)
                     or frames[0][0] != kind or not frames[0][2] or not frames[0][3]
                     or frames[0][1] != f"{handle.endpoint_id}:{chat}:{thread or 'root'}:{actor}"
                     or target != self._telegram._build_reply_target(chat_id=chat, message_id=message, thread_id=thread, user_id=actor)
@@ -265,6 +270,15 @@ class TelegramPhysical(NativeEndpointAdapter):
                 raise TaskRouteRefused("telegram_task_route_invalid")
             if kind == "task_notice":
                 await self._telegram._send_reply_async(handle, frames[0][3])
+                return
+            if kind == "task_card":
+                mode, projection = frames[0][3:]
+                if mode not in ("open", "resolve"):
+                    raise TaskRouteRefused("telegram_task_mode_invalid")
+                card = parse_projection(mode, projection)
+                if not card.kind.startswith("bunshin_"):
+                    raise TaskRouteRefused("telegram_task_kind_invalid")
+                await self._telegram.memory_cards.render(self._telegram, handle, card)
                 return
             path, name, mime, caption, digest = frames[0][3:]
 
@@ -384,4 +398,4 @@ class TelegramPhysical(NativeEndpointAdapter):
 
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
-                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True)
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True, task_card=True)

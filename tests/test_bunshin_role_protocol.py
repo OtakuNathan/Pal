@@ -28,7 +28,10 @@ from pal.bunshin.role_protocol import (
 
 class BunshinRoleProtocolTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.runtime_root = Path(tempfile.mkdtemp(prefix="pal-v2-role-protocol-"))
+        self.initialize_role(Path(tempfile.mkdtemp(prefix="pal-v2-role-protocol-")))
+
+    def initialize_role(self, root: Path) -> None:
+        self.runtime_root = root
         self.repository = BunshinRepository(self.runtime_root)
         self.repository.database.ensure_schema()
         self.artifacts = ContentAddressedArtifactStore(

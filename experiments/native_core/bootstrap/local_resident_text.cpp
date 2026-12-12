@@ -60,12 +60,18 @@ struct EventJob {
   std::unique_ptr<TaskEventSource> source;
   std::string claim;
   TaskDisposition disposition = TaskDisposition::refused;
+  std::optional<TaskSelection> selection;
 };
 struct EventReply {
   std::unique_ptr<TaskEventSource> source;
   TaskRead result;
+  std::optional<TaskDecision> decision{};
 };
 EventReply execute(EventJob job) noexcept {
+  if(job.selection) {
+    auto decision = job.source->select(std::move(*job.selection));
+    return {std::move(job.source), TaskPoll::advanced, decision};
+  }
   const bool settling = !job.claim.empty();
   TaskRead result = settling ? job.source->settle(std::move(job.claim), job.disposition) : job.source->take();
   if(settling) {
@@ -272,6 +278,7 @@ class LocalResidentTextChannel::Impl {
   uv_poll_t* event_poll_ = nullptr;
   uv_timer_t* retry_timer_ = nullptr;
   bool event_job_ = false;
+  std::optional<TaskSelection> task_selection_;
   void event_error(int status) noexcept {
     if(!report_.system) report_.system = status;
     stop_admission();
@@ -294,6 +301,14 @@ class LocalResidentTextChannel::Impl {
     if(!result.has_value()) return event_error(result.error().system);
     auto reply = std::move(result.value());
     events_ = std::move(reply.source);
+    if(reply.decision && control_route_) {
+      auto code = *reply.decision;
+      catalogue_reply(control_route_->route,
+                      code == TaskDecision::accepted
+                          ? control_reply("Bunshin response recorded.")
+                          : error_reply(code == TaskDecision::refused ? "Bunshin request is invalid or no longer active."
+                                                                      : "Bunshin response unconfirmed. Check task status before retrying."));
+    }
     if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
       if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) return event_error(UV_EPROTO);
       if(phase_.state() != S::Serving) return event_work(std::move(notice->claim), TaskDisposition::refused);
@@ -309,6 +324,7 @@ class LocalResidentTextChannel::Impl {
     auto code = std::get<TaskPoll>(reply.result);
     if(code == TaskPoll::failed) return event_error(UV_EPROTO);
     if(phase_.state() != S::Serving) return;
+    if(task_selection_) return event_work();
     if(code == TaskPoll::empty) return watch_events();
     if(code == TaskPoll::advanced) return event_work();
     auto status = uv_timer_start(
@@ -339,7 +355,8 @@ class LocalResidentTextChannel::Impl {
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
     EventReceiver receiver{lease::access::make_ro(std::as_const(event_mailbox_))};
     auto runner = flux_foundry::make_runner_view(blueprint, std::move(receiver));
-    if(!runner(EventJob{loop_, std::move(events_), std::move(claim), disposition}))
+    auto selection = claim.empty() ? std::exchange(task_selection_, {}) : std::nullopt;
+    if(!runner(EventJob{loop_, std::move(events_), std::move(claim), disposition, std::move(selection)}))
       event_join(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
     else if(event_mailbox_.reply) wake(); // Synchronous queue refusal needs another loop check.
   }
@@ -691,6 +708,20 @@ class LocalResidentTextChannel::Impl {
                                     [this, route](CatalogueResponse response) { catalogue_result(route, std::move(response)); });
       if(accepted != Enqueue::queued) catalogue_reply(route, error_reply("Native cache reminder selection refused."));
       return;
+    }
+    if(value.interaction->id.starts_with("task_card_")) {
+      auto authority = socket_->user_route(route, value.request_id, session_);
+      if(!authority || !socket_->interaction_capable(route) || !event_poll_ || !retry_timer_ || task_selection_) {
+        admission(socket_->deliver(route, std::move(value.request_id), error_reply("Task selection unavailable.")));
+        return;
+      }
+      control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
+      auto selection = std::move(*value.interaction);
+      task_selection_.emplace(TaskSelection{std::move(selection.id), std::move(selection.token), std::move(selection.input), std::move(*authority)});
+      if(event_job_ || notice_) return;
+      if(int rc = uv_poll_stop(event_poll_)) return event_error(rc);
+      if(int rc = uv_timer_stop(retry_timer_)) return event_error(rc);
+      return event_work();
     }
     return select_review(std::move(value));
   }

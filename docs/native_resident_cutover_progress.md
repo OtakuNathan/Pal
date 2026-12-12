@@ -21581,3 +21581,27 @@ summary response after a confirmed attachment. Separate fixtures covered
 two attachments, a lost part ACK before and after commit, and replacement
 of the file before rendering. Scheduled text-only delivery is unchanged.
 Interactive cards and Memory proposals remain separate integration gates.
+
+### 2026-12-12 — Task interaction delivery and Manager decisions
+
+Physical ABI 37 and Telegram 0.3.17 carry task cards through the attached
+source. The human selection branch queues behind an outstanding FF loan,
+including an in-progress multipart receipt. Only public text and opaque
+choices reach the UI. The Manager reconstructs the chosen answer from a
+confirmed delivery after checking its binding generation, route and
+current task state. A missing receipt cannot trigger an automatic replay.
+
+The private Linux bundle passed 258 focused cases (16 cache cases
+deselected), 11 native checks, 26 delivery TLC checks including a concurrent
+loan mutant, and contract mypy for 148 files. Two additional public review
+cases exercised recovery and a real architecture acceptance. Installed
+socket and offline Telegram fixtures each replayed a parked role question
+through the actual Manager after rebinding, recorded the answer, resolved
+the projection and observed no extra model invocation. Other cases cover
+cancel, duplicate selection, changed actor/topic, lost receipt and a
+control-only terminal. No live channel or production root was used.
+
+Physical buttons and the bounded private choice table are mount-local.
+A restart can require recovery from the durable task. Scheduled frozen
+bindings do not acquire fresh interaction authority. Memory proposals
+still require separate native review staging and part receipts.

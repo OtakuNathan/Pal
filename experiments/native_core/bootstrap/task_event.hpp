@@ -11,7 +11,17 @@ namespace pal::native_v1::bootstrap {
 struct TaskAttachment {
   std::string path, name, mime, caption, sha256;
 };
-using TaskContent = std::variant<std::string, TaskAttachment>;
+struct TaskCard {
+  bool resolve;
+  std::string projection;
+};
+struct TaskSelection {
+  std::string id, token;
+  std::optional<std::string> input;
+  channel::UserRoute route;
+};
+enum class TaskDecision : unsigned { accepted = 1, refused, uncertain };
+using TaskContent = std::variant<std::string, TaskAttachment, TaskCard>;
 struct TaskNotice {
   std::string claim, id;
   TaskContent content;
@@ -24,6 +34,7 @@ class TaskEventSource {
 public:
   virtual ~TaskEventSource() = default;
   virtual int descriptor() const noexcept = 0;
+  virtual TaskDecision select(TaskSelection) noexcept = 0;
   virtual TaskRead take() noexcept = 0;
   virtual TaskRead settle(std::string claim, TaskDisposition disposition) noexcept = 0;
 };

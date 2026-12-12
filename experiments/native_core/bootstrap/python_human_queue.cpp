@@ -55,6 +55,13 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       std::move(frame));
 }
 }
+template <> struct py_backend::converter<b::TaskSelection> {
+  static PyObject* to(context_t& ctx, b::TaskSelection value) {
+    auto text = [&](std::string part) { return converter<std::string>::to(ctx, std::move(part)); };
+    return Py_BuildValue("(NNNNNN)", text(std::move(value.id)), text(std::move(value.token)), value.input ? text(std::move(*value.input)) : Py_NewRef(Py_None),
+                         text(std::move(value.route.endpoint)), text(std::move(value.route.channel)), text(std::move(value.route.scope)));
+  }
+};
 template <> struct py_backend::converter<b::TaskRead> {
   static optional<b::TaskRead> from(context_t& ctx, PyObject* row) {
     if(PyLong_CheckExact(row)) {
@@ -74,6 +81,13 @@ template <> struct py_backend::converter<b::TaskRead> {
     for(Py_ssize_t i = 0; i < 7; ++i) {
       auto* item = PyTuple_GET_ITEM(row, i);
       if(i == 2 && PyTuple_CheckExact(item)) {
+        if(PyTuple_GET_SIZE(item) == 2) {
+          auto mode = field(PyTuple_GET_ITEM(item, 0));
+          auto projection = field(PyTuple_GET_ITEM(item, 1));
+          if(!mode || (*mode != "open" && *mode != "resolve") || !projection) return {};
+          content = b::TaskCard{*mode == "resolve", std::move(*projection)};
+          continue;
+        }
         if(PyTuple_GET_SIZE(item) != 5) return {};
         std::array<std::string, 5> parts;
         for(Py_ssize_t k = 0; k < 5; ++k) {
@@ -530,6 +544,8 @@ template <> struct py_backend::converter<b::QueuedTaskNotice> {
     auto body = std::visit(
         [&](auto item) -> PyObject* {
           if constexpr(std::is_same_v<decltype(item), std::string>) return text(std::move(item));
+          else if constexpr(std::is_same_v<decltype(item), b::TaskCard>)
+            return Py_BuildValue("(sN)", item.resolve ? "resolve" : "open", text(std::move(item.projection)));
           else
             return Py_BuildValue("(NNNNN)", text(std::move(item.path)), text(std::move(item.name)), text(std::move(item.mime)), text(std::move(item.caption)),
                                  text(std::move(item.sha256)));
@@ -1164,6 +1180,14 @@ class PythonTaskEvents final : public TaskEventSource {
 public:
   PythonTaskEvents(std::string root, int fd) : root_(std::move(root)), descriptor_(fd) {}
   int descriptor() const noexcept override { return descriptor_; }
+  TaskDecision select(TaskSelection selection) noexcept override {
+    auto code = checked(-1, [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::select_task_action, Backend::context_t>(module);
+      return portal::call_select_task_action(port, root_, std::move(selection));
+    });
+    return code == 1 ? TaskDecision::accepted : code == 2 ? TaskDecision::refused : TaskDecision::uncertain;
+  }
   TaskRead take() noexcept override {
     return checked(TaskRead{TaskPoll::failed}, [&] {
       const char* module = tool_facet_module;
