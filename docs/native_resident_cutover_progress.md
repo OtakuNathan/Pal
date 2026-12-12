@@ -21836,3 +21836,15 @@ warnings and 11 native CTests passed. 50 history retirement and hot
 compact checks passed before adding the stale-token guard. Paid hot
 compact with referenced snapshots remains restricted. Generic native
 oversize delivery is a separate producer. No live activation.
+
+### 2026-12-12 — Native oversized output producer
+
+Native spills use the same snapshot writer and history binding as
+browser results. The loopback driver read a UTF-8 slice after truncation
+and cold restore returned the expected path, call ID, size and independently
+computed SHA-256. A facet fixture covered a blocked directory, abort,
+loss before commit and successful acknowledgement on the same worker.
+11 native CTests and 22 focused Portal and settlement tests passed.
+The synchronous writer still copies the payload and performs durable
+I/O on the caller's lane. Measure this separately before changing scheduling.
+No production activation or new state-machine transitions.

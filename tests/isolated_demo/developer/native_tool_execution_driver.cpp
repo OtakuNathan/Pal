@@ -43,7 +43,7 @@ template <class T, class V> T take(V value, std::source_location where = std::so
   return std::get<T>(std::move(value));
 }
 b::ColdRestoreInput descriptors(std::string shape = "openai_completion") {
-  return {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, {std::move(shape)}, ""};
+  return {{"pal:resident", {{"memory", "6", {"6"}, 100}, {"execution", "2", {"2"}, 200}}, p::manifest::Mode::compile, {}, {}}, {std::move(shape)}, ""};
 }
 const std::string kDigest(64, 'c');
 
@@ -664,13 +664,29 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     options.max_inline_chars = 128;
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     unsigned completed = 0;
-    for(unsigned index = 0; index < 3; ++index) {
+    for(unsigned index = 0; index < 6; ++index) {
+      if(index == 3) check(::unlink((dir + "/not-a-directory").c_str()) == 0);
       check(host->submit_call({"reuse", "reuse-" + std::to_string(index), "big_facet", ir::Json::object(), index, {0, 1, 0}, true},
                               [&](b::ToolCallOutcome result) {
                                 auto value = take<b::ToolCallResult>(std::move(result));
-                                check(value.commit_delivery());
-                                check(value.acknowledge());
-                                check(value.result.value.ok && value.result.value.content.find("snapshot unavailable") != std::string::npos);
+                                auto const& refs = value.result.value.snapshot_refs;
+                                if(index < 3) {
+                                  check(refs.empty() && value.result.value.ok && value.result.value.content.find("snapshot unavailable") != std::string::npos);
+                                  check(value.commit_delivery() && value.acknowledge());
+                                } else {
+                                  check(refs.size() == 1 && refs.front().origin_call_id == "reuse-" + std::to_string(index));
+                                  auto path = refs.front().path;
+                                  check(::access(path.c_str(), F_OK) == 0);
+                                  if(index == 4) {
+                                    check(::unlink(path.c_str()) == 0);
+                                    check(!value.commit_delivery());
+                                  }
+                                  if(index == 5) check(value.commit_delivery() && value.acknowledge());
+                                  else {
+                                    check(value.abort_delivery());
+                                    check(::access(path.c_str(), F_OK) != 0 && errno == ENOENT);
+                                  }
+                                }
                                 ++completed;
                               }) == n::Enqueue::queued);
       uv_run(&loop, UV_RUN_DEFAULT);
@@ -679,7 +695,8 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     bool joined = false;
     host->quiesce([&] { joined = true; });
     check(joined && reused.destroyed.load() == 1);
-    check(reused.invocations.load() == 3 && reused.same_worker.load() && reused.ran_off_loop.load());
+    check(reused.committed == 4 && reused.acked == 4 && reused.aborted == 2);
+    check(reused.invocations.load() == 6 && reused.same_worker.load() && reused.ran_off_loop.load());
     host.reset();
     check(uv_loop_close(&loop) == 0);
   }
@@ -781,7 +798,8 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
       auto end = body.find("\\\"", key);
       check(end != std::string::npos);
       captured_id = body.substr(key, end - key);
-      check(captured_id.starts_with("nsnap-"));
+      check(captured_id.size() == 32 && captured_id.find_first_not_of("0123456789abcdef") == std::string::npos);
+      check(body.find("snapshot_refs") == std::string::npos);
       check(body.find("SECRET_MIDDLE_TOKEN") == std::string::npos); // middle was spilled, not inline!
       return completion_calls("sp-2", {{"cs2", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":195,"limit":40})"},
                                        {"cs3", "read_result_snapshot", R"({"snapshot_id":"../etc/passwd"})"},
@@ -828,6 +846,13 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
   check(out.outbox.size() == 1 && out.outbox[0].text == "Read spilled token cleanly.");
   auto restored = b::read_cold_restore(dir, descriptors());
   check(restored.code == b::ColdRestoreCode::prepared && restored.memory);
+  auto shell = p::decode_value(restored.module_shell);
+  check(shell.failure.ok());
+  auto refs = shell.value["modules"]["execution"]["payload"]["result_snapshots"]["refs"];
+  check(refs.size() == 1);
+  auto expected = b::snapshot_row(
+      {captured_id, snap_dir + "/" + captured_id + ".txt", "18dddc2bca7538080ba73116e9b6f06580da6227226aedd43e602dc25b20ab3f", payload.size(), "cs1", "full"});
+  check(refs[0] == expected);
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }

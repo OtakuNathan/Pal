@@ -2,6 +2,7 @@
 #include "recall_tool.hpp"
 #include "mutation_tool.hpp"
 #include "../execution/output_geometry.hpp"
+#include "../execution/snapshot_file_io.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -146,11 +147,11 @@ bool valid_snapshot_id(std::string_view id) noexcept {
                      [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'; });
 }
 
-std::atomic<std::uint64_t> g_snapshot_seq{1};
+namespace snapshot_files = execution::snapshots::files;
 
 struct SpillOutcome {
   std::string text;
-  std::optional<std::string> spilled_path;
+  std::optional<execution::snapshots::Ref> capture;
 };
 
 std::string clamp_inline_text(std::string text, std::size_t max_chars);
@@ -164,32 +165,20 @@ SpillOutcome spill_or_clamp(std::string text, std::size_t max_chars, std::string
     preview.append("\n[snapshot unavailable: ").append(reason).append("]");
     return {std::move(preview), {}};
   };
-  std::error_code ec;
-  std::filesystem::create_directories(snapshot_root, ec);
-  if(ec) return unavailable("directory creation failed");
-
-  auto seq = g_snapshot_seq.fetch_add(1, std::memory_order_relaxed);
-  std::string id = "nsnap-" + std::to_string(::getpid()) + "-" + std::to_string(seq);
-  auto path = (std::filesystem::path(snapshot_root) / (id + ".txt")).string();
-  int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-  if(fd < 0) return unavailable("file creation failed");
-
-  std::size_t written = 0;
-  bool write_ok = true;
-  while(written < text.size()) {
-    ssize_t n = ::write(fd, text.data() + written, text.size() - written);
-    if(n < 0 && errno == EINTR) continue;
-    if(n <= 0) {
-      write_ok = false;
-      break;
-    }
-    written += static_cast<std::size_t>(n);
-  }
-  if(::close(fd) != 0) write_ok = false;
-  if(!write_ok) {
-    if(::unlink(path.c_str()) != 0 && errno != ENOENT) return unavailable("write and cleanup failed");
-    return unavailable("write failed");
-  }
+  auto identity = snapshot_files::fresh_identity();
+  if(!identity.failure.ok()) return unavailable("identity generation failed");
+  auto id = std::move(identity.value);
+  using Writer = snapshot_files::OpenWriter;
+  auto failed = [&](snapshot_files::Failure error) {
+    return unavailable("stage=" + std::to_string(static_cast<int>(error.stage)) + " code=" + std::to_string(static_cast<int>(error.code)) +
+                       " errno=" + std::to_string(error.system_error) + " cleanup=" + std::to_string(error.cleanup_error));
+  };
+  auto opened = Writer::open({snapshot_root, id, {}, "full"});
+  if(!opened.failure.ok()) return failed(opened.failure);
+  auto written = Writer::append(std::move(opened.value), text);
+  if(!written.failure.ok()) return failed(written.failure);
+  auto finished = Writer::finish(std::move(written.value));
+  if(!finished.failure.ok()) return failed(finished.failure);
 
   std::string hint = "\n[spilled snapshot_id=\"" + id + "\" total_bytes=" + std::to_string(text.size()) + "; call read_result_snapshot to inspect]";
   static constexpr std::string_view marker = "\n...[truncated by native execution]...\n";
@@ -207,16 +196,25 @@ SpillOutcome spill_or_clamp(std::string text, std::size_t max_chars, std::string
     if(keep > 0) preview.append(text, 0, utf8::prefix_end(text, keep));
     preview.append(hint);
   }
-  return {std::move(preview), std::move(path)};
+  return {std::move(preview), std::move(finished.value)};
 }
 
-void attach_spill_rollback(ToolCallResult& out, std::optional<std::string> spilled_path) {
-  if(!spilled_path) return;
-  auto path = std::move(*spilled_path);
+void attach_spill(ToolCallResult& out, std::optional<execution::snapshots::Ref> capture) {
+  if(!capture) return;
+  auto ref = std::move(*capture);
+  ref.origin = out.result.value.call_id;
+  out.result.value.snapshot_refs.push_back({ref.id, ref.path, ref.digest, ref.size, ref.origin, ref.coverage});
+  auto prev_commit = std::move(out.commit_delivery);
+  out.commit_delivery = [prev_commit = std::move(prev_commit), path = ref.path, bytes = ref.size]() mutable noexcept {
+    struct stat details{};
+    return ::lstat(path.c_str(), &details) == 0 && S_ISREG(details.st_mode) && details.st_size >= 0 && static_cast<std::uint64_t>(details.st_size) == bytes &&
+           (!prev_commit || prev_commit());
+  };
   auto prev_abort = std::move(out.abort_delivery);
-  out.abort_delivery = [prev_abort = std::move(prev_abort), path = std::move(path)]() mutable noexcept {
-    bool removed = ::unlink(path.c_str()) == 0 || errno == ENOENT;
-    return (!prev_abort || prev_abort()) && removed;
+  out.abort_delivery = [prev_abort = std::move(prev_abort), ref = std::move(ref)]() mutable noexcept {
+    auto root = std::filesystem::path(ref.path).parent_path().string();
+    auto removed = snapshot_files::remove_snapshot(std::move(root), std::move(ref));
+    return (!prev_abort || prev_abort()) && removed.ok();
   };
 }
 
@@ -805,7 +803,7 @@ struct NativeToolExecutionHost::Impl {
              return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
            };
          }
-         attach_spill_rollback(out, std::move(spilled.spilled_path));
+         attach_spill(out, std::move(spilled.capture));
          cb(std::move(out));
        }) != 0) {
       delete job;
@@ -876,7 +874,7 @@ struct NativeToolExecutionHost::Impl {
             ok->result.value.name = req.tool_name; // keep outer model tool_name on ToolResult!
             auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
             ok->result.value.content = std::move(spilled.text);
-            attach_spill_rollback(*ok, std::move(spilled.spilled_path));
+            attach_spill(*ok, std::move(spilled.capture));
           }
           return schedule_deferred(std::move(finish), std::move(outcome));
         }
@@ -899,7 +897,7 @@ struct NativeToolExecutionHost::Impl {
       if(auto* ok = std::get_if<ToolCallResult>(&outcome)) {
         auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
         ok->result.value.content = std::move(spilled.text);
-        attach_spill_rollback(*ok, std::move(spilled.spilled_path));
+        attach_spill(*ok, std::move(spilled.capture));
       }
       return schedule_deferred(std::move(finish), std::move(outcome));
     }

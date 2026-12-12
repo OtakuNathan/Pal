@@ -3139,3 +3139,14 @@ references to the current L1 table and turn token. A newer token can
 append references. Replaying an identical binding is harmless. A stale
 token, a reassigned ID or changed content fails before replacing the
 owner. File retirement follows the committed history cut.
+
+### Oversized tool results
+
+The native output limiter publishes a full file through the Execution
+snapshot writer before returning a truncated preview. The hint carries
+an opaque ID for `read_result_snapshot`. Existing `nsnap-` IDs remain
+readable. New files use the ledger's random 32-digit hexadecimal IDs.
+The resident checks that the file is still regular and has the expected
+size before committing any provider delivery. Abort attempts both file
+cleanup and provider settlement. A failed write leaves an explicit
+unavailability diagnostic and no reference.
