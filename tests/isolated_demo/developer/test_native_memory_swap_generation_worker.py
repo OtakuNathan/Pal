@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import selectors
+import shutil
 import sqlite3
 import subprocess
 
@@ -177,3 +178,166 @@ def test_independent_generation_new_job_without_python_manager(provider, tmp_pat
     assert row["job_id"].startswith("swap_") and len(row["job_id"]) == 37
     assert row["candidate_generation"] == storage.current() and row["target_provider"] == "sqlite_vec_l3"
     assert SwapStore(storage).load(row["job_id"]).phase is SwapPhase.COMMITTED
+
+
+# Stop the pinned oracle at the publication boundary. It performs discovery,
+# model review, merge, verification and the durable publishing transition.
+REVIEWED = """
+import asyncio, json, sys
+from pathlib import Path
+from unittest.mock import patch
+from pal.core.runtime_config import RuntimeConfig
+from pal.memory import change_capture
+from pal.memory.contracts import L3CommitRequest
+from pal.memory.dreaming.service import DreamingService
+from pal.memory.embedding import build_ollama_embedding_provider_from_config
+from pal.memory.generation_maintenance import GenerationMaintenance
+from pal.memory.service import MemoryService
+from pal.memory.storage import MemoryStorage
+from pal.memory.swap_store import SwapStore
+from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+from tests.test_memory_dreaming import ReviewingLLM
+root = Path(sys.argv[1])
+storage = MemoryStorage(root)
+storage.create_initial()
+provider = SQLiteVecL3Plugin(service=MemoryService(), repository=storage.open(),
+    embedding_provider=build_ollama_embedding_provider_from_config(RuntimeConfig.load(root)))
+for title in ("Explicit APIs", "API design"):
+    result = provider.commit(L3CommitRequest(kind="fact", title=title, summary="Nathan prefers explicit public APIs.",
+        search_text="Nathan explicit APIs interfaces", topics=["API"]))
+    assert result.status == "ok"
+receipt = {}
+def observe(store, source, candidate, *, run_id, report):
+    receipt.update(run=run_id, candidate=candidate.generation_id, report=json.dumps(report),
+        before=change_capture.content_digest(source.database.connection()),
+        after=change_capture.content_digest(candidate.database.connection()),
+        cursor=change_capture.cursor(source.database.connection()))
+async def handoff(maintenance, store, job, candidate):
+    assert candidate.generation_id == receipt["candidate"]
+with patch.object(SwapStore, "adopt_reviewed_candidate", observe), patch.object(GenerationMaintenance, "publish", handoff):
+    result = asyncio.run(DreamingService(storage=storage, provider=provider, llm=ReviewingLLM()).run())
+assert result["status"] == "publishing" and receipt["before"] != receipt["after"], result
+provider.close()
+print(json.dumps(receipt))
+"""
+
+
+PUBLISH_REVIEW = """
+import json, sys
+from pathlib import Path
+from pal.memory.storage import MemoryStorage
+from pal.memory.swap_store import SwapStore
+receipt = json.load(sys.stdin)
+storage = MemoryStorage(Path(sys.argv[1]))
+store = SwapStore(storage)
+source = storage.open()
+candidate = storage.open(receipt["candidate"])
+source.freeze()
+try:
+    job = store.adopt_reviewed_candidate(source, candidate, run_id=receipt["run"], report=json.loads(receipt["report"]))
+    store.publish(job, source, candidate)
+finally:
+    source.thaw()
+    candidate.close()
+    source.close()
+print(json.dumps(job.job_id))
+"""
+
+
+def _published_snapshot(storage):
+    with storage.connection() as db:
+        job = json.loads(db.execute("SELECT state_json FROM memory_swap_jobs").fetchone()[0])
+        del job["job_id"]  # Independently allocated on each branch.
+        return (
+            job, storage.current(), storage.active_provider_id(), storage.generation_profile(storage.current()),
+            tuple(db.execute("SELECT run_id,status,source_generation,report_json FROM dreaming_runs").fetchone()),
+            [tuple(row) for row in db.execute("SELECT document_id,content_revision,document_json,successors_json,reason "
+                                             "FROM archive_records ORDER BY document_id")],
+            [tuple(row) for row in db.execute("SELECT document_id,body FROM archive_fts ORDER BY document_id")],
+        )
+
+
+@pytest.fixture
+def reviewed_root(provider, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            assert self.path == "/api/embed"
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = json.dumps({"embeddings": [[1., 2., 3.] for _ in request["input"]]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    root = tmp_path / "runtime"
+    _seed(root, provider[0])
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        with (root / "config.toml").open("a") as config:
+            config.write(f'\n[memory]\nembedding_ollama_local_base_url="http://127.0.0.1:{server.server_port}"\n')
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield root
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("mode", ["merge", "late", "bind-failure", "profile"])
+def test_reviewed_generation_worker(reviewed_root, mode):
+    root = reviewed_root
+    receipt = _legacy(root, REVIEWED, {})
+    storage = MemoryStorage(root)
+    driver = _build() / "native_python_channel_driver"
+    if not driver.is_file():
+        pytest.skip("actual native language worker build not supplied")
+
+    def run(value):
+        result = subprocess.run([str(driver), "--swap-worker", str(root), json.dumps(value), "generation-reviewed"],
+                                env=_edge_environment(), text=True, capture_output=True, timeout=90)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return json.loads(result.stdout)
+
+    if mode == "merge":
+        # Both publishers start with byte-identical, closed databases.
+        oracle = shutil.copytree(root, root.parent / "legacy-publisher")
+        _legacy(oracle, PUBLISH_REVIEW, receipt)
+    assert run(dict(receipt, report="{}"))["stage"] == 10
+    assert storage.current() == "initial" and not storage.is_frozen("initial")
+    if mode == "profile":
+        with (root / "config.toml").open("a") as stream:
+            stream.write('embedding_ollama_model_name="other-model"\n')
+        refused = run(receipt)
+        assert refused["stage"] == 3 and refused["publication"] is None and not refused["released"], refused
+        assert storage.current() == "initial" and not storage.is_frozen("initial")
+        return
+    if mode == "late":
+        _legacy(root, LATE, {})
+    if mode == "bind-failure":
+        with sqlite3.connect(storage.path(receipt["candidate"])) as db:
+            db.execute("CREATE TRIGGER refuse_bind BEFORE INSERT ON memory_embedding_configuration BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    final = run(receipt)
+    assert final["released"] and final["data"] is None and not storage.is_frozen("initial"), final
+    if mode == "late":
+        assert final["stage"] == 15 and final["publication"] == 0 and storage.current() == "initial", final
+        with storage.connection() as db:
+            assert db.execute("SELECT status FROM dreaming_runs").fetchone()[0] == "publishing"
+            assert db.execute("SELECT count(*) FROM memory_swap_jobs").fetchone()[0] == 0
+        return
+    assert final["stage"] == (16 if mode == "bind-failure" else 1) and final["publication"] == 1, final
+    assert storage.current() == receipt["candidate"] and storage.is_retired("initial")
+    job = SwapStore(storage).load(json.loads(final["job"])["job_id"])
+    assert job.phase is SwapPhase.COMMITTED and job.dreaming_run_id == receipt["run"]
+    assert job.verified_digest == receipt["after"] and job.source_digest == receipt["before"]
+    with storage.connection() as db:
+        assert tuple(db.execute("SELECT status,report_json FROM dreaming_runs").fetchone()) == ("completed", receipt["report"])
+        assert db.execute("SELECT count(*) FROM archive_records").fetchone()[0] == 2
+    if mode == "merge":
+        assert _published_snapshot(storage) == _published_snapshot(MemoryStorage(oracle))
+    assert run(receipt)["stage"] == 10

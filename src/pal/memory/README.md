@@ -1120,3 +1120,20 @@ The final transaction repeats admission, advances the generated swap
 relation, and commits journal, archive, run status and head together.
 The direct driver covers this entry. Resident plugin composition still
 needs to supply the reviewer and its receipt.
+
+The resident FF storage worker accepts an owning
+`swap_generation::Reviewed` command after semantic review. It resolves
+the existing binding from the catalogue, checks the physical facet and
+profile, then carries the exact projection into publication. It shares
+the fence, lexical archive, post-commit bind and release with migration.
+Only backend changes require a backend-change notice. A reviewed run
+does not create an ordinary resumable copy job. Callers must inspect
+publication extent independently of physical bind and cleanup, and
+must never retry a committed merge after a bind failure.
+
+The worker is a finalization port. Its caller must hold resident
+maintenance admission and arrange lifecycle recovery. The pinned
+Dreaming test hands off a closed candidate and releases the legacy
+fence before the native worker acquires its own. A late source write
+in that window rejects the receipt. This test does not establish
+continuous maintenance ownership for an installed Dreaming plugin.

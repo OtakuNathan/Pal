@@ -69,9 +69,24 @@ int swap_worker(std::string root, std::string id, std::string mode) {
   };
   auto* thread = PyEval_SaveThread();
   if(mode.starts_with("generation-")) {
-    bool ok = mode == "generation-new" ? step(w::CreateGeneration{root, selected->generation, "sqlite_vec_l3", "sqlite_vec_l3",
-                                                                  factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})})
-                                       : step(w::PrepareGeneration{root, id, factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})});
+    auto reviewed = [&]() {
+      auto receipt = b::presentation::Json::parse(id, nullptr, false);
+      if(!receipt.is_object() || !receipt.contains("cursor") || !receipt["cursor"].is_number_unsigned()) return false;
+      for(auto key : {"candidate", "run", "report", "before", "after"})
+        if(!receipt.contains(key) || !receipt[key].is_string()) return false;
+      return step(
+          n::memory::swap_generation::Reviewed{root,
+                                               selected->generation,
+                                               receipt["candidate"].get<std::string>(),
+                                               {receipt["run"].get<std::string>(), receipt["report"].get<std::string>(), receipt["before"].get<std::string>(),
+                                                receipt["after"].get<std::string>(), receipt["cursor"].get<std::uint64_t>()},
+                                               factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})});
+    };
+    const bool is_review = mode == "generation-reviewed";
+    bool ok = is_review                  ? reviewed()
+              : mode == "generation-new" ? step(w::CreateGeneration{root, selected->generation, "sqlite_vec_l3", "sqlite_vec_l3",
+                                                                    factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})})
+                                         : step(w::PrepareGeneration{root, id, factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})});
     auto present = [&](char const* event) {
       if(!joined || !joined->generation) return false;
       auto const& r = *joined->generation;
@@ -87,7 +102,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
            {"released", r.release && r.release->stage == n::memory::active_fence::Stage::complete},
            {"work_error", joined->work_error}});
     };
-    if(ok) ok = present("prepared");
+    if(ok) ok = present(is_review ? "final" : "prepared");
     if(ok && joined->generation->next && mode != "generation-pause") {
       if(mode == "generation-wait") {
         char buffer[32]{};

@@ -15,6 +15,8 @@ using namespace precommit::detail;
 // both physical proofs have succeeded. Re-read inside the commit transaction.
 inline Result reviewed_projection(sqlite3* db, std::string id, std::string source, std::string candidate,
                                   lease::access::shared_access<ReviewedCandidate const> approval) {
+  if(!identifier(id) || !identifier(source) || !identifier(candidate) || candidate == source || !identifier(approval->run))
+    return fault(swap::Stage::input, SQLITE_MISUSE);
   auto observed = head(db);
   if(auto* error = std::get_if<int>(&observed)) return fault(swap::Stage::read, *error);
   if(std::get<std::string>(observed) != source) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);

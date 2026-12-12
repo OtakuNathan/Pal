@@ -79,8 +79,9 @@ struct FinishGeneration {
   NoticeAuthority authority;
   std::optional<channel::UserRoute> external{};
 };
-using Command = std::variant<ObserveReviewRegistry, BindReview, CheckReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration,
-                             AdmitGeneration, AdmitNewGeneration, CopyGeneration, AbortGeneration, InspectNoticeRoute, FinishGeneration>;
+using Command =
+    std::variant<ObserveReviewRegistry, BindReview, CheckReview, Start, Next, Interrupt, Pause, Probe, Scan, PrepareGeneration, CreateGeneration,
+                 AdmitGeneration, AdmitNewGeneration, CopyGeneration, AbortGeneration, InspectNoticeRoute, FinishGeneration, memory::swap_generation::Reviewed>;
 struct Receipt {
   memory::swap_runner::Result result;
   std::optional<memory::l3_inventory::Outcome> status;

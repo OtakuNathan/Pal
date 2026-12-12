@@ -186,6 +186,12 @@ Receipt execute(Command command) noexcept {
           Receipt receipt;
           receipt.notice_route = channel::UserRouteOwner(std::move(value.root)).read();
           return receipt;
+        } else if constexpr(std::is_same_v<T, memory::swap_generation::Reviewed>) {
+          // Same-provider semantic maintenance has no backend-change notice.
+          // The review must match the active source and its exact profile.
+          Receipt receipt;
+          receipt.generation = memory::swap_generation::finish_reviewed(std::move(value), std::move(*now));
+          return receipt;
         } else if constexpr(std::is_same_v<T, FinishGeneration>) {
           Receipt receipt;
           {

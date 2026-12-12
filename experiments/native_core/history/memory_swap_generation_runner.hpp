@@ -260,26 +260,29 @@ inline Result create(std::string root, std::string source, std::string source_pr
   copied.creation = std::move(result.creation);
   return copied;
 }
-// This continuation may only be given to the storage worker by the
-// resident's joined maintenance admission (not a provider callback).
-inline Result finish(Prepared job, std::string stamp) {
-  using namespace detail;
-  Result result;
-  auto observed = precommit::detail::transaction(
-      job.root, false, [&](sqlite3* db) { return precommit::detail::admit(db, precommit::Action::replay, job.id, job.source, job.candidate, job.row); });
-  result.storage = std::move(observed);
-  if(!precommit::detail::ok(result.storage, false)) return fail(std::move(result), Stage::exact_row, "Native prepared migration row changed");
+struct Reviewed {
+  std::string root, source, candidate;
+  publication::ReviewedCandidate approval;
+  std::unique_ptr<swap_facet::Operation> facet;
+};
+namespace detail {
+inline Result finalize(Prepared job, Result result, std::string stamp, std::optional<publication::ReviewedCandidate> review) {
   active_fence::Owner fence(1);
   result.fence = fence.acquire(job.root, job.source);
-  if(result.fence->stage != active_fence::Stage::complete || !result.fence->held)
+  if(result.fence->stage != active_fence::Stage::complete || !result.fence->held) {
+    if(review) return fail(std::move(result), Stage::fence, "Native reviewed source writer fence unavailable");
     return fail_claimed(job, std::move(result), Stage::fence, "Native source writer fence unavailable", stamp);
+  }
   auto work = [&]() -> Stage {
-    if(!step(job, result, precommit::Action::replay, stamp)) return Stage::replay;
-    if(!refresh(job, result)) return Stage::refresh;
-    result.data =
-        precommit::run(job.root, precommit::Action::verify, job.id, job.source, job.candidate, stamp, lease::access::make_ro(std::as_const(fence)), job.row);
-    if(!data_ok(*result.data)) return Stage::verify;
-    job.row = result.job = result.data->job;
+    // Replaying an ordinary migration would overwrite the reviewed edits.
+    if(!review) {
+      if(!step(job, result, precommit::Action::replay, stamp)) return Stage::replay;
+      if(!refresh(job, result)) return Stage::refresh;
+      result.data =
+          precommit::run(job.root, precommit::Action::verify, job.id, job.source, job.candidate, stamp, lease::access::make_ro(std::as_const(fence)), job.row);
+      if(!data_ok(*result.data)) return Stage::verify;
+      job.row = result.job = result.data->job;
+    }
     result.archive = revision_archive::run(job.root, static_cast<unsigned>(revision_archive::Operation::unarchived), job.candidate, "null", stamp);
     if(result.archive->stage != revision_archive::Stage::complete || result.archive->system || result.archive->sqlite || result.archive->cleanup ||
        result.archive->extent != revision_archive::Extent::not_applied)
@@ -287,8 +290,12 @@ inline Result finish(Prepared job, std::string stamp) {
     result.physical = job.facet->invoke({swap_facet::Kind::lexical, job.candidate, Json(result.archive->rows).dump()});
     if(!physical_ok(*result.physical, job.provider, job.candidate) || !result.physical->profile.empty() || result.physical->payload.empty())
       return Stage::lexical;
-    result.publication = publication::run(job.root, job.id, job.source, job.candidate, std::move(result.physical->payload), stamp,
-                                          lease::access::make_ro(std::as_const(fence)), job.row);
+    if(review)
+      result.publication = publication::publish_reviewed(job.root, job.id, job.source, job.candidate, std::move(result.physical->payload), stamp,
+                                                         lease::access::make_ro(std::as_const(fence)), std::move(*review), job.row);
+    else
+      result.publication = publication::run(job.root, job.id, job.source, job.candidate, std::move(result.physical->payload), stamp,
+                                            lease::access::make_ro(std::as_const(fence)), job.row);
     if(result.publication->stage != publication::Stage::complete) return Stage::publication;
     result.job = result.publication->job;
     result.physical = job.facet->invoke({swap_facet::Kind::bind, job.candidate, {}});
@@ -303,10 +310,45 @@ inline Result finish(Prepared job, std::string stamp) {
     const bool published = result.publication && result.publication->settlement.extent == swap::Extent::committed;
     const bool unknown = result.publication && result.publication->settlement.extent == swap::Extent::unknown;
     if(published && !result.publication->job.empty()) job.row = result.publication->job;
-    if(!unknown && (!result.data || (result.data->admission.extent != swap::Extent::unknown && result.data->settlement.extent != swap::Extent::unknown)))
+    if(!review && !unknown &&
+       (!result.data || (result.data->admission.extent != swap::Extent::unknown && result.data->settlement.extent != swap::Extent::unknown)))
       result.failure = record_failure(job, result.diagnostic, stamp, published);
     if(result.failure && precommit::detail::ok(*result.failure, true)) result.job = result.failure->jobs.front();
   }
   return result;
+}
+}
+// This continuation may only be given to the storage worker by the
+// resident's joined maintenance admission (not a provider callback).
+inline Result finish(Prepared job, std::string stamp) {
+  using namespace detail;
+  Result result;
+  auto observed = precommit::detail::transaction(
+      job.root, false, [&](sqlite3* db) { return precommit::detail::admit(db, precommit::Action::replay, job.id, job.source, job.candidate, job.row); });
+  result.storage = std::move(observed);
+  if(!precommit::detail::ok(result.storage, false)) return fail(std::move(result), Stage::exact_row, "Native prepared migration row changed");
+  return detail::finalize(std::move(job), std::move(result), std::move(stamp), {});
+}
+inline Result finish_reviewed(Reviewed input, std::string stamp) {
+  using namespace detail;
+  Result result;
+  auto approval = lease::access::make_ro(std::as_const(input.approval));
+  if(!input.facet || input.root.empty() || !swap::detail::text(input.root) || !publication::detail::valid_review(approval))
+    return fail(std::move(result), Stage::launch, "Native review receipt unavailable");
+  auto id = precommit::detail::candidate_id();
+  if(!id) return fail(std::move(result), Stage::launch, "Native reviewed identity allocation refused");
+  id->replace(0, 4, "swap_");
+  result.storage = precommit::detail::transaction(
+      input.root, false, [&](sqlite3* db) { return publication::detail::reviewed_projection(db, *id, input.source, input.candidate, approval); });
+  if(!precommit::detail::ok(result.storage, false)) return fail(std::move(result), Stage::exact_row, "Native reviewed run changed");
+  auto row = precommit::detail::observed(result.storage);
+  if(!row || input.facet->binding() != swap_facet::Binding{{input.root, row->source_provider, input.source}, row->target_provider})
+    return fail(std::move(result), Stage::launch, "Native reviewed provider binding changed");
+  Prepared job{std::move(input.root),      std::move(*id),       std::move(input.source),     row->source_provider,
+               std::move(input.candidate), row->target_provider, result.storage.jobs.front(), row->value["profile"],
+               std::move(input.facet)};
+  result.physical = job.facet->invoke({swap_facet::Kind::describe, {}, {}});
+  if(!profile_ok(*result.physical, job, job.source)) return fail(std::move(result), Stage::describe, "Native reviewed provider profile changed");
+  return finalize(std::move(job), std::move(result), std::move(stamp), std::move(input.approval));
 }
 }

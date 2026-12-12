@@ -22945,3 +22945,28 @@ Source gate no_known_blockers, release_ready=false. No activation.
 The standalone driver supplies the review receipt. The installed
 Dreaming plugin, native maintenance worker and model service have yet
 to exercise this path together.
+
+### FF reviewed generation worker (iso180)
+
+The native FF/libuv worker accepts a typed reviewed candidate. It
+validates the same-provider binding and physical profile, pins the
+observed projection through settlement and shares finalization with
+ordinary migration. It omits ordinary copy, replay, job failure writes
+and the backend-change notice, matching legacy semantic maintenance.
+
+Pinned Python 27874658 Dreaming performed discovery, proposal, review,
+merge and verification using a deterministic model and loopback
+embedding peer. Starting from identical closed databases, the pinned
+publisher and FF worker produced matching journal data (excluding the
+new job ID), binding, run report, archive rows and FTS content. Tests
+also covered stale report, changed provider profile, late source writes,
+failed post-commit binding and repeated submission. The fixture joins
+a real physical plugin through the independent language driver. Installed
+Dreaming still needs its maintenance admission, scheduling, model port
+and post-publication lifecycle connected to this worker.
+
+122 focused tests passed with 12 warnings. All four reviewed cases passed
+after adding the side-by-side comparison and profile refusal. Generation
+fence relation and TLC checks passed (review-fence-tlc-301oT6).
+Iso180 SHA-256 54a032fe44cc87a652a730af734f3d5945d2137057264942226228eaa13d6cc7.
+Source gate no_known_blockers, release_ready=false. No activation.

@@ -37,6 +37,10 @@ inline bool valid_rows(Json const& rows) {
 // One exclusive candidate lease spans the final proof, seal and catalogue
 // commit. The lexical adapter contributes text, never readiness or proof.
 namespace detail {
+inline bool valid_review(lease::access::shared_access<ReviewedCandidate const> review) {
+  auto digest = [](std::string_view value) { return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string_view::npos; };
+  return identifier(review->run) && digest(review->source_digest) && digest(review->candidate_digest) && text(review->report);
+}
 inline Receipt publish_verified(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
                                 std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access, std::string expected,
                                 std::optional<ReviewedCandidate> review) {
@@ -64,9 +68,7 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
     if(auto* row = std::get_if<Job>(&projected); row && !previous.empty() && row->original != previous) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
     return projected;
   };
-  auto digest = [](std::string_view value) { return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string_view::npos; };
-  if(review && (!identifier(review->run) || !digest(review->source_digest) || !digest(review->candidate_digest) || !text(review->report)))
-    return finish(Stage::input);
+  if(review && !valid_review(lease::access::make_ro(std::as_const(*review)))) return finish(Stage::input);
   result.admission = transaction(root, false, [&](sqlite3* catalog) { return projection(catalog, expected); });
   if(!ok(result.admission, false)) return finish(Stage::admission);
   auto job = observed(result.admission);
@@ -129,8 +131,8 @@ inline Receipt run(std::string root, std::string id, std::string source, std::st
                                   std::move(fence_access), std::move(expected), {});
 }
 inline Receipt publish_reviewed(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
-                                lease::access::shared_access<active_fence::Owner const> fence_access, ReviewedCandidate approval) {
+                                lease::access::shared_access<active_fence::Owner const> fence_access, ReviewedCandidate approval, std::string expected = {}) {
   return detail::publish_verified(std::move(root), std::move(id), std::move(source), std::move(candidate), std::move(lexical_rows), std::move(stamp),
-                                  std::move(fence_access), {}, std::move(approval));
+                                  std::move(fence_access), std::move(expected), std::move(approval));
 }
 }
