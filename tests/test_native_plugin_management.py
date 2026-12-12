@@ -786,7 +786,8 @@ def test_installed_search_keeps_domain_browsing_separate_from_hits(tmp_path):
         requests.append(req)
         if len(requests) == 1:
             return _tool_calls_reply("queries", [
-                ("browse", "search_tools", {"domain": " Checklist ", "namespace": "inspect"}),
+                ("browse", "search_tools", {"domain": " Checklist ", "namespace": "action"}),
+                ("filtered", "search_tools", {"domain": "checklist", "namespace": "inspect"}),
                 ("exact", "search_tools", {"domain": "checklist", "query": "read_checklist", "facets": True}),
                 ("excluded", "search_tools", {"domain": "checklist", "query": "manage_plugin"}),
                 ("unknown", "search_tools", {"domain": "absent", "query": "read_checklist"}),
@@ -802,7 +803,8 @@ def test_installed_search_keeps_domain_browsing_separate_from_hits(tmp_path):
         results = {msg["tool_call_id"]: _message_texts({"messages": [msg]})
                    for msg in requests[1]["messages"] if msg["role"] == "tool"}
         assert '"directory"' in results["browse"] and '"tools":[]' in results["browse"]
-        assert "read_checklist" in results["browse"] and "close_checklist" not in results["browse"]
+        assert "read_checklist" in results["browse"] and "close_checklist" in results["browse"]
+        assert '"tools":[]' in results["filtered"] and '"directory"' not in results["filtered"]
         assert '"score":1,' in results["exact"] and '"facets"' in results["exact"]
         assert '"tools":[]' in results["excluded"] and '"alias":"manage_plugin"' not in results["excluded"]
         assert '"tools":[]' in results["unknown"] and '"directory"' not in results["unknown"]

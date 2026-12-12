@@ -24178,3 +24178,36 @@ Seven native CTests passed including the rebuilt execution driver. Evidence
 is under build/cutover-ci-659cf5c3/check-c4c46a5e, iso247 through iso250
 and ctest250.log. These checks do not certify the complete discovery
 response or release gates. Operator runtimes were untouched.
+
+### Installed scoped discovery at 641b2e6d
+
+The installed tool loop now calls the purpose ranker for owner-scoped
+queries and for unscoped misses. Catalog visibility applies to both.
+A directory is distinct from a hit. The initial installed test incorrectly
+classified read_checklist as introspection. The declaration uses operation
+with a local read effect. The corrected test checks both filters on the
+same installation. The native driver also checks an excluded exact alias
+and a domain emptied by a namespace filter.
+
+Private iso251 used the executable with SHA-256
+d349cd2923f0978883b25c8ff5d4129f23d540df651e8ec4e8eb54ebb3c38de0.
+Under build/cutover-ci-659cf5c3/check-c4c46a5e the following evidence
+applies to this development build.
+
+- iso251/recheck.log passed 148 focused checks with the pinned legacy
+  environment, including the independent installed schema comparison,
+  both wizard configurations and the six-request 4096-token checklist test.
+- iso251/compare.log passed the other eight independent release CLI cases.
+  The two mixed extension cases were excluded. The schema case ran above.
+- iso251/shapes.log passed 291 offline SDK and independent recording cases
+  with the native exception-disabled validation driver.
+- ctest251.log passed seven rebuilt native dialogue, prompt and execution
+  checks. iso251/mypy.log passed all 153 configured contract files.
+- iso251/probe.json found no known source blockers and explicitly retains
+  release_ready=false.
+
+The compact search description, directory payload, suggestion details
+and authored domain aliases still need independent comparison. The
+strict standalone demo, whole-process memory finding, final clean build,
+full CI, formal verification and release evidence are separate gates.
+This slice introduced no state machine and did not activate a service.
