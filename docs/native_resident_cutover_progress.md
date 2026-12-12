@@ -23433,3 +23433,28 @@ gate no_known_blockers, release_ready=false, native executable SHA-256
 421bb2cdef845225ab62e0f55e688f98e717f347140ddcc84206243947e298f7.
 No production activation. Broader composition, performance and release
 acceptance remain open.
+
+### Stage 6 — first installation and combined service lifecycle
+
+The installed setup path reproduced a startup failure at
+`review_provider_binding` (system 2). The wizard copied the L3 manifest
+without creating its committed generation. It also lacked an explicit
+resident tool import list. Full first-run setup now delegates initialization
+to MemoryStorage and publishes bundled defaults on a fresh root. Existing
+operator trees retain their selection. No resident fallback, ABI change,
+new state machine or activation.
+
+Iso213 used the installed interpreter with -I and the full wizard with
+scripted answers and OS service installation disabled. Public `pal run`
+accepted the first socket turn and the loopback model called
+`list_proactive_tasks` and received the empty inventory before answering.
+Combined installed coverage now includes Skill, Dreaming and Proactive
+reloads, direct and indirect calls, slash status, stable L3 rows and the
+same tool surface after restart.
+
+109 focused wizard, management and boundary tests passed with three
+jieba warnings. The strengthened first-turn tool assertion passed separately.
+Contract mypy passed 153 files. The native image hash is unchanged from
+iso211. Source gate no_known_blockers, release_ready=false. Full release
+checks, real provider acceptance, performance and whole-process memory
+acceptance remain open.

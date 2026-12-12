@@ -97,3 +97,19 @@ After saving endpoint metadata, send `/refresh_llm_endpoint` in Pal. New Python
 implementation code requires a host restart first; configuration refresh alone
 cannot load it. Subsequent token renewals and reauthorization of the same saved
 registration are picked up on the next request without a restart.
+
+## First native start
+
+After confirmation, full interactive setup prepares the initial Memory
+generation before creating the main database. On a fresh root, it also
+publishes a fixed list of bundled tool providers in
+`config/native_tool_providers.json`. The list includes the Memory and
+plugin management facades. The resident still checks installed manifests,
+bindings and lifecycle constraints at startup.
+
+Existing SQLite runtimes, Memory trees and role roots skip this step.
+An existing `config/` or `plugins/` directory preserves the operator's
+provider selection, including an intentionally absent provider file.
+Narrow LLM setup and upgrades do not enable providers. Existing runtimes
+missing their committed Memory binding still need offline repair before
+native startup. Setup never synthesizes a replacement for that binding.

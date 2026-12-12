@@ -131,12 +131,46 @@ DEFAULT_WEB_SEARCH_PROVIDERS = (
     },
 )
 
+DEFAULT_RESIDENT_TOOL_PROVIDERS = (
+    *(f"pal.plugins_builtin.{name}.native_tools" for name in (
+        "artifact", "bunshin", "checklist", "dreaming", "lsp", "mcp",
+        "proactive", "skill", "web_fetch", "web_search", "memory",
+    )),
+    "pal.plugins.native_tools",
+)
+
+
 @dataclass
 class WizardService(WizardServicePort):
     registrations: list[PalRegistration] = field(default_factory=list)
 
     def register(self, registration: PalRegistration) -> None:
         self.registrations.append(registration)
+
+    def initialize_new_resident(self, runtime_root: Path) -> None:
+        """Prepare first-run storage and explicit first-party imports before DB creation."""
+        import json
+        import os
+        from tempfile import TemporaryDirectory
+        from pal.memory.storage import MemoryStorage
+
+        runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        entries = {entry.name for entry in runtime_root.iterdir()}
+        if ("role_pack.json" in entries or "memory" in entries
+                or any(name.endswith(".sqlite3") for name in entries)
+                or "PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN" in os.environ):
+            return
+        # An operator-managed tree can intentionally have no providers.
+        if not entries.intersection({"plugins", "config"}):
+            with TemporaryDirectory(dir=runtime_root) as stage:
+                staged = Path(stage) / "config"
+                staged.mkdir(mode=0o700)
+                with (staged / "native_tool_providers.json").open("x", encoding="utf-8") as stream:
+                    json.dump({"modules": DEFAULT_RESIDENT_TOOL_PROVIDERS}, stream, indent=2)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                staged.rename(runtime_root / "config")
+        MemoryStorage(runtime_root).create_initial()
 
     def provision_runtime(
         self,

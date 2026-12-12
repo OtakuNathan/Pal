@@ -914,3 +914,25 @@ class TestNativeModelBinding(unittest.TestCase):
         ep.transport = "websocket"
         with self.assertRaisesRegex(ValueError, "no bundled image"):
             _prompt_native_binding(ep)
+
+
+class TestResidentProvisioning(unittest.TestCase):
+    def test_previous_runtime_and_role_are_untouched(self):
+        for entry in ("pal.sqlite3", "custom.sqlite3", "role_pack.json", "memory"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / entry).touch()
+                WizardService().initialize_new_resident(root)
+                self.assertEqual(list(root.iterdir()), [root / entry])
+
+    def test_operator_provider_selection_is_preserved_including_absence(self):
+        for contents in (None, '{"modules":[]}'):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                path = root / "config/native_tool_providers.json"
+                path.parent.mkdir()
+                if contents is not None:
+                    path.write_text(contents)
+                WizardService().initialize_new_resident(root)
+                self.assertEqual(path.read_text() if path.exists() else None, contents)
+                self.assertTrue((root / "memory/archive.sqlite3").is_file())

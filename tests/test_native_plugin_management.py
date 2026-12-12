@@ -415,7 +415,11 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
     from tests.isolated_demo.developer.test_native_memory_index_refresh import _index_rows
     from tests.test_native_mcp_tools import _server
 
-    plugins = ("artifact", "bunshin", "checklist", "lsp", "mcp", "skill", "web_fetch", "web_search")
+    from pal.foundation import PalV2Database
+    from pal.proactive import ProactiveRepository
+    from tests.test_native_proactive_tools import _role_schema
+
+    plugins = ("artifact", "bunshin", "checklist", "dreaming", "lsp", "mcp", "proactive", "skill", "web_fetch", "web_search")
     requests = []
     actions = []
     expected = {}
@@ -423,7 +427,7 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
     def schedule(alias, args, marker):
         call_id = f"call{len(expected)}"
         expected[call_id] = marker
-        if alias == "recall_memory":
+        if alias in {"recall_memory", "list_proactive_tasks"}:
             actions.append((call_id, alias, args))
         else:
             actions.append((call_id, "call_tool", {"alias": alias, "arguments": args}))
@@ -440,14 +444,23 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
             _server(root)
+            owner = PalV2Database(root / "pal.sqlite3")
+            try:
+                repo = ProactiveRepository(owner=owner)
+                owner.peewee_db.create_tables([repo.definitions, repo.runs])
+            finally:
+                owner.close()
             for restart in (False, True):
                 with installed_services(root, url, *plugins, management=True, memory=True,
-                                        restart=restart, public_cli=restart) as proc:
+                                        restart=restart, public_cli=True, channel_fixture=_role_schema,
+                                        passive_plugins=("null_channel", "cache_reminder", "emotion")) as proc:
                     if not restart:
                         before = _index_rows(root)
                         ref = before[0][0]
-                        schedule("manage_plugin", {"name": "skill", "operation": "reload"},
-                                 '"logical_unload_committed":true')
+                        for name in ("skill", "dreaming", "proactive"):
+                            schedule("manage_plugin", {"name": name, "operation": "reload"},
+                                     '"logical_unload_committed":true')
+                    schedule("list_proactive_tasks", {}, '"items":[]')
                     schedule("inspect_lsp_status", {}, "LSP host status:")
                     schedule("inspect_artifact_state", {}, "record_count")
                     schedule("read_skill", {"name": "mcp_demo_prompt_brief"}, "MCP prompt: brief")
@@ -455,6 +468,8 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
                     frames = _send_socket_turn(root / "pal.sock", "Check services.", f"check-{restart}")
                     assert "Checked composition." in str(frames), frames
                     assert not actions
+                    status = _send_socket_turn(root / "pal.sock", "/dreaming status", f"status-{restart}")
+                    assert "idle" in str(status), status
                     _check_installed_images(proc, plugins=True)
                     assert _index_rows(root) == before
         assert len(requests) == len(expected) + 2
@@ -471,6 +486,59 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
             assert marker in results[call_id], results[call_id]
             if marker == "lookup_status: found":
                 assert ref in results[call_id]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_installed_composition_from_fresh_wizard():
+    import subprocess
+    from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("requires an isolated installation")
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("first", [("inventory", "list_proactive_tasks", {})])
+        return _text_reply("done", "Ready.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            subprocess.run([Path(prefix).absolute() / "bin/python", "-I", "-c", """
+from pathlib import Path
+import json, sys
+from unittest.mock import patch
+from pal.wizard import cli
+from pal.wizard.prompts import WizardChannel, WizardCollectedData, WizardIdentity, WizardLLMEndpoint
+
+root = Path(sys.argv[1])
+endpoint = WizardLLMEndpoint(
+    endpoint_id="fixture-offline", model_id="offline", wire_shape="openai_completion",
+    base_url=sys.argv[2], api_key=None, context_window=65536, max_output_tokens=256,
+    thinking_levels=["off"], default_thinking_level="off", supports_tools=True,
+    supports_streaming=False, supports_vision=False, priority=0, provider="fixture",
+    credential_ref="PAL_SYNTHETIC_HOST_KEY", capabilities_blob=json.load(sys.stdin),
+)
+data = WizardCollectedData(
+    WizardIdentity("Fixture", "en", None, None, [], "UTC"), [endpoint],
+    WizardChannel("socket_default", "socket", str(root / "pal.sock")), endpoint.endpoint_id,
+)
+with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), patch.object(cli, "_prompt_service_setup", return_value=None):
+    sys.exit(cli.run_setup_wizard(runtime_root=root))
+""", root, url], cwd=root, check=True, text=True, input=json.dumps(DECLARATION))
+            with installed_services(root, url, restart=True, public_cli=True):
+                frames = _send_socket_turn(root / "pal.sock", "Check fresh setup.", "first")
+                assert "Ready." in str(frames), frames
+                assert len(requests) == 2
+                assert '"items":[]' in _message_texts(requests[1])
+                names = {tool["function"]["name"] for tool in requests[0].get("tools", [])}
+                assert {"recall_memory", "list_proactive_tasks", "upsert_checklist"} <= names
     finally:
         server.shutdown()
         server.server_close()
