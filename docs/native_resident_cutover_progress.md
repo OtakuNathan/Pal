@@ -23109,3 +23109,30 @@ the boundary suite, with three dependency warnings. Contract mypy passed
 for 152 files. This fixture does not exercise the production Portal
 transport, generation retirement hooks or maintenance scheduler.
 No activation.
+
+### Portal text exchange (iso189, physical language ABI 59)
+
+The optional language factory creates a run-bound text port. Portal
+takes one typed operation and settles its exact ticket. The descriptor
+only wakes the consumer. The resident supplies the binding after matching
+scope, purpose and endpoint. The Python facet waits for settlement on
+cancellation and rejects concurrent requests, duplicates and stale claims.
+
+The new native_text_portal_driver used the installed wheel on a Python
+loop, the real Portal converters and native libuv model owner against a
+local completion HTTP fixture after checkpoint restore. It rejected a
+wrong purpose, measured both fitting and oversized inputs, returned a
+length result, carried a submitted HTTP 429 back as provider failure,
+and delivered an explicit successful call with usage. No legacy runtime
+or resident extension was imported. The driver drives the exchange
+directly. The installed service still needs run creation, descriptor
+registration, FF dispatch, generation joins and maintenance scheduling.
+
+14 focused cases passed including the separate Python-free test, plugin
+cancellation, relocated images and bad ABI refusal. 23 plugin and boundary
+cases passed in a separate run (overlapping coverage). Contract mypy
+passed for 153 files. Valgrind on portal-text reported zero errors and
+zero lost bytes, with 482,400 bytes reachable in 121 blocks and no
+suppressions. No native phase relation changed. No new TLC run.
+Native SHA-256 918b969e9e68cccff068b20ad0bbf12444d43eb278899b5f45295edabec2cff1.
+Source gate no_known_blockers, release_ready=false. No activation.

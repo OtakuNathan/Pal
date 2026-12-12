@@ -56,8 +56,11 @@ def assert_native_control_panel(panel, *, common=False):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "isolated-text", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "isolated-text", "portal-text", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
+    portal_text = mode == "portal-text"
+    if portal_text:
+        mode = "isolated-text"
     configured_sink = mode in ("cli-common-configured-null", "cli-common-configured-null-disabled")
     sink_disabled = mode == "cli-common-configured-null-disabled"
     configured_channel = configured_sink or mode in ("cli-common-configured", "cli-common-configured-side")
@@ -72,7 +75,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
-    driver = root / "native_dialogue_driver"
+    driver = root / ("native_text_portal_driver" if portal_text else "native_dialogue_driver")
     if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-common-config", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     if (mode.startswith("cli-passive") or mode in ("cli-reset", "cli-common-reset")) and not driver.exists():
@@ -149,7 +152,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
             if mode == "isolated-text":
                 answer = {1: "private first answer", 2: "merge answer", 3: "truncated", 4: "review answer",
                           5: "private second answer", 6: "private third answer", 7: "private plugin result",
-                          8: "partial plugin result", 9: ""}[number]
+                          8: "partial plugin result", 9: "", 10: "private plugin result"}[number]
             if mode == "controls":
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "cli-compact":
@@ -2710,9 +2713,16 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
 
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
-                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
-                                     "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
+        env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
+               "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
+        if portal_text:
+            prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+            if prefix:
+                site, = Path(prefix).glob("lib/python*/site-packages")
+            else:
+                site = Path(__file__).resolve().parents[3] / "src"
+            env.update(PYTHONHOME=sys.base_prefix, PYTHONPATH=str(site), PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=env)
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert "native dialogue lifecycle passed" in result.stdout
         if mode == "human-session":
@@ -2777,8 +2787,9 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                 LLMMetadata(**config).to_payload(), sort_keys=True, ensure_ascii=False)
             with pytest.raises(ValueError, match="metadata receipt"):
                 text_endpoint_from_capture("endpoint-c", payload)
-            assert len(seen) == 9 and bindings == ["first"] * 4 + ["second"] * 5
-            assert seen[6] == seen[7] == seen[8]
+            count = 10 if portal_text else 9
+            assert len(seen) == count and bindings == ["first"] * 4 + ["second"] * (count - 4)
+            assert all(item == seen[6] for item in seen[7:])
             path, plugin = seen[6]
             del seen[6:], bindings[6:]
             assert path == "/v1/chat/completions" and plugin["model"] == "offline-b"

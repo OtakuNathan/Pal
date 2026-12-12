@@ -1,3 +1,4 @@
+#include "text_exchange.hpp"
 #include "physical_language_loader.hpp"
 #include "bundle_deployment.hpp"
 #include "../persistence/io.hpp"
@@ -209,6 +210,11 @@ public:
   ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
     if(!initialize()) return {};
     return ports_->create_tool_facet(std::move(root), std::move(mount));
+  }
+  std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
+    // A text mailbox belongs to an already attached facet.
+    if(!ports_) return {};
+    return ports_->create_text(std::move(token));
   }
   bool retire(bool all_joined) noexcept override {
     if(!ports_) return all_joined && !failed_;

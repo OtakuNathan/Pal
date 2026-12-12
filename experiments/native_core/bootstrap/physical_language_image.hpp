@@ -35,6 +35,7 @@ struct ToolFacetMount {
   std::string owned_provider;
   ToolServiceProviders services{};
 };
+class PluginTextPort;
 class LanguagePortFactory {
 public:
   virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu = {}, ChannelGeneration = {}) noexcept = 0;
@@ -44,6 +45,7 @@ public:
   virtual std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept = 0;
   virtual EmbeddingScope create_embedding(std::string root) noexcept = 0;
   virtual ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount = {}) noexcept = 0;
+  virtual std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
   virtual ~LanguagePortFactory() = default;
 };
@@ -51,7 +53,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 58;
+inline constexpr std::uint32_t physical_language_abi = 59;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

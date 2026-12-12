@@ -66,6 +66,7 @@ class Guard:
 sys.meta_path.insert(0, Guard())
 """ + INPUT + """
 from pal.plugins.native_text import NativeTextRun, TextInvocationError
+from pal.plugins.native_text_mailbox import NativeTextMailbox, take_text_request, settle_text_request
 from pal.shared.isolated_text import IsolatedTextRequest, TextPolicy
 
 oracle = json.load(sys.stdin)
@@ -149,6 +150,45 @@ async def failures():
         raise AssertionError("lost failure")
     assert not replies
 asyncio.run(failures())
+
+async def cancellation():
+    mailbox = NativeTextMailbox("merge", captures)
+    request = IsolatedTextRequest(mailbox.model.capture(), "private", "review", "system", "user", TextPolicy(10, "low", 2))
+    pending = asyncio.create_task(mailbox.model.generate(request))
+    await asyncio.sleep(0)
+    ticket, wire = await asyncio.to_thread(take_text_request, mailbox.token)
+    assert wire[0] == "generate" and wire[-1] == 2000
+    try:
+        await mailbox.model.measure(request)
+    except TextInvocationError as error:
+        assert error.kind == "busy" and error.submission == "not_submitted"
+    else:
+        raise AssertionError("concurrent request admitted")
+    pending.cancel()
+    await asyncio.sleep(0)
+    assert not pending.done()
+    try:
+        mailbox.close()
+    except RuntimeError as error:
+        assert "outstanding" in str(error)
+    else:
+        raise AssertionError("closed before physical settlement")
+    def settle():
+        result = ("completion", "answer", "stop", 1, 1, 0.0)
+        assert settle_text_request(mailbox.token, "stale", result) == 0
+        assert settle_text_request(mailbox.token, ticket, result) == 1
+        assert settle_text_request(mailbox.token, ticket, result) == 0
+    await asyncio.to_thread(settle)
+    try:
+        await pending
+    except asyncio.CancelledError:
+        pass
+    else:
+        raise AssertionError("lost cancellation")
+    mailbox.close()
+    assert mailbox.descriptor == -1
+    assert settle_text_request(mailbox.token, ticket, ("measurement", True, 1)) == 0
+asyncio.run(cancellation())
 """
 
 

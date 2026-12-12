@@ -1,3 +1,8 @@
+#ifdef PAL_NATIVE_TEST_TEXT_PORTAL
+#include <Python.h>
+#include "python_human_queue.hpp"
+#include "text_exchange.hpp"
+#endif
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
 #ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
 #include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
@@ -808,6 +813,88 @@ void human_session(std::string directory, m::MountInput config) {
   check(setting(db, "active_llm_endpoint_id") == "endpoint-b" && setting(db, "think_level:endpoint-b") == "low");
   check(owner.close().closed);
 }
+#ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
+#ifdef PAL_NATIVE_TEST_TEXT_PORTAL
+void check_text_portal(b::DialogueTextEffects& effects, uv_loop_t& loop, m::replay::CatalogBinding binding, std::string payload) {
+  Py_Initialize();
+  auto* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
+  auto* value = PyUnicode_FromStringAndSize(payload.data(), payload.size());
+  check(value && PyDict_SetItemString(globals, "payload", value) == 0);
+  Py_DECREF(value);
+  check(PyRun_SimpleString(R"PY(
+import asyncio, queue, threading, sys
+from pal.plugins.native_text_mailbox import NativeTextMailbox
+from pal.plugins.native_text import TextInvocationError
+from pal.shared.isolated_text import IsolatedTextRequest, TextPolicy
+ready = queue.Queue()
+finished = []
+async def client():
+    mailbox = NativeTextMailbox("endpoint-c", (("endpoint-c", payload),))
+    ready.put((mailbox.token, mailbox.descriptor))
+    model = mailbox.model
+    def request(user="Only this", purpose="review"):
+        return IsolatedTextRequest(model.capture(), "memory:dreaming:fixture", purpose, "Private instructions", user, TextPolicy(32, "off", 3))
+    try:
+        await model.generate(request(purpose="wrong"))
+    except TextInvocationError as error:
+        assert error.submission == "not_submitted" and error.kind == "revoked"
+    else:
+        raise AssertionError("unauthorized purpose")
+    assert (await model.measure(request())).ready
+    assert not (await model.measure(request("x"*64000))).ready
+    partial = await model.generate(request())
+    assert partial.finish_reason == "length" and partial.text == "partial plugin result"
+    try:
+        await model.generate(request())
+    except TextInvocationError as error:
+        assert error.submission == "submitted" and error.kind == "provider" and "HTTP 429" in error.diagnostic, error
+    else:
+        raise AssertionError("lost provider failure")
+    completed = await model.generate(request())
+    assert completed.text == "private plugin result" and completed.finish_reason == "stop"
+    assert (completed.input_tokens, completed.output_tokens) == (20, 4)
+    mailbox.close()
+    assert not {"pal.llm", "pal.core", "_pal_native_resident"}.intersection(sys.modules)
+    finished.append(True)
+worker = threading.Thread(target=asyncio.run, args=(client(),))
+worker.start()
+token, descriptor = ready.get(timeout=5)
+)PY") == 0);
+  auto* token = PyUnicode_AsUTF8(PyDict_GetItemString(globals, "token"));
+  int fd = int(PyLong_AsLong(PyDict_GetItemString(globals, "descriptor")));
+  check(token && fd >= 0);
+  auto factory = b::make_python_language_ports({});
+  check(factory && !factory->create_text("invalid"));
+  auto port = factory->create_text(token);
+  check(bool(port));
+  auto* state = PyEval_SaveThread();
+  for(int i = 0; i < 6; ++i) {
+    check(wait_identity_fixture(fd) == 0);
+    auto read = port->take();
+    auto ticket = read.ticket;
+    check(read.request && !ticket.empty());
+    auto work = b::bind_plugin_text(std::move(read), {"memory:dreaming:fixture", "review", binding});
+    if(i == 0) {
+      check(!work && port->settle(ticket, pal::native_v1::Fault{pal::native_v1::FaultKind::revoked, pal::native_v1::Extent::not_applied, "wrong purpose"}));
+    } else {
+      check(bool(work));
+      bool settled = false;
+      check(effects.isolated_text(std::move(work->first), work->second, [&](b::TextRunResult result) {
+        check(!settled && port->settle(ticket, std::move(result)));
+        settled = true;
+      }) == pal::native_v1::Enqueue::queued);
+      check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && settled);
+    }
+    check(!port->settle(ticket, b::TextMeasurement{true, 1}));
+  }
+  port.reset();
+  check(factory->retire(true));
+  factory.reset();
+  PyEval_RestoreThread(state);
+  check(PyRun_SimpleString("worker.join(5); assert finished == [True]") == 0);
+  check(Py_FinalizeEx() == 0);
+}
+#endif
 void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_t generation) {
   namespace n = pal::native_v1;
   struct PrivateSink final : b::DialogueTextSink {
@@ -826,10 +913,12 @@ void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_
   unsigned calls = 0;
   check(port.capture_text_endpoint({}, {}) == n::Enqueue::invalid);
   std::optional<b::IsolatedText> captured;
+  std::string metadata;
   auto accepted = port.capture_text_endpoint({}, [&](b::TextCaptureResult value) {
     auto receipt = take<m::HostTextEndpointReceipt>(std::move(value));
     check(receipt.code == m::HostCatalogCode::ok && receipt.endpoint && receipt.endpoint->binding.endpoint == "endpoint-c");
     ++calls;
+    metadata = receipt.endpoint->public_metadata;
     b::IsolatedText request{
         "review", "memory:dreaming:fixture", "Private instructions", "Only this", std::move(receipt.endpoint->binding), 32, ir::Thinking::off, 3000};
     captured = request;
@@ -869,10 +958,14 @@ void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_
   huge.user.assign(64000, 'x');
   auto full = take<b::TextMeasurement>(invoke(std::move(huge), b::TextOperation::measure));
   check(!full.ready && full.estimated_input_tokens > 4096);
+#ifdef PAL_NATIVE_TEST_TEXT_PORTAL
+  check_text_portal(port, loop, captured->binding, std::move(metadata));
+#else
   auto partial = take<b::TextCompletion>(invoke(*captured, b::TextOperation::generate));
   check(partial.finish == ir::Finish::length && partial.text == "partial plugin result" && partial.output_tokens == 4);
   auto failure = take<b::TextFailure>(invoke(*captured, b::TextOperation::generate));
   check(failure.submission == m::Extent::submitted && failure.primary && failure.primary->http_status == 429 && failure.primary->model_kind);
+#endif
   bool joined = false;
   check(port.capture_text_endpoint({"missing"}, [&](b::TextCaptureResult value) {
     check(!joined && take<m::HostTextEndpointReceipt>(std::move(value)).code == m::HostCatalogCode::invalid);
@@ -886,6 +979,7 @@ void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_
   check(port.detach().closed);
   check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && uv_loop_close(&loop) == 0);
 }
+#endif
 void controls(std::string directory, m::MountInput config, bool isolated) {
   Consumer consumer;
   config.headers.push_back({"X-Fixture-Binding", "first"});
@@ -1049,8 +1143,11 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
           captured.setting.view->effort == "low");
     successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'c', "third", "third question")))), 4,
                "private third answer");
+#ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
     if(isolated) check_private_effects(std::move(restored), generation);
-    else check(owner.close().closed);
+    else
+#endif
+      check(owner.close().closed);
   }
   check(setting(db, "active_llm_endpoint_id") == "endpoint-c" && setting(db, "think_level:endpoint-c") == "low");
   auto final = b::read_cold_restore(directory, descriptors());

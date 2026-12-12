@@ -139,3 +139,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(select_task_action)
     DECL_CALLABLE(int, std::string, std::string, ::pal::native_v1::bootstrap::TaskSelection)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(take_text_request)
+    DECL_CALLABLE(::pal::native_v1::bootstrap::PluginTextRead, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(settle_text_request)
+    DECL_CALLABLE(int, std::string, std::string, ::pal::native_v1::bootstrap::TextRunResult)
+END_CALLABLE_GROUP

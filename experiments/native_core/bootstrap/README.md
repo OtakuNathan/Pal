@@ -3600,3 +3600,23 @@ own evidence. TextCompletion contains visible text, stop or length,
 input and output usage and cost. TextFailure keeps submission extent,
 primary and secondary diagnostics, cancellation and accounting evidence.
 No provider response or reasoning block belongs to the plugin receipt.
+
+### Isolated plugin text exchange (physical language ABI 59)
+
+Build the language image together with the host. The added virtual
+`create_text` consumes a registration token from an attached facet.
+It does not start an interpreter or attach a provider. A port owns its
+token and must be destroyed before retiring the image. The resident
+takes a request, resolves a grant for the exact scope, purpose and
+endpoint, then supplies its own captured catalogue binding. Only the
+detached result is returned to the facet. A failed settlement is a
+transport error, never a reason to replay generation.
+
+The optional `native_text_portal_driver` exercises the Python loop,
+socket notification, actual Portal calls, dialogue owner, HTTP completion
+shape and the callback back into Python. Run the portal-text case in
+test_native_dialogue.py with PAL_NATIVE_MODEL_BUILD and the installed
+PAL_NATIVE_RELEASE_TEST_PREFIX. The separate isolated-text case still
+uses the independent driver with Python disabled. The embedding fixture
+drives the handoff directly. Production scheduling and the generation
+pin for the installed service must be supplied by the resident.

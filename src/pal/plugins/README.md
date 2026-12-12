@@ -382,3 +382,10 @@ runs. Capturing a name cannot select another endpoint. Only the original
 objects are usable for that run. This local check is a programming guard.
 The resident must validate scope, run, generation and endpoint authority
 before accepting any request. The adapter never retries a generation.
+
+`native_text_mailbox.NativeTextMailbox` runs on the facet loop. Its
+descriptor signals a single pending request. The language port takes
+the ticket and typed request through Portal, and settles only that ticket
+on that registration. The facet joins accepted work even on cancellation.
+Calling close during an exchange revokes new work and reports the
+outstanding operation. Close again after the join to release the sockets.

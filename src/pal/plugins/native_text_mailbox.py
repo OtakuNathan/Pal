@@ -1,0 +1,90 @@
+"""Single-flight text exchange between the facet loop and the Portal lane."""
+from __future__ import annotations
+
+import asyncio
+import socket
+from uuid import uuid4
+
+from pal.foundation.workers import join_owned_task
+from pal.plugins.native_text import NativeTextRun, TextInvocationError, TextRequestWire, TextResultWire
+
+
+# Each run owns its sockets. Only a wake byte crosses the descriptor.
+# Portal takes the value once and returns the matching receipt to the facet loop.
+_runs: dict[str, NativeTextMailbox] = {}
+
+
+class NativeTextMailbox:
+    def __init__(self, default: str | None, captures: tuple[tuple[str, str], ...]):
+        self._loop = asyncio.get_running_loop()
+        self.token = uuid4().hex
+        self.model = NativeTextRun(default, captures, self._exchange)
+        self._pending: tuple[str, TextRequestWire] | None = None
+        self._active: asyncio.Future[TextResultWire] | None = None
+        self._claims: dict[str, asyncio.Future[TextResultWire]] = {}
+        self._reader, self._writer = socket.socketpair()
+        self._reader.setblocking(False)
+        self._writer.setblocking(False)
+        _runs[self.token] = self
+
+    @property
+    def descriptor(self) -> int:
+        return self._reader.fileno()
+
+    async def _exchange(self, request: TextRequestWire) -> TextResultWire:
+        if asyncio.get_running_loop() is not self._loop or _runs.get(self.token) is not self:
+            raise TextInvocationError("not_submitted", "closed", "text run unavailable")
+        if self._active is not None:
+            raise TextInvocationError("not_submitted", "busy", "text operation outstanding")
+        ticket = uuid4().hex
+        reply: asyncio.Future[TextResultWire] = self._loop.create_future()
+        self._active = reply
+        self._pending = (ticket, request)
+        try:
+            if self._writer.send(b"T") != 1:
+                raise OSError("missing text notification")
+        except OSError as error:
+            self._pending = None
+            self._active = None
+            raise TextInvocationError("not_submitted", "transport", "text notification failed") from error
+
+        async def joined() -> TextResultWire:
+            return await reply
+
+        try:
+            return await join_owned_task(self._loop.create_task(joined()))
+        finally:
+            self._active = None
+
+    def close(self) -> None:
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("wrong text owner")
+        self.model.retire()
+        if self._active is not None:
+            raise RuntimeError("text operation outstanding")
+        _runs.pop(self.token, None)
+        self._reader.close()
+        self._writer.close()
+
+
+def take_text_request(token: str) -> tuple[str, TextRequestWire]:
+    """One Portal consumer on the registered descriptor's readable callback."""
+    run = _runs[token]
+    if run._reader.recv(1) != b"T" or run._pending is None:
+        raise RuntimeError("missing text request")
+    value, run._pending = run._pending, None
+    if run._active is None:
+        raise RuntimeError("missing text waiter")
+    run._claims[value[0]] = run._active
+    return value
+
+
+def settle_text_request(token: str, ticket: str, result: TextResultWire) -> int:
+    run = _runs.get(token)
+    if run is None or run._pending is not None:
+        return 0
+    reply = run._claims.pop(ticket, None)
+    if reply is None or reply.done():
+        return 0
+    run._loop.call_soon_threadsafe(reply.set_result, result)
+    return 1

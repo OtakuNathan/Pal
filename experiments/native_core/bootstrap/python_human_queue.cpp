@@ -1,4 +1,5 @@
 #include "python_human_queue.hpp"
+#include "text_exchange.hpp"
 #include "portal/backends/python_api.h"
 #include <limits>
 #include <array>
@@ -65,6 +66,121 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       std::move(frame));
 }
 }
+template <> struct py_backend::converter<b::PluginTextRead> {
+  static optional<b::PluginTextRead> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2) return {};
+    auto ticket = string_value(ctx, PyTuple_GET_ITEM(row, 0));
+    if(!ticket || ticket->size() != 32 || ticket->find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+    b::PluginTextRead read{std::move(*ticket)};
+    auto* fields = PyTuple_GET_ITEM(row, 1);
+    if(!PyTuple_CheckExact(fields) || PyTuple_GET_SIZE(fields) != 9) return read;
+    auto at = [fields](int i) { return PyTuple_GET_ITEM(fields, i); };
+    std::array<std::string, 6> parts;
+    for(int i = 0; i < 6; ++i) {
+      if(!PyUnicode_CheckExact(at(i))) return read;
+      auto item = string_value(ctx, at(i));
+      if(!item || item->empty()) return read;
+      parts[i] = std::move(*item);
+    }
+    if(parts[0] != "measure" && parts[0] != "generate") return read;
+    auto output = unsigned_value(at(6)), timeout = unsigned_value(at(8));
+    if(!output || !*output || !timeout || !*timeout || *timeout > UINT32_MAX) return read;
+    std::optional<pal::native_v1::ir::Thinking> effort;
+    if(at(7) != Py_None) {
+      if(!PyUnicode_CheckExact(at(7))) return read;
+      auto name = string_value(ctx, at(7));
+      if(!name || !(effort = pal::native_v1::model::policy::level_index(*name))) return read;
+    }
+    read.request.emplace(b::PluginTextRequest{parts[0] == "measure" ? b::TextOperation::measure : b::TextOperation::generate, std::move(parts[1]),
+                                              std::move(parts[2]), std::move(parts[3]), std::move(parts[4]), std::move(parts[5]), *output, effort,
+                                              static_cast<std::uint32_t>(*timeout)});
+    return read;
+  }
+};
+template <> struct py_backend::converter<b::TextRunResult> {
+  static PyObject* to(context_t& ctx, b::TextRunResult value) {
+    namespace n = pal::native_v1;
+    auto text = [&](std::string part) { return converter<std::string>::to(ctx, std::move(part)); };
+    if(auto* measured = std::get_if<b::TextMeasurement>(&value))
+      return Py_BuildValue("(sOK)", "measurement", measured->ready ? Py_True : Py_False, static_cast<unsigned long long>(measured->estimated_input_tokens));
+    if(auto* completed = std::get_if<b::TextCompletion>(&value)) {
+      if(completed->finish != n::ir::Finish::stop && completed->finish != n::ir::Finish::length) return nullptr;
+      return Py_BuildValue("(sNsLLd)", "completion", text(std::move(completed->text)), completed->finish == n::ir::Finish::stop ? "stop" : "length",
+                           static_cast<long long>(completed->input_tokens), static_cast<long long>(completed->output_tokens), completed->cost);
+    }
+    if(auto* fault = std::get_if<n::Fault>(&value)) {
+      auto name = [](n::FaultKind kind) {
+        using enum n::FaultKind;
+        switch(kind) {
+        case schema:
+          return "schema";
+        case stale:
+          return "stale";
+        case unavailable:
+          return "unavailable";
+        case revoked:
+          return "revoked";
+        case cancelled:
+          return "cancelled";
+        case outbox_rejected:
+          return "outbox_rejected";
+        case closure_pending:
+          return "closure_pending";
+        case transport:
+          return "transport";
+        case unsupported:
+          return "unsupported";
+        }
+        return "unknown";
+      };
+      return Py_BuildValue("(sssN)", "failure", fault->extent == n::Extent::not_applied ? "not_submitted" : "unknown", name(fault->kind),
+                           text(std::move(fault->diagnostic)));
+    }
+    auto error = std::get<b::TextFailure>(std::move(value));
+    using Extent = n::model::Extent;
+    auto extent = error.submission == Extent::submitted ? "submitted" : error.submission == Extent::not_submitted ? "not_submitted" : "unknown";
+    auto kind = error.cancelled ? "cancelled" : error.cleanup ? "cleanup" : error.accounting ? "accounting" : "model";
+    std::string detail;
+    if(error.primary) {
+      detail = std::move(error.primary->diagnostic);
+      if(error.primary->http_status) detail += " HTTP " + std::to_string(*error.primary->http_status);
+      if(error.primary->model_kind) {
+        using enum n::model::FailureKind;
+        switch(*error.primary->model_kind) {
+        case invalid_request:
+          kind = "invalid_request";
+          break;
+        case unsupported:
+          kind = "unsupported";
+          break;
+        case unavailable:
+          kind = "unavailable";
+          break;
+        case closed:
+          kind = "closed";
+          break;
+        case transport:
+          kind = "transport";
+          break;
+        case provider:
+          kind = "provider";
+          break;
+        case protocol:
+          kind = "protocol";
+          break;
+        }
+      }
+    }
+    if(error.catalogue) detail += " catalogue=" + std::to_string(int(*error.catalogue));
+    if(error.policy) detail += " policy=" + std::to_string(int(*error.policy));
+    if(error.budget) detail += " budget=" + std::to_string(int(*error.budget));
+    if(error.cleanup) detail += " cleanup=" + error.cleanup->diagnostic;
+    if(error.persistence) detail += " persistence=" + error.persistence->diagnostic;
+    if(error.accounting) detail += " accounting=" + std::to_string(int(*error.accounting));
+    if(error.outstanding) detail += " stream outstanding";
+    return Py_BuildValue("(sssN)", "failure", extent, kind, text(std::move(detail)));
+  }
+};
 template <> struct py_backend::converter<b::TaskSelection> {
   static PyObject* to(context_t& ctx, b::TaskSelection value) {
     auto text = [&](std::string part) { return converter<std::string>::to(ctx, std::move(part)); };
@@ -757,6 +873,24 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
   std::fputs("Native physical queue: Portal language operation refused\n", stderr);
   return failure;
 }
+class PythonTextPort final : public PluginTextPort {
+  std::string token_;
+
+public:
+  explicit PythonTextPort(std::string token) : token_(std::move(token)) {}
+  PluginTextRead take() noexcept override {
+    return checked(PluginTextRead{}, [&] {
+      auto port = portal::import_from<portal::import_symbols::take_text_request, Backend::context_t>("pal.plugins.native_text_mailbox");
+      return portal::call_take_text_request(port, token_);
+    });
+  }
+  bool settle(std::string ticket, TextRunResult result) noexcept override {
+    return checked(false, [&] {
+      auto port = portal::import_from<portal::import_symbols::settle_text_request, Backend::context_t>("pal.plugins.native_text_mailbox");
+      return portal::call_settle_text_request(port, token_, std::move(ticket), std::move(result)) == 1;
+    });
+  }
+};
 inline constexpr std::string_view installed_channel_adapter = "pal.channel.native_installed_provider";
 class PythonPort final : public HumanQueuePort {
   ChannelGeneration generation_;
@@ -1708,6 +1842,10 @@ public:
       }
     }
     return {std::move(facet), std::move(retirement), std::move(events)};
+  }
+  std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
+    if(!Py_IsInitialized() || token.size() != 32 || token.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+    return std::unique_ptr<PluginTextPort>(new(std::nothrow) PythonTextPort(std::move(token)));
   }
   bool retire(bool all_joined) noexcept override {
     if(!options_) return all_joined;
