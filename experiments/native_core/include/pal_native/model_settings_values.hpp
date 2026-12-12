@@ -2,6 +2,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <utility>
 #include <vector>
 
 namespace pal::native_v1::model::settings {
@@ -93,9 +94,17 @@ struct SelectionPublication {
   std::string endpoint, effort;
 };
 using SelectionCommand = std::variant<SelectionCapture, SelectionPublication, Write>;
+// Detached strategy facts for the L1 opening. Never persisted as settings.
+struct EffortRouteRules {
+  std::string model, shape, origin;
+  std::vector<std::string> endpoints, levels;
+  std::vector<std::pair<std::string, std::vector<std::string>>> append_from;
+  bool updates;
+};
 struct SelectionView {
   std::optional<std::string> active, observed;
   std::string effort;
+  std::optional<EffortRouteRules> route{};
 };
 struct SelectionReceipt {
   Reply storage;

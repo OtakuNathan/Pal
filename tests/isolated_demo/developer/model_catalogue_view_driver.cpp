@@ -85,6 +85,21 @@ int main() {
   paid.usage_anomaly.clear();
   paid.cached_input_tokens = -1;
   if(m::reminder::paid_usage(paid)) return 125;
+  {
+    m::EndpointConfigurationService routes(11);
+    auto route = endpoint("active", "responses", "model");
+    route.declared_levels = {"low", "high"};
+    route.replay_policy->levels = {"low", "high"};
+    route.replay_policy->aliases = {"old", "foreign"};
+    route.replay_policy->accepted = {{"responses", "old", "model"}, {"responses", "foreign", "other"}};
+    route.replay_policy->updates = route.supports_effort_updates = true;
+    route.effort_append = {{"high", {"low", "medium", "high"}}, {"medium", {"low"}}};
+    if(routes.commit(routes.prepare({0, {route}})).code != m::HostCatalogCode::ok) return 133;
+    auto facts = routes.effort_route("active");
+    if(!facts || !facts->updates || facts->endpoints != std::vector<std::string>{"active", "old"} || facts->append_from.size() != 1 ||
+       facts->append_from.front().first != "high" || facts->append_from.front().second != std::vector<std::string>{"low", "high"} || routes.effort_route("old"))
+      return 134;
+  }
   m::EndpointConfigurationService owner(1);
   auto a = endpoint("a", "fixture-shape", "first");
   auto b = endpoint("b", "other-shape", "second");

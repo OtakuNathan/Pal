@@ -233,6 +233,24 @@ class EndpointConfigurationService {
   }
 
 public:
+  [[nodiscard]] std::optional<settings::EffortRouteRules> effort_route(std::optional<std::string> endpoint) const {
+    if(!endpoint) return {};
+    auto it = entries_.find(*endpoint);
+    if(it == entries_.end()) return {};
+    auto const& row = it->second;
+    if(!row.replay_policy || row.declared_levels.empty()) return {};
+    auto const& replay = *row.replay_policy;
+    std::vector<std::string> endpoints{*endpoint};
+    for(auto const& alias : replay.aliases)
+      if(alias != *endpoint && replay.accepted.contains({replay.target.shape, alias, replay.target.model})) endpoints.push_back(alias);
+    // An assembly describes the family vocabulary. The endpoint may
+    // declare a strict subset, so only publish edges inside that subset.
+    auto edges = row.effort_append;
+    std::erase_if(edges, [&](auto const& edge) { return !replay.levels.contains(edge.first); });
+    for(auto& edge : edges) std::erase_if(edge.second, [&](auto const& base) { return !replay.levels.contains(base); });
+    return settings::EffortRouteRules{replay.target.model, replay.target.shape,        replay.origin, std::move(endpoints), row.declared_levels,
+                                      std::move(edges),    row.supports_effort_updates};
+  }
   explicit EndpointConfigurationService(std::uint64_t owner) noexcept : owner_(owner) {}
   struct Plan {
     HostCatalogReceipt receipt;

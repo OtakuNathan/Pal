@@ -1042,6 +1042,7 @@ public:
     auto query = endpoint_configuration_.settings_capture(value.inventory, std::move(value.timestamp));
     if(!query) return {HostCatalogCode::invalid};
     auto receipt = selection_.apply(settings_, std::move(*query));
+    if(receipt.view) receipt.view->route = endpoint_configuration_.effort_route(receipt.view->active);
     auto allowed = receipt.rejected_declaration ? endpoint_configuration_.selection_allowed(*receipt.rejected_declaration) : std::vector<std::string>{};
     return {HostCatalogCode::ok, std::move(receipt), std::move(allowed), std::move(cache)};
   }
@@ -3709,6 +3710,7 @@ public:
       done(std::move(out));
       return;
     }
+    selected->route = endpoint_configuration_.effort_route(selected->active);
     auto old_rules = [&]() -> std::optional<settings::EffortQuery> {
       return expected ? endpoint_configuration_.effort_query(*expected, false, {}) : std::nullopt;
     };
@@ -3776,7 +3778,10 @@ public:
       out.storage = guard;
       out.ready = bool(guard) && (out.published || effect_safe);
       out.code = out.published ? (out.ready ? Code::ok : Code::post_commit) : (guard ? Code::catalogue : Code::settings);
-      if(out.ready) out.selection = std::move(selected);
+      if(out.ready) {
+        selected.route = endpoint_configuration_.effort_route(selected.active);
+        out.selection = std::move(selected);
+      }
       done(std::move(out));
     });
   }
@@ -3912,6 +3917,7 @@ public:
         selection_.commit(settings_, settings::Commit{request.expected_active, request.access.input.endpoint, request.level, std::move(input.timestamp)});
     if(!storage.storage || storage.storage.extent != settings::Extent::committed) return fail_selection(HostSelectionCode::storage, {}, std::move(storage));
     auto result = std::move(pending_selection_->receipt);
+    if(storage.view) storage.view->route = endpoint_configuration_.effort_route(storage.view->active);
     result.setting = std::move(storage);
     result.settings_committed = true;
     result.published = true; // durable selection operation has published the view

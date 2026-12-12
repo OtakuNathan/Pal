@@ -21246,3 +21246,25 @@ provider and lacks the legacy memory actions. Recheck after surface parity.
   240 bytes definitely lost and 1104 possibly lost with pydantic_core
   frames. Importing pydantic_core alone also reproduced definite loss.
   This does not establish attribution for all resident allocations.
+
+### Installed CLI effort and cross-shape differential
+
+Host SONAME 167 carries detached effort rules in the selected view.
+The endpoint service intersects assembly edges with the declared levels
+and accepted aliases. The dialogue owner sends those facts to the existing
+L1 opening planner and reads the epoch root before measuring generation.
+No state machine changes. Rebuild the host and consumers together.
+
+Ran test_native_independent_legacy_resident.py -k release with the installed
+pal run and pal client, a private 0700 runtime and explicit fixture image
+declarations, against legacy 27874658. The previous package sent low, high,
+high on a root-only loopback after /think high and restart. The rebuilt
+package sent low, low, low like legacy, then high after successful /compact.
+The second test switched Responses → Messages → Chat Completions →
+Interactions and continued after restart. Both passed. Status, switch panel
+and confirmation presentation differ between clients. Comparison covers
+wire behavior and continued conversation, not identical UI or provider
+authentication. The installed package SHA-256 was
+e0aae56a579d648f181fecc56ca56183832a17b63380020e297d69a4296979d9.
+Also passed 9 focused native tests and 15 deployment/compact cases.
+This does not test an installed chronological update on an official URL.

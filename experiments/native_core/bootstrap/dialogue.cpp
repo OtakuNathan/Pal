@@ -447,6 +447,7 @@ class DialogueOwner::Impl {
 
   bool settings_bound_ = false, settings_observed_ = false;
   std::optional<std::string> observed_active_, observed_effort_;
+  std::optional<m::settings::EffortRouteRules> effort_route_;
   m::usage::Observation usage_observed_;
   std::optional<m::keepalive::DeadlineKey> paid_key_;
   std::optional<m::ModelAsyncTicket> paid_cancel_;
@@ -743,7 +744,18 @@ class DialogueOwner::Impl {
   }
   DialogueStep schedule_measure() {
     auto& turn = *turn_;
-    auto projection = memory_->write([&](ColdMemory& state) {
+    auto projection = memory_->write([&](ColdMemory& state) -> pr::ModelProjection::Result {
+      if(settings_bound_ && effort_route_) {
+        auto current = state.cut->read();
+        if(current.status != h::Status::ok || !current.stamp) return h::TableOutcome{h::TableCode::stale, "missing generation effort epoch"};
+        auto const& r = *effort_route_;
+        auto root = state.records->generation_effort(
+            turn.input.turn, turn.active,
+            {{r.model, r.shape, r.origin, r.endpoints}, current.stamp->incarnation, current.stamp->generation, r.levels, r.updates});
+        if(!root.outcome) return root.outcome;
+        turn.input.policy.request.level = root.payload ? m::policy::level_index(*root.payload) : std::nullopt;
+        if(root.payload && !turn.input.policy.request.level) return h::TableOutcome{h::TableCode::schema, "invalid pinned generation effort"};
+      }
       return pr::ModelProjection::capture(
           *state.records, *state.cut, {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits, turn.input.frozen_tools});
     });
@@ -2110,7 +2122,24 @@ public:
       h::IngressMessage body = turn.input.human_body ? h::IngressMessage{h::IngressParts{turn.input.message, std::move(*turn.input.human_body)}}
                                                      : h::IngressMessage{h::IngressText{turn.input.message, std::move(turn.input.text), "{}", "user_request"}};
       turn.input.human_body.reset();
-      auto prepared = table.prepare_opening(turn.input.turn, {"{}", std::move(body), turn.input.timestamp, std::string{}}, false);
+      h::OpeningInput opening{"{}", std::move(body), turn.input.timestamp, std::string{}};
+      if(settings_bound_ && effort_route_) {
+        auto current = state.cut->read();
+        if(current.status != h::Status::ok || !current.stamp || !observed_effort_)
+          return h::TableContextPrepared{{h::TableCode::stale, "missing opening effort snapshot"}};
+        auto const& r = *effort_route_;
+        std::vector<std::string> sources;
+        for(auto const& [target, bases] : r.append_from)
+          if(target == *observed_effort_) sources = bases;
+        opening.effort = h::EffortPolicy{{r.model, r.shape, r.origin, r.endpoints},
+                                         current.stamp->incarnation,
+                                         current.stamp->generation,
+                                         *observed_effort_,
+                                         r.levels,
+                                         std::move(sources),
+                                         r.updates};
+      }
+      auto prepared = table.prepare_opening(turn.input.turn, std::move(opening), false);
       if(prepared.outcome && !prepared.changed) prepared.outcome = {h::TableCode::duplicate, "dialogue opening already exists"};
       if(prepared.outcome) {
         prepared.outcome = table.publish(prepared.ticket);
@@ -2531,6 +2560,7 @@ public:
                          selected.setting.storage.extent == m::settings::Extent::committed && selected.setting.view;
     observed_active_ = settings_observed_ ? selected.setting.view->observed : std::nullopt;
     observed_effort_ = settings_observed_ ? std::optional<std::string>(selected.setting.view->effort) : std::nullopt;
+    effort_route_ = settings_observed_ ? selected.setting.view->route : std::nullopt;
   }
   DialogueStep controlled(DialogueTicket ticket, m::ModelControlResult result) {
     bool confirmable = false, compact_confirmable = false;
@@ -2545,6 +2575,7 @@ public:
           captured->code == m::HostCatalogCode::ok && captured->setting.storage && captured->setting.view && !captured->setting.rejected_declaration;
       observed_active_ = settings_observed_ ? captured->setting.view->observed : std::nullopt;
       observed_effort_ = settings_observed_ && captured->setting.view->active ? std::optional<std::string>(captured->setting.view->effort) : std::nullopt;
+      effort_route_ = settings_observed_ ? captured->setting.view->route : std::nullopt;
     } else if(auto* effort = std::get_if<m::HostCatalogueEffortReceipt>(&result)) {
       if((effort->code == m::HostCatalogCode::ok && (!effort->setting.storage || effort->setting.storage.extent != m::settings::Extent::committed)) ||
          effort->setting.storage.extent == m::settings::Extent::unknown)
@@ -2570,6 +2601,7 @@ public:
         }
       } else if(settings_observed_) {
         observed_effort_ = refreshed->selection->active ? std::optional<std::string>(refreshed->selection->effort) : std::nullopt;
+        effort_route_ = refreshed->selection->route;
       }
     } else if(auto* selected = std::get_if<m::HostSelectionReceipt>(&result)) {
       // Preserve the actual model/settings commit receipt.

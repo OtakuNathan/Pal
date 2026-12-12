@@ -49,6 +49,12 @@ def main() -> int:
                         ("google", "gemini-4-carbon", "gemini_interactions")]
         for provider, model, shape in sources:
             capabilities = {"prompt_cache": {"enabled": False}}
+            if "release" in args[1:]:
+                # Installed residents require an explicit trusted image declaration.
+                capabilities["native_model"] = {
+                    "assembly": "default_assembly", "common_strategy": "common_strategies",
+                    "replay_contract": f"fixture:{shape}", "options": {},
+                }
             if shape == "gemini_interactions":
                 capabilities["continuation_mode"] = "full"
             repo.upsert(endpoint_id=f"{provider}-{model}", provider=provider, model_id=model,

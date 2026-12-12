@@ -1,8 +1,8 @@
 """Actual CLI/socket turns with separate legacy and native checkout processes.
 
 No real provider, tool invocation, user runtime or credentials are involved.
-The native fixture explicitly exercises the transitional mixed resident;
-it is not the public production Native entry or an independent C++ graph.
+The release case runs the installed public CLI on a legacy-provisioned
+root. The separate mixed fixture exercises only the transitional graph.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from tests.isolated_demo.developer.test_native_independent_legacy_wire import le
 from tests.test_native_operator_dogfood import OperatorProvider
 
 
-async def run_matrix_session(root, actions, *, native):
+async def run_matrix_session(root, actions, *, native, installed=False):
     from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
 
     reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
@@ -76,7 +76,12 @@ async def run_matrix_session(root, actions, *, native):
             while True:
                 _, frames = await command("/status")
                 body = "".join(str(frame.get("text") or "") for frame in frames)
-                if "**State**: idle" in body and "**Active turns**: 0" in body and "**Queued messages**: 0" in body:
+                if installed:
+                    status = json.loads(body)
+                    assert status["event"] == "status"
+                    if status["activity"] == "idle" and status["active_turns"] == 0 and status["queued_messages"] == 0:
+                        return
+                elif "**State**: idle" in body and "**Active turns**: 0" in body and "**Queued messages**: 0" in body:
                     return
                 await asyncio.sleep(0.05)
 
@@ -90,6 +95,17 @@ async def run_matrix_session(root, actions, *, native):
                 await idle()
                 continue
             assert action[0] == "switch"
+            if installed:
+                _, frames = await command(f"/model {action[1]} low")
+                advice = json.loads(frames[0]["text"].splitlines()[0])
+                assert advice["event"] == "advice" and (advice["confirmable"] or advice["compact_confirmable"]), advice
+                assert (advice["target_endpoint"], advice["target_effort"]) == (action[1], "low")
+                _, frames = await command("/confirm")
+                selected = json.loads(frames[0]["text"].splitlines()[0])
+                assert selected["event"] == "selected" and selected["endpoint"] == action[1] and selected["effort"] == "low", selected
+                output.append(json.dumps(selected))
+                await idle()
+                continue
             panel_id, frames = await command(f"/model {action[1]}")
             panel = json.dumps(frames)
             token = re.search(r"model_[0-9a-f]{12}", panel)
@@ -106,8 +122,11 @@ async def run_matrix_session(root, actions, *, native):
 
 
 def run_host(args, env, root, messages, *, native, tag):
+    installed = native and len(args) == 1
+    def command(mode):
+        return [*args, mode, "--runtime-root", str(root)] if installed else [*args, mode]
     with (root.parent / f"host-{tag}.log").open("w+") as service_log:
-        service = subprocess.Popen([*args, "run", *(["--native-core"] if native else [])],
+        service = subprocess.Popen([*command("run"), *(["--native-core"] if native and not installed else [])],
                                    env=env, cwd=root.parent, stdout=service_log, stderr=service_log)
         completed = False
 
@@ -131,13 +150,13 @@ def run_host(args, env, root, messages, *, native, tag):
                 time.sleep(0.02)
             if any(isinstance(action, tuple) for action in messages):
                 try:
-                    output = asyncio.run(run_matrix_session(root, messages, native=native))
+                    output = asyncio.run(run_matrix_session(root, messages, native=native, installed=installed))
                 except Exception as exc:
                     raise AssertionError(f"{tag}, native={native}: {failure()}") from exc
             else:
                 output = []
                 for text in messages:
-                    client = subprocess.run([*args, "client", "--message", text], env=env, cwd=root.parent,
+                    client = subprocess.run([*command("client"), "--message", text], env=env, cwd=root.parent,
                                             capture_output=True, text=True, timeout=45)
                     assert client.returncode == 0, (client.stdout, client.stderr, failure())
                     assert "[llm-error]" not in client.stderr and "[error]" not in client.stderr, (client.stderr, failure())
@@ -160,17 +179,19 @@ def prepare_checkout(source, artifact, fixture, root, *, matrix=False):
     runner = Path(__file__).with_name("private_resident_entry.py").resolve()
     home = root.parent / "home"
     home.mkdir()
+    root.mkdir(mode=0o700)
     # Do not pass the user's actual provider credentials, proxies or runtime
     # configuration into either private resident.
     env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if key in os.environ}
     env.update(PAL_HOME=str(root), HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
                XDG_CACHE_HOME=str(home / "cache"), XDG_DATA_HOME=str(home / "data"),
                PAL_ORACLE_FIXTURE_KEY="synthetic-local-oracle-key")
-    args = [sys.executable, "-I", str(runner), str(source), str(artifact) if artifact else "-", str(root)]
-    prepared = subprocess.run([*args, "prepare", fixture.url, *(["matrix"] if matrix else [])], env=env, cwd=root.parent,
+    installed = artifact is not None and artifact.name == "pal" and artifact.is_file()
+    args = [sys.executable, "-I", str(runner), str(source), str(artifact) if artifact and not installed else "-", str(root)]
+    prepared = subprocess.run([*args, "prepare", fixture.url, *(["matrix"] if matrix else []), *(["release"] if installed else [])], env=env, cwd=root.parent,
                               capture_output=True, text=True, timeout=30)
     assert prepared.returncode == 0, prepared.stderr
-    return args, env
+    return ([str(artifact)] if installed else args), env
 
 
 def run_checkout(source, artifact, fixture, root, *, native):
@@ -193,10 +214,26 @@ def run_checkout(source, artifact, fixture, root, *, native):
     last = json.dumps(requests[-1], ensure_ascii=False)
     assert all(marker in last for marker in ("ORACLE_FIRST", "ORACLE_SECOND", "ORACLE_THIRD", "fixture reply"))
     assert fixture.heartbeats > 0, "fixture did not exercise streamed response"
+    # This loopback route has no configuration-update capability. The
+    # selected level changes immediately, the frozen request root does not.
+    assert [body["reasoning"]["effort"] for body in requests] == ["low"] * 3
+    assert not any(item.get("type") == "configuration_update" for body in requests for item in body["input"])
+    if artifact and artifact.is_file():
+        after = run_host(args, env, root, ("/compact", "Please continue ORACLE_FOURTH."), native=True, tag="compact")
+        assert "fixture reply" in after[1], after
+        fourth = [body for path, body in fixture.requests if path.endswith("/responses") and "ORACLE_FOURTH" in json.dumps(body)]
+        assert len(fourth) == 1 and fourth[0]["reasoning"]["effort"] == "high", after
     return (len(requests), requests[-1].get("model"), requests[-1].get("reasoning"))
 
-@pytest.fixture
-def native_checkout():
+@pytest.fixture(params=["mixed", "release"])
+def native_checkout(request, legacy_root):
+    if request.param == "release":
+        prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+        if not prefix:
+            pytest.skip("installed private native release prefix not supplied")
+        cli = Path(prefix).resolve() / "bin/pal"
+        assert cli.is_file() and cli.with_name("pal-native").is_file()
+        return legacy_root, cli
     if not (build := os.environ.get("PAL_NATIVE_MODEL_BUILD")):
         pytest.skip("actual native model build not supplied")
     source = Path(os.environ.get("PAL_NATIVE_ORACLE_SOURCE", Path(__file__).resolve().parents[3])).resolve()
