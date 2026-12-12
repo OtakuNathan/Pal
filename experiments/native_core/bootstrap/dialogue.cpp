@@ -2341,12 +2341,13 @@ public:
     auto& turn = *turn_;
     if(turn.transformed == ticket) return fault(DialogueCode::stale);
     if(!turn.batch_round || turn.recorded_calls >= turn.expected_calls.size() || turn.expected_calls[turn.recorded_calls].call_id != call_id ||
-       input.instruction.empty() || input.source.empty())
+       !input.policy.valid() || input.instruction.empty() || input.source.empty())
       return fault(DialogueCode::invalid);
     if(!side_available() || side_.busy()) return fault(DialogueCode::busy);
     turn.transformed = ticket;
     auto scope = "transform:" + std::to_string(ticket.session) + ":" + std::to_string(ticket.sequence);
-    auto captured = pr::TransientProjection::transform(scope, std::move(input.instruction), std::move(input.source), turn.input.policy, turn.input.limits);
+    auto captured = pr::TransientProjection::transform(scope, std::move(input.instruction), std::move(input.source), input.policy.output_tokens,
+                                                       input.policy.temperature, turn.input.policy, turn.input.limits);
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
     if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);
     return side_result(side_.begin(*model_, std::get<pr::TransientProjection>(std::move(captured)), scope, scope + ":answer", turn.input.timeout_ms, false,

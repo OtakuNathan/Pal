@@ -20,7 +20,10 @@ struct EmbeddingScope {
 };
 // A service owner has no turn delivery or task-event authority.
 struct ToolServiceProviders {
-  std::vector<std::string> modules;
+  struct Candidate {
+    std::string id, version;
+  };
+  std::vector<Candidate> candidates;
 };
 struct ToolFacetMount {
   std::string owned_provider;
@@ -40,7 +43,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 42;
+inline constexpr std::uint32_t physical_language_abi = 43;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

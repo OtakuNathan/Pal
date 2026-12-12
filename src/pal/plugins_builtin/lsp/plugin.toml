@@ -7,3 +7,6 @@ module_id = "lsp"
 requires_plugins = []
 requires_ports = []
 reload_modules = ["pal.lsp"]
+
+[native_tools]
+registration = "service.v1"

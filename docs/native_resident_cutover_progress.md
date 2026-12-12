@@ -21889,3 +21889,26 @@ and DialogueParallelSideSafety. These verify the existing side relation,
 not plugin payload guards. No production activation. Independent Resident
 plugin lifecycle remains open. The Python-hosted management transactions
 do not currently refresh an installed resident's active facet.
+
+### 2026-12-12 — Installed tool services and isolated policy declarations
+
+Physical language ABI 43 carries first-party candidate IDs and versions
+through Portal. Installed package metadata authorizes service registration
+for LSP, Browser and Skill. A runtime manifest cannot grant service rights.
+The adapter validates requested services before provider imports. Browser
+owns its capture publication declaration. Skill declares the exact indirect
+transform binding and generation parameters. Native execution validates the
+binding against the dispatch table, copies policy into each admitted job
+and applies that policy even when a callback attempts to change it.
+The endpoint still owns the effective limit. The frozen tool signature
+does not contain the private declaration.
+
+Private executable SHA-256
+3346d3ff803ead88b3e753f801733da80691ed50b56b2decd07412a471539b17.
+183 focused checks passed with 15 warnings, including installed Chromium,
+LSP, Skill and independent legacy comparisons. Another 53 Bunshin public
+tool cases and 11 native CTests passed. Domain mypy passed 148 files,
+strict facet mypy passed and the installed executable passed the known
+source gate. No transition relation changed. No live activation.
+Bunshin delivery ownership is still separately bound. Live facet
+replacement, retirement and management transactions remain open.

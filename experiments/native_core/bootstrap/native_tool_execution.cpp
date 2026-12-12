@@ -373,6 +373,11 @@ struct NativeToolExecutionHost::Impl {
   BindRecall bind_recall_;
   std::function<memory::mutation::Binding()> bind_mutation_;
   std::vector<std::string> mutation_aliases_;
+  struct TransformBinding {
+    std::string canonical;
+    TransformPolicy policy;
+  };
+  std::unordered_map<std::string, TransformBinding> transform_routes_;
 
   struct DeferredResult {
     uv_timer_t handle{};
@@ -386,6 +391,7 @@ struct NativeToolExecutionHost::Impl {
     std::shared_ptr<SharedFacetState> shared;
     std::shared_ptr<FacetReceiptCustody> custody;
     ToolFacetInvokeRequest invoke_req;
+    std::optional<TransformPolicy> transform_policy;
     std::optional<recall_tool::Work> recall;
     std::optional<mutation_tool::Work> mutation;
     ToolCallRequest original;
@@ -712,6 +718,8 @@ struct NativeToolExecutionHost::Impl {
     job->custody = std::make_shared<FacetReceiptCustody>(job->shared);
     job->recall = std::move(recall);
     job->mutation = std::move(mutation);
+    auto route = transform_routes_.find(alias);
+    if(route != transform_routes_.end() && route->second.canonical == canonical && mode == "indirect") job->transform_policy = route->second.policy;
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
                        std::move(mode), req.round_index, req.position.index, req.position.count,   std::move(req.transform)};
     job->original = std::move(req);
@@ -757,14 +765,13 @@ struct NativeToolExecutionHost::Impl {
            return;
          }
          if(reply.transform) {
-           if(self->invoke_req.alias != "prepare_skill_candidate" || self->invoke_req.canonical != "op_skill_assimilate" ||
-              self->invoke_req.mode != "indirect" || self->invoke_req.transform || reply.delivery_token || reply.receipt || !reply.captures.empty() ||
-              reply.ok || !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || reply.finalization_required ||
-              reply.stop_after_batch) {
+           if(!self->transform_policy || self->invoke_req.transform || reply.delivery_token || reply.receipt || !reply.captures.empty() || reply.ok ||
+              !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || reply.finalization_required || reply.stop_after_batch) {
              auto aborted = abort_unpublished();
              cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid tool transform" : "invalid tool transform; abort failed"});
              return;
            }
+           reply.transform->policy = *self->transform_policy;
            cb(std::move(*reply.transform));
            return;
          }
@@ -951,6 +958,16 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     merged.dispatch.generation = 1;
     merged.catalog.generation = 1;
     merged.catalog.domains = "[]";
+  }
+  for(auto& route : merged.transform_routes) {
+    if(!std::ranges::any_of(merged.dispatch.aliases,
+                            [&](auto const& entry) {
+                              return entry.alias == route.alias && entry.canonical == route.canonical && entry.mode == execution::Mode::indirect &&
+                                     !entry.provider_visible;
+                            }) ||
+       !route.policy.valid() ||
+       !impl->transform_routes_.emplace(std::move(route.alias), Impl::TransformBinding{std::move(route.canonical), route.policy}).second)
+      return ToolHostError{ToolHostCode::facet_error, "invalid isolated transform binding"};
   }
   if(merged.resident_recall) {
     if(!options.bind_recall || !options.bind_recall().operation) return ToolHostError{ToolHostCode::facet_error, "resident memory recall binding unavailable"};

@@ -42,7 +42,7 @@ def test_browser_refuses_nonresident_root(tmp_path, case):
         records = tmp_path / "packages/records"
         records.mkdir(parents=True)
         (records / "plugin-web_fetch.json").write_text('{"status":"uninstalling"}')
-    assert facet.open_tool_facet(str(tmp_path), "", (MODULE,)) == 1
+    assert facet.open_installed_tool_facet(str(tmp_path), "", (("web_fetch", "0.2.0"),)) == 1
     assert not (tmp_path / "data").exists()
 
 
@@ -60,7 +60,7 @@ def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
         return {"document": {"text": "preview", "_full_text": "private full text"}}
 
     monkeypatch.setattr(BrowserServiceManager, "execute", execute)
-    assert facet.open_tool_facet(root, "", (MODULE,)) == 0
+    assert facet.open_installed_tool_facet(root, "", (("web_fetch", "0.2.0"),)) == 0
     try:
         tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(root))["tools"]}
         assert len(tools) == 23
@@ -225,7 +225,7 @@ def test_screenshot_uses_only_mounted_owner_and_retires_on_abort(tmp_path, monke
         modules.insert(int(order == "browser_first"), "pal.plugins_builtin.artifact.native_tools")
     (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
     monkeypatch.setattr(BrowserServiceManager, "execute", screenshot)
-    assert facet.open_tool_facet(root, "", (MODULE,)) == 0
+    assert facet.open_installed_tool_facet(root, "", (("web_fetch", "0.2.0"),)) == 0
     try:
         assert facet.lifecycle_tool_facet(root, 1, "turn") == 0
         tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(root))["tools"]}

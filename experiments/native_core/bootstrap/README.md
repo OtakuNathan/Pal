@@ -3083,10 +3083,31 @@ independent legacy handler for the source hash and normalized content.
 
 ### Service attachments and LSP
 
-Physical language ABI 42 passes a tuple of eligible service modules to
-`open_tool_facet` alongside the separate Bunshin delivery owner. Service
-registration takes only the ordinary registration, root and approval
-arguments. It cannot publish a task event source or capture the reply route.
+Physical language ABI 43 passes enabled first-party candidate IDs and
+versions to `open_installed_tool_facet` alongside the separate Bunshin
+delivery owner. Candidates must have matching module IDs, no outstanding
+removal, no dependencies or ports and no channel or native memory role.
+The adapter intersects those candidates with explicitly configured modules
+of the form `pal.plugins_builtin.<id>.native_tools`. It reads the installed
+package's `plugin.toml` before any provider import. Only that package can
+declare the service registration and its optional delivery permissions.
+Runtime TOML cannot select an import target or grant a service permission.
+A mismatched service version refuses the whole attachment. Ordinary
+`open_tool_facet` has no service authority.
+
+```toml
+[native_tools]
+registration = "service.v1"
+```
+
+The plugin exports `register_service_native_tools(register, root,
+set_approval_policy)`. A service cannot publish a task event source or
+capture the reply route. Browser declares `publish_captures = true` to
+publish snapshot receipts. An optional `isolated_transform` table pins one
+indirect alias and canonical operation to a generation policy. Both the
+adapter and execution host verify the binding before publishing the
+registry. Execution copies the policy into the invocation before handing
+it to the worker. The handler cannot replace that policy in a reply.
 
 To mount LSP, enable its installed first-party plugin and include
 `pal.plugins_builtin.lsp.native_tools` in the `modules` list in
@@ -3172,9 +3193,9 @@ reconciliation.
 
 ### Isolated Skill assimilation
 
-Physical language ABI 42 adds a two-string transform request and an
-optional tenth argument for the continuation. Only the resident Skill
-prepare alias can use this exchange. The plugin validates the source
+The language port uses a two-string transform request and an optional
+tenth argument for the continuation. Skill declares this permission only
+for the resident prepare alias. The plugin validates the source
 and supplies the sanitizer instruction and user material. The resident
 retains the original invocation ticket, resolves the current endpoint,
 and admits at most one transform on the existing side owner. If a human
@@ -3182,8 +3203,9 @@ side question already occupies that slot, preparation fails before
 submission. The resident does not forward model deltas to the channel.
 
 The transform uses a fresh logical scope, an isolated system message
-and one user input. It requests 1600 output tokens subject to endpoint
-limits, temperature 0.1, no tools, no ordinary continuation and no
+and one user input. The Skill manifest requests 1600 output tokens
+subject to endpoint limits and temperature 0.1. The request has no
+tools, no ordinary continuation and no
 history projection. The generated side lifecycle owns measurement,
 opening, observation and join. The completed text goes back through
 Portal for candidate validation. The facet stages the candidate until

@@ -29,6 +29,11 @@ struct ToolFacetManifest {
   bool inspect_registry = false;
   bool resident_recall = false;
   std::vector<std::string> resident_mutations{};
+  struct TransformRoute {
+    std::string alias, canonical;
+    TransformPolicy policy;
+  };
+  std::vector<TransformRoute> transform_routes{};
 };
 
 struct ToolFacetInvokeRequest {

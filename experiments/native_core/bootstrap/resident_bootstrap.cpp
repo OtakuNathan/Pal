@@ -1211,9 +1211,7 @@ public:
         if(!row.enabled || row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_plugins.empty() ||
            !m.requires_ports.empty() || !m.channel_types.empty() || m.native_memory)
           continue;
-        if(m.id == "lsp" && m.version == "0.1.0") tool_services_.modules.emplace_back("pal.plugins_builtin.lsp.native_tools");
-        if(m.id == "web_fetch" && m.version == "0.2.0") tool_services_.modules.emplace_back("pal.plugins_builtin.web_fetch.native_tools");
-        if(m.id == "skill" && m.version == "1.0.0") tool_services_.modules.emplace_back("pal.plugins_builtin.skill.native_tools");
+        tool_services_.candidates.push_back({m.id, m.version});
       }
       if(ready.language) {
         language_.emplace(std::move(*ready.language));

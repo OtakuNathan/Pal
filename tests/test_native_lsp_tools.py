@@ -38,8 +38,8 @@ def test_refuses_unauthorized_start(tmp_path, case, monkeypatch):
         port.parent.mkdir(parents=True)
         port.write_text("unowned")
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started a Manager"))
-    assert facet.open_tool_facet(str(tmp_path), LSP if case == "collision" else "",
-                                 () if case == "ordinary" else (LSP,)) == 1
+    assert facet.open_installed_tool_facet(str(tmp_path), LSP if case == "collision" else "",
+                                 () if case == "ordinary" else (("lsp", "0.1.0"),)) == 1
     if case == "occupied":
         assert port.read_text() == "unowned"
 
@@ -53,13 +53,13 @@ def test_borrower_cannot_replace_or_stop_another_manager():
         host.start_manager()
         try:
             pid = host.client.health_sync()["manager_pid"]
-            assert facet.open_tool_facet(d, "", (LSP,)) == 1
+            assert facet.open_installed_tool_facet(d, "", (("lsp", "0.1.0"),)) == 1
             assert facet.open_tool_facet(d) == 0
             try:
                 tools = json.loads(facet.describe_tool_facet(d))["tools"]
                 assert len(tools) == 8
                 assert not {"rescan_lsp_servers", "prepare_lsp_workspace"} & {item["alias"] for item in tools}
-                assert facet.open_tool_facet(d, "", (LSP,)) == 1
+                assert facet.open_installed_tool_facet(d, "", (("lsp", "0.1.0"),)) == 1
             finally:
                 assert facet.close_tool_facet(d) == 0
             assert host.client.health_sync()["manager_pid"] == pid
@@ -72,11 +72,11 @@ def test_service_owner_is_not_a_delivery_reader(monkeypatch):
         root = Path(d)
         PluginSettings(root).set("plugin.enabled:lsp", True)
         _declare(root, "absent_after_lsp")
-        assert facet.open_tool_facet(d, "", (LSP,)) == 1
+        assert facet.open_installed_tool_facet(d, "", (("lsp", "0.1.0"),)) == 1
         client = LspManagerClient(root)
         assert not client.socket_path.exists() and not client.port_path.exists()
         _declare(root)
-        assert facet.open_tool_facet(d, "", (LSP,)) == 0
+        assert facet.open_installed_tool_facet(d, "", (("lsp", "0.1.0"),)) == 0
         try:
             assert facet.lifecycle_tool_facet(d, 1, "turn", "endpoint", "socket", "{}", "scope") == 1
             tools = json.loads(facet.describe_tool_facet(d))["tools"]
@@ -103,7 +103,7 @@ def test_bad_server_config_does_not_disable_the_resident():
         bad = root / "plugins/lsp/servers/invalid.toml"
         bad.parent.mkdir(parents=True)
         bad.write_text("[")
-        assert facet.open_tool_facet(d, "", (LSP,)) == 0
+        assert facet.open_installed_tool_facet(d, "", (("lsp", "0.1.0"),)) == 0
         try:
             tools = {x["alias"]: x["canonical"] for x in json.loads(facet.describe_tool_facet(d))["tools"]}
 

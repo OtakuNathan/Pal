@@ -973,6 +973,7 @@ class RankedFacet final : public b::ToolFacet {
   const int mode_;
 
 public:
+  std::vector<b::ToolFacetManifest::TransformRoute> transforms;
   explicit RankedFacet(int mode) : mode_(mode) {}
   std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
     b::ToolFacetManifest m;
@@ -998,6 +999,7 @@ public:
     };
     add("facet_math", "plugin:math.multiply", "math", "Multiplies two numbers", true);
     add("facet_weather", "plugin:weather.report", "weather", "Reports the weather forecast", false);
+    m.transform_routes = transforms;
     if(mode_ == 0) return m;
     auto words = [](std::initializer_list<char const*> items) {
       ex::search::Words out;
@@ -1037,10 +1039,51 @@ public:
     m.search_rank = std::move(rank);
     return m;
   }
-  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept override { return {}; }
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept override {
+    b::ToolFacetInvokeReply reply;
+    reply.transport_ok = true;
+    reply.transform = b::ToolTransform{"summarize", "forecast", {65535, 2.0}};
+    return reply;
+  }
   bool lifecycle(b::ToolFacetLifecycleKind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override { return true; }
   bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
 };
+
+void test_transform_scope() {
+  uv_loop_t loop;
+  check(uv_loop_init(&loop) == 0);
+  using Route = b::ToolFacetManifest::TransformRoute;
+  auto create = [&](std::vector<Route> routes) {
+    b::NativeToolHostOptions options;
+    auto facet = std::make_unique<RankedFacet>(1);
+    facet->transforms = std::move(routes);
+    options.facet = std::move(facet);
+    return b::NativeToolExecutionHost::create(&loop, std::move(options));
+  };
+  Route weather{"facet_weather", "plugin:weather.report", {512, 0.7}};
+  for(auto invalid : std::vector<std::vector<Route>>{{weather, weather},
+                                                     {{"facet_weather", "plugin:math.multiply", {512, 0.7}}},
+                                                     {{"facet_math", "plugin:math.multiply", {512, 0.7}}},
+                                                     {{"facet_weather", "plugin:weather.report", {0, 0.7}}}}) {
+    check(take<b::ToolHostError>(create(std::move(invalid))).code == b::ToolHostCode::facet_error);
+  }
+  for(bool permit : {false, true}) {
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(create(permit ? std::vector<Route>{weather} : std::vector<Route>{}));
+    std::optional<b::ToolCallOutcome> done;
+    check(host->submit_call({"rank", "probe", "call_tool", {{"alias", "facet_weather"}, {"arguments", ir::Json::object()}}, 0, {0, 1, 0}, true},
+                            [&](b::ToolCallOutcome outcome) { done.emplace(std::move(outcome)); }) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(done.has_value());
+    if(permit) {
+      auto transform = take<b::ToolTransform>(std::move(*done));
+      check(transform.policy.output_tokens == 512 && transform.policy.temperature == 0.7);
+    } else check(take<n::Fault>(std::move(*done)).kind == n::FaultKind::schema);
+    bool joined = false;
+    host->quiesce([&] { joined = true; });
+    check(joined);
+  }
+  check(uv_loop_close(&loop) == 0);
+}
 
 void test_facet_search_rank() {
   {
@@ -1134,7 +1177,8 @@ int main(int argc, char** argv) {
   test_async_facet_worker_delivery_and_truncation(lib_dir);
   test_snapshot_spill_and_native_read_result_snapshot(lib_dir);
   test_all_four_shapes_active_tool_roundtrip(lib_dir);
+  test_transform_scope();
   test_facet_search_rank();
-  std::cout << "native tool execution host passed (5/5 incl. 4 shapes + snapshot spill + facet search rank)\n";
+  std::cout << "native tool execution host passed (7/7 incl. 4 shapes + snapshot spill + facet search rank)\n";
   return 0;
 }

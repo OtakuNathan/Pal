@@ -13,12 +13,14 @@ from dataclasses import dataclass, field, replace
 from copy import deepcopy
 import asyncio
 import importlib
+from importlib.resources import files
 import inspect
 import json
 import logging
 from pathlib import Path
 import stat
 import threading
+import tomllib
 import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -145,13 +147,21 @@ FacetApprovalPolicy = Callable[[FacetToolDescriptor, dict[str, Any], dict[str, A
 
 
 @dataclass(frozen=True)
+class _TransformBinding:
+    alias: str
+    canonical: str
+    output_tokens: int
+    temperature: float
+
+
+@dataclass(frozen=True)
 class _RegisteredTool:
     descriptor: FacetToolDescriptor
     handler: FacetToolHandler
     approval_policy: FacetApprovalPolicy | None = None
     background_reader: bool = False
     publishes_captures: bool = False
-    transforms: bool = False
+    transform: _TransformBinding | None = None
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
@@ -191,11 +201,18 @@ class FacetToolSession:
     bind_artifacts: Callable[[FacetArtifactPort], None] | None = None
 
 
+@dataclass(frozen=True)
+class _InstalledService:
+    publish_captures: bool = False
+    transform: _TransformBinding | None = None
+
+
 @dataclass
 class _RootToolSession:
     root: Path
     owned_provider: str = ""
-    service_providers: tuple[str, ...] = ()
+    service_providers: dict[str, _InstalledService] = field(default_factory=dict)
+    installed_candidates: tuple[tuple[str, str], ...] = ()
     generation: int = 1
     expose_discovery_builtins: bool = False
     tools: dict[str, _RegisteredTool] = field(default_factory=dict)
@@ -222,6 +239,52 @@ _SESSIONS: dict[str, _RootToolSession] = {}
 
 def _canonical_root(root: str) -> str:
     return str(Path(root).resolve())
+
+
+def _installed_services(candidates: tuple[tuple[str, str], ...], modules: set[str]) -> dict[str, _InstalledService]:
+    """Intersect resident eligibility and explicit requests with the installed package.
+
+    Runtime manifests cannot select an import target or grant a service role.
+    Check every binding before importing the first configured provider.
+    """
+    services: dict[str, _InstalledService] = {}
+    seen: set[str] = set()
+    for plugin_id, version in candidates:
+        if not plugin_id or plugin_id in seen or not version:
+            raise ValueError("invalid installed plugin identity")
+        seen.add(plugin_id)
+        if not plugin_id.isascii() or not plugin_id.isidentifier():
+            continue  # Bundle IDs need not be Python package components.
+        module = f"pal.plugins_builtin.{plugin_id}.native_tools"
+        if module not in modules:
+            continue
+        manifest = files("pal.plugins_builtin").joinpath(plugin_id).joinpath("plugin.toml")
+        with manifest.open("rb") as stream:
+            record = tomllib.load(stream)
+        if "native_tools" not in record:
+            continue
+        spec = record["native_tools"]
+        if (not isinstance(spec, dict) or spec.get("registration") != "service.v1"
+                or spec.keys() - {"registration", "publish_captures", "isolated_transform"}
+                or record.get("plugin_id") != plugin_id or record.get("module_id") != plugin_id
+                or record.get("version") != version or record.get("lifecycle_protocol") != "raii.v1"
+                or record.get("requires_plugins") or record.get("requires_ports")
+                or "channel" in record or "native_memory" in record):
+            raise ValueError("incompatible installed tool service")
+        publish = spec.get("publish_captures", False)
+        if type(publish) is not bool:
+            raise ValueError("invalid capture publication declaration")
+        transform = None
+        if "isolated_transform" in spec:
+            route = spec["isolated_transform"]
+            if (not isinstance(route, dict) or route.keys() != {"alias", "canonical", "output_tokens", "temperature"}
+                    or any(type(v) is not str or not v or v.strip() != v for v in (route["alias"], route["canonical"]))
+                    or type(route["output_tokens"]) is not int or not 1 <= route["output_tokens"] <= 65535
+                    or type(route["temperature"]) not in (int, float) or not 0 <= route["temperature"] <= 2):
+                raise ValueError("invalid isolated transform declaration")
+            transform = _TransformBinding(route["alias"], route["canonical"], route["output_tokens"], float(route["temperature"]))
+        services[module] = _InstalledService(publish, transform)
+    return services
 
 
 def _load_declared_providers(session: _RootToolSession) -> None:
@@ -255,6 +318,10 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     modules = [entry.strip() for entry in modules]
     if len(set(modules)) != len(modules):
         raise ValueError("duplicate provider module")
+    if session.installed_candidates:
+        session.service_providers = _installed_services(session.installed_candidates, set(modules))
+        if session.owned_provider in session.service_providers:
+            raise ValueError("conflicting tool service owners")
     for entry in modules:
         mod = importlib.import_module(entry)
         # Only the exact installed provider selected by bootstrap can own
@@ -377,29 +444,37 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             if alias not in pending:
                 raise ValueError(f"search record outside provider: {alias}")
             session.search_records[alias] = json.loads(json.dumps(dict(record)))
+    service = session.service_providers.get(entry, _InstalledService())
+    if service.transform is not None:
+        target = pending.get(service.transform.alias)
+        if target is None or target[0].canonical != service.transform.canonical or target[0].mode != "indirect":
+            raise ValueError("isolated transform requires an exact indirect tool binding")
     for alias, (descriptor, handler) in pending.items():
         background_reader = (
             entry == session.owned_provider == "pal.plugins_builtin.bunshin.native_tools"
             and alias == "read_bunshin_task_result" and descriptor.canonical == "op_bunshin_read_task_result"
         )
-        publishes = entry == "pal.plugins_builtin.web_fetch.native_tools" and entry in session.service_providers
-        transforms = (entry == "pal.plugins_builtin.skill.native_tools" and entry in session.service_providers
-                      and alias == "prepare_skill_candidate" and descriptor.canonical == "op_skill_assimilate"
-                      and descriptor.mode == "indirect")
-        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader, publishes, transforms)
+        transform = service.transform if service.transform and service.transform.alias == alias else None
+        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader, service.publish_captures, transform)
 
 
-def open_tool_facet(root: str, owned_provider: str = "", service_providers: tuple[str, ...] = ()) -> int:
-    if (type(service_providers) is not tuple
-            or any(type(name) is not str or not name or name != name.strip() for name in service_providers)
-            or len(set(service_providers)) != len(service_providers) or owned_provider in service_providers):
+def open_tool_facet(root: str, owned_provider: str = "") -> int:
+    return open_installed_tool_facet(root, owned_provider, ())
+
+
+def open_installed_tool_facet(root: str, owned_provider: str, candidates: tuple[tuple[str, str], ...]) -> int:
+    if (type(candidates) is not tuple or any(
+            type(row) is not tuple or len(row) != 2 or any(type(field) is not str for field in row)
+            for row in candidates)):
         return 1
     key = _canonical_root(root)
     with _LOCK:
         if key in _SESSIONS:
             current = _SESSIONS[key]
-            return 0 if (current.owned_provider, current.service_providers) == (owned_provider, service_providers) else 1
-        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, service_providers=service_providers)
+            if (current.owned_provider, current.installed_candidates) != (owned_provider, candidates):
+                return 1
+            return 0
+        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=candidates)
         try:
             _load_declared_providers(session)
         except Exception as exc:
@@ -439,6 +514,11 @@ def describe_tool_facet(root: str) -> str:
             "resident_recall": desc.resident_recall,
             "resident_mutation": desc.resident_mutation,
         })
+        transform = session.tools[alias].transform
+        if transform is not None:
+            tools_list[-1]["isolated_transform"] = {
+                "output_tokens": transform.output_tokens, "temperature": transform.temperature,
+            }
     described: dict[str, Any] = {
         "ok": True,
         "generation": session.generation,
@@ -491,7 +571,7 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     }
 
     if resumed is not None:
-        if not registered.transforms or mode != "indirect" or type(resumed) is not tuple or len(resumed) != 2 or type(resumed[0]) is not bool or type(resumed[1]) is not str:
+        if registered.transform is None or mode != "indirect" or type(resumed) is not tuple or len(resumed) != 2 or type(resumed[0]) is not bool or type(resumed[1]) is not str:
             return (False, False, "error", "", "", "", "invalid tool continuation", False, False, None, None, None, (), None)
         context["transform"] = resumed
 
@@ -526,7 +606,7 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     diagnostic = "tool facet reply encoding failed"
     try:
         if outcome.transform is not None:
-            if (not registered.transforms or resumed is not None or mode != "indirect" or delivery is not None
+            if (registered.transform is None or resumed is not None or mode != "indirect" or delivery is not None
                     or outcome.receipt or outcome.contexts or outcome.captures or outcome.ok
                     or not all(type(text) is str and text for text in outcome.transform)):
                 raise ValueError("invalid tool transformation request")

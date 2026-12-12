@@ -650,7 +650,18 @@ template <> struct py_backend::converter<b::QueueRouteKey> {
   }
 };
 template <> struct py_backend::converter<b::ToolServiceProviders> {
-  static PyObject* to(context_t& ctx, b::ToolServiceProviders services) { return string_tuple(ctx, std::move(services.modules)); }
+  static PyObject* to(context_t& ctx, b::ToolServiceProviders services) {
+    Ref items(PyTuple_New(static_cast<Py_ssize_t>(services.candidates.size())), Backend::ref_policy::owned);
+    if(!items) return nullptr;
+    Py_ssize_t index = 0;
+    for(auto& candidate : services.candidates) {
+      auto* item = Py_BuildValue("(NN)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
+                                 Backend::converter<std::string>::to(ctx, std::move(candidate.version)));
+      if(!item) return nullptr;
+      PyTuple_SET_ITEM(items.get(), index++, item);
+    }
+    return items.release();
+  }
 };
 template <> struct py_backend::converter<c::TaskDestinations> {
   static PyObject* to(context_t&, c::TaskDestinations value) {
@@ -1191,6 +1202,13 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     auto module_id = item.value("module_id", std::string("python"));
     auto mode = mode_str == "indirect" ? execution::Mode::indirect : execution::Mode::direct;
     const bool provider_visible = (mode == execution::Mode::direct);
+    if(item.contains("isolated_transform")) {
+      auto const& limits = item["isolated_transform"];
+      if(provider_visible || !limits.is_object() || limits.size() != 2 || !limits.contains("output_tokens") || !limits["output_tokens"].is_number_unsigned() ||
+         !limits.contains("temperature") || !limits["temperature"].is_number())
+        return std::string("invalid isolated transform policy");
+      manifest.transform_routes.push_back({alias, canonical, {limits["output_tokens"].get<std::uint64_t>(), limits["temperature"].get<double>()}});
+    }
     if(item.contains("resident_mutation")) {
       if(!item["resident_mutation"].is_boolean()) return std::string("invalid resident mutation flag");
       if(item["resident_mutation"].get<bool>()) {
@@ -1440,7 +1458,7 @@ public:
     if(!facet || !retirement) return {};
     bool opened = checked(false, [&] {
       const char* module = tool_facet_module;
-      auto open = portal::import_from<portal::import_symbols::open_tool_facet, Backend::context_t>(module);
+      auto open = portal::import_from<portal::import_symbols::open_installed_tool_facet, Backend::context_t>(module);
       auto describe = portal::import_from<portal::import_symbols::describe_tool_facet, Backend::context_t>(module);
       auto invoke = portal::import_from<portal::import_symbols::invoke_tool_facet, Backend::context_t>(module);
       auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
@@ -1451,7 +1469,7 @@ public:
       (void)lifecycle;
       (void)settle;
       (void)close;
-      return portal::call_open_tool_facet(open, root, mount.owned_provider, std::move(mount.services)) == 0;
+      return portal::call_open_installed_tool_facet(open, root, mount.owned_provider, std::move(mount.services)) == 0;
     });
     if(!opened) {
       cleanup_ok_ = false;

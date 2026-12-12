@@ -52,8 +52,8 @@ public:
                  question});
     return assemble(std::move(user), ir::StableBatchList(std::move(leading), std::move(closed.series)), std::move(policy), std::move(surface), limits);
   }
-  [[nodiscard]] static Result transform(std::string scope, std::string instruction, std::string source, model::HostGenerationPolicyQuery policy,
-                                        model::budget::Limits limits) {
+  [[nodiscard]] static Result transform(std::string scope, std::string instruction, std::string source, std::uint64_t output_tokens, double temperature,
+                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits) {
     ir::Message system;
     system.role = ir::Role::system;
     system.prompt_region = ir::Region::stable_system;
@@ -69,8 +69,8 @@ public:
     model::budget::Surface surface{};
     surface.logical_scope_id = std::move(scope);
     surface.policy.tool_choice = "none";
-    surface.policy.temperature = 0.1;
-    policy.request = {1600, {}, {}, {}, ir::ThinkingSelection::configured, {model::policy::Configured::unresolved, {}}};
+    surface.policy.temperature = temperature;
+    policy.request = {output_tokens, {}, {}, {}, ir::ThinkingSelection::configured, {model::policy::Configured::unresolved, {}}};
     policy.persist = false;
     return assemble(std::move(user), ir::StableBatchList{std::get<ir::MessageBatch>(std::move(fixed))}, std::move(policy), std::move(surface), limits);
   }

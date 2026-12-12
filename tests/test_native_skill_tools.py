@@ -171,7 +171,7 @@ def resident_skills(tmp_path):
     owner = PalV2Database(root / "pal.sqlite3")
     owner.initialize([PalRuntimeSettingModel])
     owner.close()
-    assert facet.open_tool_facet(str(root), "", ("pal.plugins_builtin.skill.native_tools",)) == 0
+    assert facet.open_installed_tool_facet(str(root), "", (("skill", "1.0.0"),)) == 0
     try:
         tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(str(root)))["tools"]}
         assert all(tools[name]["mode"] == "indirect" for name in ("update_skill", "commit_skill_candidate"))
@@ -296,7 +296,7 @@ def test_skill_service_refuses_nonresident_writes(tmp_path, guard):
         with sqlite3.connect(root / "pal.sqlite3") as db:
             db.execute("CREATE TABLE IF NOT EXISTS pal_runtime_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT)")
             db.execute("INSERT INTO pal_runtime_settings(setting_key,setting_value) VALUES('plugin.enabled:skill','false')")
-    assert facet.open_tool_facet(str(root), "", ("pal.plugins_builtin.skill.native_tools",)) != 0
+    assert facet.open_installed_tool_facet(str(root), "", (("skill", "1.0.0"),)) != 0
     assert not (root / "SKILL").exists()
 
 
