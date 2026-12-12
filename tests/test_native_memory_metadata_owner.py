@@ -130,7 +130,7 @@ def test_native_metadata_owner_does_not_fall_back():
 def test_native_bootstrap_binds_metadata_owner_without_starting_runtime(native_module, tmp_path, monkeypatch):
     import asyncio
 
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService
 

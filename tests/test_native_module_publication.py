@@ -105,7 +105,7 @@ def test_native_reentrant_mutation_refused_without_losing_outer_plan(native_modu
 
 def test_native_publication_bound_by_actual_bootstrap(native_module, tmp_path, monkeypatch):
     import asyncio
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService
 

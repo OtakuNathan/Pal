@@ -80,7 +80,7 @@ def test_roster_requires_exact_version_and_contract(native_module):
 
 def test_roster_bootstrap_composition_and_shutdown(native_module, tmp_path, monkeypatch):
     import asyncio
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService
 

@@ -28,7 +28,7 @@ from pal.core.module_registry import ModuleHandle
 from pal.core.native_backend import load_native_extension
 from pal.core.native_bridge import NativeResidentBridge
 from pal.core.native_control_view import ControlProbe
-from pal.core.native_btw import NativeBtwSession
+from tests.legacy_host.native_btw import NativeBtwSession
 from pal.core.native_control_admission import NativeControlLease
 from pal.core.native_control_transactions import NativeContextChange, NativeControlTransactions
 from pal.core.native_effects import NativeRoundEffects

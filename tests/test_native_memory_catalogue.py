@@ -152,7 +152,7 @@ def test_native_catalogue_retains_admitted_callable(native_module, tmp_path, mon
 
 
 def test_actual_native_startup_does_not_execute_portable_catalogue_sql(native_module, tmp_path, monkeypatch):
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.core.native_profile import _PILOTS
     from pal.memory import storage
     from pal.wizard import WizardService

@@ -175,7 +175,7 @@ def test_native_lifecycle_missing_conversion_receipt_is_honest(native_module):
 
 def test_native_lifecycle_actual_root_composition(native_module, tmp_path, monkeypatch):
     import asyncio
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService
 
@@ -235,7 +235,7 @@ def test_native_lifecycle_normalization_is_checked_at_owner(native_module):
 
 
 def test_native_host_refuses_legacy_lifecycle_directory():
-    from pal.core.native_host import NativeCoreHost
+    from tests.legacy_host.native_host import NativeCoreHost
     from pal.core.runtime_config import RuntimeConfig
 
     context = SimpleNamespace(lifecycle_owner_registry=ModuleLifecycleOwnerRegistry())

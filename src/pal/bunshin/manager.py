@@ -7,9 +7,9 @@ import os
 import signal
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
-from pal.execution import CapabilityCall
+from pal.execution.contracts import CapabilityCall
 from pal.foundation import utc_now
 from pal.foundation.lifecycle_gate import WriterPreferredRWGate
 from pal.foundation.workers import join_owned_task
@@ -54,6 +54,10 @@ from pal.bunshin.submission_errors import role_gateway_error_kind
 from pal.shared import BunshinApprovalDecision, BunshinInvocationPack, RuntimeStatus
 
 
+if TYPE_CHECKING:
+    from pal.bunshin.host_web_runtime import HostWebRuntime
+
+
 _DEFAULT_MAX_PARALLEL_NODES = 5
 _DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 600.0
 
@@ -81,7 +85,7 @@ class BunshinManager:
     workflow_outbox: WorkflowEffectDispatcher = field(init=False)
     semantic_orchestrator: SemanticOrchestrator = field(init=False)
     role_gateway: RoleAssignmentGateway = field(init=False)
-    _host_tool_bundle: Any | None = field(default=None, init=False, repr=False)
+    _host_tool_bundle: HostWebRuntime | None = field(default=None, init=False, repr=False)
     _host_tool_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _host_tool_gate: WriterPreferredRWGate = field(default_factory=WriterPreferredRWGate, init=False, repr=False)
     _host_tools_closing: bool = field(default=False, init=False, repr=False)
@@ -1162,11 +1166,11 @@ class BunshinManager:
             raise PermissionError("broker attempt changed after authorization")
         return state
 
-    async def _host_tool_runtime_bundle(self) -> Any:
+    async def _host_tool_runtime_bundle(self) -> HostWebRuntime:
         async with self._web_request_admission():
             return await self._admitted_host_tool_runtime_bundle()
 
-    async def _admitted_host_tool_runtime_bundle(self) -> Any:
+    async def _admitted_host_tool_runtime_bundle(self) -> HostWebRuntime:
         from pal.bunshin.host_web_runtime import build_host_web_runtime
         from pal.foundation.workers import run_worker
         async with self._host_tool_lock:
@@ -1225,23 +1229,12 @@ class BunshinManager:
                 f"role assignment does not allow {canonical_path}"
             )
         bundle = await self._admitted_host_tool_runtime_bundle()
-        runtime = bundle.execution_runtime
-        record = runtime.registry_generation.direct_aliases.get(alias)
-        if record is None or record.canonical_path != canonical_path:
-            raise RuntimeError(f"host web broker capability is unavailable: {alias}")
-        if record.input_model is None:
-            raise RuntimeError(f"host web broker has no input contract: {alias}")
-        validated = record.input_model.model_validate(
-            dict(params.get("args") or {}),
-            strict=True,
-        )
-        result = await runtime.call_registered_async(
-            CapabilityCall(
-                name=canonical_path,
-                args=validated.model_dump(mode="python", exclude_none=True),
-                meta={"broker_run_id": state.run_id},
-            )
-        )
+        arguments = params.get("args", {})
+        if not isinstance(arguments, dict):
+            raise ValueError("web broker arguments must be an object")
+        result = await bundle.invoke(alias, CapabilityCall(
+            name=canonical_path, args=arguments, meta={"broker_run_id": state.run_id},
+        ))
         return {"ok": True, "result": web_result_to_payload(result)}
 
     def health(self) -> dict[str, Any]:

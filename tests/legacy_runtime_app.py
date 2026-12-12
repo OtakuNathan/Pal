@@ -11,10 +11,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pal.bootstrap import StubRuntimeHandle
-from pal.runtime_app import open_runtime
-from pal.core.debug_dump import write_runtime_debug_dump
-from pal.core.native_host import NativeCoreHost
+from tests.legacy_host.service import StubRuntimeHandle
+from tests.legacy_host.runtime_app import open_runtime
+from tests.legacy_host.debug_dump import write_runtime_debug_dump
+from tests.legacy_host.native_host import NativeCoreHost
 from pal.core.native_backend import NativeDrainError
 from pal.core.native_resident_manifest import NativeResidentManifest
 from pal.memory.persistence.checkpoint import (

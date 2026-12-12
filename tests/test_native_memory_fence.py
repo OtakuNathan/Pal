@@ -188,7 +188,7 @@ def test_native_fence_factory_retains_admitted_callable(native_module, tmp_path,
 
 def test_actual_native_startup_uses_native_fence_not_portable_recovery(native_module, tmp_path, monkeypatch):
     from pal.core.native_profile import _PILOTS
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

@@ -21,6 +21,7 @@ import json
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pal.execution.bound_worker import run_bound_worker
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1630,41 +1631,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
         if owner is not None and owner.worker_enabled:
             return await run_native_worker(owner, self.sync_executor, lambda: binding.callable(call),
                                            name=call.name, logger=_LOGGER)
-        cancelled = threading.Event()
-
-        def invoke() -> Any:
-            # Cancellation must still prevent a queued call from starting.
-            if not cancelled.is_set():
-                return binding.callable(call)
-            return None
-
-        worker = asyncio.get_running_loop().run_in_executor(self.sync_executor, invoke)
-        try:
-            return await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            cancelled.set()
-            # Cancelling the waiter cannot stop an already-running thread.
-            # Drain it under the outer lifecycle fence, including subsequent
-            # cancellation requests, then propagate the original cancellation.
-            while not worker.done():
-                try:
-                    await asyncio.shield(worker)
-                except asyncio.CancelledError:
-                    continue
-                except BaseException:
-                    break
-            if not worker.cancelled():
-                try:
-                    result = worker.result()
-                except BaseException as exc:
-                    _LOGGER.warning(
-                        "Synchronous capability %s failed while cancellation was pending:\n%s",
-                        call.name, exception_report(exc),
-                    )
-                else:
-                    if inspect.iscoroutine(result):
-                        result.close()
-            raise
+        return await run_bound_worker(self.sync_executor, binding, call, _LOGGER)
 
     def _normalize_invocation_result(self, record, call, raw, *, budget, turn_id):
         # Normalization only: guidance resolution and the final model-text

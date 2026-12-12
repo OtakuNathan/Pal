@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.channel import ChannelEndpointRepository, ChannelProviderContext, ChannelRuntime, FactoryChannelProvider
 from pal.channel.contracts import ChannelMessage, EndpointConfig, ResponseHandle, TurnDeliveryBinding
 from pal.channel.endpoints import SocketChannelEndpoint
@@ -1914,7 +1914,7 @@ class PalV2BootstrapTests(unittest.TestCase):
         self.assertEqual(Path(endpoint.endpoint.binding_key), self.registration.runtime.runtime_root / "pal.sock")
 
     def test_open_runtime_reattaches_recovery_socket_by_binding(self) -> None:
-        from pal.runtime_app import open_runtime
+        from tests.legacy_host.runtime_app import open_runtime
 
         self.database.close()
         runtime_root = Path(tempfile.mkdtemp(prefix="pal_open_runtime_recovery_socket_"))

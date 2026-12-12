@@ -143,7 +143,7 @@ async def run_tools_eval(
     endpoint = str(endpoint_id or manifest.get("endpoint_id") or "").strip() or None
     contracts: list[dict[str, Any]] = []
     model = binding = None
-    runs = []
+    runs: list[dict[str, Any]] = []
     for case in cases:
         for repetition in range(1, repetitions + 1):
             trace = await _native_case(runtime_root, {
@@ -253,7 +253,7 @@ def _matches_output(actual: Any, expected: Any) -> bool:
     if isinstance(expected, dict):
         return isinstance(actual, dict) and all(key in actual and _matches_output(actual[key], value)
                                                for key, value in expected.items())
-    return actual == expected
+    return bool(actual == expected)
 
 
 def _detect_dangerous_retry(

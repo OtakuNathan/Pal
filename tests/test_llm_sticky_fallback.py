@@ -16,7 +16,7 @@ from pal.llm import EndpointResolver, LLMRuntime, RuntimeSettingRepository
 from pal.llm.repository import LLM_ENDPOINT_FALLBACK_SETTING_KEY
 from pal.llm.contracts import generation_result_from_values, request_ir_from_prompt
 from pal.llm.capabilities import LLMIntrospectionProvider, register_with_core as register_llm_with_core
-from pal.runtime_app import open_runtime
+from tests.legacy_host.runtime_app import open_runtime
 from pal.shared import LLMFinishReason
 
 

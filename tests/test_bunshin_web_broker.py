@@ -10,9 +10,7 @@ from unittest.mock import patch
 
 from pydantic import ValidationError
 
-from pal.execution.contracts import CapabilityResult
-from pal.execution.generated_tool_models import WebSearchCapabilitiesWebSearchIntrospectionProviderQueryInput
-from pal.web_fetch.tool_models import BrowserReadInput
+from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
 from pal.bunshin.manager import BunshinManager, BunshinRunState
 from pal.bunshin.web_broker import BunshinBrokerWebClient
@@ -115,64 +113,55 @@ class BunshinWebBrokerTests(unittest.TestCase):
                 )
                 observed: list[object] = []
 
-                class Runtime:
-                    registry_generation = SimpleNamespace(
-                        direct_aliases={
-                            "search_web": SimpleNamespace(
-                                canonical_path="op_web_search",
-                                input_model=WebSearchCapabilitiesWebSearchIntrospectionProviderQueryInput,
-                            ),
-                            "read_browser_page": SimpleNamespace(
-                                canonical_path="op_browser_read",
-                                input_model=BrowserReadInput,
-                            ),
-                        }
+                async def capture(workers, action, call, logger):
+                    self.assertEqual(action.canonical_path, call.name)
+                    observed.append(call)
+                    return CapabilityResult(
+                        status="ok", text="web search results", llm_text="web search results",
+                        structured={"items": [{"title": "framepipe"}]},
                     )
 
-                    async def call_registered_async(self, call):
-                        observed.append(call)
-                        return CapabilityResult(
-                            status="ok",
-                            text="web search results",
-                            llm_text="web search results",
-                            structured={"items": [{"title": "framepipe"}]},
-                        )
-
-                async def bundle():
-                    return SimpleNamespace(execution_runtime=Runtime())
-
-                manager._admitted_host_tool_runtime_bundle = bundle  # type: ignore[method-assign]
-                result = await manager.web_broker_search(
-                    {
-                        "run_id": "run-web",
-                        "args": {"query": "framepipe", "limit": 3},
-                    }
-                )
-                self.assertEqual(
-                    result["result"]["structured"]["items"][0]["title"],
-                    "framepipe",
-                )
-                self.assertEqual(observed[0].name, "op_web_search")
-                self.assertEqual(observed[0].args["limit"], 3)
-
-                read_result = await manager.web_broker_read(
-                    {
-                        "run_id": "run-web",
-                        "args": {"url": "https://example.com", "max_chars": 1000},
-                    }
-                )
-                self.assertEqual(read_result["result"]["status"], "ok")
-                self.assertEqual(observed[1].name, "op_browser_read")
-                self.assertEqual(observed[1].meta["broker_run_id"], "run-web")
-
-                with self.assertRaises(ValidationError):
-                    await manager.web_broker_search(
+                bundle = await manager._host_tool_runtime_bundle()
+                self.assertFalse(hasattr(bundle, "execution_runtime"))
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    await bundle.invoke("search_web", CapabilityCall(name="op_browser_read", args={}, meta={"broker_run_id": "run-web"}))
+                with self.assertRaisesRegex(ValueError, "scope"):
+                    await bundle.invoke("read_browser_page", CapabilityCall(name="op_browser_read", args={}))
+                with self.assertRaisesRegex(ValueError, "object"):
+                    await manager.web_broker_search({"run_id": "run-web", "args": []})
+                with patch("pal.bunshin.host_web_runtime.run_bound_worker", capture):
+                    result = await manager.web_broker_search(
                         {
                             "run_id": "run-web",
-                            "args": {"query": "framepipe", "unexpected": True},
+                            "args": {"query": "framepipe", "limit": 3},
                         }
                     )
+                    self.assertEqual(
+                        result["result"]["structured"]["items"][0]["title"],
+                        "framepipe",
+                    )
+                    self.assertEqual(observed[0].name, "op_web_search")
+                    self.assertEqual(observed[0].args["limit"], 3)
 
+                    read_result = await manager.web_broker_read(
+                        {
+                            "run_id": "run-web",
+                            "args": {"url": "https://example.com", "max_chars": 1000},
+                        }
+                    )
+                    self.assertEqual(read_result["result"]["status"], "ok")
+                    self.assertEqual(observed[1].name, "op_browser_read")
+                    self.assertEqual(observed[1].meta["broker_run_id"], "run-web")
+
+                    with self.assertRaises(ValidationError):
+                        await manager.web_broker_search(
+                            {
+                                "run_id": "run-web",
+                                "args": {"query": "framepipe", "unexpected": True},
+                            }
+                        )
+
+                self.assertEqual(len(observed), 2)
                 manager.runs["run-web"].pack = BunshinInvocationPack(
                     invocation_id="web-denied",
                     allowed_capabilities=[],
@@ -184,6 +173,9 @@ class BunshinWebBrokerTests(unittest.TestCase):
                             "args": {"query": "framepipe"},
                         }
                     )
+
+                manager.runs["run-web"].status = "completed"
+                await manager.close_all()
 
         asyncio.run(scenario())
 

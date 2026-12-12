@@ -1,10 +1,10 @@
-"""Cold composition for tools eval and the private mixed-host fixtures."""
+"""Cold composition for private mixed-host fixtures."""
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
-from pal.bootstrap import StubRuntimeHandle, compose_runtime
+from tests.legacy_host.service import StubRuntimeHandle, compose_runtime
 from pal.channel import ChannelEndpointRepository
 from pal.channel.native_data import NativeChannelEndpointRepository
 from pal.wizard.runtime import DEFAULT_DB_FILENAME, DEFAULT_PAL_ENTRYPOINT, ensure_recovery_socket_channel
@@ -35,7 +35,7 @@ def open_runtime(runtime_root: Path, *, native_core: bool = False) -> StubRuntim
     startup = None
     native_channel_data: NativeChannelEndpointRepository | None = None
     if native_core:
-        from pal.bootstrap.native_startup import NativeStartupSelection
+        from tests.legacy_host.native_startup import NativeStartupSelection
         startup = NativeStartupSelection.select(runtime_root)
     wizard = WizardService()
     db_path = runtime_root / DEFAULT_DB_FILENAME

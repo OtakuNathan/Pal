@@ -45,22 +45,8 @@ PROBES = (
           "The independent executable handoff must not construct a Python resident on launch failure."),
     Probe("0/6", "src/pal/main.py", "*", ("build_runtime_app", "compose_runtime", "open_runtime", "run_foreground"),
           "No public CLI helper may reconstruct a Python resident."),
-    Probe("0/6", "src/pal/bootstrap/native_startup.py", "NativeStartupSelection.select", ("select_native_profile",),
-          "Native composition must not select a matrix of mixed Python/native owners."),
-    Probe("0/6", "src/pal/bootstrap/service.py", "compose_runtime", ("MainContext",),
-          "Native composition must not construct the old Python MainContext owner."),
-    Probe("2", "src/pal/bootstrap/service.py", "compose_runtime", ("LLMRuntime",),
-          "Model Service owns resident preparation and generation directly."),
-    Probe("4", "src/pal/bootstrap/service.py", "compose_runtime", ("MemoryService",),
-          "Native Memory owns capture, publication and installed recovery."),
-    Probe("3/5", "src/pal/bootstrap/service.py", "compose_runtime", ("build_execution_runtime",),
-          "The resident must have its complete native Execution contract, not the old business runtime."),
-    Probe("5", "src/pal/bootstrap/service.py", "compose_runtime", ("ChannelRuntime", "ControlPlane", "PluginHost"),
-          "Native owns the common channel/control/lifecycle graph; plugin callbacks remain language adapters."),
-    Probe("3", "src/pal/core/native_host.py", "NativeCoreHost.__init__", ("AgentTurnRuntime.build", "NativeRoundEffects"),
-          "Native Turn Owner connects domain effects without Python AgentTurnRuntime or NativeRoundEffects."),
-    Probe("5", "src/pal/core/native_host.py", "NativeCoreHost.__init__", ("ModuleLifecycle", "NativeEventOwner"),
-          "Native resident owns common publication and ingress lifecycle."),
+    Probe("0/6", "src/pal/bootstrap/__init__.py", "*", ("compose_runtime", "open_runtime", "NativeCoreHost"),
+          "The bootstrap package must not open a mixed Python host."),
     Probe("6", "src/pal/bunshin/native_role.py", "role_command", ("MemoryService", "LLMRuntime", "build_runtime_app"),
           "The role command launches the common resident with one private root."),
     Probe("6", "src/pal/bunshin/role_root.py", "build_role_root", ("MemoryService", "LLMRuntime", "build_runtime_app"),
@@ -69,6 +55,8 @@ PROBES = (
           "The Manager must not construct a second semantic or wire model service."),
     Probe("6", "src/pal/bunshin/manager.py", "*", ("LLMRuntime", "MemoryService", "DirectEndpointTransport"),
           "Manager-side model requests must share the native Model contract."),
+    Probe("6", "src/pal/bunshin/host_web_runtime.py", "*", ("MainContext", "build_execution_runtime", "ModuleLifecycle"),
+          "The Manager web broker needs only the admitted web plugin handlers, not a second execution graph."),
     Probe("6", "src/pal/eval_tools.py", "*", ("open_runtime", "build_runtime_app", "compose_runtime"),
           "The tools evaluation command must not reconstruct the whole Python resident."),
 )
@@ -175,6 +163,16 @@ def audit_sources(root: Path) -> SourceAudit:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError, AttributeError):
         unreadable.append("pyproject.toml: project.scripts.pal")
 
+    for retired in (
+        "bootstrap/service.py", "bootstrap/native_startup.py", "bootstrap/native_history.py",
+        "bootstrap/native_passive.py", "bootstrap/native_persistence.py", "core/native_host.py",
+        "core/native_btw.py", "core/debug_dump.py", "runtime_app.py", "tool_efficiency_benchmark.py",
+    ):
+        path = "src/pal/" + retired
+        if (root / path).exists():
+            blockers.append(Finding("0/6", path, "<module>", Path(retired).stem, 1,
+                                    "Retired mixed-host implementation reappeared in the production package."))
+
     for retired in ("runner_components/runtime_build.py", "llm_semantic_proxy.py", "llm_semantic_client.py", "llm_transport.py"):
         path = "src/pal/bunshin/" + retired
         if (root / path).exists():
@@ -220,7 +218,7 @@ def artifact_evidence(binary: Path) -> dict:
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return {"status": "unavailable", "command": str(binary)}
     # The independent bootstrap documents the actual supported subcommands.
-    # Presence of a future run command still cannot prove a full owner graph.
+    # Advertising the commands alone cannot prove the full owner graph.
     commands = []
     for line in result.stdout.splitlines():
         marker = line.find("pal-native ")
@@ -230,7 +228,8 @@ def artifact_evidence(binary: Path) -> dict:
                 commands.append(words[1])
     return {"status": "observed" if result.returncode == 0 and commands else "unavailable",
             "command": str(binary.resolve()), "sha256": digest, "help_exit": result.returncode,
-            "commands": sorted(set(commands)), "resident_run_advertised": "run" in commands}
+            "commands": sorted(set(commands)), "resident_run_advertised": "run" in commands,
+            "tools_eval_advertised": "eval-tools" in commands}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -243,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     artifact = artifact_evidence(args.native_binary) if args.native_binary else {"status": "not_provided"}
     refusal = bool(result.blockers or result.unreadable)
     if artifact["status"] != "not_provided":
-        refusal |= artifact["status"] != "observed" or not artifact.get("resident_run_advertised")
+        refusal |= (artifact["status"] != "observed" or not artifact.get("resident_run_advertised")
+                    or not artifact.get("tools_eval_advertised"))
     inconclusive = bool(result.retired_or_changed_probes or result.entry != "pal.main:main")
     state = "refused" if refusal else "inconclusive" if inconclusive else "no_known_blockers"
     report = {"source_gate": state,

@@ -19,7 +19,7 @@ from uuid import uuid4
 
 import pytest
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.channel.endpoints.socket_protocol import read_socket_message
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from pal.llm.continuity_compaction import CONTINUITY_FIELDS

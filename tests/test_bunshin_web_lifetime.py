@@ -21,7 +21,7 @@ def add_run(manager):
     return run
 
 
-@pytest.mark.parametrize('failure_at', ['database', 'web_fetch'])
+@pytest.mark.parametrize('failure_at', ['database', 'web_fetch', 'workers'])
 def test_failed_shutdown_retries_only_failed_resources(tmp_path, monkeypatch, failure_at):
     manager = BunshinManager(tmp_path)
     monkeypatch.setattr(manager.semantic_orchestrator, 'stop_background_workers', AsyncMock())
@@ -30,17 +30,20 @@ def test_failed_shutdown_retries_only_failed_resources(tmp_path, monkeypatch, fa
         bundle = await manager._host_tool_runtime_bundle()
         database = bundle.database.peewee_db
         connection = await asyncio.to_thread(database.connection)
-        callbacks = {}
-        for name in ('execution', 'web_fetch'):
-            module = bundle.context.module_registry.require(name)
-            callback = module.shutdown_async
-            callbacks[name] = callback
-            async def shutdown(name=name, callback=callback):
-                calls.append(name)
-                if name == failure_at and calls.count(name) == 1:
-                    raise OSError('transient shutdown failure')
-                await callback()
-            monkeypatch.setattr(module, 'shutdown_async', shutdown)
+        def record(name):
+            calls.append(name)
+            if name == failure_at and calls.count(name) == 1:
+                raise OSError('transient shutdown failure')
+        shutdown_workers = bundle.workers.shutdown
+        def stop_workers():
+            record('workers')
+            shutdown_workers()
+        monkeypatch.setattr(bundle.workers, 'shutdown', stop_workers)
+        shutdown_fetch = bundle.fetch.shutdown_async
+        async def stop_fetch():
+            record('web_fetch')
+            await shutdown_fetch()
+        monkeypatch.setattr(bundle.fetch, 'shutdown_async', stop_fetch)
         close = bundle.database.close
         def close_database():
             calls.append('database')
@@ -56,7 +59,7 @@ def test_failed_shutdown_retries_only_failed_resources(tmp_path, monkeypatch, fa
             await manager.close_all()
             assert manager._host_tool_bundle is None
             assert calls.count(failure_at) == 2
-            for name in ('execution', 'web_fetch', 'database'):
+            for name in ('workers', 'web_fetch', 'database'):
                 if name != failure_at:
                     assert calls.count(name) == 1
             with pytest.raises(sqlite3.ProgrammingError, match='closed database'):
@@ -83,7 +86,7 @@ def test_shutdown_drains_concurrent_requests_before_closing_the_database(tmp_pat
             database_closed.set()
             close_database()
         monkeypatch.setattr(bundle.database, 'close', close)
-        service = bundle.context.module_registry.require('web_search').introspection_provider.service
+        service = bundle.search
         def query(request):
             nonlocal count
             with count_lock:
@@ -148,7 +151,7 @@ def test_runtime_close_finishes_once_through_repeated_cancellation(tmp_path, mon
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
         bundle = await manager._host_tool_runtime_bundle()
-        module = bundle.context.module_registry.require('web_fetch')
+        module = bundle.fetch
         shutdown = module.shutdown_async
         calls = []
         database_closed = asyncio.Event()
@@ -210,7 +213,7 @@ def test_admitted_request_finishes_lazy_construction_after_shutdown_starts(tmp_p
                 closed.set()
                 close_database()
             monkeypatch.setattr(bundle.database, 'close', close)
-            service = bundle.context.module_registry.require('web_search').introspection_provider.service
+            service = bundle.search
             monkeypatch.setattr(service, 'query', lambda request: WebSearchQueryResult())
             run.status = 'completed'
             closing = asyncio.create_task(manager.close_all())

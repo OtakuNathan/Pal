@@ -15,9 +15,10 @@ from pal.channel.provider_manager import ChannelEndpointProviderManager
 from pal.control import ControlPlane, register_with_core as register_control_with_core
 from pal.control.configuration import CoreConfigurationService
 from pal.core.runtime import PalCore
-from pal.core.native_host import NativeCoreHost
+from tests.legacy_host.native_host import NativeCoreHost
 from pal.core.native_profile import NativeCompositionProfile
-from pal.core.capabilities import register_with_core as register_core_with_core, register_native_with_core
+from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.registration import register_native_with_core
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.native_runtime_config import NativeRuntimeConfiguration
 from pal.execution import register_with_core as register_execution_with_core
@@ -48,8 +49,8 @@ from pal.shared.text_search import warmup_jieba
 from pal.wizard import PalRegistration, WizardService
 
 if TYPE_CHECKING:
-    from pal.bootstrap.native_persistence import NativePersistenceBindings
-    from pal.bootstrap.native_startup import NativeStartupSelection
+    from tests.legacy_host.native_persistence import NativePersistenceBindings
+    from tests.legacy_host.native_startup import NativeStartupSelection
 
 
 @dataclass
@@ -154,7 +155,7 @@ def compose_runtime(
             not native_core or _native_startup.root != registration.runtime.runtime_root.resolve()):
         raise RuntimeError("native startup selection belongs to another runtime")
     if native_core and _native_startup is None:
-        from pal.bootstrap.native_startup import NativeStartupSelection
+        from tests.legacy_host.native_startup import NativeStartupSelection
         _native_startup = NativeStartupSelection.select(registration.runtime.runtime_root)
     native_module = _native_startup.module if _native_startup is not None else None
     native_profile = _native_startup.profile if _native_startup is not None else NativeCompositionProfile()

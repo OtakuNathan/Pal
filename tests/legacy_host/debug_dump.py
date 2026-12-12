@@ -141,7 +141,7 @@ def _format_stack(stack: Sequence[Any]) -> list[str]:
 def _core_snapshot(core: Any) -> dict[str, Any]:
     if core is None:
         return {"available": False}
-    from pal.core.native_host import NativeCoreHost
+    from tests.legacy_host.native_host import NativeCoreHost
     if isinstance(core, NativeCoreHost):
         snapshot = core.inspect_core_snapshot()
         view = snapshot.scheduler

@@ -71,3 +71,22 @@ def test_attached_manager_rechecks_native_service(tmp_path, service, checks):
     with pytest.raises(RuntimeError, match="native role service"):
         provider._validate_service(health)
     assert provider._validate_health(health) == health  # old managers can still drain
+
+
+def test_private_web_facade_has_no_resident_or_general_execution_runtime(tmp_path):
+    code = """
+import asyncio, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from pal.bunshin.host_web_runtime import build_host_web_runtime
+bundle = build_host_web_runtime(Path(sys.argv[2]))
+try:
+    assert set(bundle._routes) == {"search_web", "read_browser_page"}
+    forbidden = {"pal.core.runtime", "pal.core.main_context", "pal.core.module_lifecycle",
+                 "pal.execution.runtime", "pal.llm.runtime", "pal.bootstrap.service"}
+    assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
+finally:
+    asyncio.run(bundle.close())
+"""
+    subprocess.run([sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parents[1] / "src"),
+                    str(tmp_path)], timeout=30, check=True)

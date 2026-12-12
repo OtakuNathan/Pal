@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from tests.legacy_runtime_app import PalRuntimeApp
 from pal.shared import EndpointConfig, EventKind
@@ -168,7 +168,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         RuntimeSettingRepository().set_active_llm_endpoint_id(f"{default_provider}-local")
         startup = None
         if not default_profile:
-            from pal.bootstrap.native_startup import NativeStartupSelection
+            from tests.legacy_host.native_startup import NativeStartupSelection
             from pal.core.native_profile import select_native_profile
             root = provisioned.registration.runtime.runtime_root
             profile = select_native_profile(native_module, root, os.environ)
@@ -368,7 +368,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     # branch belongs to an explicitly selected pilot, not a default
     # resident silently switching implementation.
     if not expected_native:
-        from pal.bootstrap.native_startup import NativeStartupSelection
+        from tests.legacy_host.native_startup import NativeStartupSelection
         from pal.core.native_profile import _PILOTS
         for variable in _PILOTS.values():
             monkeypatch.delenv(variable, raising=False)

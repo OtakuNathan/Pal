@@ -81,7 +81,7 @@ def test_native_configuration_claim_serializes_exact_binding_publication(native_
 def test_actual_native_bootstrap_configuration_replacement_refuses_queued_old_binding(native_module, tmp_path, monkeypatch):
     import asyncio
 
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.core.module_registry import ModuleHandle
     from pal.core.native_profile import _PILOTS
     from pal.wizard import WizardService

@@ -220,7 +220,7 @@ def test_native_review_stage_uses_same_normalizer_as_checkpoint(native_candidate
 def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_module, tmp_path, monkeypatch):
     native_module = native_candidate_module
     import asyncio
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.control.contracts import ControlRoute
     from pal.core.native_profile import _PILOTS
     from pal.memory.native_proposals import NativeMemoryCandidateNormalizer

@@ -813,3 +813,12 @@ module cache on this attach/reattach. Code changes to such shared resident
 contracts require their owning runtime's activation boundary; Manager
 code is loaded by the replacement process. This neither changes a tool
 surface nor adds any RPC or execution authority.
+
+### Manager web broker
+
+The role gateway still checks the assignment and the Manager still checks
+its capability allowlist. The web host binds only the singleton external
+reads `op_web_search` and `op_browser_read` from the plugins' decorated
+contracts. It has no execution registry or resident. The browser provider
+retains its own sidecar. The broker forwards the run scope, validates input
+strictly and joins pending workers before closing the browser and database.

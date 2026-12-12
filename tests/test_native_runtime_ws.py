@@ -10,7 +10,7 @@ import pytest
 from websockets.sync.server import serve
 from websockets.exceptions import ConnectionClosed
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from tests.legacy_runtime_app import PalRuntimeApp
 from pal.shared import EndpointConfig, EventKind
@@ -60,7 +60,7 @@ def test_native_ws_through_runtime(native_module, tmp_path, monkeypatch):
                         input_modalities_blob=["text"], output_modalities_blob=["text"],
                         priority=0, enabled=True, capabilities_blob={})
             RuntimeSettingRepository().set_active_llm_endpoint_id("test-local")
-            from pal.bootstrap.native_startup import NativeStartupSelection
+            from tests.legacy_host.native_startup import NativeStartupSelection
             from pal.core.native_profile import select_native_profile
             root = provisioned.registration.runtime.runtime_root
             profile = select_native_profile(native_module, root, os.environ)

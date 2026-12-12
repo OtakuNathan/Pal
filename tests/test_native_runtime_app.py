@@ -5,9 +5,9 @@ import asyncio
 
 import pytest
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.control.runtime_contracts import CORE_CONTROL
-from pal.core.native_host import NativeCoreHost
+from tests.legacy_host.native_host import NativeCoreHost
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from tests.legacy_runtime_app import PalRuntimeApp
 from pal.foundation import EventEnvelope
@@ -17,9 +17,9 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
 
 
-def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path,monkeypatch):
+def test_mixed_native_runtime_app_bootstrap_and_join(native_module,tmp_path,monkeypatch):
     from pal.core.native_profile import _PILOTS
-    from pal.core import native_host
+    from tests.legacy_host import native_host
     from pal.core.tool_stagnation import NativeToolStagnationGuard
     native_side = native_host.NativeBtwSession
     side_guards = []

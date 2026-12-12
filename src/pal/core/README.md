@@ -1,5 +1,9 @@
 # core
 
+The Python ownership notes below describe the historical in-process runtime.
+The installed resident uses the independent native graph. Its Python composition
+fixtures now live under `tests/legacy_host/`. See `../bootstrap/README.md`.
+
 Owns:
 - event main loop
 - turn coordination

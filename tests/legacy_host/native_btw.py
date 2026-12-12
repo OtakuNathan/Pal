@@ -19,7 +19,7 @@ from pal.foundation.diagnostics import exception_reason
 from pal.shared import ChannelEnvelope, TurnDeliveryBinding
 
 if TYPE_CHECKING:
-    from pal.core.native_host import NativeCoreHost
+    from tests.legacy_host.native_host import NativeCoreHost
 
 
 class _SideEffects(NativeRoundEffects):

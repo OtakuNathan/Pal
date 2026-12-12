@@ -13,9 +13,9 @@ from pal.core.control_action_registry import ControlActionSpec
 from pal.core.module_registry import ModuleHandle
 from pal.control.capabilities import register_with_core as register_control
 from pal.control.service import ControlPlane
-from pal.core.capabilities import register_native_with_core
+from tests.legacy_host.registration import register_native_with_core
 from pal.core.memory_maintenance import SLEEP_REPLY
-from pal.core.native_host import NativeCoreHost
+from tests.legacy_host.native_host import NativeCoreHost
 from pal.core.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord
 from pal.foundation import EventEnvelope
 from pal.packages.notifications import PackageCompletionSource

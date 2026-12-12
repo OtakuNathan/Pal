@@ -300,7 +300,7 @@ def test_discovery_failure_disposes_already_built_candidate(owned_provider, monk
 
 @pytest.mark.parametrize("failure", ["plugin", "channel", "resident"])
 def test_runtime_shutdown_keeps_database_until_children_finish(failure):
-    from pal.bootstrap.service import StubRuntimeHandle
+    from tests.legacy_host.service import StubRuntimeHandle
     async def scenario():
         events = []
         blocked = True

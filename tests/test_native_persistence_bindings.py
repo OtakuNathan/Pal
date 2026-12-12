@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.bootstrap.native_persistence import NativePersistenceBindings
-from pal.bootstrap.native_startup import NativeStartupSelection
+from tests.legacy_host.native_persistence import NativePersistenceBindings
+from tests.legacy_host.native_startup import NativeStartupSelection
 from pal.core.native_profile import _PILOTS, NativeCompositionProfile
 from pal.memory.persistence.native_journal import NativeJournalContract, NativeMappedJournalStore
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -18,7 +18,7 @@ def clear_pilots(monkeypatch):
 
 @pytest.mark.parametrize("existing_database", [False, True])
 def test_unmigrated_legacy_refuses_before_provisioning(native_module, tmp_path, monkeypatch, existing_database):
-    from pal.runtime_app import open_runtime
+    from tests.legacy_host.runtime_app import open_runtime
     from pal.wizard import WizardService
 
     clear_pilots(monkeypatch)
@@ -63,7 +63,7 @@ def test_unmigrated_legacy_refuses_before_provisioning(native_module, tmp_path, 
 ])
 def test_default_persistence_and_prompt_abi_refuses_before_memory_recovery(native_module, tmp_path, monkeypatch,
                                                                             field, value, diagnostic):
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.memory.storage import MemoryStorage
     from pal.wizard import WizardService
 
@@ -103,8 +103,8 @@ def test_default_persistence_and_prompt_abi_refuses_before_memory_recovery(nativ
 ])
 def test_default_partial_subsystem_profile_refused_before_native_storage(native_module, tmp_path, monkeypatch,
                                                                        flag, missing):
-    from pal.bootstrap import compose_runtime
-    from pal.bootstrap.native_passive import NativePassiveOwners
+    from tests.legacy_host.service import compose_runtime
+    from tests.legacy_host.native_passive import NativePassiveOwners
     from pal.memory.storage import MemoryStorage
     from pal.wizard import WizardService
 
@@ -129,7 +129,7 @@ def test_default_partial_subsystem_profile_refused_before_native_storage(native_
 @pytest.mark.parametrize("field", ["model", "model_auto", "model_required", "projection", "direct"])
 def test_default_startup_rejects_inconsistent_model_profile(native_module, tmp_path, monkeypatch, field):
     from dataclasses import replace
-    from pal.bootstrap.native_passive import NativePassiveOwners
+    from tests.legacy_host.native_passive import NativePassiveOwners
     from pal.core.native_profile import select_native_profile
 
     profile = select_native_profile(native_module, tmp_path, {})
@@ -152,7 +152,7 @@ def test_native_startup_rejects_non_native_profile(native_module, tmp_path, monk
 
 @pytest.mark.parametrize("value", ["0", "1", ""])
 def test_default_startup_refuses_ambient_pilot_before_loading_native_image(tmp_path, monkeypatch, value):
-    from pal.bootstrap import native_startup
+    from tests.legacy_host import native_startup
     from pal.core.native_profile import _PILOTS
     clear_pilots(monkeypatch)
     variable = _PILOTS["http"]
@@ -221,7 +221,7 @@ def test_frozen_journal_contract_joins_incomplete_actual_binding(native_module, 
 
 
 def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(native_module, tmp_path, monkeypatch):
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.core import native_backend
     from tests.legacy_runtime_app import PalRuntimeApp
     from pal.wizard import WizardService
@@ -291,7 +291,7 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
 ])
 def test_public_startup_rejects_incomplete_data_owners_before_provisioning(
         native_module, tmp_path, monkeypatch, existing_database, field, diagnostic):
-    from pal.runtime_app import open_runtime
+    from tests.legacy_host.runtime_app import open_runtime
     from pal.wizard import WizardService
 
     clear_pilots(monkeypatch)
@@ -316,11 +316,11 @@ def test_public_startup_rejects_incomplete_data_owners_before_provisioning(
 
 
 def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp_path, monkeypatch):
-    from pal.bootstrap import native_startup
-    from pal.bootstrap.native_history import NativeHistoryBindings
-    from pal.bootstrap.native_passive import NativePassiveOwners
+    from tests.legacy_host import native_startup
+    from tests.legacy_host.native_history import NativeHistoryBindings
+    from tests.legacy_host.native_passive import NativePassiveOwners
     from pal.llm.native_model_service import NativeModelDataContract, NativeModelHost
-    from pal.runtime_app import open_runtime
+    from tests.legacy_host.runtime_app import open_runtime
 
     clear_pilots(monkeypatch)
     selected = []

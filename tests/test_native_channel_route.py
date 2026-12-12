@@ -98,9 +98,9 @@ def test_native_route_malformed_and_foreign_owner(native_module, tmp_path):
 def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, monkeypatch):
     import asyncio
 
-    from pal.bootstrap import compose_runtime
-    from pal.bootstrap.native_passive import NativePassiveOwners
-    from pal.bootstrap.native_history import NativeHistoryBindings
+    from tests.legacy_host.service import compose_runtime
+    from tests.legacy_host.native_passive import NativePassiveOwners
+    from tests.legacy_host.native_history import NativeHistoryBindings
     from pal.llm.native_model_service import NativeModelDataContract, NativeModelHost
     from pal.llm.native_settings import NativeRuntimeSettingsRepository
     from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
@@ -111,7 +111,7 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
     for variable in _PILOTS.values():
         monkeypatch.delenv(variable, raising=False)
 
-    from pal.bootstrap import native_passive
+    from tests.legacy_host import native_passive
 
     from pal.plugins.native_data import NativePluginData
     dependency_calls = []

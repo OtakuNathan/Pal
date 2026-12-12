@@ -21115,3 +21115,26 @@ endpoint submitted no request. The real read-file and enum repair fixture made
 five loopback requests, including the second process with the binding pin.
 This subset intentionally fails the overall suite thresholds. No claim of
 live-model scores, real channel equivalence or full release acceptance.
+
+### Retire production mixed-host composition
+
+After the eval cutover, only private comparisons used the mixed composer,
+NativeCoreHost, Python signal loop helpers, debug dump and pilot bindings.
+Those fixtures now live under tests/legacy_host. The independent pinned
+legacy tree is untouched. The source audit rejects retired files returning
+and checks the installed executable for both run and eval-tools. A separate
+boundary test rejects reintroduced Python host definitions and fixture imports.
+
+An additional Manager web broker probe exposed MainContext, ExecutionRuntime
+and ModuleLifecycle construction for two web reads. The host now binds only
+the two declared plugin contracts and joins workers through the same
+cancellation logic as other synchronous capabilities. The manager retains
+assignment checks. An isolated import/close check verifies this boundary.
+
+Local Linux Python 3.13 focused checks: 414 passed with three failures
+(one missed fixture import and two stale architecture fixtures), then all
+three passed after corrections. A separate selection passed 396. Web,
+cutover, execution and architecture checks passed 92, then 31 focused
+checks passed after type and artifact guard changes. Mypy passed 148 files.
+Formal inventory passed. The rebuilt exception-disabled shape driver passed
+291 SDK and independent protocol tests. No release or host activation.

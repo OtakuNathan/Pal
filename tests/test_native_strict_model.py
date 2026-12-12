@@ -293,7 +293,7 @@ def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_
 
 def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp_path):
     """A real staged plugin must launch the same semantic model service."""
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.wizard import WizardService
     from tests.test_bootstrap_and_repositories import _local_sidecar_bind_available
 
