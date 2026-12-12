@@ -87,22 +87,35 @@ execution::search::Words intent_terms(std::string const& text) {
 // Tool search expresses intent in English: the searcher is the model itself.
 constexpr char search_miss_guidance[] = "No tools matched. Search in English with the tool vocabulary: its purpose, objects or search terms; or pass a domain.";
 
+ir::Json facet_payload(execution::CatalogFacets facets) {
+  auto rows = [](std::string key, auto counts) {
+    auto values = ir::Json::array();
+    for(auto const& [value, count] : counts) values.push_back({{key, value}, {"count", count}});
+    return values;
+  };
+  return {{"namespaces", rows("namespace", std::move(facets.namespaces))},
+          {"modules", rows("module_id", std::move(facets.modules))},
+          {"families", rows("family", std::move(facets.families))}};
+}
+
 ir::ToolDefinition builtin_search_tools_def() {
   ir::ToolDefinition def;
   def.name = "search_tools";
   def.description =
       "Search available indirect tools by query, domain, or tags. Write the query in English with the tool vocabulary (purpose, objects, search terms).";
-  def.input_schema = {{"type", "object"},
-                      {"properties",
-                       {{"query", {{"type", "string"}, {"description", "English keyword or tool alias query"}}},
-                        {"domain", {{"type", "string"}, {"description", "Optional domain filter"}}},
-                        {"namespace", {{"type", "string"}, {"enum", ir::Json::array({"inspect", "action", "introspection", "operation"})}}},
-                        {"family", {{"type", "string"}}},
-                        {"module_name", {{"type", "string"}}},
-                        {"top_k", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5}}},
-                        {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-                        {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}}}},
-                      {"additionalProperties", false}};
+  def.input_schema = {
+      {"type", "object"},
+      {"properties",
+       {{"query", {{"type", "string"}, {"description", "English keyword or tool alias query"}}},
+        {"domain", {{"type", "string"}, {"description", "Optional domain filter"}}},
+        {"namespace", {{"type", "string"}, {"enum", ir::Json::array({"inspect", "action", "introspection", "operation"})}}},
+        {"facets", {{"type", "boolean"}, {"description", "Default false. Set true to include namespace/module/family counts for broad-search narrowing."}}},
+        {"family", {{"type", "string"}}},
+        {"module_name", {{"type", "string"}}},
+        {"top_k", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5}}},
+        {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+        {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}}}},
+      {"additionalProperties", false}};
   return def;
 }
 
@@ -518,6 +531,8 @@ struct NativeToolExecutionHost::Impl {
         if(!value.is_number_integer() || value < 1 || value > (key == "limit" ? 50 : 5)) return invalid();
         if(key == "top_k" || !req.arguments.contains("top_k")) limit = value.get<std::size_t>();
         explicit_limit = true;
+      } else if(key == "facets") {
+        if(!value.is_boolean()) return invalid();
       } else if(key == "tags") {
         if(!value.is_array()) return invalid();
         for(auto const& tag : value) {
@@ -573,6 +588,14 @@ struct NativeToolExecutionHost::Impl {
       if(a.score != b.score) return a.score > b.score;
       return a.alias < b.alias;
     });
+    std::optional<ir::Json> facets;
+    if(req.arguments.value("facets", false)) {
+      std::vector<std::string> aliases;
+      for(auto const& match : matches) aliases.push_back(match.alias);
+      auto counts = catalog_->facets(std::move(aliases));
+      if(counts.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing search facet record");
+      facets = facet_payload(std::move(counts));
+    }
     if(matches.size() > limit) matches.resize(limit);
     ir::Json tools_arr = ir::Json::array();
     for(auto& item : matches) tools_arr.push_back(std::move(item.payload));
@@ -580,6 +603,7 @@ struct NativeToolExecutionHost::Impl {
     for(auto const& d : selected.domains) domains_arr.push_back(d);
     bool const missed = tools_arr.empty();
     ir::Json result = {{"ok", true}, {"count", tools_arr.size()}, {"tools", std::move(tools_arr)}, {"domains", std::move(domains_arr)}};
+    if(facets) result["facets"] = std::move(*facets);
     if(missed) result["guidance"] = search_miss_guidance;
     return make_ok_result(req, std::move(result));
   }
@@ -634,6 +658,13 @@ struct NativeToolExecutionHost::Impl {
                        {"total_count", total},
                        {"omitted_weaker_count", total - candidates.size()},
                        {"suggestions", std::move(suggestions)}};
+    if(req.arguments.value("facets", false)) {
+      std::vector<std::string> aliases;
+      for(auto const& row : plan.rows) aliases.push_back(row.alias);
+      auto counts = catalog_->facets(std::move(aliases));
+      if(counts.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing search facet record");
+      result["facets"] = facet_payload(std::move(counts));
+    }
     if(candidates.empty()) result["guidance"] = search_miss_guidance;
     return make_ok_result(req, std::move(result));
   }

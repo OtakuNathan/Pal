@@ -240,6 +240,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             domain="math",
             summary="Multiply two numbers",
             tags=("math", "multiply"),
+            family="arithmetic",
             provider_id="fixture.py",
         ),
         _mul_handler,
@@ -268,9 +269,14 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         if r == 2:
             state["saw_echo"] = "py-echo:hello-portal" in dumped
             state["saw_denied"] = "approval_denied" in dumped
-            return _tool_calls_reply("c2", [("call-search", "search_tools", {"query": "mul"})])
+            return _tool_calls_reply("c2", [
+                ("call-search", "search_tools", {"query": "mul", "facets": True}),
+                ("invalid-facets", "search_tools", {"facets": "false"}),
+            ])
         if r == 3:
-            state["saw_search"] = "py_mul" in dumped
+            text = _message_texts(req)
+            state["saw_search"] = ("py_mul" in text and '"families":[{"family":"arithmetic","count":1}]' in text
+                                   and "invalid_arguments" in text)
             return _tool_calls_reply("c3", [("call-man", "man_tool", {"name": "py_mul"})])
         if r == 4:
             state["saw_man"] = "fixture:py.mul" in dumped
@@ -419,8 +425,10 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
         if round_index == 2:
             state["upsert"] = "Checklist upserted:" in text and '"total":2' in text
             state["checked"] = "Checklist step checked:" in text and '"step":"alpha"' in text
-            return _tool_calls_reply("b2", [("b-search", "search_tools", {"query": "checklist progress"})])
+            return _tool_calls_reply("b2", [("b-search", "search_tools", {"query": "checklist progress", "facets": True})])
         if round_index == 3:
+            # Count both matches before the weaker hit is omitted.
+            assert '"modules":[{"module_id":"checklist","count":2}]' in text, text
             # The legacy semantic rank resolves a two-word intent that no alias contains.
             state["search"] = '"count":1,' in text and '"alias":"read_checklist"' in text and '"omitted_weaker_count":1' in text and '"mode":"indirect"' in text
             return _tool_calls_reply("b3", [("b-man", "man_tool", {"alias": "read_checklist"})])
@@ -453,7 +461,7 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
             _read_ready_event(proc)
             frames = _send_socket_turn(root / "pal.sock", "track the work with your checklist")
             joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
-            assert "Builtin plugin tools succeeded." in joined_text, frames
+            assert "Builtin plugin tools succeeded." in joined_text, json.dumps(frames)
         finally:
             proc.send_signal(signal.SIGINT)
             stdout_rest, stderr_text = proc.communicate(timeout=20)
