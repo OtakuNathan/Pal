@@ -10,7 +10,9 @@ from dataclasses import dataclass
 import json
 from typing import Any
 
-from pal.control.contracts import ControlAction, ControlCommandInvocation, ControlCommandSpec
+from pal.control.contracts import (
+    ControlAction, ControlCommandInvocation, ControlCommandSpec, ControlInteractionSpec, InteractionResult,
+)
 from pal.core.control_action_registry import ControlActionSpec
 
 
@@ -39,17 +41,25 @@ class Callbacks:
     generation: int
     commands: tuple[ControlCommandSpec, ...]
     actions: tuple[tuple[str, ControlActionSpec], ...]
+    interactions: tuple[ControlInteractionSpec, ...] = ()
 
     def describe(self, owner: str) -> dict[str, Any]:
         commands, actions = [], []
+        keys = []
+        for interaction in self.interactions:
+            if not isinstance(interaction, ControlInteractionSpec) or not callable(interaction.handler):
+                raise ValueError("invalid interaction parser")
+            keys.append(interaction.action_key)
         for spec in self.commands:
             if not isinstance(spec, ControlCommandSpec) or not callable(spec.handler):
                 raise ValueError("invalid command parser")
-            if spec.confirm_policy != "none" or spec.interaction_action_key.strip() not in ("", "control.command.run"):
-                raise ValueError("unsupported plugin confirmation or interaction")
+            if spec.confirm_policy != "none":
+                raise ValueError("unsupported plugin confirmation")
+            key = spec.interaction_action_key.strip()
             commands.append({
                 "name": spec.name, "aliases": spec.aliases, "usage": spec.usage,
                 "description": spec.description, "public": spec.show_in_panel,
+                "interaction": "" if key == "control.command.run" else key,
                 "label": (spec.panel_label or spec.name) if spec.show_in_panel and spec.panel_button else "",
             })
         for kind, action in self.actions:
@@ -57,12 +67,22 @@ class Callbacks:
                 raise ValueError("invalid action handler")
             actions.append({"kind": kind, "access": action.lifecycle_access.value,
                             "maintenance": action.allow_during_maintenance})
-        return {"owner": owner, "binding": self.generation, "commands": commands, "actions": actions}
+        return {"owner": owner, "binding": self.generation, "commands": commands, "actions": actions, "interactions": keys}
 
     def parse(self, slot: int, request: dict[str, Any]) -> str:
         spec = self.commands[slot - 1]
         invocation = ControlCommandInvocation(request["name"], tuple(request["argv"]), request["text"], source_kind=request["source"])
-        action = spec.handler(invocation)
+        return self._encode_action(spec.handler(invocation))
+
+    def interact(self, slot: int, request: dict[str, Any]) -> str:
+        spec = self.interactions[slot - 1]
+        if spec.action_key != request["key"] or not request["identity"]:
+            raise ValueError("interaction binding mismatch")
+        result = InteractionResult(request["identity"], "control_panel", spec.action_key)
+        return self._encode_action(spec.handler(result))
+
+    @staticmethod
+    def _encode_action(action: ControlAction | None) -> str:
         if not isinstance(action, ControlAction) or action.route is not None or action.delivery is not None or (
             action.native_action_binding is not None or action.trusted_actor or action.requires_user_confirmation
         ):

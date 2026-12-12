@@ -3448,7 +3448,14 @@ keeps the module's callback identity. The resident reserves the idle lane
 through parsing and execution, then returns text on the original human
 route. Parser and action submissions cross Portal separately. The Python
 adapter holds callable objects and never receives the channel reply target.
-Custom interaction keys and confirmation requests are currently rejected.
+Physical language ABI 54 adds per-mount interaction parser slots. The
+panel binds both the command and its optional interaction parser to one
+mount. Selection consumes the scoped card before submitting the parser.
+Resolution rechecks the two slots, binding and action owner before execution.
+The language adapter receives the selected interaction identity and key
+without the choice token or routing information. Typed commands continue
+to use the command slot. Generic dispatch keys and the built-in interaction
+names remain reserved. Plugin confirmation requests are currently rejected.
 
 Physical language ABI 53 adds live menu refresh. Rebuild the loader and
 image together. Startup projects the catalogue after plugin publication.

@@ -18,7 +18,7 @@ struct PluginCommandDeclaration {
   HumanCommandInfo info;
   std::vector<std::string> aliases;
   std::uint64_t slot;
-  std::string panel_label{};
+  std::string panel_label{}, interaction_key{};
 };
 struct PluginActionDeclaration {
   std::string kind;
@@ -31,6 +31,7 @@ struct PluginCommands {
   std::uint64_t previous_mount, binding_generation;
   std::vector<PluginCommandDeclaration> declarations;
   std::vector<PluginActionDeclaration> actions{};
+  std::vector<std::string> interactions{};
 };
 struct PluginCommandReceipt {
   execution::GateCode code;
@@ -41,6 +42,8 @@ struct PluginCommandCall {
   std::uint64_t mount, binding_generation, slot;
   std::vector<std::string> arguments;
   bool from_panel = false;
+  std::string interaction_key{}, interaction_id{};
+  std::uint64_t interaction_slot = 0;
 };
 struct PluginActionQuery {
   PluginCommandCall source;

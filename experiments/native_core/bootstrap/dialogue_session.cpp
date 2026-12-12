@@ -588,7 +588,7 @@ public:
       if(old == plugin_commands_.end()) return {Code::withdrawn};
       if(old->second.owner != update.owner) return {Code::wrong_mount};
     } else if(std::ranges::any_of(plugin_commands_, [&](auto const& row) { return row.second.owner == update.owner; })) return {Code::conflict};
-    if(update.declarations.empty() && update.actions.empty()) {
+    if(update.declarations.empty() && update.actions.empty() && update.interactions.empty()) {
       if(!update.previous_mount) return {Code::invalid};
       auto candidate = routes_;
       auto result = candidate.withdraw(update.previous_mount);
@@ -611,7 +611,14 @@ public:
           if(row.info.public_menu && channel::menu_description_present(row.info.description)) ++visible;
     control::Contribution contribution{"plugin:" + update.owner, {}};
     std::set<std::uint64_t> slots;
+    std::uint64_t parser_slot = 0;
+    for(auto const& key : update.interactions) {
+      if(!valid_human_text(key) || control::trim(key) != key) return {Code::invalid};
+      contribution.routes.push_back({control::RouteKind::interaction, key, ++parser_slot});
+    }
     for(auto& command : update.declarations) {
+      if(!command.interaction_key.empty() && std::ranges::find(update.interactions, command.interaction_key) == update.interactions.end())
+        return {Code::invalid};
       auto& info = command.info;
       if(!command.slot || !slots.insert(command.slot).second || !valid_human_text(info.description) || !valid_human_text(info.usage)) return {Code::invalid};
       if(!valid_human_text(command.panel_label) || command.panel_label.size() > 256 || !valid_human_text(info.name)) return {Code::invalid};
@@ -682,8 +689,16 @@ public:
   bool admits_plugin_command(PluginCommandCall call) const {
     if(!on_owner() || phase_.state() != S::Ready) return false;
     auto it = plugin_commands_.find(call.mount);
-    return it != plugin_commands_.end() && it->second.owner == call.owner && it->second.binding_generation == call.binding_generation &&
-           routes_.matches({{control::RouteKind::command, std::move(call.name)}, call.mount, call.slot});
+    if(it == plugin_commands_.end() || it->second.owner != call.owner || it->second.binding_generation != call.binding_generation ||
+       !routes_.matches({{control::RouteKind::command, std::move(call.name)}, call.mount, call.slot}))
+      return false;
+    if(!call.from_panel) return call.interaction_key.empty() && !call.interaction_slot && call.interaction_id.empty();
+    auto const& rows = it->second.declarations;
+    auto row = std::ranges::find(rows, call.slot, &PluginCommandDeclaration::slot);
+    if(row == rows.end() || row->panel_label.empty() || row->interaction_key != call.interaction_key) return false;
+    if(call.interaction_key.empty()) return !call.interaction_slot;
+    return !call.interaction_id.empty() &&
+           routes_.matches({{control::RouteKind::interaction, std::move(call.interaction_key)}, call.mount, call.interaction_slot});
   }
 
 private:
@@ -817,8 +832,15 @@ private:
         auto const& group = it->second;
         auto item = std::ranges::find(group.declarations, pin.slot, &PluginCommandDeclaration::slot);
         if(item == group.declarations.end() || item->info.name != row.name) return HumanFailed{HumanError::catalogue_view};
-        if(!item->panel_label.empty())
-          choices.emplace_back(item->panel_label, PluginCommandCall{group.owner, row.name, pin.mount, group.binding_generation, pin.slot, {}, true});
+        if(!item->panel_label.empty()) {
+          PluginCommandCall call{group.owner, row.name, pin.mount, group.binding_generation, pin.slot, {}, true, item->interaction_key};
+          if(!call.interaction_key.empty()) {
+            auto parser = routes_.resolve({control::RouteKind::interaction, call.interaction_key});
+            if(parser.code != execution::GateCode::ok || parser.mount != pin.mount) return HumanFailed{HumanError::catalogue_view};
+            call.interaction_slot = parser.slot;
+          }
+          choices.emplace_back(item->panel_label, std::move(call));
+        }
         continue;
       }
       auto declaration = command_slots[static_cast<std::size_t>(*kind)];
@@ -1168,6 +1190,19 @@ public:
       for(auto alias : declaration.aliases)
         if(!alias.empty()) routes.push_back({K::command, std::string(alias), slot});
     }
+    // Built-in panel handling uses typed choices. Preserve the independent
+    // legacy interaction namespace when adding replaceable plugin parsers.
+    constexpr std::pair<Command, std::string_view> builtins[] = {
+        {Command::control, "control.panel.show"},  {Command::control, "control.panel.back"},  {Command::log, "control.log.open"},
+        {Command::log, "control.log.start"},       {Command::log, "control.log.end"},         {Command::interrupt, "control.interrupt.run"},
+        {Command::compact, "control.compact.run"}, {Command::reset, "control.reset.open"},    {Command::reset, "control.reset.confirm"},
+        {Command::reset, "control.reset.cancel"},  {Command::think, "control.think.open"},    {Command::think, "control.think.set"},
+        {Command::model, "control.model.open"},    {Command::model, "control.model.confirm"}, {Command::model, "control.model.think"},
+        {Command::model, "control.model.cancel"},  {Command::model, "control.model.set"}};
+    for(auto [command, key] : builtins) {
+      auto slot = static_cast<std::size_t>(command);
+      by_domain[domain_index(command_slots[slot]->domain)].routes.push_back({K::interaction, std::string(key), slot});
+    }
     std::vector<control::Contribution> contributions;
     std::vector<std::size_t> domains;
     for(std::size_t i = 0; i < by_domain.size(); ++i)
@@ -1381,12 +1416,14 @@ public:
   HumanPanelSelection select_panel(HumanMenuChoice input, std::uint64_t scope) {
     if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
     if(input.kind != HumanMenuKind::panel) return HumanRefused{HumanRefusal::no_confirmation};
+    auto identity = input.identity;
     auto selected = select_menu(std::move(input), scope);
     if(auto* failed = std::get_if<HumanFailed>(&selected)) return std::move(*failed);
     if(auto* refused = std::get_if<HumanRefused>(&selected)) return std::move(*refused);
     auto* action = std::get_if<MenuAction>(&selected);
     if(!action) return HumanFailed{HumanError::pending_control};
     if(auto* call = std::get_if<PluginCommandCall>(action)) {
+      if(call->interaction_slot) call->interaction_id = std::move(identity);
       if(!admits_plugin_command(*call)) return HumanRefused{HumanRefusal::no_confirmation};
       return HumanControlPlan{HumanControlRoute::plugin, "/" + call->name, std::move(*call)};
     }

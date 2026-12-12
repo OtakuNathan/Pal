@@ -346,8 +346,17 @@ handler with the exact action received. The handler returns None.
 The resident owns reply routing. The default panel button and explicit
 `control.command.run` both invoke the parser with source kind
 `interaction`, empty arguments and empty raw text. Typed slash commands
-retain their original text and use source kind `channel`. Custom confirmation
-policies and other interaction keys are unsupported on this path.
+retain their original text and use source kind `channel`.
+
+For a custom panel button, set the command's `interaction_action_key`
+and supply a matching `ControlInteractionSpec` in the same session's
+`control_interactions` tuple. The callback receives an `InteractionResult`
+with the panel identity, kind `control_panel`, the registered key and empty
+arguments. Return a module-scoped `ControlAction` as for the command parser.
+The callback receives no channel address or trusted actor. A typed command
+still runs the command parser. Use a unique key outside the built-in routes.
+Custom confirmation policies and free-form interaction inputs remain
+unsupported on this path.
 
 Public channel menus have at most 100 entries across all mounted owners.
 Canonical names use 1–32 lowercase ASCII letters, digits or underscores.

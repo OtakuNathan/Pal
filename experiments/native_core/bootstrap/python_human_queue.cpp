@@ -1233,8 +1233,13 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
          !group["actions"].is_array())
         return std::string("invalid plugin controls");
       PluginCommands controls{group["owner"].get<std::string>(), 0, group["binding"].get<std::uint64_t>(), {}};
+      if(!group.contains("interactions") || !group["interactions"].is_array()) return std::string("invalid plugin interactions");
+      for(auto const& key : group["interactions"]) {
+        if(!key.is_string()) return std::string("invalid plugin interaction key");
+        controls.interactions.push_back(key.get<std::string>());
+      }
       for(auto const& row : group["commands"]) {
-        for(auto key : {"name", "usage", "description", "label"})
+        for(auto key : {"name", "usage", "description", "label", "interaction"})
           if(!row.contains(key) || !row[key].is_string()) return std::string("invalid plugin command");
         if(!row.contains("public") || !row["public"].is_boolean() || !row.contains("aliases") || !row["aliases"].is_array() ||
            !std::ranges::all_of(row["aliases"], [](auto const& alias) { return alias.is_string(); }))
@@ -1243,7 +1248,8 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
             {{row["name"].get<std::string>(), row["usage"].get<std::string>(), row["description"].get<std::string>(), row["public"].get<bool>()},
              row["aliases"].get<std::vector<std::string>>(),
              controls.declarations.size() + 1,
-             row["label"].get<std::string>()});
+             row["label"].get<std::string>(),
+             row["interaction"].get<std::string>()});
       }
       for(auto const& row : group["actions"]) {
         if(!row.contains("kind") || !row["kind"].is_string() || !row.contains("maintenance") || !row["maintenance"].is_boolean() || !row.contains("access") ||
@@ -1253,7 +1259,7 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
                                     row["access"] == "shared" ? execution::GateMode::shared : execution::GateMode::exclusive, row["maintenance"].get<bool>()});
       }
       if(controls.owner.empty() || !controls.binding_generation || controls.binding_generation > manifest.generation ||
-         (controls.declarations.empty() && controls.actions.empty()))
+         (controls.declarations.empty() && controls.actions.empty() && controls.interactions.empty()))
         return std::string("invalid control generation");
       manifest.controls.push_back(std::move(controls));
     }

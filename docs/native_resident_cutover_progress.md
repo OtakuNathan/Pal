@@ -22083,7 +22083,7 @@ release gates remain open.
 
 <a id="cutover-status-20261212"></a>
 
-### 2026-12-12 — Stage reconciliation through physical language ABI 53
+### 2026-12-12 — Stage reconciliation through physical language ABI 54
 
 The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
 still apply. This updates the earlier registration checkpoint. The
@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Verify interaction and confirmation policies, remaining non-tool lifecycles and general dependency retirement |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers are wired. Verify remaining confirmation and input policies, non-tool lifecycles and general dependency retirement |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22456,3 +22456,28 @@ tests and 13 CTests. The source probe returned no_known_blockers and
 release_ready=false for installed binary SHA-256
 24a40a5a1c507e357b7470045734b9c84c9e9a821f5e98bc71599d6b3dad31f6.
 No live service or external provider was changed.
+
+### 2026-12-12 — Stage 5, installed custom control-panel parsers
+
+Physical language ABI 54 carries ordered interaction keys and command
+bindings. The existing native route registry publishes commands, actions
+and interaction slots for one mount. A panel button with a custom key must
+resolve to that mount. The scoped one-use selection binds the interaction
+identity. The parser and action remain separate submissions. The language
+facet reconstructs the plugin DTO without the channel handle or actor.
+
+The driver exercised conflicting and missing parsers, reserved dispatch
+and built-in interaction keys, mismatched slots, replay and stale pins.
+The installed private provider selected a generic button and a custom
+button through real ingress on both the initial and replacement generations.
+It exercised typed commands independently, rejected invalid attachments
+and kept the action key out of model requests. Custom confirmation and
+free-form plugin inputs remain open.
+
+Private iso144 passed 3 plugin callback cases, 12 focused human and
+channel cases, 47 slash, management and boundary cases and 13 CTests.
+Domain mypy checked 148 files. Actual TLC and relation checks completed
+under registry-tlc-0sPZq0. The state topology was unchanged. The source
+probe reported no_known_blockers and release_ready=false for SHA-256
+7974f9d6c0cb1c754d41bd05f2f6c62a0d9613656df460cb313bcdc22aaeaf45.
+No production activation.

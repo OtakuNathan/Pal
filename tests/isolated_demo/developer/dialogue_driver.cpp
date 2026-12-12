@@ -636,8 +636,9 @@ void human_session(std::string directory, m::MountInput config) {
           "example",
           previous,
           generation,
-          {{{"/DeMo@Pal", "", "Plugin command", true}, {"", "DEMO", std::move(alias)}, 1, "Run demo"}, {{"hidden", "", "Private", false}, {}, 2}},
-          {{"demo_ping", 9, pal::native_v1::execution::GateMode::exclusive, true}}};
+          {{{"/DeMo@Pal", "", "Plugin command", true}, {"", "DEMO", std::move(alias)}, 1, "Run demo", "demo.open"}, {{"hidden", "", "Private", false}, {}, 2}},
+          {{"demo_ping", 9, pal::native_v1::execution::GateMode::exclusive, true}},
+          {"demo.details", "demo.open"}};
     };
     auto before = session.command_menu();
     auto first = session.publish_plugin_commands(plugin(0, 11, "/D@Pal"));
@@ -679,6 +680,13 @@ void human_session(std::string directory, m::MountInput config) {
     check(session.publish_plugin_commands(std::move(replacement), barrier).code == Code::full && !crossed);
     check(session.admits_plugin_command(*plan.plugin));
     check(session.publish_plugin_commands({"fill", full.mount, 0, {}}).code == Code::ok);
+    auto dangling = plugin(first.mount, 12, "dangling");
+    dangling.interactions.clear();
+    check(session.publish_plugin_commands(std::move(dangling)).code == Code::invalid);
+    check(session.publish_plugin_commands({"peer", 0, 1, {}, {}, {"demo.open"}}).code == Code::conflict);
+    check(session.publish_plugin_commands({"peer", 0, 1, {}, {}, {"control.reset.confirm"}}).code == Code::conflict);
+    check(session.publish_plugin_commands({"peer", 0, 1, {}, {}, {"control.model.open"}}).code == Code::conflict);
+    check(session.publish_plugin_commands({"peer", 0, 1, {}, {}, {"control.action.dispatch"}}).code == Code::invalid);
     auto peer = session.publish_plugin_commands({"peer", 0, 1, {}, {{"peer_ping", 9}}});
     check(peer.code == Code::ok);
     check(take<Code>(session.resolve_plugin_action({*plan.plugin, "peer", "peer_ping"})) == Code::wrong_mount);
@@ -702,11 +710,19 @@ void human_session(std::string directory, m::MountInput config) {
     auto live = panel();
     auto selected = take<b::HumanControlPlan>(session.select_panel(live, 1));
     check(selected.plugin && selected.plugin->from_panel && selected.plugin->mount == first.mount && selected.text == "/demo");
+    check(selected.plugin->interaction_slot == 2 && selected.plugin->interaction_key == "demo.open" && selected.plugin->interaction_id == live.identity &&
+          session.admits_plugin_command(*selected.plugin));
+    auto wrong = *selected.plugin;
+    wrong.interaction_slot = 1;
+    check(!session.admits_plugin_command(wrong));
+    wrong.interaction_key = "demo.details";
+    check(!session.admits_plugin_command(wrong));
     check(take<b::HumanRefused>(session.select_panel(live, 1)).reason == b::HumanRefusal::no_confirmation);
     auto stale = panel();
     auto second = session.publish_plugin_commands(plugin(first.mount, 12, "updated"));
     check(take<b::HumanRefused>(session.select_panel(stale, 1)).reason == b::HumanRefusal::no_confirmation);
     check(second.code == Code::ok && second.mount != first.mount && !session.admits_plugin_command(*plan.plugin));
+    check(!session.admits_plugin_command(*selected.plugin));
     check(session.publish_plugin_commands({"example", first.mount, 0, {}}).code == Code::withdrawn);
     check(take<Code>(session.resolve_plugin_action({*plan.plugin, "example", "demo_ping"})) == Code::withdrawn);
     auto current = session.classify_control("/updated");

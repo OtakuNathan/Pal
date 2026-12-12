@@ -1574,6 +1574,12 @@ Enqueue NativeToolExecutionHost::submit_control(PluginCommandCall call, std::str
                    {"argv", std::move(call.arguments)},
                    {"text", call.from_panel ? std::string{} : std::move(text)},
                    {"source", call.from_panel ? "interaction" : "channel"}};
+  if(call.interaction_slot) {
+    request["operation"] = "interaction";
+    request["slot"] = call.interaction_slot;
+    request["key"] = call.interaction_key;
+    request["identity"] = call.interaction_id;
+  }
   auto code = submit_lane<Management::ControlWork, std::string>(
       {generation(), request.dump()},
       [port = management_->continuation, call = std::move(call)](std::string value) mutable { port->parsed_control(std::move(call), std::move(value)); });

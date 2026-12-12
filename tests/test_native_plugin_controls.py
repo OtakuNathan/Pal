@@ -4,6 +4,8 @@ from pathlib import Path
 import tempfile
 import time
 
+import pytest
+
 from tests.isolated_demo.developer.test_native_active_tools import (
     _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
@@ -56,7 +58,7 @@ def _fixture(folder):
 from pal.execution.native_tool_facet import FacetToolSession
 
 def register_native_tools(add, root, policy):
-    from pal.control.contracts import ControlCommandSpec, ControlAction
+    from pal.control.contracts import ControlCommandSpec, ControlAction, ControlInteractionSpec
     from pal.core.control_action_registry import ControlActionSpec
     from pal.execution.tool_facade import LifecycleAccess
     from pal.plugins.native_controls import reply
@@ -73,6 +75,12 @@ def register_native_tools(add, root, policy):
                              args={"words": invocation.argv},
                              requires_user_confirmation=invocation.argv == ("confirm",))
 
+    def interact(choice):
+        assert choice.action_key == "demo.open" and choice.interaction_kind == "control_panel"
+        assert choice.interaction_id and not choice.action_args
+        assert choice.route is None and not choice.trusted_actor
+        return ControlAction("demo_ping", "demo", args={"words": ["custom"]})
+
     async def run(action):
         assert action.route is None
         words = action.args["words"]
@@ -82,16 +90,21 @@ def register_native_tools(add, root, policy):
             raise RuntimeError("private diagnostic")
         await reply(action, revision + " " + "|".join(words))
 
+    custom = (root / "custom").exists()
+    key = "control.reset.confirm" if revision == "reserved" else "demo.open"
     return FacetToolSession(
         control_commands=(ControlCommandSpec("demo", parse, aliases=(revision,),
                          description=("界" * 257 if revision == "oversize" else "Private demo command"), show_in_panel=True,
-                         panel_button=True, panel_label="Demo", interaction_action_key="control.command.run"),),
+                         panel_button=True, panel_label="Demo",
+                         interaction_action_key=key if custom else "control.command.run"),),
+        control_interactions=(ControlInteractionSpec(key, interact),) if custom and revision != "missing" else (),
         control_action_handlers={"demo_ping": ControlActionSpec(run, lifecycle_access=LifecycleAccess.EXCLUSIVE)},
     )
 ''')
 
 
-def test_installed_human_plugin_controls():
+@pytest.mark.parametrize("custom", [False, True])
+def test_installed_human_plugin_controls(custom):
     requests = []
     pending = []
 
@@ -110,6 +123,8 @@ def test_installed_human_plugin_controls():
             root = Path(directory)
             revision = root / "revision"
             revision.write_text("old")
+            if custom:
+                (root / "custom").touch()
             (root / "emit").write_text("/control")
             with installed_services(root, url, "demo", "peer", package_fixture=_fixture, channel_fixture=_channels, management=True):
                 index = 0
@@ -145,14 +160,17 @@ def test_installed_human_plugin_controls():
                         else:
                             raise AssertionError((endpoint, lines))
 
+                def expect_panel(version):
+                    until = time.monotonic() + 5
+                    while time.monotonic() < until:
+                        if (root / "trace").read_text().splitlines().count("reply first old") >= (1 if version == "old" else 2):
+                            break
+                        time.sleep(.02)
+                    assert (root / "reply").read_text() == version + (" custom" if custom else " panel")
+                    (root / "emit").unlink()
+
                 menus(True)
-                until = time.monotonic() + 5
-                while time.monotonic() < until:
-                    if "reply first old" in (root / "trace").read_text().splitlines():
-                        break
-                    time.sleep(.02)
-                assert (root / "reply").read_text() == "old panel"
-                (root / "emit").unlink()
+                expect_panel("old")
                 expect("/control", "Private demo command")
                 expect("/OLD@Pal one 'two words'", "old one|two words")
                 for reason in ("wrong", "confirm", "fail"):
@@ -174,6 +192,11 @@ def test_installed_human_plugin_controls():
                 revision.write_text("status")
                 manage("attach", ok=False)
                 expect("/status", '"event":"status"')
+                if custom:
+                    for invalid in ("reserved", "missing"):
+                        revision.write_text(invalid)
+                        manage("attach", ok=False)
+                        assert "/demo" not in str(send("/control"))
                 revision.write_text("new")
                 manage("attach")
                 menus(True)
@@ -182,8 +205,11 @@ def test_installed_human_plugin_controls():
                 assert all(req["tools"] == requests[0]["tools"] for req in requests)
                 assert "Private demo command" not in json.dumps(requests)
                 assert "two words" not in json.dumps(requests)
+                assert "demo.open" not in json.dumps(requests)
+                (root / "emit").write_text("/control")
                 manage("reload", "fixture-provider")
                 menus(True, minimum=5)
+                expect_panel("new")
                 expect("/new live", "new live")
                 assert not (root / "model-triggered-control").exists()
     finally:
@@ -193,7 +219,6 @@ def test_installed_human_plugin_controls():
 
 def test_reply_authority_expires_with_callback():
     import asyncio
-    import pytest
     from pal.control.contracts import ControlAction
     from pal.core.control_action_registry import ControlActionSpec
     from pal.plugins.native_controls import Callbacks, reply

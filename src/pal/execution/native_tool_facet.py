@@ -30,7 +30,7 @@ from pal.plugins.native_imports import registration_imports
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 if TYPE_CHECKING:
-    from pal.control.contracts import ControlCommandSpec
+    from pal.control.contracts import ControlCommandSpec, ControlInteractionSpec
     from pal.core.control_action_registry import ControlActionSpec
     from pal.plugins.native_controls import Callbacks
     from pal.execution.contracts import CapabilityResult
@@ -217,6 +217,7 @@ class FacetToolSession:
     artifact_consumer: tuple[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] | None = None
     control_commands: tuple[ControlCommandSpec, ...] = ()
     control_action_handlers: Mapping[str, ControlActionSpec] = field(default_factory=dict)
+    control_interactions: tuple[ControlInteractionSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -530,12 +531,12 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         raise ValueError("duplicate tool alias across providers")
     consumer = None
     if isinstance(result, FacetToolSession):
-        if result.control_commands or result.control_action_handlers:
+        if result.control_commands or result.control_action_handlers or result.control_interactions:
             if entry not in session.control_providers:
                 raise ValueError("human controls require the installed core:control port")
             from pal.plugins.native_controls import Callbacks
             session.controls[entry] = Callbacks(session.generation, tuple(result.control_commands),
-                                                tuple(result.control_action_handlers.items()))
+                                                tuple(result.control_action_handlers.items()), tuple(result.control_interactions))
         consumer = result.artifact_consumer
         if consumer is not None and (
             entry not in session.service_providers or consumer[0] not in pending or not callable(consumer[1])
@@ -847,6 +848,8 @@ def invoke_control_generation(root: str, generation: int, wire: str) -> str:
         slot = request["slot"]
         if callbacks.generation != request["binding"] or type(slot) is not int or slot < 1:
             raise ValueError("invalid control callback binding")
+        if request["operation"] == "interaction":
+            return callbacks.interact(slot, request)
         if request["operation"] == "parse":
             return callbacks.parse(slot, request)
         if request["operation"] == "execute":
