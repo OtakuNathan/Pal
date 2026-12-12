@@ -141,6 +141,11 @@ struct ToolFacetScope {
 // Pure C++ native tool registration (works with zero Python interpreter).
 using NativeToolHandler = std::function<ToolCallOutcome(ToolCallRequest const&)>;
 
+struct NativeDiscovery {
+  std::string module, name_space, family;
+  execution::search::Record rank;
+  ir::Json contract;
+};
 struct NativeToolSpec {
   ir::ToolDefinition definition;
   std::string canonical;
@@ -149,6 +154,7 @@ struct NativeToolSpec {
   std::vector<std::string> tags;
   execution::Mode mode = execution::Mode::direct;
   NativeToolHandler handler;
+  std::optional<NativeDiscovery> discovery{};
 };
 
 } // namespace pal::native_v1::bootstrap

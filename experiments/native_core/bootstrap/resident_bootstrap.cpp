@@ -1,5 +1,6 @@
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
+#include "core_observation.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
@@ -86,6 +87,14 @@ class CommonTextService final : public LoopService {
     void finish(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) const {
       owner->review_finished(std::move(run), std::move(done), std::move(result));
     }
+    std::optional<core_observation::Snapshot> observe() const {
+      if(!owner->resident_view_) return {};
+      auto observed = owner->effects_.status();
+      if(!std::holds_alternative<DialogueStatus>(observed)) return {};
+      core_observation::Snapshot value{owner->resident_view_(), {}, std::get<DialogueStatus>(std::move(observed))};
+      if(owner->detached_modules_) value.detached = owner->detached_modules_();
+      return value;
+    }
     int change(lease::access::shared_access<LocalResidentTextChannel const> channel, std::unique_ptr<TaskEventSource> source) const noexcept {
       if(owner->review_active_) return UV_EBUSY;
       bool attached = bool(source);
@@ -148,6 +157,7 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
   std::function<View()> resident_view_;
   NativeToolExecutionHost::DeadlinePort deadline_port_;
+  NativeToolExecutionHost::DetachedModules detached_modules_;
   cache_notice::Owner::TimerPort schedule_service_;
   cache_notice::Owner::CancelPort cancel_service_;
   std::function<channel::TaskDestinations()> service_routes_;
@@ -1651,6 +1661,7 @@ public:
         }
         events = std::move(scope.events);
         tool_options.facet = std::move(scope.facet);
+        if(installed) tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
         // Resolve on the owner loop for each invocation. The FF worker
         // receives an owning operation, never this or the mutable directory.
         tool_options.bind_recall = [this]() -> RecallBinding {
@@ -1684,6 +1695,7 @@ public:
       }
       auto tool_host = std::get<std::unique_ptr<NativeToolExecutionHost>>(std::move(created_tools));
       if(tool_host->has_tools()) {
+        detached_modules_ = tool_host->detached_modules();
         socket->bind_plugin_control(tool_host->control_port());
         deadline_port_ = tool_host->bind_deadline([this](bool enabled) {
           service_requested_ = enabled;
@@ -1934,6 +1946,7 @@ public:
   }
   void shutdown() noexcept override {
     arm_service(0);
+    detached_modules_ = {};
     deadline_port_ = {};
     service_routes_ = {};
     if(swap_background_) swap_background_->stop();

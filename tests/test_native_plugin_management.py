@@ -815,3 +815,54 @@ def test_installed_search_keeps_domain_browsing_separate_from_hits(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_observe_core_reads_live_workload_and_plugin_roster(tmp_path):
+    requests = []
+    steps = [
+        ("search_tools", {"domain": "core", "query": "runtime status"}),
+        ("call_tool", {"name": "observe_core", "args": {"mode": "maintenance"}}),
+        ("call_tool", {"name": "observe_core"}),
+        ("call_tool", {"name": "manage_plugin", "args": {"name": "checklist", "operation": "detach"}}),
+        ("call_tool", {"name": "observe_core"}),
+        ("call_tool", {"name": "manage_plugin", "args": {"name": "checklist", "operation": "attach"}}),
+        ("call_tool", {"name": "observe_core"}),
+    ]
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index < len(steps):
+            return _tool_calls_reply(f"observe-{index}", [(f"check-{index}", *steps[index])])
+        return _text_reply("end", "Observed.")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        with installed_services(root, url, "checklist", management=True):
+            frames = _send_socket_turn(root / "pal.sock", "Observe core state during changes.")
+            assert "Observed." in str(frames), frames
+        assert len(requests) == len(steps) + 1
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        assert "observe_core" not in {tool["function"]["name"] for tool in requests[0]["tools"]}
+        results = {msg["tool_call_id"]: _message_texts({"messages": [msg]})
+                   for msg in requests[-1]["messages"] if msg["role"] == "tool"}
+        assert json.loads(results["check-0"])["hits"][0]["alias"] == "observe_core"
+        assert "invalid_arguments" in results["check-1"]
+        assert '"attached":false' in results["check-3"] and '"attached":true' in results["check-5"]
+        snapshots = [json.loads(results[f"check-{i}"]) for i in (2, 4, 6)]
+        assert ["checklist" in snap["detached_modules"] for snap in snapshots] == [False, True, False]
+        for snap in snapshots:
+            assert snap["active_turns"] == 1 and snap["queued_events"] == 0
+            assert snap["mode"] == "default"
+            assert snap["scheduler"]["phase"] == "running" and snap["scheduler"]["turn_kind"] == "chat"
+            assert snap["scheduler"]["turn_id"] == snapshots[0]["scheduler"]["turn_id"] != ""
+            assert snap["diagnostics"]["source"] == "resident"
+            history = snap["resident_history"]
+            assert history["status"] == "saved" and history["saved_sequence"] > 0, history
+            assert history["archive_directory"] == str(root / "data" / "conversation-history")
+            assert history["history_partition"] == "message_date" and history["history_timezone"]
+            assert "resident_history.metrics" in snap["diagnostics"]["unavailable_sections"]
+    finally:
+        server.shutdown()
+        server.server_close()

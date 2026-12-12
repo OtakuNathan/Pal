@@ -688,6 +688,7 @@ def test_independent_installed_discovery_results(legacy_root):
         {"domain": "skills", "query": "read_skill"},
         {"query": "read_checklist", "namespace": "inspect"},
         {"query": "checklist progress", "facets": True},
+        {"domain": "core", "query": "observe_core"},
     )
     legacy = run_discovery_queries(legacy_root, None, queries)
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
@@ -697,6 +698,7 @@ def test_independent_installed_discovery_results(legacy_root):
     assert legacy[4]["hits"][0]["alias"] == "read_skill"
     assert not legacy[5]["hits"] and legacy[5]["suggestions"][0]["contract"]["alias"] == "read_checklist"
     assert legacy[6]["omitted_weaker_count"] > 0
+    assert legacy[7]["hits"][0]["alias"] == "observe_core"
     for query, before, after in zip(queries, legacy, resident, strict=True):
         assert before.keys() == after.keys(), query
         for key in before:

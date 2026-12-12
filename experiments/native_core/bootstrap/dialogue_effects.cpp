@@ -1134,6 +1134,7 @@ public:
   std::variant<DialogueStatus, DialogueFault> status() const {
     if(!on_owner()) return DialogueFault{DialogueCode::wrong_owner};
     auto result = owner_->status();
+    if(auto* value = std::get_if<DialogueStatus>(&result); value && recipe_) value->history_timezone = recipe_->archive_timezone;
     if(auto* value = std::get_if<DialogueStatus>(&result); value && (poisoned_ || unresolved_control_ || (!recipe_ && !selection_absent_)))
       value->activity = "faulted";
     return result;

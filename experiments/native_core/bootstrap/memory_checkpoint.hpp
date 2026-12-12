@@ -109,6 +109,13 @@ struct MemoryArchiveReconcileJoin {
   std::optional<persistence::archive_outbox::ReconcileReceipt> archive{};
   std::optional<persistence::snapshot_retirement::Settlement> cleanup{};
 };
+// Joined facts only. Do not copy the cursor or walk the outbox for diagnostics.
+struct CheckpointObservation {
+  MemoryCheckpointCode code;
+  std::optional<std::uint64_t> sequence;
+  std::string directory;
+  bool archive_debt{};
+};
 struct MemoryCheckpointView {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
   std::optional<std::uint64_t> sequence;
@@ -218,6 +225,10 @@ public:
   // the authenticated journal head guard through the archive effect.
   [[nodiscard]] MemoryCheckpointAdmission begin_archive_reconcile(ColdMemory&, std::optional<persistence::snapshot_retirement::Plan> cleanup = {}) noexcept;
   [[nodiscard]] MemoryArchiveReconcileJoin take_archive_reconcile(std::uint64_t ticket) noexcept;
+  [[nodiscard]] CheckpointObservation observation() const {
+    if(!on_owner()) return {MemoryCheckpointCode::wrong_owner, {}, {}};
+    return {status().code, sequence_, archive_directory_, reset_archive_debt_.has_value() || active_compact_debt_.has_value()};
+  }
   [[nodiscard]] MemoryCheckpointView view() const;
   [[nodiscard]] persistence::Failure close() noexcept;
 };

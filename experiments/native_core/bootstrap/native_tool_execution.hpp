@@ -116,6 +116,8 @@ public:
 
   [[nodiscard]] static CreateResult create(uv_loop_s* loop, NativeToolHostOptions options) noexcept;
   ~NativeToolExecutionHost() override;
+  using DetachedModules = std::function<std::vector<std::string>()>;
+  [[nodiscard]] DetachedModules detached_modules() const;
   using DeadlinePort = std::function<Enqueue(channel::TaskDestinations, std::function<void(int)>)>;
   [[nodiscard]] DeadlinePort bind_deadline(std::function<void(bool)> changed);
   [[nodiscard]] std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> control_port() const;

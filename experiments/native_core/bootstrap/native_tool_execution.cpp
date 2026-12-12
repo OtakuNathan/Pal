@@ -1421,9 +1421,6 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
       if(!tool_exists(record.alias)) return ToolHostError{ToolHostCode::invalid_manifest, "search rank record for an unknown tool: " + record.alias};
       impl->ranked_.push_back(record.alias);
     }
-    execution::search::normalize(impl->ranked_);
-    impl->rank_.emplace(std::move(*merged.search_rank));
-    if(impl->rank_->build_receipt().code != execution::CatalogCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "search rank manifest rejected"};
   }
 
   // Merge pure-native C++ tool registrations deterministically.
@@ -1456,11 +1453,40 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
                              {"canonical", spec.canonical},
                              {"description", spec.definition.description},
                              {"input_schema", spec.definition.input_schema}};
-    merged.catalog.rows.push_back({spec.definition.name, to_lower_ascii(spec.definition.name), spec.domain, "", "", "native", spec.tags, search_doc.dump(),
-                                   provider_visible ? make_signature(spec.definition) : std::string{}, contract_doc.dump()});
+    std::string module = "native", space, family;
+    if(spec.discovery) {
+      auto const& facts = *spec.discovery;
+      if(facts.rank.alias != spec.definition.name || facts.rank.domain != spec.domain || facts.rank.lower_alias != to_lower_ascii(spec.definition.name) ||
+         facts.module.empty() || (facts.name_space != "operation" && facts.name_space != "introspection") || !facts.contract.is_object())
+        return ToolHostError{ToolHostCode::invalid_manifest, "invalid native discovery record"};
+      module = facts.module;
+      space = facts.name_space;
+      family = facts.family;
+      search_doc = facts.contract;
+      search_doc["alias"] = spec.definition.name;
+      search_doc["purpose"] = spec.summary;
+      search_doc["domain"] = spec.domain;
+      search_doc["module_id"] = module;
+      search_doc["namespace"] = space;
+      search_doc["family"] = family;
+      search_doc["invocation_mode"] = provider_visible ? "direct" : "indirect";
+      search_doc["input_contract"] = spec.definition.input_schema;
+      if(merged.search_rank) {
+        merged.search_rank->records.push_back(facts.rank);
+        impl->ranked_.push_back(facts.rank.alias);
+      }
+    }
+    merged.catalog.rows.push_back({spec.definition.name, to_lower_ascii(spec.definition.name), spec.domain, std::move(space), std::move(family),
+                                   std::move(module), spec.tags, search_doc.dump(), provider_visible ? make_signature(spec.definition) : std::string{},
+                                   contract_doc.dump()});
     impl->native_handlers_.emplace(spec.definition.name, std::move(spec.handler));
   }
 
+  if(merged.search_rank) {
+    execution::search::normalize(impl->ranked_);
+    impl->rank_.emplace(std::move(*merged.search_rank));
+    if(impl->rank_->build_receipt().code != execution::CatalogCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "search rank manifest rejected"};
+  }
   impl->native_specs_ = std::move(options.native_tools);
   impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
   impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
@@ -1775,6 +1801,15 @@ std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> Nativ
   if(!management_) return {};
   return [port = management_->continuation](PluginControlInput call, std::string text, PluginControlDone done) {
     return port->state->host->submit_control(std::move(call), std::move(text), std::move(done));
+  };
+}
+NativeToolExecutionHost::DetachedModules NativeToolExecutionHost::detached_modules() const {
+  if(!management_) return {};
+  return [port = management_->continuation] {
+    std::vector<std::string> detached;
+    for(auto const& [module, registration] : port->state->entries)
+      if(!registration.attached) detached.push_back(module);
+    return detached;
   };
 }
 NativeToolExecutionHost::DeadlinePort NativeToolExecutionHost::bind_deadline(std::function<void(bool)> changed) {

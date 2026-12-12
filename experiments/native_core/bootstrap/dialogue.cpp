@@ -1781,7 +1781,8 @@ public:
                           settings_observed_ ? observed_effort_ : std::nullopt,
                           {},
                           usage_observed_.view(),
-                          passive_modules_ ? passive_modules_->pending_snapshot_retirements() : 0};
+                          passive_modules_ ? passive_modules_->pending_snapshot_retirements() : 0,
+                          journal_ ? std::optional{journal_->observation()} : std::nullopt};
   }
   DialogueStep start() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);

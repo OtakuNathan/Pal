@@ -164,6 +164,8 @@ struct DialogueStatus {
   std::optional<std::size_t> queued_messages;
   std::optional<model::usage::Snapshot> usage;
   std::size_t pending_snapshot_retirements{};
+  std::optional<CheckpointObservation> history{};
+  std::optional<std::string> history_timezone{};
 };
 [[nodiscard]] std::optional<std::string> dialogue_timestamp();
 struct DialogueStarted {
