@@ -45,7 +45,7 @@ class Callbacks:
         for spec in self.commands:
             if not isinstance(spec, ControlCommandSpec) or not callable(spec.handler):
                 raise ValueError("invalid command parser")
-            if spec.confirm_policy != "none" or spec.interaction_action_key:
+            if spec.confirm_policy != "none" or spec.interaction_action_key.strip() not in ("", "control.command.run"):
                 raise ValueError("unsupported plugin confirmation or interaction")
             commands.append({
                 "name": spec.name, "aliases": spec.aliases, "usage": spec.usage,
@@ -61,7 +61,7 @@ class Callbacks:
 
     def parse(self, slot: int, request: dict[str, Any]) -> str:
         spec = self.commands[slot - 1]
-        invocation = ControlCommandInvocation(request["name"], tuple(request["argv"]), request["text"], source_kind="channel")
+        invocation = ControlCommandInvocation(request["name"], tuple(request["argv"]), request["text"], source_kind=request["source"])
         action = spec.handler(invocation)
         if not isinstance(action, ControlAction) or action.route is not None or action.delivery is not None or (
             action.native_action_binding is not None or action.trusted_actor or action.requires_user_confirmation

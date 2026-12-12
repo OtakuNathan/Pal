@@ -1,4 +1,5 @@
 #include "dialogue_session.hpp"
+#include "../channel/command_menu_limits.hpp"
 #include "../prompt/core_guidance.hpp"
 #include "../control/command_lexer.hpp"
 #include "../control/route_registry.hpp"
@@ -599,6 +600,15 @@ public:
       return {result.code};
     }
     if(!update.binding_generation) return {Code::invalid};
+    // Reserve space for retained visible commands only. Replacement releases
+    // its own rows in the candidate, without modifying the live catalogue.
+    std::size_t visible = 0;
+    for(auto declaration : human_commands)
+      if(declaration.public_menu && selected_command(declaration.command, options_) && channel::menu_description_present(declaration.description)) ++visible;
+    for(auto const& [mount, group] : plugin_commands_)
+      if(mount != update.previous_mount)
+        for(auto const& row : group.declarations)
+          if(row.info.public_menu && channel::menu_description_present(row.info.description)) ++visible;
     control::Contribution contribution{"plugin:" + update.owner, {}};
     std::set<std::uint64_t> slots;
     for(auto& command : update.declarations) {
@@ -607,6 +617,10 @@ public:
       if(!valid_human_text(command.panel_label) || command.panel_label.size() > 256 || !valid_human_text(info.name)) return {Code::invalid};
       info.name = control::name_token(std::move(info.name));
       if(info.name.empty()) return {Code::invalid};
+      if(info.public_menu && channel::menu_description_present(info.description)) {
+        if(!channel::valid_menu_entry(info.name, info.description)) return {Code::invalid};
+        if(++visible > channel::command_menu_capacity) return {Code::full};
+      }
       if(info.usage.empty()) info.usage = "/" + info.name;
       auto add = [&](std::string name) {
         // Reserve even optional domain commands when their owner is absent.
@@ -804,7 +818,7 @@ private:
         auto item = std::ranges::find(group.declarations, pin.slot, &PluginCommandDeclaration::slot);
         if(item == group.declarations.end() || item->info.name != row.name) return HumanFailed{HumanError::catalogue_view};
         if(!item->panel_label.empty())
-          choices.emplace_back(item->panel_label, PluginCommandCall{group.owner, row.name, pin.mount, group.binding_generation, pin.slot, {}});
+          choices.emplace_back(item->panel_label, PluginCommandCall{group.owner, row.name, pin.mount, group.binding_generation, pin.slot, {}, true});
         continue;
       }
       auto declaration = command_slots[static_cast<std::size_t>(*kind)];

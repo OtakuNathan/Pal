@@ -343,6 +343,15 @@ action against the original mount before calling the async handler.
 
 Use `await pal.plugins.native_controls.reply(action, text)` inside the
 handler with the exact action received. The handler returns None.
-The resident owns reply routing. Custom confirmation policies and
-interaction keys are unsupported on this path. See the installed example
+The resident owns reply routing. The default panel button and explicit
+`control.command.run` both invoke the parser with source kind
+`interaction`, empty arguments and empty raw text. Typed slash commands
+retain their original text and use source kind `channel`. Custom confirmation
+policies and other interaction keys are unsupported on this path.
+
+Public channel menus have at most 100 entries across all mounted owners.
+Canonical names use 1–32 lowercase ASCII letters, digits or underscores.
+Trimmed descriptions use at most 256 Unicode code points. Hidden commands,
+aliases and blank descriptions consume no menu entries. An invalid or
+oversized projection fails before the native registry commits. See the installed example
 in `tests/test_native_plugin_controls.py`.

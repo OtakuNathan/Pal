@@ -1566,9 +1566,14 @@ Enqueue NativeToolExecutionHost::submit_control(PluginCommandCall call, std::str
   if(registry.current || registry.control_done || std::ranges::any_of(impl_->shared_facet_->pins, [](auto const& row) { return row.second.count != 0; }))
     return Enqueue::full;
   registry.control_done = std::move(done);
-  ir::Json request{{"operation", "parse"},   {"owner", call.owner}, {"binding", call.binding_generation},
-                   {"slot", call.slot},      {"name", call.name},   {"argv", std::move(call.arguments)},
-                   {"text", std::move(text)}};
+  ir::Json request{{"operation", "parse"},
+                   {"owner", call.owner},
+                   {"binding", call.binding_generation},
+                   {"slot", call.slot},
+                   {"name", call.name},
+                   {"argv", std::move(call.arguments)},
+                   {"text", call.from_panel ? std::string{} : std::move(text)},
+                   {"source", call.from_panel ? "interaction" : "channel"}};
   auto code = submit_lane<Management::ControlWork, std::string>(
       {generation(), request.dump()},
       [port = management_->continuation, call = std::move(call)](std::string value) mutable { port->parsed_control(std::move(call), std::move(value)); });

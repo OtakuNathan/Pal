@@ -19,12 +19,31 @@ def _channels(root, conn):
         'self.trace("start")', 'self.trace("start")\n        await menu(self, self.binding.command_menu)'
     )
     source = source.replace('def native_registration():', """
+import json
+
+class PanelProvider(Provider):
+    async def render(self, handle, frames, kind):
+        if kind == "terminal":
+            for frame in frames:
+                if frame[0] == "interaction":
+                    card = json.loads(frame[2])
+                    assert card["interaction_kind"] == "control_panel"
+                    button = next(b for row in card["buttons"] for b in row if b["label"] == "Demo")
+                    envelope = ChannelEnvelope(
+                        event=EventEnvelope(event_kind=EventKind.INTERACTION_RESULT, source_kind=SourceKind.CHANNEL,
+                                            payload={}, correlation_id="panel-selection"),
+                        endpoint=EndpointConfig("first", "fixture_provider", "binding-first"),
+                        response_handle=handle)
+                    assert self.offer(envelope, "actor", ("control_panel", card["interaction_id"], button["token"], None))
+                    return
+        await super().render(handle, frames, kind)
+
 async def menu(provider, entries):
     with (provider.root / (provider.binding.endpoint + ".menu")).open("a") as log:
         print(",".join(row[0] for row in entries), file=log)
 
 def native_registration():""")
-    module.write_text(source.replace('("fixture_provider",), Provider)', '("fixture_provider",), Provider, menu_update=menu)'))
+    module.write_text(source.replace('("fixture_provider",), Provider)', '("fixture_provider",), PanelProvider, interactive=True, control_panel=True, menu_update=menu)'))
 
 
 def _fixture(folder):
@@ -46,6 +65,10 @@ def register_native_tools(add, root, policy):
 
     def parse(invocation):
         assert invocation.route is None and invocation.command_name == "demo"
+        if invocation.source_kind == "interaction":
+            assert not invocation.raw_text and not invocation.argv
+            return ControlAction("demo_ping", "demo", args={"words": ["panel"]})
+        assert invocation.source_kind == "channel" and invocation.raw_text.startswith("/")
         return ControlAction("demo_ping", "other" if invocation.argv == ("wrong",) else "demo",
                              args={"words": invocation.argv},
                              requires_user_confirmation=invocation.argv == ("confirm",))
@@ -61,8 +84,8 @@ def register_native_tools(add, root, policy):
 
     return FacetToolSession(
         control_commands=(ControlCommandSpec("demo", parse, aliases=(revision,),
-                         description="Private demo command", show_in_panel=True,
-                         panel_button=True, panel_label="Demo"),),
+                         description=("界" * 257 if revision == "oversize" else "Private demo command"), show_in_panel=True,
+                         panel_button=True, panel_label="Demo", interaction_action_key="control.command.run"),),
         control_action_handlers={"demo_ping": ControlActionSpec(run, lifecycle_access=LifecycleAccess.EXCLUSIVE)},
     )
 ''')
@@ -87,6 +110,7 @@ def test_installed_human_plugin_controls():
             root = Path(directory)
             revision = root / "revision"
             revision.write_text("old")
+            (root / "emit").write_text("/control")
             with installed_services(root, url, "demo", "peer", package_fixture=_fixture, channel_fixture=_channels, management=True):
                 index = 0
 
@@ -114,7 +138,7 @@ def test_installed_human_plugin_controls():
                         path = root / f"{endpoint}.menu"
                         until = time.monotonic() + 4
                         while time.monotonic() < until:
-                            lines = path.read_text().splitlines()
+                            lines = path.read_text().splitlines() if path.exists() else []
                             if len(lines) >= minimum and ("demo" in lines[-1].split(",")) == enabled:
                                 break
                             time.sleep(.02)
@@ -122,6 +146,13 @@ def test_installed_human_plugin_controls():
                             raise AssertionError((endpoint, lines))
 
                 menus(True)
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    if "reply first old" in (root / "trace").read_text().splitlines():
+                        break
+                    time.sleep(.02)
+                assert (root / "reply").read_text() == "old panel"
+                (root / "emit").unlink()
                 expect("/control", "Private demo command")
                 expect("/OLD@Pal one 'two words'", "old one|two words")
                 for reason in ("wrong", "confirm", "fail"):
@@ -133,6 +164,13 @@ def test_installed_human_plugin_controls():
                 manage("detach")
                 menus(False)
                 assert "Private demo command" not in str(send("/control"))
+                revision.write_text("oversize")
+                manage("attach", ok=False)
+                menus(False)
+                assert "/demo" not in str(send("/control"))
+                assert sorted((root / "trace").read_text().splitlines()) == ["reply first old", "start first old", "start second old"]
+                manage("reload", "fixture-provider")
+                menus(False, minimum=3)
                 revision.write_text("status")
                 manage("attach", ok=False)
                 expect("/status", '"event":"status"')
@@ -144,9 +182,8 @@ def test_installed_human_plugin_controls():
                 assert all(req["tools"] == requests[0]["tools"] for req in requests)
                 assert "Private demo command" not in json.dumps(requests)
                 assert "two words" not in json.dumps(requests)
-                assert sorted((root / "trace").read_text().splitlines()) == ["start first old", "start second old"]
                 manage("reload", "fixture-provider")
-                menus(True, minimum=4)
+                menus(True, minimum=5)
                 expect("/new live", "new live")
                 assert not (root / "model-triggered-control").exists()
     finally:

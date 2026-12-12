@@ -645,11 +645,40 @@ void human_session(std::string directory, m::MountInput config) {
     auto menu = session.command_menu();
     check(before && menu && menu->entries.size() == before->entries.size() + 1 && menu->entries.back().name == "demo");
     auto plan = session.classify_control("/D@Pal one 'two words'");
-    check(plan.route == R::plugin && plan.plugin && plan.plugin->name == "demo" && plan.plugin->binding_generation == 11 && plan.plugin->slot == 1 &&
-          plan.plugin->arguments == std::vector<std::string>{"one", "two words"} && session.admits_plugin_command(*plan.plugin));
+    check(plan.route == R::plugin && plan.plugin && !plan.plugin->from_panel && plan.plugin->name == "demo" && plan.plugin->binding_generation == 11 &&
+          plan.plugin->slot == 1 && plan.plugin->arguments == std::vector<std::string>{"one", "two words"} && session.admits_plugin_command(*plan.plugin));
     check(session.classify_control("ordinary /d").route == R::ordinary && session.classify_control("/hidden").route == R::plugin);
     auto action = take<b::PluginActionDeclaration>(session.resolve_plugin_action({*plan.plugin, "example", "demo_ping"}));
     check(action.slot == 9 && action.allow_during_maintenance && action.access == pal::native_v1::execution::GateMode::exclusive);
+    bool crossed = false;
+    auto barrier = [&] {
+      crossed = true;
+      return false;
+    };
+    auto invalid = plugin(first.mount, 12, "invalid");
+    invalid.declarations.front().info.description = std::string(257, 'x');
+    check(session.publish_plugin_commands(invalid, barrier).code == Code::invalid && !crossed);
+    invalid.declarations.front().info = {std::string(33, 'a'), "", "bad name", true};
+    check(session.publish_plugin_commands(invalid, barrier).code == Code::invalid && !crossed);
+    check(session.publish_plugin_commands(plugin(first.mount, 12, "valid"), barrier).code == Code::io_error && crossed);
+    check(session.admits_plugin_command(*plan.plugin));
+    b::PluginCommands fill{"fill", 0, 1, {}, {}};
+    for(std::size_t i = menu->entries.size(); i < 100; ++i) fill.declarations.push_back({{"extra_" + std::to_string(i), "", "Extra", true}, {}, i + 1});
+    auto full = session.publish_plugin_commands(std::move(fill));
+    check(full.code == Code::ok && session.command_menu()->entries.size() == 100);
+    auto replacement = plugin(first.mount, 12, "valid");
+    replacement.declarations.front().info.description = "　";
+    for(int i = 0; i < 256; ++i) replacement.declarations.front().info.description += "界";
+    replacement.declarations.front().info.description += "　";
+    replacement.declarations.back().info.description = std::string(300, 'x');
+    replacement.declarations.push_back({{"blank", "", "　", true}, {}, 3});
+    crossed = false;
+    check(session.publish_plugin_commands(replacement, barrier).code == Code::io_error && crossed);
+    replacement.declarations.back().info.description = "Overflow";
+    crossed = false;
+    check(session.publish_plugin_commands(std::move(replacement), barrier).code == Code::full && !crossed);
+    check(session.admits_plugin_command(*plan.plugin));
+    check(session.publish_plugin_commands({"fill", full.mount, 0, {}}).code == Code::ok);
     auto peer = session.publish_plugin_commands({"peer", 0, 1, {}, {{"peer_ping", 9}}});
     check(peer.code == Code::ok);
     check(take<Code>(session.resolve_plugin_action({*plan.plugin, "peer", "peer_ping"})) == Code::wrong_mount);
@@ -672,7 +701,7 @@ void human_session(std::string directory, m::MountInput config) {
     };
     auto live = panel();
     auto selected = take<b::HumanControlPlan>(session.select_panel(live, 1));
-    check(selected.plugin && selected.plugin->mount == first.mount && selected.text == "/demo");
+    check(selected.plugin && selected.plugin->from_panel && selected.plugin->mount == first.mount && selected.text == "/demo");
     check(take<b::HumanRefused>(session.select_panel(live, 1)).reason == b::HumanRefusal::no_confirmation);
     auto stale = panel();
     auto second = session.publish_plugin_commands(plugin(first.mount, 12, "updated"));

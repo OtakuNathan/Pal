@@ -22430,3 +22430,29 @@ Custom interaction and confirmation policies remain unsupported here.
 Check oversized public menus against provider limits before publication.
 Remaining non-tool lifecycles and Stage 6 composition still need evidence
 on the same installation. No production activation.
+
+### 2026-12-12 — Stage 5, public menu admission and panel invocation
+
+On iso140 the installed fixture reproduced a successful attach for a
+257-character public description that the physical provider rejects.
+The human session now checks the prospective projection before the
+publication barrier. It counts retained entries, excludes the replaced
+mount and accepts up to 256 Unicode scalars after trimming. The driver
+checked 100 entries, replacement at capacity, overflow, hidden and blank
+rows, invalid names and a rejecting barrier. The original pin survived
+each failed publication. No state topology changed.
+
+The independent legacy control service treats an explicit
+control.command.run like the implicit button and supplies interaction
+provenance with empty raw text. The installed two-endpoint fixture now
+selects the real opaque panel button through provider ingress, checks the
+response on the original handle and separately exercises typed aliases.
+After rejection, both live menus and freshly reconnected providers
+exclude the rejected command. Custom interaction handlers and confirmation
+policies still require separate work.
+
+Private iso142 passed two callback tests, 12 focused human and channel
+tests and 13 CTests. The source probe returned no_known_blockers and
+release_ready=false for installed binary SHA-256
+24a40a5a1c507e357b7470045734b9c84c9e9a821f5e98bc71599d6b3dad31f6.
+No live service or external provider was changed.

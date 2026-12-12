@@ -40,6 +40,7 @@ struct PluginCommandCall {
   std::string owner, name;
   std::uint64_t mount, binding_generation, slot;
   std::vector<std::string> arguments;
+  bool from_panel = false;
 };
 struct PluginActionQuery {
   PluginCommandCall source;
