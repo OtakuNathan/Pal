@@ -1833,10 +1833,9 @@ configuration Owner. A genuinely portable installation still keeps
 its existing commands. The legacy flag-based add and other unported
 configuration operations remain cutover debt.
 The full independent executable accepts `run`. The private
-`dialogue` and `dialogue-socket` fixtures remain separate commands. The existing portable
-release remains separate, and the development tree retains explicit
-`--python-core` rollback. The transitional mixed comparison fixture is
-invoked explicitly by its isolated test entry, not the public launcher.
+`dialogue` and `dialogue-socket` fixtures remain separate commands. Python rollback requires
+a separate legacy installation and an offline journal transfer. The
+transitional mixed comparison fixture has its own isolated test entry.
 
 ### Native local human hub publication
 

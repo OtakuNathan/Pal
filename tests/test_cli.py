@@ -157,7 +157,7 @@ def test_setup_default_and_quoted_tilde_are_normalized(tmp_path, monkeypatch):
 def test_missing_default_runtime_does_not_create_another_pal(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setattr(sys, 'argv', ['pal', 'run'])
-    with patch('pal.runtime_app.build_runtime_app') as build:
+    with patch('pal.native_launch.launch') as build:
         assert main() == 2
         build.assert_not_called()
     assert not (tmp_path / '.pal').exists()
@@ -214,11 +214,12 @@ def test_stale_tty_socket_returns_failure(monkeypatch):
             assert main() == 2
 
 
-def test_legacy_schema_startup_reports_offline_upgrade_without_traceback(tmp_path, monkeypatch, capsys):
-    from pal.llm.schema import LLMEndpointSchemaError
-    (tmp_path / "pal.sqlite3").touch()
-    monkeypatch.setattr(sys, "argv", ["pal", "run", "--python-core", "--runtime-root", str(tmp_path)])
-    with patch("pal.runtime_app.build_runtime_app", side_effect=LLMEndpointSchemaError("run offline pal llm migrate-ids")):
+def test_missing_resident_does_not_open_or_upgrade_legacy_database(tmp_path, monkeypatch, capsys):
+    database = tmp_path / "pal.sqlite3"
+    database.write_bytes(b"untouched legacy database")
+    monkeypatch.setattr(sys, "argv", ["pal", "run", "--runtime-root", str(tmp_path)])
+    with patch("pal.native_launch.installed_executable", return_value=tmp_path / "missing-pal-native"):
         assert main() == 2
     err = capsys.readouterr().err
-    assert "Pal cannot start:" in err and "migrate-ids" in err and "Traceback" not in err
+    assert "native resident executable is unavailable" in err and "Traceback" not in err
+    assert database.read_bytes() == b"untouched legacy database"

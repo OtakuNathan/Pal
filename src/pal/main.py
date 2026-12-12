@@ -16,7 +16,7 @@ def _configure_run_parser(run_parser: argparse.ArgumentParser) -> None:
     resident_group.add_argument("--native-core", dest="native_core", action="store_true",
         help="Require the independent Native resident executable")
     resident_group.add_argument("--python-core", dest="native_core", action="store_false",
-        help="Use the legacy Python resident (rollback)")
+        help="Retired here. Use a separate legacy installation for Python rollback.")
     run_parser.set_defaults(native_core=None)
 
 
@@ -126,28 +126,6 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _run_resident(args: argparse.Namespace) -> int:
-    """Explicit legacy/portable launch only."""
-    from pal.runtime_app import DEFAULT_DB_FILENAME, build_runtime_app
-    if not (args.runtime_root / DEFAULT_DB_FILENAME).is_file():
-        print(f"No configured Pal runtime found at {args.runtime_root}. "
-              f"{RUNTIME_ROOT_HINT} Run pal setup for a new installation.", file=sys.stderr)
-        return 2
-    from pal.foundation.service_logging import configure_process_logging
-
-    configure_process_logging(component="pal")
-    from pal.packages.process import runtime_lease
-    from pal.llm.schema import LLMEndpointSchemaError
-    with runtime_lease(args.runtime_root):
-        try:
-            app = build_runtime_app(args.runtime_root, native_core=False)
-        except LLMEndpointSchemaError as exc:
-            print(f"Pal cannot start: {exc}", file=sys.stderr)
-            return 2
-        await app.run()
-    return 0
-
-
 async def _run_async(args: argparse.Namespace) -> int:
     if args.command == "memory":
         from pal.memory.cli import run_memory_cli_async
@@ -188,22 +166,23 @@ async def _run_async(args: argparse.Namespace) -> int:
 
 
 def _launch_run(args: argparse.Namespace) -> int:
-    from pal.native_launch import installed_executable, launch, requested_native
+    from pal.native_launch import installed_executable, launch
 
     root = args.runtime_root
     if not root.is_dir():
         print(f"No configured Pal runtime found at {root}. "
               f"{RUNTIME_ROOT_HINT} Run pal setup for a new installation.", file=sys.stderr)
         return 2
+    if args.native_core is False:
+        print("Pal cannot start with --python-core in this installation. "
+              "Use pal run from a separate legacy installation for rollback.", file=sys.stderr)
+        return 2
     try:
         binary = installed_executable()
-        native = requested_native(args.native_core, binary)
     except (ImportError, OSError, ValueError) as exc:
-        print(f"Pal resident launch selection failed: {exc}. Use --python-core for explicit rollback.", file=sys.stderr)
+        print(f"Pal native resident location is unavailable: {exc}.", file=sys.stderr)
         return 2
-    if native:
-        return launch(binary, root)
-    return asyncio.run(_run_resident(args))
+    return launch(binary, root)
 
 
 def main() -> int:

@@ -96,12 +96,13 @@ Interaction rule:
   through its wake descriptor; `NativeRoundEffects` retains prepared rounds and
   original channel/internal observations, runs the real business effects, and
   returns one terminal for each native attempt. Neither constructs `PalCore`,
-  `MainLoop` or a Python `TurnProgram`. The production `NativeCoreHost` mounts
+  `MainLoop` or a Python `TurnProgram`. The transitional `NativeCoreHost` mounts
   the real `CORE_CONTROL`, existing module registry and business owners. Native
   claims govern idle/configuration/context changes, maintenance, reset and
   temporary turns; `/btw` uses a transient native resident and read-only
   borrowed services. No sidecar implementation is brought into the resident.
-  A native wheel defaults to this host; `--python-core` remains rollback.
+  Public `pal run` now requires the independent native executable. This
+  mixed host remains a comparison fixture.
 - `NativeTimerScheduler` provides the same module-owned timer scope using native
   FF/libuv deadlines and exact one-shot cancellation/stop receipts. It retains
   only owner-local callbacks and module-incarnation guards; the native receipt

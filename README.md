@@ -88,14 +88,14 @@ The transitional native wheel builds the C++20 Flux Foundry scheduling
 kernel, Jacquard state topology and Portal adapter for isolated regression
 tests. The independent executable is being completed under the
 [native resident cutover plan](docs/native_resident_cutover_plan.md).
-On this development tree, `pal run --native-core` (or a native installation's
-default `pal run`) hands off to the independent executable in the CLI's
-installation prefix. An absent or incomplete bundle refuses rather than
-running the mixed Python/native business host. The independent executable now provides
-`pal-native run`. Its private integration tests cover the CLI handoff,
-dialogue, tool invocation and shutdown. Release acceptance is still open.
-Keep existing live runtimes on the stable legacy release. The development
-tree retains the explicit `--python-core` rollback. See the
+On this development tree, both `pal run` and `pal run --native-core` require
+the independent `pal-native` executable in the CLI installation prefix.
+Install the `NativeBootstrap` CMake component alongside the CLI. Missing or
+incomplete installations fail before Python can construct a resident.
+The retired `--python-core` option reports how to select a separate legacy
+installation. Use a verified legacy recovery point before rollback.
+Keep existing live runtimes on the stable legacy release until acceptance.
+See the
 [native build and verification guide](experiments/native_core/live/README.md).
 
 ## Explore the Documentation

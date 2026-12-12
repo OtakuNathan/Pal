@@ -20,9 +20,7 @@ def installed_executable() -> Path:
     return Path(sysconfig.get_path("scripts")) / "pal-native"
 
 
-def requested_native(requested: bool | None, executable: Path) -> bool:
-    if requested is not None:
-        return requested
+def _native_configuration_installed(executable: Path) -> bool:
     # A transitional native wheel still expresses native intent. Its
     # extension must not become a fallback for a missing standalone bundle.
     return os.path.lexists(executable) or find_spec("_pal_native_resident") is not None
@@ -43,7 +41,7 @@ def launch(executable: Path, root: Path) -> int:
         python, package_root = installed_language_location()
     except (OSError, ValueError) as exc:
         print(f"Pal native language location is unavailable: {exc}. "
-              "Use --python-core for explicit rollback.", file=sys.stderr)
+              "Install the NativeBootstrap component in this CLI prefix or use a separate legacy installation.", file=sys.stderr)
         return 2
     # The executable owns the installed declaration check and can leave
     # this optional language image uninitialized for an entirely native graph.
@@ -53,7 +51,7 @@ def launch(executable: Path, root: Path) -> int:
                              "--installed-language-path", package_root])
     except OSError as exc:
         print(f"Pal native resident executable is unavailable at {executable}: {exc}. "
-              "Use --python-core for explicit rollback.", file=sys.stderr)
+              "Install the NativeBootstrap component in this CLI prefix or use a separate legacy installation.", file=sys.stderr)
         return 2
     raise AssertionError("execv returned without an error")
 
@@ -61,8 +59,8 @@ def launch(executable: Path, root: Path) -> int:
 def launch_configuration(argv: list[str]) -> int | None:
     """Replace the process for an admitted installed configuration route.
 
-    Shared syntax uses the same Native intent rule as public run. Only
-    a genuinely portable installation retains the legacy CLI. Explicit
+    Shared configuration syntax still supports the portable CLI for
+    offline administration without a resident installation. Explicit
     Native declaration operations always select the standalone executable.
     A selected executable's failure never retries through a Python owner.
     """
@@ -80,7 +78,7 @@ def launch_configuration(argv: list[str]) -> int | None:
     executable = installed_executable()
     if not native_only:
         try:
-            native = requested_native(None, executable)
+            native = _native_configuration_installed(executable)
         except (ImportError, OSError, ValueError) as exc:
             print(f"Pal native configuration selection failed: {exc}.", file=sys.stderr)
             return 2

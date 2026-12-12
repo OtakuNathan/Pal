@@ -37,14 +37,14 @@ class Probe:
 # an admission failure. If a path is deliberately retired, the absence is
 # recorded, not treated as proof of the replacement graph.
 PROBES = (
-    Probe("0/6", "src/pal/main.py", "main", ("select_native_module", "run_foreground"),
+    Probe("0/6", "src/pal/main.py", "main", ("select_native_module",),
           "Public native run must enter the independent native executable, not a Python host with a native extension."),
-    Probe("0/6", "src/pal/main.py", "_launch_run", ("select_native_module", "run_foreground", "build_runtime_app"),
+    Probe("0/6", "src/pal/main.py", "_launch_run", ("select_native_module",),
           "Public Native startup must not construct or drive the mixed Python resident."),
     Probe("0/6", "src/pal/native_launch.py", "launch", ("select_native_module", "run_foreground", "build_runtime_app"),
           "The independent executable handoff must not construct a Python resident on launch failure."),
-    Probe("0/6", "src/pal/main.py", "_run_resident", ("build_runtime_app",),
-          "The explicit legacy launch and business implementation still remain in this development tree; retire them when the independent graph is complete."),
+    Probe("0/6", "src/pal/main.py", "*", ("build_runtime_app", "compose_runtime", "open_runtime", "run_foreground"),
+          "No public CLI helper may reconstruct a Python resident."),
     Probe("0/6", "src/pal/bootstrap/native_startup.py", "NativeStartupSelection.select", ("select_native_profile",),
           "Native composition must not select a matrix of mixed Python/native owners."),
     Probe("0/6", "src/pal/bootstrap/service.py", "compose_runtime", ("MainContext",),
@@ -61,10 +61,16 @@ PROBES = (
           "Native Turn Owner connects domain effects without Python AgentTurnRuntime or NativeRoundEffects."),
     Probe("5", "src/pal/core/native_host.py", "NativeCoreHost.__init__", ("ModuleLifecycle", "NativeEventOwner"),
           "Native resident owns common publication and ingress lifecycle."),
-    Probe("6", "src/pal/bunshin/runner_components/runtime_build.py", "_build_role_runtime", ("MemoryService",),
-          "Worker composition consumes the same native Memory contract, retaining the existing process boundary."),
-    Probe("6", "src/pal/bunshin/runner_components/runtime_build.py", "build_role_llm", ("LLMRuntime",),
-          "Worker composition consumes the same native Model contract rather than constructing a second Python owner."),
+    Probe("6", "src/pal/bunshin/native_role.py", "role_command", ("MemoryService", "LLMRuntime", "build_runtime_app"),
+          "The role command launches the common resident with one private root."),
+    Probe("6", "src/pal/bunshin/role_root.py", "build_role_root", ("MemoryService", "LLMRuntime", "build_runtime_app"),
+          "Root preparation must not instantiate a second resident."),
+    Probe("6", "src/pal/bunshin/manager.py", "BunshinManager.__post_init__", ("NativeSemanticBroker.from_runtime_root", "LLMProxy"),
+          "The Manager must not construct a second semantic or wire model service."),
+    Probe("6", "src/pal/bunshin/llm_semantic_proxy.py", "NativeSemanticBroker.from_runtime_root", ("LLMRuntime",),
+          "Manager-side model requests must share the native Model contract."),
+    Probe("6", "src/pal/eval_tools.py", "*", ("open_runtime", "build_runtime_app", "compose_runtime"),
+          "The tools evaluation command must not reconstruct the whole Python resident."),
 )
 
 REMAINING_ACCEPTANCE = (
@@ -169,6 +175,11 @@ def audit_sources(root: Path) -> SourceAudit:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError, AttributeError):
         unreadable.append("pyproject.toml: project.scripts.pal")
 
+    retired_runner = "src/pal/bunshin/runner_components/runtime_build.py"
+    if (root / retired_runner).exists():
+        blockers.append(Finding("6", retired_runner, "<module>", "runtime_build", 1,
+                                "Retired Python role composition reappeared. Review its callers."))
+
     indexed: dict[str, _Calls | None] = {}
     for probe in PROBES:
         if probe.path not in indexed:
@@ -183,13 +194,16 @@ def audit_sources(root: Path) -> SourceAudit:
                 indexed[probe.path] = None
                 unreadable.append(probe.path)
         visitor = indexed[probe.path]
-        if visitor is None or probe.owner not in visitor.scopes:
+        if visitor is None or (probe.owner != "*" and probe.owner not in visitor.scopes):
             missing.append(f"{probe.path}:{probe.owner}")
             continue
-        for name, line in visitor.calls.get(probe.owner, ()):
-            for symbol in probe.symbols:
-                if _matches(name, symbol):
-                    blockers.append(Finding(probe.stage, probe.path, probe.owner, symbol, line, probe.obligation))
+        for owner, calls in visitor.calls.items():
+            if probe.owner not in ("*", owner):
+                continue
+            for name, line in calls:
+                for symbol in probe.symbols:
+                    if _matches(name, symbol):
+                        blockers.append(Finding(probe.stage, probe.path, owner, symbol, line, probe.obligation))
     return SourceAudit(entry, tuple(blockers), tuple(dict.fromkeys(missing)), tuple(dict.fromkeys(unreadable)))
 
 

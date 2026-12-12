@@ -94,3 +94,30 @@ def test_changed_entry_requires_new_probe_review(tmp_path, monkeypatch, capsys):
     assert audit.main(["--root", str(tmp_path), "--json"]) == 2
     result = json.loads(capsys.readouterr().out)
     assert result["source_gate"] == "inconclusive" and not result["release_ready"]
+
+
+def test_public_cli_probe_detects_reintroduced_owner_in_renamed_helper(tmp_path, monkeypatch):
+    probes = tuple(probe for probe in audit.PROBES if probe.path == "src/pal/main.py")
+    _fixture(tmp_path, monkeypatch, "")
+    monkeypatch.setattr(audit, "PROBES", probes)
+    (tmp_path / "src/pal/main.py").write_text("""\
+def main():
+    return _launch_run()
+def _launch_run():
+    return renamed_helper()
+def renamed_helper():
+    from pal.runtime_app import build_runtime_app as legacy
+    return legacy()
+""")
+    result = audit.audit_sources(tmp_path)
+    assert not result.retired_or_changed_probes
+    assert [(item.owner, item.symbol) for item in result.blockers] == [("renamed_helper", "build_runtime_app")]
+
+
+def test_retired_role_composition_cannot_reappear_unnoticed(tmp_path, monkeypatch):
+    _fixture(tmp_path, monkeypatch, "def compose_runtime(): pass")
+    runner = tmp_path / "src/pal/bunshin/runner_components/runtime_build.py"
+    runner.parent.mkdir(parents=True)
+    runner.write_text("def build_role_llm(): return LLMRuntime()")
+    result = audit.audit_sources(tmp_path)
+    assert [item.path for item in result.blockers] == ["src/pal/bunshin/runner_components/runtime_build.py"]
