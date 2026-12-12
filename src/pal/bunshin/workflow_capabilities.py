@@ -126,7 +126,7 @@ class BackgroundResultInput(StrictToolModel):
 
 
 class ExternalProductInput(StrictToolModel):
-    workflow_id: str | None = Field(default=None, description="Optional existing workflow ID. Omit to use the selected node or revision.")
+    workflow_id: str | None = Field(default=None, description="Optional exact workflow ID from current context. Omit when using the waiting node or plan revision.")
     node_run_id: str = Field(description="Exact node or plan revision ID returned by waiting_for_external_product in workflow status.")
     generation: int = Field(description="Current generation from the same external product wait record.")
     submission_id: str = Field(description="Choose a stable unique submission identity once; reuse the exact ID returned by this tool for retries.")

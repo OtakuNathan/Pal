@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -311,13 +312,16 @@ def test_core_timeout_reports_unknown_and_does_not_repeat_or_fall_back(runtime_r
 @pytest.mark.parametrize('argv', [
     ('web-search', 'list'), ('core', 'cache-reminder', 'show'), ('bunshin', 'catalog', 'show'),
 ])
-def test_main_configuration_errors_honor_json_without_provisioning(tmp_path, monkeypatch, argv):
-    from pal.main import main
+def test_main_configuration_errors_honor_json_without_provisioning(tmp_path, argv):
+    # Installed configuration routes may exec the resident binary in place.
     missing = tmp_path / 'unconfigured'
-    monkeypatch.setattr(sys, 'argv', ['pal', *argv, '--runtime-root', str(missing), '--json'])
-    with redirect_stdout(io.StringIO()) as output:
-        assert main() == 2
-    assert json.loads(output.getvalue())['status'] == 'error'
+    result = subprocess.run(
+        [sys.executable, '-c', 'from pal.main import main; raise SystemExit(main())',
+         *argv, '--runtime-root', str(missing), '--json'],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert json.loads(result.stdout)['status'] == 'error'
     assert not missing.exists()
 
 
