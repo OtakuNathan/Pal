@@ -10,7 +10,12 @@ from pal.llm.compaction import is_native_window
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
 from pal.memory.native_submission import NativeDiagnosticRight, FrozenReplayFacts, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
-from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
+from pal.shared.result_snapshot import (
+    InitialSnapshotReferences as InitialSnapshotReferences,
+    NativeHistoryReferenceFacts,
+    NativeHistoryReplacementFacts,
+    SnapshotReferenceSource as SnapshotReferenceSource,
+)
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -281,16 +286,6 @@ class GenerationEffortReader(EffortHistoryReader, Protocol):
 class EffortHistorySource:
     """Optional owner-local metadata reads selected at table composition."""
     effort_reader: EffortHistoryReader | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class InitialSnapshotReferences:
-    facts: NativeHistoryReplacementFacts
-    check_current: Callable[[], None]
-
-
-class SnapshotReferenceSource:
-    capture_snapshot_references: Callable[[], InitialSnapshotReferences] | None = None
 
 
 class CompactReferenceReader(Protocol):

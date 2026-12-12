@@ -4,7 +4,6 @@ from pal.plugins.contracts import PluginBuildContext
 
 from dataclasses import dataclass
 
-from pal.llm.repository import RuntimeSettingRepository
 from pal.web_search import WebSearchProviderRepository, WebSearchService, register_with_core as register_web_search_with_core
 
 
@@ -14,6 +13,8 @@ class WebSearchBuiltinBundle:
     version: str = "0.1.0"
 
     def start(self, scope):
+        from pal.llm.repository import RuntimeSettingRepository
+
         service = WebSearchService(
             repository=WebSearchProviderRepository(),
             settings_repository=RuntimeSettingRepository(),

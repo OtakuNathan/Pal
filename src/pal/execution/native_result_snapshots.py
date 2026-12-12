@@ -17,8 +17,7 @@ from pal.execution.result_snapshots import (
 )
 from pal.execution.output_rules import OMISSION_MARKER
 from pal.foundation.native_lifecycle_gate import NativeLifecycleGate
-from pal.memory.history_contracts import SnapshotReferenceSource
-from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
+from pal.shared.result_snapshot import SnapshotReferenceSource, NativeHistoryReferenceFacts, NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
 
 if TYPE_CHECKING:
     from pal.memory.history_contracts import HistoryReadPort

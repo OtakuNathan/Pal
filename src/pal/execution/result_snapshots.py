@@ -15,8 +15,7 @@ from uuid import uuid4
 
 from pal.execution.file_state import resolve_path_entry
 from pal.execution.output_rules import OMISSION_MARKER, PYTHON_OUTPUT_RULES, render_preview
-from pal.memory.history_contracts import SnapshotReferenceSource
-from pal.shared.result_snapshot import NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
+from pal.shared.result_snapshot import SnapshotReferenceSource, NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
 
 if TYPE_CHECKING:
     from pal.memory.history_contracts import HistoryReadPort

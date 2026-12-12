@@ -604,3 +604,24 @@ def test_installed_composition_interrupt_discards_unaccepted_reply_across_restar
         release.set()
         server.shutdown()
         server.server_close()
+
+
+def test_default_native_provider_imports_do_not_load_python_model_or_workflow_owners():
+    import subprocess
+    import sys
+    from pal.wizard.runtime import DEFAULT_RESIDENT_TOOL_PROVIDERS
+
+    # Importing the provisioning wizard itself loads its configuration models.
+    # The resident consumes only its declaration list in a fresh interpreter.
+    subprocess.run([sys.executable, "-c", """
+import importlib
+import sys
+for provider in sys.argv[1:]:
+    importlib.import_module(provider)
+    loaded = sorted(name for name in sys.modules
+                    if name == "pal.llm" or name.startswith("pal.llm.")
+                    or name in {"pal.bunshin.service", "pal.bunshin.workflow_catalog",
+                                "pal.memory.history_contracts", "pal.packages.notifications"})
+    assert not loaded, (provider, loaded)
+""", *DEFAULT_RESIDENT_TOOL_PROVIDERS], cwd=Path(__file__).resolve().parents[1] / "src",
+                   check=True, timeout=30)
