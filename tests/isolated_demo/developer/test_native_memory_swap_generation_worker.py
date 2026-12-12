@@ -341,3 +341,73 @@ def test_reviewed_generation_worker(reviewed_root, mode):
     if mode == "merge":
         assert _published_snapshot(storage) == _published_snapshot(MemoryStorage(oracle))
     assert run(receipt)["stage"] == 10
+
+
+@pytest.mark.parametrize("mode", ["merge", "unchanged", "late", "withdrawn"])
+def test_plugin_candidate_native_publication(reviewed_root, mode):
+    import asyncio
+    from dataclasses import asdict, fields
+    from datetime import datetime, timedelta, timezone
+
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.portable_text import PortableTextModel
+    from pal.memory.dreaming.catalog import DreamingCatalog
+    from pal.plugins.l3.native_review_facade import _EmbeddingConfiguration
+    from pal.plugins_builtin.dreaming.candidate import prepare
+    from tests.test_memory_dreaming import ReviewingLLM
+
+    root = reviewed_root
+    _legacy(root, REVIEWED.split("receipt = {}")[0] + "provider.close()\nprint('{}')", {})
+    storage = MemoryStorage(root)
+    catalog = DreamingCatalog(root)
+    catalog.configure({"enabled": True, "cron": "* * * * *"})
+    run = catalog.claim_due(datetime.now(timezone.utc) + timedelta(minutes=2)).run_id
+    assert run
+    runtime = RuntimeConfig.load(root)
+    values = tuple(getattr(runtime, field.name) for field in fields(_EmbeddingConfiguration))
+
+    class DuringReview(ReviewingLLM):
+        async def respond(self, request):
+            if not self.calls:
+                if mode == "late":
+                    _legacy(root, LATE, {})
+                if mode == "withdrawn":
+                    catalog.configure({"enabled": False})
+            return await super().respond(request)
+
+    model = PortableTextModel(DuringReview(merge=mode != "unchanged"))
+    if mode in ("late", "withdrawn"):
+        with pytest.raises(RuntimeError, match="changed before handoff"):
+            asyncio.run(prepare(root, run, model, "fixture", values))
+        failed = catalog.inspect("status", run)
+        assert failed["status"] == "failed" and storage.current() == "initial"
+        if mode == "late":
+            assert failed["report"]["failure_reminder"] == {"scheduled": False}
+        else:
+            assert failed["report"]["reason"] == "automatic_schedule_disabled"
+        return
+    candidate = asyncio.run(prepare(root, run, model, "fixture", values))
+    assert storage.current() == "initial" and not storage.is_frozen("initial")
+    with pytest.raises(RuntimeError, match="no longer admitted"):
+        asyncio.run(prepare(root, run, model, "fixture", values))
+    if mode == "unchanged":
+        assert candidate is None
+        assert catalog.inspect("status", run)["status"] == "completed"
+        assert catalog.inspect("status", run)["report"]["outcome"] == "no_changes"
+        return
+    assert candidate and candidate.source == "initial"
+    assert catalog.inspect("status", run)["status"] == "publishing"
+    receipt = asdict(candidate)
+    oracle = shutil.copytree(root, root.parent / "legacy-publisher")
+    _legacy(oracle, PUBLISH_REVIEW, receipt)
+    driver = _build() / "native_python_channel_driver"
+    if not driver.is_file():
+        pytest.skip("actual native language worker build not supplied")
+    result = subprocess.run([str(driver), "--swap-worker", str(root), json.dumps(receipt), "generation-reviewed"],
+                            env=_edge_environment(), text=True, capture_output=True, timeout=90)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    final = json.loads(result.stdout)
+    assert final["released"] and final["stage"] == 1 and final["publication"] == 1, final
+    assert storage.current() == candidate.candidate and storage.is_retired("initial")
+    assert catalog.inspect("status", run)["status"] == "completed"
+    assert _published_snapshot(storage) == _published_snapshot(MemoryStorage(oracle))

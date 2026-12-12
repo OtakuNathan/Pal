@@ -1367,10 +1367,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/memory/dreaming/service.py:DreamingService._verify:getattr(metadata, key)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/memory/dreaming/service.py:DreamingService.configure:getattr(config, key)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

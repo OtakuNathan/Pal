@@ -283,3 +283,31 @@ def test_installed_dreaming_preview():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_dreaming_manual_reservation_and_resume(tmp_path):
+    from pal.memory.dreaming.catalog import DreamingCatalog
+    from pal.memory.storage import MemoryStorage
+
+    MemoryStorage(tmp_path).create_initial()
+    catalog = DreamingCatalog(tmp_path)
+    assert catalog.reserve_manual(resume=True, run_id="missing") == {"status": "not_found", "run_id": "missing"}
+    reservation = catalog.reserve_manual()
+    run = reservation["run_id"]
+    assert reservation["status"] == "reserved"
+    assert catalog.reserve_manual() == {"status": "running", "run_id": run}
+    assert catalog.reserve_manual(resume=True) == {"status": "running", "run_id": run}
+    first = catalog.scheduled_input(run)
+    catalog.configure({"neighbors": 8})
+    assert catalog.scheduled_input(run) == first
+    catalog.preparation_failed(first, RuntimeError("provider refused"))
+    assert "provider refused" in catalog.inspect("status", run)["report"]["error"]
+    assert catalog.reserve_manual(resume=True) == reservation
+    second = catalog.scheduled_input(run)
+    assert first != second and json.loads(second.captured)["neighbors"] == 8
+    catalog.preparation_failed(first, RuntimeError("stale failure"))
+    assert catalog.scheduled_input(run) == second
+    catalog.record_review(second, '{"outcome":"no_changes"}')
+    catalog.preparation_failed(first, RuntimeError("stale failure"))
+    assert catalog.reserve_manual(resume=True, run_id=run)["status"] == "completed"
+    assert catalog.reserve_manual()["run_id"] != run

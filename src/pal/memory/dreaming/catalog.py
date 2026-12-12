@@ -27,6 +27,14 @@ class DreamingDeadline:
     run_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewAttempt:
+    run_id: str
+    source: str
+    captured: str
+    updated_at: str
+
+
 class DreamingCatalog:
     def __init__(self, root: Path):
         self._path = root / "memory/archive.sqlite3"
@@ -166,10 +174,68 @@ class DreamingCatalog:
                                                               now.isoformat(), now.isoformat()))
             return DreamingDeadline(self._advance(db, config, now), run_id)
 
+    def reserve_manual(self, *, resume: bool = False, run_id: str | None = None) -> dict[str, Any]:
+        """Reserve only after the host admits work. A reservation is not a start acknowledgement."""
+        if run_id is not None and not resume:
+            raise ValueError("run_id requires resume")
+        with self.connection(write=True) as db:
+            config = self._configuration(db)
+            if resume and run_id is None:
+                run_id = self._status(db, config, None).get("run_id")
+            prior = self._status(db, config, run_id) if run_id else None
+            if prior and prior["status"] == "not_found":
+                return {"status": "not_found", "run_id": run_id}
+            active = db.execute("SELECT run_id FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
+            if active:
+                return {"status": "running", "run_id": active[0]}
+            if prior and prior["status"] == "completed":
+                return prior
+            now = datetime.now(timezone.utc).isoformat()
+            captured = json.dumps(asdict(config))
+            source = self._head(db)
+            if prior:
+                db.execute("UPDATE dreaming_runs SET status='scheduled',report_json='{}',source_generation=?,"
+                           "config_json=?,updated_at=? WHERE run_id=? AND status='failed'", (source, captured, now, run_id))
+            else:
+                run_id = "dream_" + uuid4().hex
+                db.execute("INSERT INTO dreaming_runs(run_id,status,source_generation,config_json,created_at,updated_at) "
+                           "VALUES(?,'scheduled',?,?,?,?)", (run_id, source, captured, now, now))
+            return {"status": "reserved", "run_id": run_id}
+
+    def scheduled_input(self, run_id: str) -> ReviewAttempt:
+        with self.connection() as db:
+            row = db.execute("SELECT source_generation,config_json,updated_at FROM dreaming_runs "
+                             "WHERE run_id=? AND status='scheduled'", (run_id,)).fetchone()
+            if row is None or row[0] != self._head(db):
+                raise RuntimeError("Dreaming run no longer admitted")
+            return ReviewAttempt(run_id, *row)
+
+    def record_review(self, attempt: ReviewAttempt, raw: str) -> None:
+        outcome = json.loads(raw)["outcome"]
+        status = {"merged": "publishing", "no_changes": "completed"}[outcome]
+        with self.connection(write=True) as db:
+            if self._head(db) != attempt.source or db.execute(
+                "UPDATE dreaming_runs SET status=?,report_json=?,updated_at=? WHERE run_id=? "
+                "AND source_generation=? AND config_json=? AND updated_at=? AND status='scheduled'",
+                (status, raw, datetime.now(timezone.utc).isoformat(), attempt.run_id, attempt.source,
+                 attempt.captured, attempt.updated_at),
+            ).rowcount != 1:
+                raise RuntimeError("Dreaming run changed before handoff")
+
     def recover_interrupted(self) -> None:
         """Retire abandoned work after native recovery without publishing memory."""
+        self._failure(None, "Dreaming interrupted by host restart before completion.")
+
+    def preparation_failed(self, attempt: ReviewAttempt, error: BaseException) -> None:
+        self._failure(attempt, exception_report(error))
+
+    def _failure(self, target: ReviewAttempt | None, error: str) -> None:
         with self.connection(write=True) as db:
-            row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
+            if target is None:
+                row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
+            else:
+                row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE run_id=? AND status='scheduled' "
+                                 "AND updated_at=?", (target.run_id, target.updated_at)).fetchone()
             if row is None:
                 return
             run_id = row["run_id"]
@@ -177,7 +243,7 @@ class DreamingCatalog:
             now = datetime.now(timezone.utc).isoformat()
             # A crash before the separate JSON projection still leaves a
             # usable diagnostic reference and a pending reminder.
-            report.update(outcome="failed", error="Dreaming interrupted by host restart before completion.",
+            report.update(outcome="failed", error=error,
                           failed_at=now, failure_log=str(self._path), failure_reminder={"scheduled": False})
             durable = json.dumps(report)
             db.execute("UPDATE dreaming_runs SET status='failed', report_json=?, updated_at=? WHERE run_id=?",

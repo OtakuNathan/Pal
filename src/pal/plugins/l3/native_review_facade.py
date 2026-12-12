@@ -537,3 +537,24 @@ def open_dreaming_preview(storage: MemoryStorage) -> SQLiteVecL3Plugin:
     except BaseException:
         repo.close()
         raise
+
+
+def open_dreaming_candidate(storage: MemoryStorage, source: str, values: EmbeddingValues) -> SQLiteVecL3Plugin:
+    """Borrow only a published reader. The returned provider owns a new private copy."""
+    binding = (source, "sqlite_vec_l3")
+    if storage.read_only or storage.committed_binding() != binding or not _published_files(storage, source):
+        raise RuntimeError("Dreaming source binding unavailable")
+    embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*values))
+    reader = storage.open(source, read_only=True)
+    try:
+        repo = storage.candidate(reader)
+    finally:
+        reader.close()
+    try:
+        if storage.committed_binding() != binding or storage.is_published(repo.generation_id):
+            raise RuntimeError("Dreaming candidate binding changed")
+        return SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo,
+                                 embedding_provider=embedding, use_default_embedding=False)
+    except BaseException:
+        repo.close()
+        raise

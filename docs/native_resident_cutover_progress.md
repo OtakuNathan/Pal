@@ -23284,3 +23284,37 @@ build/cutover-ci-659cf5c3 include mem201.log, mem201-driver.log and
 pydantic200.log. Installed binary SHA-256
 d2be3d2c9a30e2e891bc6e04e0531c83c9251a3261f57638b47b49bd6b7ce9fb.
 Source gate no_known_blockers, release_ready=false.
+
+### Dreaming candidate handoff (iso203)
+
+The Dreaming plugin can prepare a private generation from a read-only
+published SQLite snapshot. It reuses preview's semantic merge tree with
+the resident isolated text contract. Only the formal path refreshes
+embeddings and verifies document coverage, deletions, vectors, lexical
+retrieval, SQLite integrity and a separate read-only open. The legacy
+service now shares this verification function. Explicit embedding profile
+fields replace the former dynamic access exemption.
+
+Manual reservation and resume capture the current configuration. A
+reservation alone never acknowledges execution. The catalogue checks
+the scheduled attempt, source, configuration and update stamp before
+accepting a report. A late error cannot replace a withdrawn run or a
+newer attempt. No-change runs flush revision history without switching
+generations. Private copies, including failed or unchanged candidates,
+are registered for ordinary generation retention.
+
+The plugin closes the candidate before returning review evidence. The
+existing C++ generation worker owns the writer fence, digest and cursor
+checks, publication, provider binding and release. Tests feed a deterministic
+text adapter and loopback embedding service to the plugin. A driver
+passes its receipt to the real worker. A separate pinned Python publisher
+operates on a copy of the identical databases for comparison. This covers
+the handoff, not the installed background launch. The installed resident
+still needs to pin the generation, claim maintenance, launch the review
+from manual and scheduled paths, and join publication and release.
+
+Iso203 passed 109 focused tests and the 153-file contract mypy check.
+The four candidate cases also passed separately under isolated Python
+using the installed wheel. Iso202 had failed dynamic access inventory
+before the explicit field comparison. No native topology changed.
+Source gate no_known_blockers, release_ready=false. No activation.

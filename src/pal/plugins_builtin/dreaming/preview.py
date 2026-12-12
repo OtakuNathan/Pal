@@ -15,6 +15,38 @@ from pal.plugins.l3.native_review_facade import open_dreaming_preview
 from pal.shared.isolated_text import IsolatedTextModel
 
 
+async def review_tree(source, binding, storage, provider, pipeline, config, *, changes=None):
+    repo = provider.repository
+    merged = []
+    notes = []
+    clusters = discover_clusters(repo, config, storage=storage, review_scope=pipeline.config_fingerprint)
+    tree = MergeTree(clusters)
+    expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
+    originals = expected.copy()
+    level = 0
+    while batch := tree.clusters():
+        level += 1
+        if source.committed_binding() != binding or originals.intersection(source.deleted_refs()):
+            raise RuntimeError("Dreaming source changed during review")
+        results = await pipeline.process(batch)
+        notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
+        if changes is not None:
+            before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
+        replacements = apply_merges(provider, batch, results) if any(item.merges for item in results) else []
+        merged.extend(replacements)
+        for item in replacements:
+            expected.difference_update(item["source_refs"])
+            expected.add(item["new_ref"])
+            if changes is not None:
+                changes.append({"before": [before[key] for key in item["source_refs"]], "after": repo.get_document(item["new_ref"])})
+        tree.advance(repo, replacements)
+    if (expected != {row["document_id"] for row in repo.list_projection_rows()}
+            or source.committed_binding() != binding or originals.intersection(source.deleted_refs())):
+        raise RuntimeError("Dreaming review coverage or source changed")
+    pipeline.assert_configuration()
+    return clusters, merged, notes
+
+
 async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str) -> dict[str, Any]:
     source = MemoryStorage(root, read_only=True)
     binding = source.committed_binding()
@@ -39,31 +71,10 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     storage.inherit_deletions(source)
     pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session)
     changes = []
-    notes = []
     with closing(open_dreaming_preview(storage)) as provider:
         repo = provider.repository
         storage.purge_forgotten(repo, storage.deleted_refs())
-        clusters = discover_clusters(repo, config, storage=storage, review_scope=pipeline.config_fingerprint)
-        tree = MergeTree(clusters)
-        expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
-        originals = expected.copy()
-        level = 0
-        while batch := tree.clusters():
-            level += 1
-            if source.committed_binding() != binding or originals.intersection(source.deleted_refs()):
-                raise RuntimeError("Dreaming source changed during preview")
-            results = await pipeline.process(batch)
-            notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
-            before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
-            replacements = apply_merges(provider, batch, results) if any(item.merges for item in results) else []
-            for item in replacements:
-                expected.difference_update(item["source_refs"])
-                expected.add(item["new_ref"])
-                changes.append({"before": [before[key] for key in item["source_refs"]], "after": repo.get_document(item["new_ref"])})
-            tree.advance(repo, replacements)
-        if (expected != {row["document_id"] for row in repo.list_projection_rows()}
-                or source.committed_binding() != binding or originals.intersection(source.deleted_refs())):
-            raise RuntimeError("Dreaming preview coverage or source changed")
+        clusters, _, notes = await review_tree(source, binding, storage, provider, pipeline, config, changes=changes)
     report = {"outcome": "preview" if changes else "no_changes", "processed_groups": len(clusters),
               "merged_groups": len(changes), "notes": notes, "usage": pipeline.usage,
               "endpoints": pipeline.endpoints, "config_fingerprint": pipeline.config_fingerprint}
