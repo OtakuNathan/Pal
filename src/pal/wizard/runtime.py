@@ -146,7 +146,7 @@ class WizardService(WizardServicePort):
         db_filename: str,
         pal_entrypoint: str,
     ) -> PalRegistration:
-        runtime_root.mkdir(parents=True, exist_ok=True)
+        runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         (runtime_root / "plugins" / "_builtin").mkdir(parents=True, exist_ok=True)
         (runtime_root / "plugins" / "community").mkdir(parents=True, exist_ok=True)
         registration = PalRegistration(

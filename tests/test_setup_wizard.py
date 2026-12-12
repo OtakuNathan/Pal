@@ -852,3 +852,20 @@ class ThinkingLevelPromptTests(unittest.TestCase):
         self.assertEqual(result, (["low", "high"], "low"))
         self.assertIn("Invalid thinking levels", output.getvalue())
         self.assertIn("Default thinking level", output.getvalue())
+
+
+@unittest.skipUnless(os.name == "posix", "native local sockets require POSIX directory permissions")
+def test_wizard_provisions_private_socket_root_without_changing_existing_permissions(tmp_path):
+    root = tmp_path / "fresh"
+    service = WizardService()
+
+    def provision():
+        service.provision_runtime(
+            display_name="Socket test", runtime_root=root, db_filename="pal.sqlite3", pal_entrypoint="pal",
+        )
+
+    provision()
+    assert root.stat().st_mode & 0o777 == 0o700
+    root.chmod(0o750)
+    provision()
+    assert root.stat().st_mode & 0o777 == 0o750
