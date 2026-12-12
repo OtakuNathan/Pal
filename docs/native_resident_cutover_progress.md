@@ -22097,12 +22097,11 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Coordinate task-event loans and polling with Bunshin retirement, dependent suspension and restoration, and unresolved writes. Verify control and channel replacement with in-flight replies |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement now has installed evidence below. Complete dependent suspension and restoration and reconcile unresolved writes. Verify control and channel replacement with in-flight replies |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
-The next implementation step is the task-event owner lifetime across a
-provider change. Check an outstanding loan, failed staging and an old
-callback after reattachment. Preserve the Manager process and Portal RPC
+The subsequent ABI 49 entry covers task-event owner lifetime across a
+provider change, outstanding loans, rollback and retired callbacks. Preserve the Manager process and Portal RPC
 boundary. Keep the mandatory socket, execution, memory and model services
 resident. The Artifact binding covers one dependency, not general graph
 retirement.
@@ -22150,3 +22149,42 @@ The binding protects against misdelivery after replacement. It cannot
 by itself coordinate a libuv poll or an in-flight Manager loan.
 Keep public task-owner withdrawal disabled until the resident coordinates
 poll shutdown, outstanding receipts, open selections and replacement.
+
+### 2026-12-12 — Stage 5, task producer replacement on the resident loop
+
+ABI 49 supersedes the task-owner restriction at ABI 48. The existing
+Jacquard management and retirement transactions coordinate callback
+tables and the channel poll. The FF lane stages the binding through
+Portal. An exclusive Lease connects the typed event sink to the owner
+loop. The last fallible publication step installs or withdraws the
+libuv watch. Handle storage lives through the libuv close callback.
+An unfinished loan, review, retry, open card or unconfirmed ACK prevents
+withdrawal. The producer keeps its independent process and RPC service.
+Turn readers expire when the last table for their registration retires.
+
+The installed test reloaded a Manager, checked a new PID, created a
+workflow, received a clarification, requested detach with the card
+open and verified unchanged generation and PID. The same card still
+accepted its response. A subsequent reload replaced the Manager again.
+A separate restart sequence checked disable, cold startup, enable,
+reload and byte-stable serialized direct declarations.
+
+Linux iso116 pal-native SHA-256
+0732f28d2203c238311bb87b0c01b92f8bea3399c10b9bdcfdf4a1eb3560eb17.
+141 focused tests passed, 17 warnings and four browser skips on the
+first invocation without the private browser path. Three adapter files
+passed mypy and the direct schema check passed. Twelve native CTests
+passed. The local hub driver exercises descriptor reuse before close
+callbacks run. Unsuppressed Valgrind reported zero errors, no definite,
+indirect or possible loss and 200 reachable bytes for that driver.
+
+Management, retirement and attachment TLC checks ran in mgmt-tlc-7UTohB.
+Socket group and human delivery credit checks ran in mgmt-tlc-B0BAot.
+All five checked generated relations, safety models and expected mutant
+counterexamples. No topology change. Runtime poll and card guards are
+covered by driver and installed tests. The source probe still reports
+release_ready=false. No production activation.
+
+With PAL_TEST_BROWSER_ASSETS configured, all four skipped Chromium
+cases, the installed card/reload sequence and the same-root reader
+revocation test passed together (six passed, 62 deselected).

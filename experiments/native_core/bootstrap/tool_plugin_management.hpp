@@ -34,6 +34,7 @@ struct NativeToolExecutionHost::Management {
     std::optional<pr::Step> retiring{};
     std::optional<pa::Step> mounting{};
     std::optional<ToolFacetManifest> staged{};
+    std::optional<std::unique_ptr<TaskEventSource>> events{};
     std::uint64_t candidate{};
   };
   struct State {
@@ -41,6 +42,7 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, Registration> entries;
     std::uint64_t issued;
     std::optional<Transaction> current;
+    TaskEventPort task_events{};
     std::string database{};
     std::map<std::string, Transaction> unconfirmed{};
   };
@@ -211,7 +213,12 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     auto* candidate = std::get_if<ToolFacetManifest>(&result);
-    if(!candidate || candidate->generation != tx.candidate || state->host->generation() != base) {
+    auto* binding = std::get_if<TaskBinding>(&result);
+    if(binding && state->task_events.plugin == tx.id && state->task_events.sink && bool(binding->source) == attach) {
+      candidate = &binding->manifest;
+      tx.events.emplace(std::move(binding->source));
+    }
+    if(!candidate || (state->task_events.plugin == tx.id && !tx.events) || candidate->generation != tx.candidate || state->host->generation() != base) {
       tx.error = "plugin staging generation mismatch";
       return release(tx.candidate, attach, true);
     }
@@ -221,8 +228,9 @@ struct NativeToolExecutionHost::Management {
   }
   void publish(bool attach) const {
     auto& tx = *state->current;
-    auto error = state->host->publish_routes(state->host->generation(), std::move(*tx.staged),
-                                             [port = continuation, attach](std::uint64_t old) { port->published(attach, old); });
+    auto error = state->host->publish_routes(
+        state->host->generation(), std::move(*tx.staged), [port = continuation, attach](std::uint64_t old) { port->published(attach, old); },
+        std::move(tx.events));
     if(error) {
       tx.error = std::move(error->diagnostic);
       return release(tx.candidate, attach, true);

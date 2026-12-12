@@ -835,8 +835,20 @@ draining workers before closing the Manager and role sockets.
 
 Tool evaluation and mounts without an admitted owner borrow an existing
 native Manager via RPC. They cannot attach, replace or shut it down. A
-disabled plugin, pending removal, role root or missing required service
-rejects the explicit mount. A root cannot change ownership in place.
+disabled plugin rejects ordinary mounting. The installed resident can
+reserve its frozen direct declaration from `native_direct.json` without
+importing the plugin. Explicit enable checks the role and removal
+guards before starting the Manager. A borrowed mount cannot upgrade
+its authority.
+
+When `pal.plugins.native_tools` is also configured, the installed
+resident supports attach, detach, reload, enable and disable through
+the existing indirect management action. Finish open task cards and
+await delivery receipts before withdrawal. A busy refusal leaves the
+Manager and its card tokens in place. A successful reload starts a
+fresh Manager after the old poll and registration retire. A failure
+after committed withdrawal is reported as such. See the
+[resident publication rules](../../../experiments/native_core/bootstrap/README.md).
 
 The four borrowed query aliases are `read_bunshin_catalog`, `search_bunshin_tasks`,
 `read_bunshin_task_status` and `read_bunshin_task_result`. The existing

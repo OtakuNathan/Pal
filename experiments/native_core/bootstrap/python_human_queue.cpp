@@ -93,7 +93,7 @@ template <> struct py_backend::converter<b::TaskRead> {
   static optional<b::TaskRead> from(context_t& ctx, PyObject* row) {
     if(PyLong_CheckExact(row)) {
       auto code = unsigned_value(row);
-      if(!code || *code > static_cast<unsigned>(b::TaskPoll::failed)) return {};
+      if(!code || *code > static_cast<unsigned>(b::TaskPoll::retained)) return {};
       return b::TaskRead{static_cast<b::TaskPoll>(*code)};
     }
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 7) return {};
@@ -1366,12 +1366,18 @@ public:
     });
   }
 };
+TaskEventBinding resolve_task_events(std::string root, std::uint64_t generation) noexcept {
+  return checked(TaskEventBinding{}, [&] {
+    auto port = portal::import_from<portal::import_symbols::task_event_binding, Backend::context_t>(tool_facet_module);
+    return portal::call_task_event_binding(port, std::move(root), ToolGeneration{generation});
+  });
+}
 class PythonToolFacet final : public ToolFacet {
   const std::string root_;
-  const bool deliver_;
+  const std::string producer_;
 
 public:
-  PythonToolFacet(std::string root, bool deliver) : root_(std::move(root)), deliver_(deliver) {}
+  PythonToolFacet(std::string root, std::string producer) : root_(std::move(root)), producer_(std::move(producer)) {}
   std::variant<ToolFacetManifest, std::string> describe() noexcept override {
     auto raw = checked(std::string{}, [&] {
       const char* module = tool_facet_module;
@@ -1394,13 +1400,25 @@ public:
     }
     auto change = std::get<ToolBindingChange>(std::move(work));
     auto generation = change.generation;
+    bool changes_source = !producer_.empty() && change.provider == producer_;
+    bool attach = change.attach;
     auto raw = checked(std::string{}, [&] {
       auto port = portal::import_from<portal::import_symbols::stage_tool_binding, Backend::context_t>(tool_facet_module);
       return portal::call_stage_tool_binding(port, root_, std::move(change));
     });
     if(raw.empty()) return std::string("tool generation staging transport failed");
     auto parsed = parse_tool_facet_manifest(raw);
-    if(auto* ready = std::get_if<ToolFacetManifest>(&parsed); ready && ready->generation == generation) return std::move(*ready);
+    if(auto* ready = std::get_if<ToolFacetManifest>(&parsed); ready && ready->generation == generation) {
+      if(!changes_source) return std::move(*ready);
+      auto binding = resolve_task_events(root_, generation);
+      if(!attach && binding.descriptor == -1) return TaskBinding{std::move(*ready), {}};
+      if(attach && binding.descriptor >= 0) {
+        auto source = std::unique_ptr<TaskEventSource>(new(std::nothrow) PythonTaskEvents(root_, std::move(binding)));
+        if(source) return TaskBinding{std::move(*ready), std::move(source)};
+      }
+      if(!release(generation)) return std::string("task event staging and rollback failed");
+      return std::string("task event staging failed");
+    }
     auto envelope = ir::Json::parse(raw, nullptr, false);
     if(envelope.is_object() && envelope.contains("ok") && envelope["ok"] == true && !release(generation))
       return std::string("invalid staged tool generation; rollback failed");
@@ -1423,7 +1441,7 @@ public:
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       channel::UserRoute route{};
-      if(deliver_ && origin) route = std::move(*origin);
+      if(!producer_.empty() && origin) route = std::move(*origin);
       else {
         route.reply_target.clear();
         destinations.routes.clear();
@@ -1541,7 +1559,7 @@ public:
   }
   ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
     if(!initialize()) return {};
-    auto facet = std::unique_ptr<ToolFacet>(new(std::nothrow) PythonToolFacet(root, !mount.owned_provider.empty()));
+    auto facet = std::unique_ptr<ToolFacet>(new(std::nothrow) PythonToolFacet(root, mount.owned_provider));
     auto retirement = std::unique_ptr<ToolFacetRetirement>(new(std::nothrow) PythonToolRetirement(root));
     if(!facet || !retirement) return {};
     bool opened = checked(false, [&] {
@@ -1569,11 +1587,7 @@ public:
     }
     std::unique_ptr<TaskEventSource> events;
     if(!mount.owned_provider.empty()) {
-      auto binding = checked(TaskEventBinding{}, [&] {
-        const char* module = tool_facet_module;
-        auto port = portal::import_from<portal::import_symbols::task_event_binding, Backend::context_t>(module);
-        return portal::call_task_event_binding(port, root, ToolGeneration{1});
-      });
+      auto binding = resolve_task_events(root, 1);
       if(binding.descriptor != -1) {
         if(binding.descriptor >= 0) events.reset(new(std::nothrow) PythonTaskEvents(std::move(root), std::move(binding)));
         if(!events) {

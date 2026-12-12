@@ -1,5 +1,6 @@
 #include "../../../experiments/native_core/bootstrap/local_socket.hpp"
 #include "../../../experiments/native_core/channel/hub_lifecycle.hpp"
+#include "../../../experiments/native_core/bootstrap/task_event_watch.hpp"
 #include <cassert>
 #include <cstdlib>
 #include <filesystem>
@@ -35,6 +36,38 @@ public:
   Loop() { assert(!uv_loop_init(&loop)); }
   ~Loop() { assert(!uv_loop_close(&loop)); }
 };
+void event_watcher_retirement() {
+  Loop loop;
+  b::TaskEventWatch watch;
+  int pair[2]{};
+  assert(!::socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  unsigned calls = 0;
+  auto readable = [](uv_poll_t* poll, int rc, int flags) {
+    assert(!rc && (flags & UV_READABLE));
+    ++*static_cast<unsigned*>(poll->data);
+    assert(!uv_poll_stop(poll));
+  };
+  auto retry = [](uv_timer_t*) { assert(false); };
+  assert(watch.attach(&loop.loop, -1, &calls, readable) == UV_EINVAL && !watch);
+  assert(!watch.attach(&loop.loop, pair[0], &calls, readable));
+  assert(watch.listening() && watch.attach(&loop.loop, pair[0], &calls, readable) == UV_EBUSY);
+  assert(::write(pair[1], "!", 1) == 1);
+  uv_run(&loop.loop, UV_RUN_ONCE);
+  assert(calls == 1 && watch.withdraw() == UV_EBUSY);
+  assert(!watch.retry(retry) && watch.withdraw() == UV_EBUSY);
+  assert(!watch.pause() && watch.withdraw() == UV_EBUSY);
+  assert(!watch.watch() && !watch.withdraw());
+  // Reuse the same descriptor before libuv has run the old close callbacks.
+  unsigned replacement = 0;
+  assert(!watch.attach(&loop.loop, pair[0], &replacement, readable));
+  uv_run(&loop.loop, UV_RUN_NOWAIT);
+  assert(calls == 1 && replacement == 1);
+  assert(!watch.watch() && !watch.withdraw());
+  assert(!::close(pair[0]) && !::close(pair[1]));
+  assert(!uv_run(&loop.loop, UV_RUN_DEFAULT));
+  assert(calls == 1 && replacement == 1 && !watch);
+}
+
 int send_human(std::string path) {
   auto fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   assert(fd >= 0);
@@ -417,6 +450,7 @@ void existing_hub_is_not_rebound() {
 
 }
 int main() {
+  event_watcher_retirement();
   attached_and_retired();
   task_notices();
   asynchronous_close_and_reuse();

@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
+from pal.bunshin.workflow_capabilities import BunshinPublicProvider
 from pal.checklist.capabilities import ChecklistIntrospectionProvider
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.capability_compiler import compile_provider_subtree
@@ -20,9 +21,13 @@ class _Declarations:
 
 
 def surfaces():
-    for provider in (ChecklistIntrospectionProvider, WebFetchIntrospectionProvider, WebSearchIntrospectionProvider):
-        declaration = provider(service=_Declarations())
-        name = declaration.module_id
+    for declaration in (
+        ChecklistIntrospectionProvider(service=_Declarations()),
+        WebFetchIntrospectionProvider(service=_Declarations()),
+        WebSearchIntrospectionProvider(service=_Declarations()),
+        BunshinPublicProvider(runtime_root=Path(".")),
+    ):
+        name = "bunshin" if isinstance(declaration, BunshinPublicProvider) else declaration.module_id
         subtree = compile_provider_subtree(
             declaration, module_id=name, lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
         )

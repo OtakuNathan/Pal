@@ -91,7 +91,8 @@ public:
   [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
-  [[nodiscard]] bool attach_events(std::unique_ptr<TaskEventSource>) noexcept;
+  // A null source requests withdrawal at the route publication boundary.
+  [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;

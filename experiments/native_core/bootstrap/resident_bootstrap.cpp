@@ -115,6 +115,7 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<DialogueTextSink> retired_sink_;
   bool review_active_ = false;
   bool bunshin_declared_ = false;
+  bool bunshin_installed_ = false;
   ToolServiceProviders tool_services_;
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
@@ -1200,14 +1201,15 @@ public:
       owners.emplace(std::move(ready.owners));
       // Exact installed first-party producer declaration, not a claim of
       // a live Manager. The read-only RPC independently proves its ABI.
-      bunshin_declared_ = std::ranges::any_of(owners->declarations.rows, [](auto const& row) {
-        auto const& m = row.manifest;
-        return row.enabled && !row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "bunshin" && m.module == "bunshin" &&
-               m.version == "0.1.0" && m.requires_plugins.empty() && m.requires_ports == std::vector<std::string>{"core:control"} && m.channel_types.empty() &&
-               !m.native_memory;
-      });
       for(auto const& row : owners->declarations.rows) {
         auto const& m = row.manifest;
+        if(!row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "bunshin" && m.module == "bunshin" && m.version == "0.1.0" &&
+           m.requires_plugins.empty() && m.requires_ports == std::vector<std::string>{"core:control"} && m.channel_types.empty() && !m.native_memory) {
+          bunshin_installed_ = true;
+          bunshin_declared_ = row.enabled;
+          tool_services_.candidates.push_back({m.id, m.version, row.enabled});
+          continue;
+        }
         if(row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_plugins.empty() ||
            !m.requires_ports.empty() || !m.channel_types.empty() || m.native_memory)
           continue;
@@ -1405,8 +1407,28 @@ public:
           tool_options.installed_tool_plugins.push_back(candidate.id);
           if(!candidate.enabled) tool_options.disabled_tool_plugins.push_back(candidate.id);
         }
+        if(bunshin_installed_) {
+          struct EventSink final : TaskEventSink {
+            lease::access::exclusive_access<CommonTextService> app;
+            lease::access::exclusive_access<LocalResidentTextChannel> channel;
+            EventSink(decltype(app) owner, decltype(channel) target) : app(std::move(owner)), channel(std::move(target)) {}
+            int change(std::unique_ptr<TaskEventSource> source) noexcept override {
+              if(app->review_active_) return UV_EBUSY;
+              bool attached = bool(source);
+              int rc = channel->change_events(std::move(source));
+              if(!rc) app->bunshin_declared_ = attached;
+              return rc;
+            }
+          };
+          tool_options.task_events.plugin = "bunshin";
+          tool_options.task_events.sink.reset(new(std::nothrow) EventSink(lease::access::make_rw(*this), lease::access::make_rw(*socket)));
+          if(!tool_options.task_events.sink) {
+            report({{"event", "error"}, {"stage", "native_event_sink_allocation"}});
+            return false;
+          }
+        }
         auto scope =
-            ports->create_tool_facet(root_, ToolFacetMount{bunshin_declared_ ? "pal.plugins_builtin.bunshin.native_tools" : "", std::move(tool_services_)});
+            ports->create_tool_facet(root_, ToolFacetMount{bunshin_installed_ ? "pal.plugins_builtin.bunshin.native_tools" : "", std::move(tool_services_)});
         if(!scope.facet || !scope.retirement) {
           report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
           return false;
@@ -1553,9 +1575,11 @@ public:
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
-    if(events && !socket->attach_events(std::move(events))) {
-      report({{"event", "error"}, {"stage", "native_event_source_start"}});
-      return false;
+    if(events) {
+      if(int rc = socket->change_events(std::move(events))) {
+        report({{"event", "error"}, {"stage", "native_event_source_start"}, {"system", rc}});
+        return false;
+      }
     }
     if(!report({{"event", "ready"},
                 {"restored", ready.restored.restored},

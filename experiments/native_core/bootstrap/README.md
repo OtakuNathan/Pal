@@ -3239,8 +3239,8 @@ the facet's FF lane. Portal carries the original registration module,
 base generation, unused candidate ID and requested membership change.
 The callback adapter can withdraw a configured registration or create
 a fresh instance after its previous registration has drained. The
-implementation keeps the task delivery owner and
-resident service bindings outside this tool-only operation. A release
+implementation keeps resident service bindings outside this operation.
+The task producer additionally returns a typed event binding. A release
 only closes registrations absent from every other surviving table.
 A cleanup error prevents reattachment. Root close retries the failed
 cleanup. A direct route may become unavailable without removing the
@@ -3265,7 +3265,7 @@ projects the existing indirect `manage_plugin` contract. The native host
 checks the installed roster and owns the management transaction.
 Role roots cannot register this declaration. Only a single-call batch
 can request the operation. The management declaration, Memory,
-registry inspection and task owner cannot be detached
+and registry inspection cannot be detached
 through this path.
 
 `ToolPluginAction` covers temporary attach, detach and reload. C++ drives
@@ -3275,8 +3275,7 @@ waits for the last old receipt, then releases the old registration and
 imports the replacement. The transaction reports committed withdrawal
 even if cleanup or import fails. A rejected candidate is released and
 its ID cannot be reused. Cleanup failure blocks reattachment until
-reconciled. Task event providers and general dependency ordering
-still require separate lifetime coordination.
+reconciled. General dependency ordering still needs separate coordination.
 
 Artifact can be withdrawn while Browser stays mounted. During staging,
 the adapter binds screenshot import and delivery custody to the same
@@ -3307,11 +3306,24 @@ An unconfirmed commit retains its exact pending attempt and excludes
 further management of that plugin pending reconciliation. The lifecycle
 receipt reports a committed logical withdrawal even if persistence fails.
 
-The ABI 48 task event binding resolves the descriptor and private
+The ABI 49 task event binding resolves the descriptor and private
 registration ID together from the requested tool generation. The ID
 travels through Portal for take, settlement and card selection. Route
 generations retaining the same provider share that binding. A new
 registration at the same root gets another ID even if the OS reuses
 its descriptor. The ID stays outside the prompt and delivery payload.
 Only the resident may retire a source after its poll and loans drain.
-The public management route still excludes the task owner.
+The resident grants the event port only to the selected first-party
+producer with its exact control dependency. Portal stages the source on
+the FF lane. On the loop, the plugin transaction validates the proposed
+dispatch and frozen tools before changing the poll. Only no-fail moves
+remain between that change and route publication. A failed poll setup or
+busy withdrawal discards the candidate and keeps the old routes.
+
+An empty read allows withdrawal. A retained read keeps listening with
+an open card or unconfirmed receipt. A stopped poll, retry timer, active
+review, pending delivery or FF job also prevents withdrawal. Each
+registration has its own turn reader, revoked on final release even
+within one conversation. The old Manager closes on the FF lane after
+the poll is withdrawn and its routes drain. libuv close callbacks own
+only their handle storage and never access the next attachment.

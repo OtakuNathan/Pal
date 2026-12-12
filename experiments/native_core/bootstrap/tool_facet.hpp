@@ -95,7 +95,11 @@ using ToolBindingWork = std::variant<ToolBindingChange, ToolBindingRelease>;
 struct ToolBindingReleased {
   std::uint64_t generation;
 };
-using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string>;
+struct TaskBinding {
+  ToolFacetManifest manifest;
+  std::unique_ptr<TaskEventSource> source;
+};
+using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, TaskBinding>;
 
 // Pure C++ language-neutral facet for optional external/Python plugin tools.
 // NativeToolExecutionHost owns the frozen tool surface, dispatch index,

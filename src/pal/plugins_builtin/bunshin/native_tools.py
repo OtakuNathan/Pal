@@ -187,9 +187,10 @@ def register_owned_native_tools(
     runtime_root: Path,
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
     capture_delivery: _DeliveryReader,
+    *, enabling: bool = False,
 ) -> FacetToolSession:
     """Called only for the installed first-party declaration selected by bootstrap."""
-    check_service_root(runtime_root, "bunshin")
+    check_service_root(runtime_root, "bunshin", enabling=enabling)
     owner = BunshinManagerProvider(
         runtime_root, runtime_db_path=runtime_root / "pal.sqlite3",
         native_model_service=True, exclusive_attachment=True,

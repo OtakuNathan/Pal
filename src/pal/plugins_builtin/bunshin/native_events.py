@@ -17,7 +17,7 @@ from pal.execution.native_tool_facet import FacetTaskEvents, TaskAttachment, Tas
 
 
 # Portal task_event.hpp values. Admission alone is never an accepted disposition.
-EMPTY, ADVANCED, RETRY, FAILED = range(4)
+EMPTY, ADVANCED, RETRY, FAILED, RETAINED = range(5)
 ACCEPTED, REFUSED, UNCERTAIN = range(1, 4)
 
 
@@ -154,7 +154,9 @@ class NativeTaskEvents:
             logging.getLogger(__name__).error("Manager event drain failed (%s)", type(exc).__name__)
             return RETRY
         if not rows:
-            return EMPTY
+            # Keep polling while interactive authority or an effect receipt
+            # belongs to this attachment. Native cannot withdraw it yet.
+            return RETAINED if self.cards or self.pending_ack or self.uncertain else EMPTY
         event = delivery_payload(rows[0])
         try:
             pending = self.pending_ack.get(event["delivery_id"])

@@ -1061,6 +1061,7 @@ NativeToolExecutionHost::~NativeToolExecutionHost() {
 NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) noexcept {
   if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
   auto installed = std::move(options.installed_tool_plugins);
+  auto task_events = std::move(options.task_events);
   auto facet = std::move(options.facet);
   ToolFacetManifest merged;
   if(facet) {
@@ -1106,6 +1107,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     if(!host->impl_->shared_facet_->facet) return ToolHostError{ToolHostCode::invalid_manifest, "missing plugin facet"};
     host->management_.reset(new(std::nothrow) Management(lease::access::make_rw(*host), host->generation()));
     if(!host->management_ || !host->management_->state) return ToolHostError{ToolHostCode::invalid_manifest, "plugin management allocation failed"};
+    host->management_->state->task_events = std::move(task_events);
     host->management_->state->database = std::move(database);
     for(auto& id : installed) {
       bool active = std::ranges::find(disabled, id) == disabled.end();
@@ -1371,7 +1373,8 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane
 std::uint64_t NativeToolExecutionHost::generation() const noexcept { return impl_->generation_; }
 
 std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
-                                                                     std::function<void(std::uint64_t)> retired) noexcept {
+                                                                     std::function<void(std::uint64_t)> retired,
+                                                                     std::optional<std::unique_ptr<TaskEventSource>> events) noexcept {
   auto caller = uv_thread_self();
   if(!uv_thread_equal(&caller, &impl_->owner_) || !retired || !impl_->shared_facet_->facet || impl_->shared_facet_->calls.closing() ||
      expected != generation() || candidate.generation <= expected)
@@ -1406,6 +1409,15 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
       return ToolHostError{ToolHostCode::surface_error, "direct tool contract changed"};
   }
 
+  // All validation precedes libuv publication. No other callback can
+  // enter this loop before the matching dispatch table is installed.
+  if(events) {
+    if(!management_ || !management_->state->current || management_->state->current->id != management_->state->task_events.plugin ||
+       management_->state->current->candidate != next->generation_ || !management_->state->task_events.sink)
+      return ToolHostError{ToolHostCode::invalid_manifest, "unbound task event publication"};
+    if(auto rc = management_->state->task_events.sink->change(std::move(*events)))
+      return ToolHostError{ToolHostCode::facet_error, std::string("task event publication refused: ") + uv_strerror(rc)};
+  }
   // Only no-fail moves from here. Keep the original frozen IR, service
   // callbacks, physical worker and resident handlers (including their state).
   next->loop_ = impl_->loop_;

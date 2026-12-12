@@ -237,6 +237,7 @@ class _ToolBindings:
     dormant: tuple[dict[str, Any], ...]
     artifacts: FacetArtifactPort | None
     events: _EventRegistration | None
+    reader: str
 
 
 @dataclass
@@ -257,6 +258,7 @@ class _RootToolSession:
     active_turns: dict[str, tuple[str, str, str, str] | None] = field(default_factory=dict)
     task_destinations: dict[str, dict[str, tuple[str, str, str, str]]] = field(default_factory=dict)
     delivery_reader: bool = False
+    reader: str = ""
     events: _EventRegistration | None = None
     artifacts: FacetArtifactPort | None = None
     scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
@@ -301,9 +303,10 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
         manifest = files("pal.plugins_builtin").joinpath(plugin_id).joinpath("plugin.toml")
         with manifest.open("rb") as stream:
             record = tomllib.load(stream)
+        producer = module == owner.owned_provider == "pal.plugins_builtin.bunshin.native_tools"
         if (record.get("plugin_id") != plugin_id or record.get("module_id") != plugin_id
                 or record.get("version") != version or record.get("lifecycle_protocol") != "raii.v1"
-                or record.get("requires_plugins") or record.get("requires_ports")
+                or record.get("requires_plugins") or record.get("requires_ports", []) != (["core:control"] if producer else [])
                 or "channel" in record or "native_memory" in record):
             raise ValueError("incompatible installed tool service")
         scope = record.get("reload_modules", [])
@@ -375,6 +378,8 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if entry in session.disabled_modules:
             # A disabled provider is never imported. Its packaged declarations
             # reserve the frozen direct slots without publishing dispatch.
+            if entry == session.owned_provider:
+                session.delivery_reader = True
             surface = files("pal.plugins_builtin").joinpath(entry.split(".")[2]).joinpath("native_direct.json")
             if surface.is_file():
                 rows = json.loads(surface.read_text(encoding="utf-8"))
@@ -460,6 +465,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         policy = value
 
     root_key, scope = str(session.root), session.scope
+    reader = uuid.uuid4().hex if entry == session.owned_provider else ""
 
     def capture_delivery(turn_id: str, requested: str = "") -> dict[str, Any]:
         # Bind the permission to this exact attachment. A retained facade
@@ -468,7 +474,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             raise RuntimeError("turn delivery is unavailable during registration")
         with _LOCK:
             current = _SESSIONS.get(root_key)
-            route = current.active_turns.get(turn_id) if current is not None and current.scope == scope else None
+            route = None
+            if current is not None and current.scope == scope and reader and any(
+                table.reader == reader for table in current.bindings.values()
+            ):
+                route = current.active_turns.get(turn_id)
             if route is not None and requested and requested != route[0] and current is not None:
                 route = current.task_destinations.get(turn_id, {}).get(requested)
                 if route is None:
@@ -483,6 +493,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
 
     try:
         if entry == session.owned_provider:
+            session.reader = reader
             result = fn(register, session.root, set_approval_policy, capture_delivery)
             session.delivery_reader = True
         else:
@@ -581,7 +592,7 @@ def open_installed_tool_facet(
             return 1
         session.detachable = frozenset(
             entry for entry, aliases in session.aliases.items()
-            if entry != session.owned_provider and aliases
+            if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None)) and aliases
             and all(_detachable_tool(session.tools[alias]) for alias in aliases)
         ) | frozenset(session.dormant)
         session.bindings[1] = _bindings(session)
@@ -594,6 +605,7 @@ def open_installed_tool_facet(
         })
         session.artifacts = None  # The generation owns the producer.
         session.events = None
+        session.reader = ""
         _SESSIONS[key] = session
         return 0
 
@@ -607,7 +619,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
-                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events)
+                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader)
 
 
 def _refusal(reason: str) -> str:
@@ -701,7 +713,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         owner.issued = generation
     staged = _RootToolSession(
         root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
-        events=previous.events, scope=owner.scope, owned_provider=owner.owned_provider,
+        events=previous.events, reader=previous.reader, scope=owner.scope, owned_provider=owner.owned_provider,
         aliases=dict(previous.aliases), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
@@ -710,17 +722,27 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         if attach:
             with registration_imports(entry, owner.reload_scopes.get(entry, ())):
                 mod = importlib.import_module(entry)
-                register = mod.register_service_native_tools if entry in owner.service_providers else mod.register_native_tools
-                if enabling and entry in owner.service_providers:
+                if entry == owner.owned_provider:
+                    register = mod.register_owned_native_tools
+                elif entry in owner.service_providers:
+                    register = mod.register_service_native_tools
+                else:
+                    register = mod.register_native_tools
+                if enabling and (entry == owner.owned_provider or entry in owner.service_providers):
                     register = partial(register, enabling=True)
                 _mount_provider(staged, entry, register)
             aliases = staged.aliases[entry]
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
             if not aliases or direct != owner.original_direct[entry] or any(not _detachable_tool(staged.tools[a]) for a in aliases):
                 raise ValueError("service registration changed scope")
+            if entry == owner.owned_provider and staged.events is None:
+                raise ValueError("missing event producer")
             if entry == _ARTIFACT_PROVIDER and staged.artifacts is None:
                 raise ValueError("missing artifact producer")
         else:
+            if entry == owner.owned_provider:
+                staged.events = None
+                staged.reader = ""
             if entry == _ARTIFACT_PROVIDER:
                 staged.artifacts = None
             for alias in staged.aliases.pop(entry):

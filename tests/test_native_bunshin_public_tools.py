@@ -219,7 +219,7 @@ def _verify_primary(service, workflow_id, request_id=None, *, lost=False, file=F
         time.sleep(0.05)
 
 
-def _replay_task_question(root, client, peer, stream):
+def _replay_task_question(root, client, peer, stream, *, before_click=None):
     from pal.bunshin.role_gateway import RoleAssignmentGateway
     from pal.bunshin.service import BunshinWorkflowService
     from tests.test_bunshin_checkpoint_lifecycle import launch, write_initial, write_parked
@@ -266,6 +266,8 @@ def _replay_task_question(root, client, peer, stream):
     assert card["interaction_kind"] == "bunshin_clarification"
     click = dict(type="interaction_result", interaction_id=card["interaction_id"],
                  button_token=card["buttons"][0][0]["token"])
+    if before_click:
+        before_click()
     peer.sendall(pack_sidecar_message(dict(click, request_id="choose")))
     frames = []
     while not {"interactive_resolve", "done"}.issubset({f["type"] for f in frames}):
@@ -276,6 +278,71 @@ def _replay_task_question(root, client, peer, stream):
         {"question_id": "scope", "answer": "Public"}]
     peer.sendall(pack_sidecar_message(dict(click, request_id="duplicate")))
     assert read_sidecar_message_sync(stream)["type"] == "error"
+
+
+def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
+    from pal.bunshin.ipc import BunshinManagerClient
+    from tests.native_service_fixture import installed_services
+
+    requests = []
+    operations = iter(("reload", None, "start", None, "detach", None, "reload", None))
+
+    def respond(req):
+        requests.append(req)
+        n = len(requests)
+        op = next(operations)
+        if op is None:
+            return _text_reply(f"done{n}", "Checked.")
+        if op == "start":
+            return _tool_calls_reply("start", [("task", "start_bunshin_workflow", {
+                "title": "research", "profile": "general.generic", "workspace": {"kind": "managed_git"},
+                "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel",
+                "role_overrides": {"implementation": None}, "task_spec": {"objective": "Write a note"},
+            })])
+        return _tool_calls_reply(f"reply{n}", [(f"op{n}", "call_tool", {
+            "alias": "manage_plugin", "arguments": {"name": "bunshin", "operation": op},
+        })])
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "bunshin", management=True), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                client = BunshinManagerClient(root, request_timeout_seconds=5)
+                first = client.health_sync()["manager_pid"]
+                peer.settimeout(25)
+                peer.connect(str(root / "pal.sock"))
+                with peer.makefile("rb") as stream:
+                    def turn():
+                        n = len(requests) + 1
+                        peer.sendall(pack_sidecar_message(dict(type="user_message", request_id=f"req-{n}", text=f"Step {n}", attachments=[])))
+                        frames = []
+                        while not frames or frames[-1]["type"] not in {"done", "llm_done", "error"}:
+                            frames.append(read_sidecar_message_sync(stream))
+                        assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
+                        assert len(requests) == n + 1
+                        msg = next(m for m in requests[-1]["messages"] if m.get("tool_call_id") == ("task" if n == 3 else f"op{n}"))
+                        return _message_texts({"messages": [msg]})
+
+                    assert '"generation":3' in turn()
+                    second = client.health_sync()["manager_pid"]
+                    assert second != first
+                    assert "research" in turn()
+
+                    def busy():
+                        receipt = turn()
+                        assert '"attached":true' in receipt and '"logical_unload_committed":false' in receipt, receipt
+                        assert '"status":"error"' in receipt and '"generation":3' in receipt, receipt
+                        assert client.health_sync()["manager_pid"] == second
+
+                    _replay_task_question(root, client, peer, stream, before_click=busy)
+                    receipt = turn()
+                    assert '"status":"ok"' in receipt, receipt
+                    assert client.health_sync()["manager_pid"] != second
+                    assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def _deliver_external_note(root, client, *, file=False, card=False):
@@ -642,6 +709,39 @@ def test_tool_session_cannot_change_lifecycle_owner_in_place(tmp_path):
     try:
         assert facet.open_tool_facet(root, "pal.plugins_builtin.bunshin.native_tools") == 1
         assert facet.open_tool_facet(root) == 0
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+def test_retired_reader_cannot_capture_a_turn_after_reattach(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from pal.plugins_builtin.bunshin import native_tools
+
+    _declare(tmp_path)
+    readers = []
+    module = native_tools.__name__
+    root = str(tmp_path)
+
+    def register(add, root, policy, capture):
+        readers.append(capture)
+        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, mode="indirect"), lambda *_: None)
+        return facet.FacetToolSession(events=facet.FacetTaskEvents(42, lambda: 0, lambda *_: 1))
+
+    monkeypatch.setattr(native_tools, "register_owned_native_tools", register)
+    monkeypatch.setattr(facet, "registration_imports", lambda *_: nullcontext())
+    assert facet.open_installed_tool_facet(root, module, (("bunshin", "0.1.0", True),)) == 0
+    try:
+        assert facet.lifecycle_tool_facet(root, 1, "turn", "a", "socket", '{"session_id":"A"}', "scope-a") == 0
+        assert json.loads(facet.stage_tool_generation(root, 1, 2, module, False))["ok"]
+        assert readers[0]("turn")["channel_id"] == "a"
+        assert facet.task_event_binding(root, 2) == (-1, "")
+        assert facet.release_tool_generation(root, 1) == 0
+        assert json.loads(facet.stage_tool_generation(root, 2, 3, module, True))["ok"]
+        assert facet.release_tool_generation(root, 2) == 0
+        with pytest.raises(RuntimeError, match="unavailable"):
+            readers[0]("turn")
+        assert readers[1]("turn")["channel_id"] == "a"
+        assert facet.lifecycle_tool_facet(root, 4, "turn") == 0
     finally:
         assert facet.close_tool_facet(root) == 0
 

@@ -1,4 +1,5 @@
 #include "local_resident_text.hpp"
+#include "task_event_watch.hpp"
 #include "../control/command_lexer.hpp"
 #include "../channel/user_route.hpp"
 #include "pal_native/static_flow.hpp"
@@ -76,7 +77,8 @@ EventReply execute(EventJob job) noexcept {
   TaskRead result = settling ? job.source->settle(std::move(job.claim), job.disposition) : job.source->take();
   if(settling) {
     auto* poll = std::get_if<TaskPoll>(&result);
-    if((poll && *poll == TaskPoll::empty) || (!poll && job.disposition != TaskDisposition::accepted)) result = TaskPoll::failed;
+    if((poll && (*poll == TaskPoll::empty || *poll == TaskPoll::retained)) || (!poll && job.disposition != TaskDisposition::accepted))
+      result = TaskPoll::failed;
   }
   return {std::move(job.source), std::move(result)};
 }
@@ -278,9 +280,9 @@ class LocalResidentTextChannel::Impl {
   };
   std::optional<NoticeBinding> notice_binding_;
   std::unique_ptr<TaskEventSource> events_;
-  uv_poll_t* event_poll_ = nullptr;
-  uv_timer_t* retry_timer_ = nullptr;
+  TaskEventWatch event_watch_;
   bool event_job_ = false;
+  bool event_retained_ = true;
   std::optional<TaskSelection> task_selection_;
   void event_error(int status) noexcept {
     if(!report_.system) report_.system = status;
@@ -288,15 +290,11 @@ class LocalResidentTextChannel::Impl {
     ingress_->stop();
     wake();
   }
-  void watch_events() noexcept {
-    if(phase_.state() != S::Serving) return;
-    int rc = uv_poll_start(event_poll_, UV_READABLE, [](uv_poll_t* poll, int status, int) {
-      auto* owner = static_cast<Impl*>(poll->data);
-      int rc = uv_poll_stop(poll);
-      if(status < 0 || rc) return owner->event_error(status < 0 ? status : rc);
-      if(owner->phase_.state() == S::Serving) owner->event_work();
-    });
-    if(rc) event_error(rc);
+  static void readable_event(uv_poll_t* poll, int status, int) noexcept {
+    auto* owner = static_cast<Impl*>(poll->data);
+    int rc = uv_poll_stop(poll);
+    if(status < 0 || rc) return owner->event_error(status < 0 ? status : rc);
+    if(owner->phase_.state() == S::Serving) owner->event_work();
   }
   void send_notice(TaskNotice notice) noexcept {
     auto sent = socket_->task_notice(std::move(notice.route), std::move(notice.id), std::get<TaskContent>(std::move(notice.content)));
@@ -361,15 +359,16 @@ class LocalResidentTextChannel::Impl {
     if(code == TaskPoll::failed) return event_error(UV_EPROTO);
     if(phase_.state() != S::Serving) return;
     if(task_selection_) return event_work();
-    if(code == TaskPoll::empty) return watch_events();
+    if(code == TaskPoll::empty || code == TaskPoll::retained) {
+      event_retained_ = code == TaskPoll::retained;
+      if(int rc = event_watch_.watch()) event_error(rc);
+      return;
+    }
     if(code == TaskPoll::advanced) return event_work();
-    auto status = uv_timer_start(
-        retry_timer_,
-        [](uv_timer_t* timer) {
-          auto* owner = static_cast<Impl*>(timer->data);
-          if(owner->phase_.state() == S::Serving) owner->event_work();
-        },
-        1000, 0);
+    auto status = event_watch_.retry([](uv_timer_t* timer) {
+      auto* owner = static_cast<Impl*>(timer->data);
+      if(owner->phase_.state() == S::Serving) owner->event_work();
+    });
     if(status) event_error(status);
   }
   struct EventReceiver {
@@ -749,7 +748,7 @@ class LocalResidentTextChannel::Impl {
     }
     if(value.interaction->id.starts_with("task_card_")) {
       auto authority = socket_->user_route(route, value.request_id, session_);
-      if(!authority || !socket_->interaction_capable(route) || !event_poll_ || !retry_timer_ || task_selection_) {
+      if(!authority || !socket_->interaction_capable(route) || !event_watch_ || task_selection_) {
         admission(socket_->deliver(route, std::move(value.request_id), error_reply("Task selection unavailable.")));
         return;
       }
@@ -757,8 +756,7 @@ class LocalResidentTextChannel::Impl {
       auto selection = std::move(*value.interaction);
       task_selection_.emplace(TaskSelection{std::move(selection.id), std::move(selection.token), std::move(selection.input), std::move(*authority)});
       if(event_job_ || notice_ || staging_notice_) return;
-      if(int rc = uv_poll_stop(event_poll_)) return event_error(rc);
-      if(int rc = uv_timer_stop(retry_timer_)) return event_error(rc);
+      if(int rc = event_watch_.pause()) return event_error(rc);
       return event_work();
     }
     return select_review(std::move(value));
@@ -934,22 +932,7 @@ class LocalResidentTextChannel::Impl {
     side_port_ = {};
     configuration_port_ = {};
     terminal_render_ = {};
-    if(event_poll_) {
-      auto* h = std::exchange(event_poll_, nullptr);
-      if(auto status = uv_poll_stop(h); status) {
-        report_.system = status;
-        report_.closed = false;
-      }
-      uv_close(reinterpret_cast<uv_handle_t*>(h), [](uv_handle_t* h) { delete reinterpret_cast<uv_poll_t*>(h); });
-    }
-    if(retry_timer_) {
-      auto* h = std::exchange(retry_timer_, nullptr);
-      if(auto status = uv_timer_stop(h); status) {
-        report_.system = status;
-        report_.closed = false;
-      }
-      uv_close(reinterpret_cast<uv_handle_t*>(h), [](uv_handle_t* h) { delete reinterpret_cast<uv_timer_t*>(h); });
-    }
+    event_watch_.close();
     events_.reset();
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
@@ -1050,19 +1033,18 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
-  bool attach_events(std::unique_ptr<TaskEventSource> source) noexcept {
-    if(!on_owner() || !source || event_poll_ || phase_.state() != S::Serving || source->descriptor() < 0) return false;
-    auto poll = std::unique_ptr<uv_poll_t>(new(std::nothrow) uv_poll_t{});
-    auto timer = std::unique_ptr<uv_timer_t>(new(std::nothrow) uv_timer_t{});
-    if(!poll || !timer || uv_poll_init(loop_, poll.get(), source->descriptor())) return false;
-    event_poll_ = poll.release();
-    event_poll_->data = this;
-    if(uv_timer_init(loop_, timer.get())) return false;
-    retry_timer_ = timer.release();
-    retry_timer_->data = this;
-    events_ = std::move(source);
-    watch_events();
-    return !report_.system;
+  int change_events(std::unique_ptr<TaskEventSource> source) noexcept {
+    if(!on_owner() || phase_.state() != S::Serving || report_.system) return UV_ECANCELED;
+    if(source) {
+      if(int rc = event_watch_.attach(loop_, source->descriptor(), this, readable_event)) return rc;
+      event_retained_ = true;
+      events_ = std::move(source);
+    } else {
+      if(!events_ || event_retained_ || event_job_ || notice_ || staging_notice_ || task_selection_ || notice_binding_) return UV_EBUSY;
+      if(int rc = event_watch_.withdraw()) return rc;
+      events_.reset();
+    }
+    return 0;
   }
   bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status,
@@ -1375,7 +1357,7 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
-bool LocalResidentTextChannel::attach_events(std::unique_ptr<TaskEventSource> source) noexcept { return impl_->attach_events(std::move(source)); }
+int LocalResidentTextChannel::change_events(std::unique_ptr<TaskEventSource> source) noexcept { return impl_->change_events(std::move(source)); }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
   return impl_->take_opening_context(binding, message);

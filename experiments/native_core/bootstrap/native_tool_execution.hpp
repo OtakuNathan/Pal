@@ -34,6 +34,14 @@ struct ToolPluginReceipt {
   bool enabled = true, preference_unknown = false;
 };
 
+struct TaskEventSink {
+  virtual ~TaskEventSink() = default;
+  virtual int change(std::unique_ptr<TaskEventSource>) noexcept = 0;
+};
+struct TaskEventPort {
+  std::string plugin;
+  std::unique_ptr<TaskEventSink> sink;
+};
 struct NativeToolHostOptions {
   std::vector<NativeToolSpec> native_tools;
   std::unique_ptr<ToolFacet> facet{};
@@ -44,6 +52,7 @@ struct NativeToolHostOptions {
   std::vector<std::string> installed_tool_plugins{};
   std::vector<std::string> disabled_tool_plugins{};
   std::string preference_database{};
+  TaskEventPort task_events{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };
@@ -70,8 +79,8 @@ public:
   [[nodiscard]] Enqueue submit_binding(ToolBindingWork, std::function<void(ToolBindingOutcome)>) noexcept;
   // Owner loop only. The caller stages physical callbacks by generation first.
   // A refusal leaves the current routes untouched. Retirement can run inline.
-  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
-                                                            std::function<void(std::uint64_t)> retired) noexcept;
+  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate, std::function<void(std::uint64_t)> retired,
+                                                            std::optional<std::unique_ptr<TaskEventSource>> events = {}) noexcept;
   [[nodiscard]] std::uint64_t generation() const noexcept;
   [[nodiscard]] bool has_tools() const noexcept;
   [[nodiscard]] std::size_t direct_tool_count() const noexcept;

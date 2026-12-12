@@ -31,7 +31,7 @@ struct TaskNotice {
   std::variant<TaskContent, TaskProposal> content;
   channel::UserRoute route;
 };
-enum class TaskPoll : unsigned { empty, advanced, retry, failed };
+enum class TaskPoll : unsigned { empty, advanced, retry, failed, retained };
 enum class TaskDisposition : unsigned { accepted = 1, refused, uncertain };
 using TaskRead = std::variant<TaskPoll, TaskNotice>;
 // A descriptor can be reused immediately after retirement. Bind every
