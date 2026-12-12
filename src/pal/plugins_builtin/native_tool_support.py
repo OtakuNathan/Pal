@@ -47,6 +47,7 @@ from pal.execution.tool_facade import (
     EffectKind,
     EffectReceipt,
     Idempotency,
+    ToolRejectedError,
     dump_input,
     dump_output,
     render_invalid_arguments,
@@ -190,18 +191,39 @@ def _facet_handler(
             args=dump_input(validated),
             meta={"turn_id": str(ctx.get("turn_id") or ""), "call_id": str(ctx.get("call_id") or "")},
         )
-        result = binding.callable(call)
-        if inspect.isawaitable(result):
-            run_async = ctx.get("run_async")
-            if not inspect.iscoroutine(result) or not callable(run_async):
-                if inspect.iscoroutine(result):
-                    _strand(result)
-                return FacetToolOutcome(
-                    ok=False, status="error", content=f"tool requires asynchronous execution: {record.alias}",
-                    structured={"error": {"code": "async_required", "retry": "do_not_retry"}},
-                )
-            # A coroutine handler runs on the facet's own loop; this lane waits for its answer.
-            result = run_async(result)
+        try:
+            result = binding.callable(call)
+            if inspect.isawaitable(result):
+                run_async = ctx.get("run_async")
+                if not inspect.iscoroutine(result) or not callable(run_async):
+                    if inspect.iscoroutine(result):
+                        _strand(result)
+                    return FacetToolOutcome(
+                        ok=False, status="error", content=f"tool requires asynchronous execution: {record.alias}",
+                        structured={"error": {"code": "async_required", "retry": "do_not_retry"}},
+                    )
+                # A coroutine handler runs on the facet's own loop; this lane waits for its answer.
+                result = run_async(result)
+        except ToolRejectedError as exc:
+            hint, _ = resolve_failure_guidance(
+                handler_recovery_hint=str(getattr(exc, "recovery_hint", "") or ""),
+                handler_affordances=list(exc.affordances),
+                declared_failure_next_steps=record.guidance.failure_next_steps,
+            )
+            text = str(exc)
+            if hint and hint not in text:
+                text = f"{text}\n{hint}"
+            error_payload: dict[str, Any] = {
+                "code": exc.error_code,
+                "retry": exc.retry.value,
+                "effect": "none",
+            }
+            structured: dict[str, Any] = {**dict(exc.details), "error": error_payload}
+            if hint:
+                structured["recovery"] = hint
+            return FacetToolOutcome(
+                ok=False, status="rejected", content=text, structured=structured, provider_id=record.source,
+            )
         if not isinstance(result, CapabilityResult):
             return FacetToolOutcome(
                 ok=False, status="error", content=f"tool returned an untyped result: {record.alias}",

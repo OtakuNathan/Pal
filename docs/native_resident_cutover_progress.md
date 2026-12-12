@@ -20809,3 +20809,45 @@ over all 9 native role/facet suites (79 passed each), `mypy --config-file
 mypy-contracts.ini` (144 sources clean), `mypy --strict` on the changed native
 role modules (3 sources clean), and Bunshin role-gateway / sandbox / worker-event /
 checkpoint-lifecycle / cutover / architecture-boundary regressions all passed.
+
+### Execution file and shell tools on the native tool facet
+
+Local file and shell capabilities now mount directly on the native Portal tool
+facet without constructing `MainContext` or `ExecutionRuntime`:
+
+- `pal.plugins_builtin.native_tool_support._facet_handler` now catches
+  `ToolRejectedError` from builtin provider handlers and settles it into a
+  structured `rejected` outcome preserving `error_code`, `retry`, `effect=none`,
+  `details`, and resolved recovery guidance (matching `ExecutionRuntime`).
+- `pal.execution.native_tools` (`register_native_tools`) mounts `read_file`,
+  `edit_file`, `write_file`, and `run_shell` via `mount_native_tool_provider`
+  over a lightweight `_FacetExecutionRuntime` that owns one
+  `InMemoryLogicalExecutionState` per opened runtime root, bound to the facet
+  session's active `turn_scope`. Read/edit/write delivery handles commit file
+  authority into `logical_state.record_delivery` only when the C++ kernel
+  commits the result into the conversation; aborting an uncommitted read grants
+  no authority and aborting an edit/write invalidates optimistic state so later
+  edits must reconcile. `run_shell` carries non-idempotent control custody
+  (`reconcile_first`).
+- When a root carries `role_pack.json` (a Bunshin native role), `pal.execution.native_tools`
+  filters mounted execution aliases by `pack.allowed_capabilities` and enforces
+  workspace write scopes (`path_outside_workspace`, `read_only_repo`,
+  `workspace_write_denial`, and `coder_file_commit`). `sandbox.py` also enables
+  the mounted companion file editor when `native_role` has single-file write
+  scopes.
+- `native_role_harness_spec()` now mounts `pal.execution.native_tools`,
+  `pal.plugins_builtin.skill.native_tools`, and `pal.bunshin.native_tools`.
+
+Verified: `tests/test_native_execution_tools.py` tests facet-level active-turn
+rejection, `NOT_READ` rejection before reading, aborted-read custody (no
+authority granted), committed-read -> edit -> follow-up edit, `write_file`
+create vs unread overwrite rejection, `run_shell` execution, role-pack
+capability filtering and workspace write-scope enforcement, plus a complete
+real `pal-native` in-bwrap Coder lifecycle (`read_file` -> `edit_file` ->
+`run_shell` verifying the change -> `update_checklist` -> `submit_candidate` ->
+`WorkerExecution -> ProcessResult -> TerminalValidation -> AttemptCompletion`).
+Three consecutive runs over all 10 native tool/role suites (82 passed each),
+`mypy --config-file mypy-contracts.ini` (144 sources clean), `mypy --strict` on
+`pal.execution.native_tools` and `pal.plugins_builtin.native_tool_support`
+clean, plus architecture boundaries (14 passed) and sandbox regression (51
+passed).

@@ -627,7 +627,7 @@ def _build_bwrap_invocation(
         mount_role_runtime_dependencies(args, runtime_root, scratch / "tmp", runtime_mounts)
     args.extend(["--chdir", _sandbox_cwd(pack), "--"])
     args.extend(argv)
-    if role_runtime and files:
+    if (role_runtime or native_role is not None) and files:
         from pal.execution.mounted_file_editor import with_mounted_file_editor
 
         editor = _python_sandbox(bwrap, ["--tmpfs", "/tmp"])

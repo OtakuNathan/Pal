@@ -611,7 +611,13 @@ def test_the_native_role_harness_outranks_the_python_workers_and_selects_for_eve
     spec = native_role_harness_spec()
     assert spec.harness_id == NATIVE_ROLE_HARNESS_ID and spec.launch_kind == pal_harness_spec().launch_kind
     assert Path(spec.worker_argv[0]).is_absolute() and spec.worker_argv[1] == "dialogue-configured-socket"
-    assert spec.config == {"tool_providers": ["pal.plugins_builtin.skill.native_tools", "pal.bunshin.native_tools"]}
+    assert spec.config == {
+        "tool_providers": [
+            "pal.execution.native_tools",
+            "pal.plugins_builtin.skill.native_tools",
+            "pal.bunshin.native_tools",
+        ]
+    }
     assert native_role_harness_spec() == spec
     # A generation holding both launches every role natively; today's built-in generation still holds one.
     both = BunshinHarnessRegistryGeneration("g", (pal_harness_spec(), spec))

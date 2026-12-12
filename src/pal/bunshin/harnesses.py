@@ -191,7 +191,13 @@ def native_role_harness_spec() -> BunshinHarnessSpec:
         priority=10,
         launch_kind=HARNESS_LAUNCH_PAL_SANDBOX,
         worker_argv=(str(installed_executable()), "dialogue-configured-socket"),
-        config={"tool_providers": ["pal.plugins_builtin.skill.native_tools", "pal.bunshin.native_tools"]},
+        config={
+            "tool_providers": [
+                "pal.execution.native_tools",
+                "pal.plugins_builtin.skill.native_tools",
+                "pal.bunshin.native_tools",
+            ]
+        },
     )
 
 
