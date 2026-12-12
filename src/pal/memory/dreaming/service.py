@@ -21,7 +21,8 @@ from pal.memory.swap_store import SwapStore
 from pal.memory.swap_state import binding_ready
 from pal.foundation.workers import join_owned_task, run_worker
 from pal.memory.dreaming.clustering import MergeTree, discover_clusters, semantic_document
-from pal.memory.dreaming.contracts import DreamingConfig, DreamingFailureNotice
+from pal.memory.dreaming.contracts import DreamingConfig
+from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
 from pal.memory.persistence.checkpoint import atomic_json
 from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
 
@@ -119,31 +120,8 @@ class DreamingService:
                 db.execute("UPDATE dreaming_runs SET report_json=? WHERE run_id=?", (json.dumps(report), run_id))
 
     def reconcile_failure_reminders(self):
-        if self.host is None:
-            return
-        with self.storage.connection() as db:
-            rows = db.execute("SELECT run_id,status,report_json FROM dreaming_runs "
-                              "WHERE json_extract(report_json,'$.failure_reminder.scheduled')=0").fetchall()
-        for row in rows:
-            report = json.loads(row["report_json"])
-            error = str(report.get("background_error") or report.get("post_publish_error") or report.get("error") or "Dreaming failed")
-            summary = next((line.strip() for line in reversed(error.splitlines()) if line.strip()), "Dreaming failed")
-            notice = DreamingFailureNotice(
-                run_id=row["run_id"], failed_at=report["failed_at"],
-                error=summary[:1024], log_path=report["failure_log"],
-                published=row["status"] == "completed", service_ready=not bool(self.activation_error),
-            )
-            try:
-                from pal.memory.dreaming.failure_reminders import schedule_failure_reminder
-                task_id = schedule_failure_reminder(self.host, notice)
-                if task_id is None:
-                    continue  # Optional proactive plugin may be attached later.
-                report["failure_reminder"] = {"scheduled": True, "proactive_id": task_id}
-                report.pop("failure_reminder_error", None)
-            except Exception as exc:
-                report["failure_reminder_error"] = exception_report(exc)
-            with self.storage.connection(write=True) as db:
-                db.execute("UPDATE dreaming_runs SET report_json=? WHERE run_id=?", (json.dumps(report), row["run_id"]))
+        if self.host is not None:
+            reconcile_failure_reminders(self.storage, self.host, service_ready=not bool(self.activation_error))
 
     def recover_interrupted_runs(self):
         with self.storage.connection() as db:
