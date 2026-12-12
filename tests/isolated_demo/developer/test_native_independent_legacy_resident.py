@@ -1,6 +1,7 @@
 """Actual CLI/socket turns with separate legacy and native checkout processes.
 
-No real provider, tool invocation, user runtime or credentials are involved.
+The only tool invoked is a read-only inventory in a disposable runtime.
+No real provider, user runtime or credentials are involved.
 The release case runs the installed public CLI on a legacy-provisioned
 root. The separate mixed fixture exercises only the transitional graph.
 """
@@ -312,3 +313,59 @@ def test_independent_legacy_and_native_cross_shape_switches(legacy_root, native_
             fixture.close()
 
     assert observed[0] == observed[1]
+
+
+def test_independent_installed_streamed_tool_restart(legacy_root):
+    """Compare a real read-only tool, its continuation and its replay on both CLIs."""
+    if not (prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")):
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    assert cli.is_file() and cli.with_name("pal-native").is_file()
+    observations = []
+    for native in (False, True):
+        fixture = OperatorProvider(first_tool="list_proactive_tasks")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-tool-oracle-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, cli if native else None, fixture, root)
+                if native:
+                    # Legacy provisioning has no native module declaration. Opt
+                    # into this one installed provider on the private copy only.
+                    (root / "config").mkdir(exist_ok=True)
+                    with (root / "config/native_tool_providers.json").open("x") as file:
+                        json.dump({"modules": ["pal.plugins_builtin.proactive.native_tools"]}, file)
+                first = run_host(args, env, root, ["ORACLE_INVENTORY"], native=native, tag="inventory")
+                assert "fixture reply 2" in first[0], first
+                assert len(fixture.requests) == 2
+                again = run_host(args, env, root, ["ORACLE_REPLAY"], native=native, tag="replay")
+                assert "fixture reply 3" in again[0], again
+                assert len(fixture.requests) == 3 and fixture.heartbeats > 0
+                observed = []
+                for index, (path, body) in enumerate(fixture.requests):
+                    assert path.endswith("/responses") and body["stream"]
+                    assert body["model"] == "gpt-6.2-sol"
+                    assert any(tool.get("name") == "list_proactive_tasks" for tool in body["tools"])
+                    wire = json.dumps(body["input"])
+                    assert "ORACLE_INVENTORY" in wire
+                    assert ("ORACLE_REPLAY" in wire) == (index == 2)
+                    calls = [item for item in body["input"] if item.get("type") == "function_call"]
+                    results = [item for item in body["input"] if item.get("type") == "function_call_output"]
+                    if index == 0:
+                        assert not calls and not results
+                        continue
+                    call, = calls
+                    result, = results
+                    assert call["call_id"] == result["call_id"] == "call_inventory"
+                    assert call["name"] == "list_proactive_tasks" and json.loads(call["arguments"]) == {}
+                    reason, = [item for item in body["input"] if item.get("id") == "reason_1"]
+                    assert reason["type"] == "reasoning" and reason["encrypted_content"] == "opaque-fixture-1"
+                    assert body["input"].index(reason) < body["input"].index(call) < body["input"].index(result)
+                    content, = result["output"]
+                    assert content["type"] == "input_text"
+                    assert json.loads(content["text"].splitlines()[-1]) == {"items": []}
+                    observed.append((reason, call, result))
+                assert observed[0] == observed[1]
+                observations.append(observed[0])
+        finally:
+            fixture.close()
+    assert observations[0] == observations[1], observations

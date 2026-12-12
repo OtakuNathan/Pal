@@ -31,7 +31,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 class OperatorProvider:
-    def __init__(self):
+    def __init__(self, *, first_tool: str | None = None):
         self.requests: list[tuple[str, dict]] = []
         self.responses: list[dict] = []
         self.heartbeats = 0
@@ -60,6 +60,11 @@ class OperatorProvider:
                     response = {"id": f"resp_{number}", "object": "response", "model": model, "status": "completed",
                         "output": [*reasoning, {"type": "message", "id": f"msg_{number}", "role": "assistant", "status": "completed",
                                     "content": [{"type": "output_text", "text": text, "annotations": []}]}], "usage": usage}
+                    if first_tool and number == 1:
+                        response["output"][-1] = {
+                            "type": "function_call", "id": "fc_inventory", "call_id": "call_inventory",
+                            "name": first_tool, "arguments": "{}", "status": "completed",
+                        }
                 elif self.path.endswith("/messages"):
                     thinking = [] if compact else [{"type": "thinking", "thinking": "fixture thought",
                         "signature": f"fixture-signature-{number}"}]
@@ -92,6 +97,8 @@ class OperatorProvider:
                         opened = ({**item, "content": [], "status": "in_progress"}
                                   if item["type"] == "message"
                                   else {key: value for key, value in item.items() if key != "encrypted_content"})
+                        if item["type"] == "function_call":
+                            opened = {**item, "arguments": "", "status": "in_progress"}
                         events.append({"type": "response.output_item.added", "output_index": ix, "item": opened})
                         events.append({"type": "keepalive", "sequence_number": 3})
                         owner.heartbeats += 1
@@ -103,6 +110,11 @@ class OperatorProvider:
                                 {"type": "response.output_text.delta", **block, "delta": part["text"]},
                                 {"type": "response.output_text.done", **block, "text": part["text"]},
                                 {"type": "response.content_part.done", **block, "part": part},
+                            ])
+                        elif item["type"] == "function_call":
+                            events.extend([
+                                {"type": "response.function_call_arguments.delta", **identity, "delta": item["arguments"]},
+                                {"type": "response.function_call_arguments.done", **identity, "arguments": item["arguments"]},
                             ])
                         events.append({"type": "response.output_item.done", "output_index": ix, "item": item})
                     events.append({"type": "response.completed", "response": response})
