@@ -17,7 +17,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _build, 
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _language_registry, _native_image_args
 
 
-@pytest.mark.parametrize("mode", ["sqlite", "alternate", "alternate-index", "alternate-recovery", "wrong-index-receipt", "index-binding-changed", "bad-binding-proof", "physical-binding-changed", "missing-repository", "missing", "duplicate", "invalid-id", "wrong-capability", "unmounted", "changed"])
+@pytest.mark.parametrize("mode", ["sqlite", "contention", "alternate", "alternate-index", "alternate-recovery", "wrong-index-receipt", "index-binding-changed", "bad-binding-proof", "physical-binding-changed", "missing-repository", "missing", "duplicate", "invalid-id", "wrong-capability", "unmounted", "changed"])
 def test_actual_declared_memory_provider_roster(tmp_path, provider, mode):
     url, model_calls = provider
     root = tmp_path / "runtime"
@@ -96,7 +96,21 @@ def test_actual_declared_memory_provider_roster(tmp_path, provider, mode):
                 return
             assert first["event"] == "ready" and first["review_provider_bound"] == (mode != "unmounted"), first
             client = SidecarRpcClient(configuration_endpoint(root), request_timeout_seconds=5)
-            result = await client.request("memory.providers", {})
+            if mode == "contention":
+                # The recovery writer may still be publishing when ready is
+                # observed. Both reads below use the real inspection lane.
+                with closing(sqlite3.connect(catalogue)) as writer:
+                    writer.execute("PRAGMA locking_mode=EXCLUSIVE")
+                    writer.execute("BEGIN EXCLUSIVE")
+                    with pytest.raises(SidecarRpcError) as busy:
+                        await client.request("memory.providers", {})
+                    assert busy.value.payload["details"]["sqlite"] & 255 == sqlite3.SQLITE_BUSY
+                    pending_read = asyncio.create_task(client.request("memory.providers", {}))
+                    await asyncio.sleep(.05)
+                    writer.rollback()
+                result = await pending_read
+            else:
+                result = await client.request("memory.providers", {})
             ids = [committed] if mode == "unmounted" else sorted([inactive_id, committed])
             assert result["state"] == {"active_provider_id": None if mode == "unmounted" else committed,
                 "committed_provider_id": committed, "items": [

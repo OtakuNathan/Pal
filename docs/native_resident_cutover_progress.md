@@ -21712,3 +21712,26 @@ passed 148 files. The source inventory reported no known blockers.
 
 The broader focused run passed 287 tests. It deselected 16 paid or cache
 scenarios. This run makes no claim about live provider behavior.
+
+### 2026-12-12 — Checkpoint overload and roster contention
+
+A fresh transitional extension exposed two viable four-argument
+submit_history_metadata calls. The sole implementation now takes an
+optional inbox acknowledgement callback. The production path continues
+to pass that callback and the legacy comparison fixture omits it.
+The mixed fixture selects the extension build independently of the
+direct shape build. Five checkpoint CTests passed.
+
+The earlier alternate-recovery refusal lacked SQLite details. Thirty
+isolated repeats passed. A controlled exclusive lock reproduced the
+same refusal during a short overlap. The inspection worker now shares
+the swap-status read policy of 250 ms busy waiting. A persistent lock
+still returned SQLITE_BUSY and a 50 ms overlap succeeded. All 37
+provider roster, lifecycle and cross-generation checks passed. The
+original incident cannot be attributed conclusively to lock contention.
+
+The 16 previously deselected offline cache cases passed separately,
+as did 296 SDK, independent shape and Portal fixture checks. A rerun
+of the role suites, artifact import and alternate-recovery passed 56
+before the mixed fixture refused an unrelated tracked checkout edit.
+A separate clean source export is used for that comparison.

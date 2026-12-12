@@ -122,8 +122,11 @@ public:
         // Retire it on this worker before publishing the joined receipt.
         job.operation.reset();
       } else if(job.kind == InspectionKind::swap_status) value = swap_status(std::move(job.root), std::move(job.directory), std::move(*job.swap));
-      else if(job.kind == InspectionKind::providers) value = providers(std::move(job.root), std::move(job.directory));
-      else value = inspect(std::move(job.root), std::move(job.directory), std::move(job.configuration));
+      else if(job.kind == InspectionKind::providers) {
+        // Recovery can briefly hold the catalogue at startup. Match the
+        // swap-status read budget here on the inspection worker only.
+        value = providers(std::move(job.root), std::move(job.directory), 250);
+      } else value = inspect(std::move(job.root), std::move(job.directory), std::move(job.configuration));
       receipts_.complete(ticket, std::move(value));
     }};
     if(executor_->try_dispatch_batch(&task, 1) != 1) return {{p::Code::busy}};

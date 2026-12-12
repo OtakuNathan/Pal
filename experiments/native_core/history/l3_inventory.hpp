@@ -178,12 +178,12 @@ inline std::variant<std::string, Fault> migration_status(p::Descriptor directory
 }
 // Provider roster observation does not read generation contents, embedding
 // vectors or migration reports. It needs only the committed binding.
-inline Outcome providers(std::string root, p::Descriptor directory) {
+inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms = 0) {
   p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
   if(!catalog_file.valid()) return Fault{Stage::catalogue};
-  auto opened = detail::open_read(root + "/memory/archive.sqlite3", Stage::catalogue);
+  auto opened = detail::open_read(root + "/memory/archive.sqlite3", Stage::catalogue, busy_ms);
   if(auto* fault = std::get_if<Fault>(&opened)) return *fault;
   auto db = std::get<sqlite::Database>(std::move(opened));
   auto binding = detail::committed_binding(db.get());

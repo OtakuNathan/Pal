@@ -1656,7 +1656,11 @@ and an immutable configuration value to that lane. The real catalogue
 and generation SQLite snapshot, physical reader lease, inventory and
 public migration view are produced by the shared existing L3 owner,
 not reread by the client. A roster query observes only the committed
-binding; it does not open the generation or migration report.
+binding. It does not open the generation or migration report. The FF
+inspection worker allows SQLite up to 250 ms of busy waiting for this
+read during concurrent recovery. Sustained contention returns the
+catalogue failure with its SQLite code. Direct admission checks on the
+owner thread retain a zero busy timeout.
 
 The real native host supplies this full ConfigurationPort to every
 scoped ordinary-text/control receipt join. During an outstanding model
