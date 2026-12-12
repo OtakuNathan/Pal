@@ -40,37 +40,54 @@ template <> struct cancel_error<pal::native_v1::bootstrap::UserRouteWriteError> 
 }
 namespace pal::native_v1::bootstrap {
 namespace {
-// The exclusive runtime-root loan and the single reserved route attempt
-// serialize this file Owner. Its worker sees values only, not the channel.
-class UserRouteWriteAwaitable final : public flux_foundry::fast_awaitable_base<UserRouteWriteAwaitable, RouteWriteResult, UserRouteWriteError> {
-  std::optional<UserRouteWriteJob> job_;
-  std::optional<RouteWriteResult> result_;
+// Both channel jobs move all work to the FF worker. Only the loop joins a result.
+RouteWriteResult execute(UserRouteWriteJob job) noexcept {
+  channel::UserRouteOwner owner(job.root);
+  RouteWriteResult result{owner.save(std::move(job.route))};
+  if(job.ordinary && result.saved.failure.ok()) {
+    // A role workspace cannot receive the resident's background results.
+    auto marker = job.root + "/role_pack.json";
+    struct stat st{};
+    if(::lstat(marker.c_str(), &st) != 0) {
+      if(errno == ENOENT) result.inbox = background::read(std::move(job.root));
+      else result.inbox.status.system = errno;
+    }
+  }
+  return result;
+}
+struct EventJob {
+  uv_loop_t* loop;
+  std::unique_ptr<TaskEventSource> source;
+  std::string claim;
+  TaskDisposition disposition = TaskDisposition::refused;
+};
+struct EventReply {
+  std::unique_ptr<TaskEventSource> source;
+  TaskRead result;
+};
+EventReply execute(EventJob job) noexcept {
+  TaskRead result = job.claim.empty() ? job.source->take() : TaskRead{job.source->settle(std::move(job.claim), job.disposition)};
+  return {std::move(job.source), std::move(result)};
+}
+template <class Job, class Result> class ChannelWork final : public flux_foundry::fast_awaitable_base<ChannelWork<Job, Result>, Result, UserRouteWriteError> {
+  std::optional<Job> job_;
+  std::optional<Result> result_;
   uv_work_t work_{};
   static void work(uv_work_t* request) noexcept {
-    auto* self = static_cast<UserRouteWriteAwaitable*>(request->data);
-    channel::UserRouteOwner owner(self->job_->root);
-    self->result_.emplace(RouteWriteResult{owner.save(std::move(self->job_->route))});
-    if(self->job_->ordinary && self->result_->saved.failure.ok()) {
-      // A role workspace cannot receive the resident's background results.
-      auto marker = self->job_->root + "/role_pack.json";
-      struct stat st{};
-      if(::lstat(marker.c_str(), &st) != 0) {
-        if(errno == ENOENT) self->result_->inbox = background::read(std::move(self->job_->root));
-        else self->result_->inbox.status.system = errno;
-      }
-    }
+    auto* self = static_cast<ChannelWork*>(request->data);
+    self->result_.emplace(execute(std::move(*self->job_)));
     OPENSSL_thread_stop();
   }
   static void joined(uv_work_t* request, int status) noexcept {
-    auto* self = static_cast<UserRouteWriteAwaitable*>(request->data);
+    auto* self = static_cast<ChannelWork*>(request->data);
     self->job_.reset();
     if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
     else self->resume(async_result_type(flux_foundry::error_tag, UserRouteWriteError{status ? status : UV_EIO}));
   }
 
 public:
-  using async_result_type = flux_foundry::result_t<RouteWriteResult, UserRouteWriteError>;
-  explicit UserRouteWriteAwaitable(flux_foundry::result_t<UserRouteWriteJob, UserRouteWriteError>&& input) noexcept {
+  using async_result_type = flux_foundry::result_t<Result, UserRouteWriteError>;
+  explicit ChannelWork(flux_foundry::result_t<Job, UserRouteWriteError>&& input) noexcept {
     if(input.has_value()) job_.emplace(std::move(input.value()));
   }
   bool available() const noexcept { return bool(job_); }
@@ -79,11 +96,13 @@ public:
     auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
     if(status) {
       job_.reset();
-      resume(async_result_type(flux_foundry::error_tag, UserRouteWriteError{status}));
+      this->resume(async_result_type(flux_foundry::error_tag, UserRouteWriteError{status}));
     }
     return 0;
   }
 };
+using UserRouteWriteAwaitable = ChannelWork<UserRouteWriteJob, RouteWriteResult>;
+using EventAwaitable = ChannelWork<EventJob, EventReply>;
 using Json = ir::Json;
 std::optional<std::string> session_id() noexcept {
   std::array<unsigned char, 16> bytes{};
@@ -234,7 +253,90 @@ class LocalResidentTextChannel::Impl {
       }
     }
   }
+  struct NoticeCredit {
+    HumanReplyRoute route;
+    std::string claim;
+  };
+  std::optional<NoticeCredit> notice_;
+  std::unique_ptr<TaskEventSource> events_;
+  uv_poll_t* event_poll_ = nullptr;
+  uv_timer_t* retry_timer_ = nullptr;
+  bool event_job_ = false;
+  void event_error(int status) noexcept {
+    if(!report_.system) report_.system = status;
+    stop_admission();
+    ingress_->stop();
+    wake();
+  }
+  void watch_events() noexcept {
+    if(phase_.state() != S::Serving) return;
+    int rc = uv_poll_start(event_poll_, UV_READABLE, [](uv_poll_t* poll, int status, int) {
+      auto* owner = static_cast<Impl*>(poll->data);
+      int rc = uv_poll_stop(poll);
+      if(status < 0 || rc) return owner->event_error(status < 0 ? status : rc);
+      if(owner->phase_.state() == S::Serving) owner->event_work();
+    });
+    if(rc) event_error(rc);
+  }
+  void event_join(EventAwaitable::async_result_type result) noexcept {
+    event_job_ = false;
+    wake();
+    if(!result.has_value()) return event_error(result.error().system);
+    auto reply = std::move(result.value());
+    events_ = std::move(reply.source);
+    if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
+      if(phase_.state() != S::Serving) return event_work(std::move(notice->claim), TaskDisposition::refused);
+      auto sent = socket_->task_notice(std::move(notice->route), std::move(notice->id), std::move(notice->text));
+      if(sent.accepted()) {
+        notice_.emplace(NoticeCredit{sent.route, std::move(notice->claim)});
+        admission(sent);
+      } else event_work(std::move(notice->claim), sent.code == LocalDeliveryCode::cleanup ? TaskDisposition::uncertain : TaskDisposition::refused);
+      return;
+    }
+    auto code = std::get<TaskPoll>(reply.result);
+    if(code == TaskPoll::failed) return event_error(UV_EPROTO);
+    if(phase_.state() != S::Serving) return;
+    if(code == TaskPoll::empty) return watch_events();
+    if(code == TaskPoll::advanced) return event_work();
+    auto status = uv_timer_start(
+        retry_timer_,
+        [](uv_timer_t* timer) {
+          auto* owner = static_cast<Impl*>(timer->data);
+          if(owner->phase_.state() == S::Serving) owner->event_work();
+        },
+        1000, 0);
+    if(status) event_error(status);
+  }
+  struct EventReceiver {
+    using value_type = EventAwaitable::async_result_type;
+    struct Mailbox {
+      mutable std::optional<value_type> reply;
+      void post(value_type value) const noexcept { reply.emplace(std::move(value)); }
+    };
+    lease::access::shared_access<Mailbox const> sink;
+    void emplace(value_type&& reply) noexcept { sink->post(std::move(reply)); }
+  };
+  // FF copies receivers. The sole join runs on this loop before the
+  // channel check callback, and can only post into its reserved slot.
+  EventReceiver::Mailbox event_mailbox_;
+  void event_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
+    if(event_job_ || !events_ || notice_) return event_error(UV_EPROTO);
+    event_job_ = true;
+    static constexpr auto blueprint =
+        flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
+    EventReceiver receiver{lease::access::make_ro(std::as_const(event_mailbox_))};
+    auto runner = flux_foundry::make_runner_view(blueprint, std::move(receiver));
+    if(!runner(EventJob{loop_, std::move(events_), std::move(claim), disposition}))
+      event_join(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
+    else if(event_mailbox_.reply) wake(); // Synchronous queue refusal needs another loop check.
+  }
   void delivery(LocalDeliveryReceipt receipt) noexcept {
+    if(notice_ && notice_->route == receipt.route) {
+      auto credit = std::exchange(notice_, {});
+      event_work(std::move(credit->claim), receipt.code == LocalDeliveryCode::ok ? TaskDisposition::accepted
+                                           : receipt.written                     ? TaskDisposition::uncertain
+                                                                                 : TaskDisposition::refused);
+    }
     if(receipt.kind == LocalDeliveryKind::preview || receipt.preview_bytes) {
       // An appended terminal shares one physical batch with its preview.
       // Count the preview's actual byte extent, not a second fake receipt.
@@ -742,6 +844,23 @@ class LocalResidentTextChannel::Impl {
     side_port_ = {};
     configuration_port_ = {};
     terminal_render_ = {};
+    if(event_poll_) {
+      auto* h = std::exchange(event_poll_, nullptr);
+      if(auto status = uv_poll_stop(h); status) {
+        report_.system = status;
+        report_.closed = false;
+      }
+      uv_close(reinterpret_cast<uv_handle_t*>(h), [](uv_handle_t* h) { delete reinterpret_cast<uv_poll_t*>(h); });
+    }
+    if(retry_timer_) {
+      auto* h = std::exchange(retry_timer_, nullptr);
+      if(auto status = uv_timer_stop(h); status) {
+        report_.system = status;
+        report_.closed = false;
+      }
+      uv_close(reinterpret_cast<uv_handle_t*>(h), [](uv_handle_t* h) { delete reinterpret_cast<uv_timer_t*>(h); });
+    }
+    events_.reset();
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
@@ -766,6 +885,7 @@ class LocalResidentTextChannel::Impl {
   void pump() noexcept {
     if(!on_owner() || !socket_) return;
     if(phase_.state() == S::Closing) return poll_close();
+    if(auto reply = std::exchange(event_mailbox_.reply, {})) event_join(std::move(*reply));
     constexpr unsigned budget = 16;
     collect_deliveries();
     collect_configuration();
@@ -775,7 +895,7 @@ class LocalResidentTextChannel::Impl {
     }
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
-      if(route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() ||
+      if(event_job_ || notice_ || route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() ||
          (configuration_ && configuration_->output_pending()))
         return;
       advance<E::Close>();
@@ -840,6 +960,20 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
+  bool attach_events(std::unique_ptr<TaskEventSource> source) noexcept {
+    if(!on_owner() || !source || event_poll_ || phase_.state() != S::Serving || source->descriptor() < 0) return false;
+    auto poll = std::unique_ptr<uv_poll_t>(new(std::nothrow) uv_poll_t{});
+    auto timer = std::unique_ptr<uv_timer_t>(new(std::nothrow) uv_timer_t{});
+    if(!poll || !timer || uv_poll_init(loop_, poll.get(), source->descriptor())) return false;
+    event_poll_ = poll.release();
+    event_poll_->data = this;
+    if(uv_timer_init(loop_, timer.get())) return false;
+    retry_timer_ = timer.release();
+    retry_timer_->data = this;
+    events_ = std::move(source);
+    watch_events();
+    return !report_.system;
+  }
   bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status,
              LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
@@ -1149,6 +1283,7 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
+bool LocalResidentTextChannel::attach_events(std::unique_ptr<TaskEventSource> source) noexcept { return impl_->attach_events(std::move(source)); }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
   return impl_->take_opening_context(binding, message);

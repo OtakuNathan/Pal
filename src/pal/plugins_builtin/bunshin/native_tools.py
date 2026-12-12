@@ -22,6 +22,7 @@ from pal.shared import RuntimeStatus
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolSession
 from pal.packages.uninstall import removal_record
+from pal.plugins_builtin.bunshin.native_events import NativeTaskEvents
 from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, mount_native_tool_provider
 
 
@@ -132,6 +133,7 @@ def register_owned_native_tools(
     owner.attach_manager()
     try:
         session = _mount_tools(register, runtime_root, owner.client, capture_delivery)
+        events = NativeTaskEvents(owner)
     except BaseException:
         owner.detach_manager()
         raise
@@ -141,6 +143,9 @@ def register_owned_native_tools(
             if session.close is not None:
                 session.close()
         finally:
-            owner.detach_manager()
+            try:
+                owner.detach_manager()
+            finally:
+                events.close()
 
-    return FacetToolSession(close=close, search_records=session.search_records)
+    return FacetToolSession(close=close, search_records=session.search_records, events=events.port)

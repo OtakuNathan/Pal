@@ -85,6 +85,24 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION PhysicalSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        notice = SPEC / "TaskNoticeSafety.tla"
+        check(notice, "task_notice", True)
+        source = notice.read_text()
+        for name, before, after, invariant in (
+            ("notice_route", r"/\ receipt' = pending", "", "ExactNoticeRoute"),
+            ("notice_partial", "IF success' THEN", "IF extent' > 0 THEN", "NoPartialAck"),
+            ("notice_close", '(event\' = "Close" => Idle)', "TRUE", "NoNoticeDebtAtClose"),
+            ("notice_stop", '     \\/ /\\ state = "Serving"', '     \\/ /\\ TRUE', "NoNewNoticeAfterStop"),
+        ):
+            if before not in source:
+                raise RuntimeError(f"missing mutant source: {name}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / notice.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION NoticeSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
         custody = SPEC / "QueuedHumanRouteCustody.tla"
         check(custody, "queued_route_custody")
         source = custody.read_text()

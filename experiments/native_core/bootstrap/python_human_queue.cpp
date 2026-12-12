@@ -55,6 +55,26 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       std::move(frame));
 }
 }
+template <> struct py_backend::converter<b::TaskRead> {
+  static optional<b::TaskRead> from(context_t& ctx, PyObject* row) {
+    if(PyLong_CheckExact(row)) {
+      auto code = unsigned_value(row);
+      if(!code || *code > static_cast<unsigned>(b::TaskPoll::failed)) return {};
+      return b::TaskRead{static_cast<b::TaskPoll>(*code)};
+    }
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 7) return {};
+    std::array<std::string, 7> fields;
+    for(Py_ssize_t i = 0; i < 7; ++i) {
+      auto text = string_value(ctx, PyTuple_GET_ITEM(row, i));
+      if(!text || text->empty() || text->find('\0') != text->npos || text->size() > 16 * 1024 * 1024) return {};
+      fields[i] = std::move(*text);
+    }
+    return b::TaskRead{b::TaskNotice{std::move(fields[0]),
+                                     std::move(fields[1]),
+                                     std::move(fields[2]),
+                                     {std::move(fields[3]), std::move(fields[4]), std::move(fields[5]), std::move(fields[6]), {}}}};
+  }
+};
 template <> struct py_backend::converter<mutation::Request> {
   static PyObject* to(context_t& ctx, mutation::Request request) {
     return Py_BuildValue("(INN)", static_cast<unsigned>(request.action), converter<std::string>::to(ctx, std::move(request.provider)),
@@ -1082,6 +1102,30 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
   }
   return manifest;
 }
+class PythonTaskEvents final : public TaskEventSource {
+  std::string root_;
+  int descriptor_;
+
+public:
+  PythonTaskEvents(std::string root, int fd) : root_(std::move(root)), descriptor_(fd) {}
+  int descriptor() const noexcept override { return descriptor_; }
+  TaskRead take() noexcept override {
+    return checked(TaskRead{TaskPoll::failed}, [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::take_task_event, Backend::context_t>(module);
+      return portal::call_take_task_event(port, root_);
+    });
+  }
+  TaskPoll settle(std::string claim, TaskDisposition code) noexcept override {
+    int result = checked(-1, [&] {
+      const char* module = tool_facet_module;
+      auto port = portal::import_from<portal::import_symbols::settle_task_event, Backend::context_t>(module);
+      return portal::call_settle_task_event(port, root_, std::move(claim), static_cast<unsigned>(code));
+    });
+    if(result == static_cast<int>(TaskPoll::advanced) || result == static_cast<int>(TaskPoll::retry)) return static_cast<TaskPoll>(result);
+    return TaskPoll::failed;
+  }
+};
 class PythonToolFacet final : public ToolFacet {
   const std::string root_;
   const bool deliver_;
@@ -1243,13 +1287,26 @@ public:
       (void)lifecycle;
       (void)settle;
       (void)close;
-      return portal::call_open_tool_facet(open, std::move(root), std::move(mount.owned_provider)) == 0;
+      return portal::call_open_tool_facet(open, root, mount.owned_provider) == 0;
     });
     if(!opened) {
       cleanup_ok_ = false;
       return {};
     }
-    return {std::move(facet), std::move(retirement)};
+    std::unique_ptr<TaskEventSource> events;
+    if(!mount.owned_provider.empty()) {
+      int fd = checked(-2, [&] {
+        const char* module = tool_facet_module;
+        auto port = portal::import_from<portal::import_symbols::task_event_descriptor, Backend::context_t>(module);
+        return portal::call_task_event_descriptor(port, root);
+      });
+      if(fd >= 0) events.reset(new(std::nothrow) PythonTaskEvents(std::move(root), fd));
+      if(fd != -1 && !events) {
+        if(!retirement->close()) cleanup_ok_ = false;
+        return {};
+      }
+    }
+    return {std::move(facet), std::move(retirement), std::move(events)};
   }
   bool retire(bool all_joined) noexcept override {
     if(!options_) return all_joined;

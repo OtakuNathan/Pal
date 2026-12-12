@@ -21501,3 +21501,28 @@ including a committed ACK with a lost reply, conflicting dispositions,
 untrusted nested IDs and negative or malformed replies. These checks cover
 the producer and settlement adapter. The resident still needs a native
 event drain and a per-part physical channel completion.
+
+### 2026-12-12 — Resident socket completion for plain Manager notices
+
+An exclusively attached Manager exposes a readiness descriptor and one
+event loan through Portal. The resident runs take and settle on FF workers
+and reserves the exact socket route until its write completion arrives.
+Shutdown drains both loans. A refused route leaves the delivery pending
+and rotates its task behind independent work. An ambiguous write requires
+uncertainty settlement. A successful socket write confirms channel
+acceptance only. It cannot establish that a human read the message.
+
+The private installed-package test starts a real workflow with a loopback
+model, submits an external product in a fixture worktree and observes the
+terminal notification in the opening socket session, the primary part
+receipt and the durable delivered status. Linux checks include 384 focused
+pytest cases, 11 native
+tests, 22 delivery and 54 socket group TLC checks with expected mutant
+counterexamples. The task notice model extends the generated channel
+phase and checks route identity, incomplete writes, draining and closure.
+The extra refusal fixture exercises per-task ordering across retries.
+
+External providers, attachments and actionable notifications remain outside
+this socket path. Their Manager rows stay unclaimed. A local part receipt
+bridges an ACK retry within this attachment only. A process crash between
+the write and durable receipt still precludes an exactly-once guarantee.

@@ -100,3 +100,12 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(close_tool_facet)
     DECL_CALLABLE(int, std::string)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(task_event_descriptor)
+    DECL_CALLABLE(int, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(take_task_event)
+    DECL_CALLABLE(::pal::native_v1::bootstrap::TaskRead, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(settle_task_event)
+    DECL_CALLABLE(int, std::string, std::string, unsigned)
+END_CALLABLE_GROUP

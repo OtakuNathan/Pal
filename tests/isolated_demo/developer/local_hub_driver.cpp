@@ -107,6 +107,67 @@ void attached_and_retired() {
   assert(owner.deliver(route, "fixture", {c::MessageEnd{}}).code == b::LocalDeliveryCode::wrong_route);
   assert(!::close(fd));
 }
+void task_notices() {
+  Root root;
+  Loop loop;
+  b::LocalHumanSocket owner(&loop.loop);
+  assert(!owner.start(root.path()));
+  auto fd = send_human(root.socket());
+  auto message = opening(&loop.loop, owner);
+  auto route = message.envelope.route;
+  auto target = owner.user_route(route, "fixture", "resident", true);
+  assert(target);
+  assert(owner.task_notice(*target, "d1", "wait").code == b::LocalDeliveryCode::busy);
+  auto drain = [&](b::LocalDeliveryAdmission sent) {
+    assert(sent.accepted());
+    for(unsigned i = 0; i < 1000; ++i) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      if(auto receipt = owner.take_delivery()) {
+        assert(receipt->route == sent.route && receipt->code == b::LocalDeliveryCode::ok && receipt->written == sent.total);
+        std::vector<std::uint8_t> data(sent.total);
+        assert(::recv(fd, data.data(), data.size(), MSG_WAITALL) == static_cast<ssize_t>(data.size()));
+        return data;
+      }
+    }
+    std::abort();
+  };
+  drain(owner.deliver(route, "fixture", {c::MessageEnd{}}));
+  auto wrong = *target;
+  wrong.scope += "other";
+  assert(owner.task_notice(wrong, "d1", "secret").code == b::LocalDeliveryCode::wrong_route);
+  wrong = *target;
+  wrong.reply_target = "{}";
+  assert(owner.task_notice(wrong, "d1", "secret").code == b::LocalDeliveryCode::wrong_route);
+  assert(owner.task_notice(*target, "", "hello").code == b::LocalDeliveryCode::invalid_frame);
+  auto sent = owner.task_notice(*target, "d1", "task done");
+  assert(sent.route.scope == route.scope && sent.route.request != route.request);
+  assert(owner.task_notice(*target, "d2", "next").code == b::LocalDeliveryCode::busy);
+  auto bytes = drain(sent);
+  std::size_t pos = 0;
+  for(auto kind : {"text_delta", "done"}) {
+    assert(bytes.size() - pos >= 4);
+    std::size_t size = 0;
+    for(int n = 0; n < 4; ++n) size = size * 256 + bytes[pos++];
+    assert(size <= bytes.size() - pos);
+    auto packet = ir::Json::from_msgpack(bytes.begin() + pos, bytes.begin() + pos + size, true, false);
+    assert(packet.is_object() && packet["type"] == kind && packet["request_id"] == "task-notification:d1");
+    if(packet["type"] == "text_delta") assert(packet["text"] == "task done");
+    pos += size;
+  }
+  assert(pos == bytes.size() && !owner.output_pending());
+  assert(!::close(fd));
+  auto other = send_human(root.socket());
+  auto next = opening(&loop.loop, owner);
+  assert(next.envelope.route.scope != route.scope);
+  fd = other;
+  drain(owner.deliver(next.envelope.route, "fixture", {c::MessageEnd{}}));
+  for(unsigned i = 0; i < 20; ++i) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    (void)owner.take();
+  }
+  assert(owner.task_notice(*target, "d3", "secret").code == b::LocalDeliveryCode::wrong_route);
+  assert(!owner.close() && !::close(other));
+}
 void asynchronous_close_and_reuse() {
   Root root;
   Loop loop;
@@ -357,6 +418,7 @@ void existing_hub_is_not_rebound() {
 }
 int main() {
   attached_and_retired();
+  task_notices();
   asynchronous_close_and_reuse();
   refused_bind();
   stable_resident_directory();

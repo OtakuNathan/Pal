@@ -6,6 +6,7 @@
 #include "../channel/hub_directory.hpp"
 #include "../persistence/values.hpp"
 #include "pal_native/utf8_whitespace.hpp"
+#include "pal_native/utf8_validate.hpp"
 #include <array>
 #include <filesystem>
 #include <sys/socket.h>
@@ -400,6 +401,7 @@ struct Peer {
   DialogueIngress ingress;
   SocketReplyOutbox outbox;
   bool retire_after_output = false;
+  std::string observed_session;
   std::optional<Parsed> deferred;
   std::optional<HumanImmediateControl> deferred_control;
   Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
@@ -649,6 +651,33 @@ public:
     auto bytes = std::get<WireBatch>(std::move(packed));
     if(peer.outbox.available()) return peer.outbox.begin(route, std::move(bytes));
     return peer.outbox.append_terminal(route, std::move(bytes));
+  }
+  bool remember_session(HumanReplyRoute route, std::string session) noexcept {
+    if(outstanding_ != route && immediate_route_ != route && side_route_ != route) return false;
+    for(auto& peer : peers_) {
+      if(!peer || peer->scope != route.scope) continue;
+      if(!peer->observed_session.empty() && peer->observed_session != session) return false;
+      peer->observed_session = std::move(session);
+      return true;
+    }
+    return false;
+  }
+  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string delivery_id, std::string text) noexcept {
+    if(profile_ != SocketProfile::human || (phase_.state() != S::Reading && phase_.state() != S::Paused)) return {LocalDeliveryCode::wrong_route, {}};
+    if(reserved()) return {LocalDeliveryCode::busy, {}};
+    auto parsed = ir::parse_json(std::move(route.reply_target));
+    auto* target = std::get_if<Json>(&parsed);
+    if(!target || !target->is_object()) return {LocalDeliveryCode::wrong_route, {}};
+    for(auto& peer : peers_) {
+      if(!peer || peer->retire_after_output || peer->observed_session.empty()) continue;
+      auto expected = "socket:" + route.endpoint + ":" + peer->observed_session;
+      if(route.scope != expected || target->value("session_id", Json{}) != peer->observed_session || target->value("control_scope_key", Json{}) != expected)
+        continue;
+      if(!peer->outbox.available() || request_ == std::numeric_limits<std::uint64_t>::max()) return {LocalDeliveryCode::busy, {}};
+      return enqueue(*peer, {peer->scope, ++request_}, "task-notification:" + delivery_id,
+                     {{{"type", "text_delta"}, {"text", std::move(text)}}, {{"type", "done"}, {"finish_reason", "stop"}}});
+    }
+    return {LocalDeliveryCode::wrong_route, {}};
   }
   LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) {
     constexpr auto kind = LocalDeliveryKind::preview;
@@ -989,8 +1018,13 @@ public:
   LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) noexcept override { return transport_.present_delta(route, std::move(text)); }
   std::optional<LocalDeliveryReceipt> take_delivery() noexcept override { return transport_.take_delivery(); }
   bool output_pending() const noexcept override { return transport_.output_pending(); }
-  std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string session, bool) noexcept override {
+  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, std::string text) noexcept override {
+    return transport_.task_notice(std::move(route), std::move(id), std::move(text));
+  }
+  std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string session,
+                                             bool remember) noexcept override {
     session += "-" + std::to_string(route.scope);
+    if(remember && !transport_.remember_session(route, session)) return {};
     auto scope = "socket:" + endpoint + ":" + session;
     return HumanRouteFacts{Json{{"session_id", std::move(session)}, {"request_id", std::move(request)}, {"control_scope_key", scope}}.dump(), std::move(scope)};
   }
@@ -1424,6 +1458,27 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
   return admitted;
 }
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
+LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, std::string id, std::string text) noexcept {
+  if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return {LocalDeliveryCode::wrong_route, {}};
+  if(id.empty() || id.size() > 256 || id.find('\0') != id.npos || !utf8::valid_utf8(id) || text.empty() || text.find('\0') != text.npos ||
+     !utf8::valid_utf8(text))
+    return {LocalDeliveryCode::invalid_frame, {}};
+  if(text.size() > max_wire) return {LocalDeliveryCode::frame_limit, {}};
+  for(std::size_t index = 0; index < impl_->slots_.size(); ++index) {
+    auto& slot = *impl_->slots_[index];
+    if(slot.kind != route.channel || !slot.admitted(impl_->directory_) || slot.hub.endpoint() != std::optional<std::string>{route.endpoint}) continue;
+    if(slot.credits.size() >= 64) return {LocalDeliveryCode::busy, {}};
+    auto value = slot.transport->task_notice(std::move(route), std::move(id), std::move(text));
+    if(!value.accepted()) return value;
+    if(!Impl::belongs(index, value.route) || value.kind != LocalDeliveryKind::terminal || slot.credits.contains({value.route.scope, value.route.request}) ||
+       !slot.record(value)) {
+      impl_->transport_fault_ = true;
+      return {LocalDeliveryCode::cleanup, {}};
+    }
+    return value;
+  }
+  return {LocalDeliveryCode::wrong_route, {}};
+}
 LocalDeliveryCode LocalHumanSocket::maintenance_notice(channel::UserRoute route, MaintenanceNoticeDone done) noexcept {
   if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_ || !done) return LocalDeliveryCode::wrong_route;
   for(auto const& slot : impl_->slots_) {

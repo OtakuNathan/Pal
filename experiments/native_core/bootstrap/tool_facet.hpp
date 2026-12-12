@@ -1,5 +1,6 @@
 #pragma once
 #include "tool_execution_port.hpp"
+#include "task_event.hpp"
 #include "../execution/discovery_catalog.hpp"
 #include "../execution/dispatch_index.hpp"
 #include "../execution/frozen_surface.hpp"
@@ -82,6 +83,7 @@ public:
 struct ToolFacetScope {
   std::unique_ptr<ToolFacet> facet;
   std::unique_ptr<ToolFacetRetirement> retirement;
+  std::unique_ptr<TaskEventSource> events{};
 };
 
 // Pure C++ native tool registration (works with zero Python interpreter).

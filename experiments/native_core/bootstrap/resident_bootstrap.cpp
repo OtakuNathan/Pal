@@ -1365,6 +1365,7 @@ public:
       return false;
     }
     ticket_ = transferred->ticket;
+    std::unique_ptr<TaskEventSource> events;
     auto sink = std::make_unique<LocalResidentTextChannel>();
     auto* socket = sink.get(); // synchronous startup-only borrow
     if(!effects_.attach(loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
@@ -1396,6 +1397,7 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
           return false;
         }
+        events = std::move(scope.events);
         tool_options.facet = std::move(scope.facet);
         // Resolve on the owner loop for each invocation. The FF worker
         // receives an owning operation, never this or the mutable directory.
@@ -1535,6 +1537,10 @@ public:
              return control_frames(HumanResidentReply{std::get<HumanFailed>(std::move(selected))}, false, false);
            })) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
+      return false;
+    }
+    if(events && !socket->attach_events(std::move(events))) {
+      report({{"event", "error"}, {"stage", "native_event_source_start"}});
       return false;
     }
     if(!report({{"event", "ready"},

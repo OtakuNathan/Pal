@@ -186,7 +186,7 @@ class BunshinManagerProvider:
             for item in events
         )
 
-    def drain_events_sync(self, *, limit: int = 20) -> dict[str, Any]:
+    def drain_events_sync(self, *, limit: int = 20, eligible: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any]:
         with self._buffer_lock:
             candidates = list(self._buffered_events)
             inflight = set(self._inflight_event_keys)
@@ -198,9 +198,13 @@ class BunshinManagerProvider:
             prepared = self._prepare_delivery_event(item)
             if prepared is None:
                 continue
-            events.append(prepared)
+            if eligible is not None and not eligible(prepared):
+                continue
             with self._buffer_lock:
+                if key in self._inflight_event_keys or key not in self._seen_event_keys:
+                    continue
                 self._inflight_event_keys.add(key)
+            events.append(prepared)
             if len(events) >= max(1, int(limit)):
                 break
         with self._buffer_lock:
@@ -215,20 +219,28 @@ class BunshinManagerProvider:
         return False
 
     def mark_background_delivery_uncertain(self, event: dict[str, Any]) -> None:
-        from pal.foundation.background_inbox import BackgroundInbox
+        self.mark_delivery_uncertain(event, background=True)
+
+    def mark_delivery_uncertain(self, event: dict[str, Any], *, background: bool) -> None:
         try:
-            BackgroundInbox(self.runtime_root).update_delivery(str(event["workflow_id"]), "unknown")
+            if background:
+                from pal.foundation.background_inbox import BackgroundInbox
+                BackgroundInbox(self.runtime_root).update_delivery(str(event["workflow_id"]), "unknown")
             result = self.client.request_sync("mark_task_delivery_uncertain", {"delivery_id": event["delivery_id"]})
             if result.get("settled") is not True:
                 raise RuntimeError("Manager did not confirm uncertain delivery")
         except Exception:
-            self._release_event_claim(event)
+            self.release_event_claim(event)
             raise
         self._discard_buffered_event(event)
 
-    def _release_event_claim(self, event: dict[str, Any]) -> None:
+    def release_event_claim(self, event: dict[str, Any]) -> None:
         with self._buffer_lock:
-            self._inflight_event_keys.discard(self._buffered_event_key(event))
+            key = self._buffered_event_key(event)
+            self._inflight_event_keys.discard(key)
+            # One unavailable route cannot starve later independent tasks.
+            if self.exclusive_attachment and event.get("task_id"):
+                self._buffered_events.sort(key=lambda row: row.get("task_id") == event["task_id"])
         if self.event_notify is not None:
             try:
                 self.event_notify()
@@ -266,7 +278,7 @@ class BunshinManagerProvider:
             if not delivery_id:
                 self._discard_buffered_event(event)
             else:
-                self._release_event_claim(event)
+                self.release_event_claim(event)
             return False
         try:
             if (event.get("event_kind") == "workflow_terminal" or event.get("role") == "workflow") and channel_result_requested(event):
@@ -283,7 +295,7 @@ class BunshinManagerProvider:
         except Exception as exc:
             # Retain accepted part keys so retrying the ACK cannot resend them.
             self.last_error = f"Manager delivery acknowledgement failed: {type(exc).__name__}"
-            self._release_event_claim(event)
+            self.release_event_claim(event)
             return False
         self._discard_buffered_event(event)
         return True
@@ -322,11 +334,15 @@ class BunshinManagerProvider:
             "list_task_delivery_parts",
             {"delivery_id": delivery_id},
         )
-        return local | {
-            str(item)
-            for item in list(result.get("parts") or ())
-            if str(item).strip()
-        }
+        parts = result.get("parts")
+        if not isinstance(parts, (list, tuple)) or any(not isinstance(item, str) or not item.strip() for item in parts):
+            raise RuntimeError("Manager returned invalid delivery parts")
+        # Repeat the receipt, never the channel send, if an earlier part ACK
+        # did not reach the durable store.
+        for key in sorted(local.difference(parts)):
+            if not self.settle_event_part(event, key):
+                raise RuntimeError("Manager did not confirm accepted delivery part")
+        return local.union(parts)
 
     def settle_event_part(self, event: dict[str, Any], part_key: str) -> bool:
         delivery_id = str(event.get("delivery_id") or "").strip()
@@ -368,6 +384,16 @@ class BunshinManagerProvider:
         task_id = str(item.get("task_id") or "")
         binding_row = self._event_repository.delivery_bindings.read_task_delivery(task_id)
         binding = dict(item.get("frozen_delivery_binding") or (binding_row or {}).get("current") or {})
+        if self.exclusive_attachment and self.native_model_service:
+            # The native Hub checks current endpoint membership and the live
+            # session. Never resolve the task against the latest active user.
+            if not binding:
+                return None
+            item["payload"] = {**dict(item.get("payload") or {}), "route": {
+                "endpoint_id": binding.get("channel_id"), "channel_kind": binding.get("channel_kind"),
+                "reply_target": binding.get("reply_target"), "control_scope_key": binding.get("control_scope_key"),
+            }}
+            return item
         route = self._live_route_for_binding(binding)
         if route is None and not item.get("frozen_delivery_binding"):
             route = self._recovery_socket_route(delivery_id)

@@ -1,6 +1,7 @@
 #pragma once
 #include "dialogue_effects.hpp"
 #include "local_socket.hpp"
+#include "task_event.hpp"
 #include "../control/command_lexer.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -90,6 +91,7 @@ public:
   [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
+  [[nodiscard]] bool attach_events(std::unique_ptr<TaskEventSource>) noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;

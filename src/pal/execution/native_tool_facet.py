@@ -141,6 +141,16 @@ class _RegisteredTool:
     background_reader: bool = False
 
 
+TaskEventPacket = tuple[str, str, str, str, str, str, str]
+
+
+@dataclass(frozen=True)
+class FacetTaskEvents:
+    descriptor: int
+    take: Callable[[], int | TaskEventPacket]
+    settle: Callable[[str, int], int]
+
+
 @dataclass(frozen=True)
 class FacetToolSession:
     """Optional provider return value: teardown plus compiled discovery facts.
@@ -152,6 +162,7 @@ class FacetToolSession:
 
     close: Callable[[], None] | None = None
     search_records: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    events: FacetTaskEvents | None = None
 
 
 @dataclass
@@ -166,6 +177,7 @@ class _RootToolSession:
     # The turns this facet has begun and not ended, and the scope it files a turn's data under.
     active_turns: dict[str, tuple[str, str, str, str] | None] = field(default_factory=dict)
     delivery_reader: bool = False
+    events: FacetTaskEvents | None = None
     scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
     loop: asyncio.AbstractEventLoop | None = None
@@ -305,6 +317,10 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
     if pending.keys() & session.tools.keys():
         raise ValueError("duplicate tool alias across providers")
     if isinstance(result, FacetToolSession):
+        if result.events is not None:
+            if entry != session.owned_provider or session.events is not None or result.events.descriptor < 0:
+                raise ValueError("invalid event producer attachment")
+            session.events = result.events
         for alias, record in result.search_records.items():
             if alias not in pending:
                 raise ValueError(f"search record outside provider: {alias}")
@@ -564,6 +580,26 @@ def run_on_facet_loop(root: str, awaitable: Awaitable[Any]) -> Any:
         raise TypeError("the facet runs coroutine handlers only")
     session = _SESSIONS[_canonical_root(root)]
     return asyncio.run_coroutine_threadsafe(awaitable, _facet_loop(session)).result()
+
+
+def _task_events(root: str) -> FacetTaskEvents | None:
+    with _LOCK:
+        return _SESSIONS[_canonical_root(root)].events
+
+
+def task_event_descriptor(root: str) -> int:
+    events = _task_events(root)
+    return events.descriptor if events else -1
+
+
+def take_task_event(root: str) -> int | TaskEventPacket:
+    events = _task_events(root)
+    return events.take() if events else 3
+
+
+def settle_task_event(root: str, claim: str, disposition: int) -> int:
+    events = _task_events(root)
+    return events.settle(claim, disposition) if events else 3
 
 
 def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import select
 import signal
+import socket
+import time
 import sqlite3
 import subprocess
 import tempfile
@@ -14,6 +16,7 @@ import pytest
 
 from pal.execution import native_tool_facet as facet
 from pal.plugins.settings import PluginSettings
+from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
 from tests.isolated_demo.developer.test_native_active_tools import (
     _message_texts, _read_ready_event, _send_socket_turn, _start_model_server,
     _text_reply, _tool_calls_reply,
@@ -165,7 +168,60 @@ def test_exclusive_manager_registration_preserves_foreign_owner(tmp_path, monkey
     assert provider.process is None
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window"])
+def _deliver_external_note(root, client):
+    from pal.bunshin.contracts import AggregateType
+    from pal.bunshin.service import BunshinWorkflowService
+    from pal.bunshin.workspace_git import _git
+    from tests.test_bunshin_background_engine import commit
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(15)
+        peer.connect(str(root / "pal.sock"))
+        with peer.makefile("rb") as stream:
+            peer.sendall(pack_sidecar_message(dict(type="user_message", request_id="req-1", text="Prepare a note.", attachments=[])))
+            frames = []
+            while not frames or frames[-1]["type"] not in {"done", "llm_done", "error"}:
+                frames.append(read_sidecar_message_sync(stream))
+            assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
+            service = BunshinWorkflowService(root)
+            workflow_id, = service.repository.queries.workflow_ids()
+            deadline = time.monotonic() + 15
+            while True:
+                nodes = service.repository.queries.list_workflow_snapshots(workflow_id)
+                waiting = [n for n in nodes if n.aggregate_type == AggregateType.DAG_NODE_RUN and n.state == "WAITING_PRODUCT"]
+                if waiting:
+                    break
+                assert time.monotonic() < deadline, [(n.aggregate_type, n.state) for n in nodes]
+                time.sleep(0.05)
+            node, = waiting
+            clone = root / "external-note"
+            _git(root, "clone", str(root / "data/bunshin/general/research"), str(clone))
+            candidate = commit(clone, "note.md", "private working note")
+            client.request_sync("submit_external_product", {
+                "workflow_id": workflow_id, "node_run_id": node.aggregate_id,
+                "generation": node.payload["graph_generation"], "submission_id": "external-1",
+                "repository": str(clone), "commit_sha": candidate, "result_text": "Observation complete",
+            })
+            text = read_sidecar_message_sync(stream)
+            done = read_sidecar_message_sync(stream)
+            assert text["type"] == "text_delta" and text["text"] == "Observation complete", text
+            assert text["request_id"].startswith("task-notification:")
+            assert done["type"] == "done" and done["request_id"] == text["request_id"]
+            store = service.repository.deliveries
+            task_id = service.resolve_task_selector(selector="research", actor="pal")
+            deadline = time.monotonic() + 10
+            while True:
+                row = store.latest_task_delivery(task_id=task_id, workflow_id=workflow_id, event_kind="workflow_terminal")
+                if row and row["status"] == "delivered":
+                    assert text["request_id"] == "task-notification:" + row["delivery_id"]
+                    assert store.delivered_task_delivery_parts(row["delivery_id"]) == ("primary",)
+                    break
+                assert time.monotonic() < deadline, row and row["status"]
+                time.sleep(0.05)
+            return frames
+
+
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -185,12 +241,12 @@ def test_installed_resident_owns_declared_manager(scenario):
 
     def respond(req):
         requests.append(req)
-        if scenario == "submit":
+        if scenario in {"submit", "notify"}:
             if len(requests) == 1:
                 return _tool_calls_reply("start", [("task", "start_bunshin_workflow", {
                     "title": "research", "profile": "general.generic", "workspace": {"kind": "managed_git"},
-                    "goal": "Write a note", "execution_mode": "direct", "result_recipient": "resident",
-                    "role_overrides": {"implementation": None}, "task_spec": {"deliverable_paths": ["note.md"]},
+                    "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel" if scenario == "notify" else "resident",
+                    "role_overrides": {"implementation": None}, "task_spec": {"objective": "Write a note"},
                 })])
             return _text_reply("finished", "Submission checked.")
         if len(requests) == 1:
@@ -239,8 +295,9 @@ def test_installed_resident_owns_declared_manager(scenario):
                 if scenario == "small_window":
                     frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
                     assert not requests and "context capacity" in frames[-1]["error_text"]
-                elif scenario == "submit":
-                    frames = _send_socket_turn(root / "pal.sock", "Create the research task with an external product.")
+                elif scenario in {"submit", "notify"}:
+                    frames = (_deliver_external_note(root, client) if scenario == "notify" else
+                              _send_socket_turn(root / "pal.sock", "Create the research task with an external product."))
                     assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
                     assert len(requests) == 2
                     assert "bunshin workflow created" in _message_texts(requests[1]), _message_texts(requests[1])[-1200:]
@@ -249,7 +306,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                     frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
                     assert "Catalog complete." in "".join(f.get("text") or "" for f in frames), frames
                 assert client.health_sync()["manager_pid"] == health["manager_pid"]
-                if scenario == "submit":
+                if scenario in {"submit", "notify"}:
                     from pal.bunshin.service import BunshinWorkflowService
 
                     service = BunshinWorkflowService(root)
@@ -269,7 +326,7 @@ def test_installed_resident_owns_declared_manager(scenario):
     finally:
         server.shutdown()
         server.server_close()
-    if scenario in {"submit", "small_window"}:
+    if scenario in {"submit", "small_window", "notify"}:
         return
     assert len(requests) == 3 and "Bunshin catalog:" in _message_texts(requests[1])
     assert "Bunshin task search:" in _message_texts(requests[2])

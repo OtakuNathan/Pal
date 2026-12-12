@@ -1,0 +1,25 @@
+#pragma once
+#include "../channel/user_route.hpp"
+#include <memory>
+#include <string>
+#include <variant>
+
+namespace pal::native_v1::bootstrap {
+// Only an attached producer can transfer a notification. Each accepted
+// packet carries a private, single-use settlement key distinct from the
+// delivery's stable, public correlation.
+struct TaskNotice {
+  std::string claim, id, text;
+  channel::UserRoute route;
+};
+enum class TaskPoll : unsigned { empty, advanced, retry, failed };
+enum class TaskDisposition : unsigned { accepted = 1, refused, uncertain };
+using TaskRead = std::variant<TaskPoll, TaskNotice>;
+class TaskEventSource {
+public:
+  virtual ~TaskEventSource() = default;
+  virtual int descriptor() const noexcept = 0;
+  virtual TaskRead take() noexcept = 0;
+  virtual TaskPoll settle(std::string claim, TaskDisposition disposition) noexcept = 0;
+};
+}

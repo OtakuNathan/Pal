@@ -106,3 +106,82 @@ def test_lost_uncertain_receipt_does_not_authorize_a_second_send(tmp_path, deliv
     assert not provider.begin_background_delivery(payload)
     assert replies == [True, True] and not provider.has_pending_events()
     assert inbox.pending()[0]["delivery_status"] == "unknown"
+
+
+@pytest.mark.parametrize("disposition", [1, 3])
+def test_native_notice_claim_replays_only_the_receipt(tmp_path, delivery, monkeypatch, disposition):
+    from pal.plugins_builtin.bunshin.native_events import ADVANCED, EMPTY, FAILED, RETRY, NativeTaskEvents
+
+    store, event, payload = delivery
+    provider = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    packet = {**event, "payload": {"summary": "done", "route": {
+        "endpoint_id": "local", "channel_kind": "socket", "control_scope_key": "opaque", "reply_target": {"session_id": "one"},
+    }}}
+    monkeypatch.setattr(provider, "_prepare_delivery_event", lambda item: item)
+    operations = []
+
+    def request(method, params):
+        key = params["delivery_id"]
+        if method == "list_task_delivery_parts":
+            return {"parts": store.delivered_task_delivery_parts(key)}
+        operations.append(method)
+        if len(operations) == 1:
+            raise TimeoutError("lost before reaching Manager")
+        if method == "ack_task_delivery_part":
+            return {"acknowledged": store.acknowledge_task_delivery_part(key, params["part_key"])}
+        if method == "ack_task_delivery":
+            return {"acknowledged": store.acknowledge_task_delivery(key)}
+        assert method == "mark_task_delivery_uncertain"
+        return {"settled": store.mark_task_delivery_uncertain(key)}
+
+    monkeypatch.setattr(provider.client, "request_sync", request)
+    events = NativeTaskEvents(provider)
+    try:
+        provider._buffer_event(packet)
+        claim, identity, text, *_ = events.take()
+        assert identity == payload["delivery_id"] and text == "done"
+        assert events.take() == FAILED and events.settle("wrong", disposition) == FAILED and not operations
+        assert events.settle(claim, disposition) == RETRY
+        assert events.settle(claim, disposition) == FAILED
+        assert events.take() == ADVANCED and events.take() == EMPTY
+        assert not store.list_pending_task_deliveries()
+        if disposition == 1:
+            assert operations == ["ack_task_delivery_part", "ack_task_delivery_part", "ack_task_delivery"]
+        else:
+            assert operations == ["mark_task_delivery_uncertain"] * 2
+    finally:
+        events.close()
+
+
+def test_native_refusal_preserves_claim_order_and_skips_unsupported_events(tmp_path, delivery, monkeypatch):
+    from pal.plugins_builtin.bunshin.native_events import REFUSED, RETRY, NativeTaskEvents
+
+    _, event, _ = delivery
+    owner = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    monkeypatch.setattr(owner, "_prepare_delivery_event", lambda item: item)
+    deferred = []
+
+    def request(method, params):
+        if method == "list_task_delivery_parts":
+            return {"parts": []}
+        assert method == "defer_task_delivery"
+        deferred.append(params["delivery_id"])
+        return {"deferred": True}
+
+    monkeypatch.setattr(owner.client, "request_sync", request)
+    route = {"endpoint_id": "local", "channel_kind": "socket", "control_scope_key": "opaque",
+             "reply_target": {"session_id": "one"}}
+    events = NativeTaskEvents(owner)
+    try:
+        for key, task in (("file", "c"), ("first", "a"), ("later", "a"), ("other", "b")):
+            body = {"route": route, "summary": key, "attachments": ["file"] if key == "file" else []}
+            owner._buffer_event({**event, "delivery_id": key, "task_id": task, "payload": body})
+        for expected in ("first", "other", "first"):
+            token, identity, *_ = events.take()
+            assert identity == expected
+            assert events.settle(token, REFUSED) == RETRY
+        assert deferred == ["first", "other", "first"]
+        assert owner.has_pending_events()
+        assert not owner._inflight_event_keys
+    finally:
+        events.close()
