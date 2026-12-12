@@ -32,7 +32,7 @@ from pal.bunshin.ipc import (
     ROLE_GATEWAY_TOKEN_ENV,
     BunshinRoleGatewayClient,
 )
-from pal.bunshin.llm_transport import ManagerProxyTransport
+from tests.legacy_role_transport import ManagerProxyTransport
 from pal.bunshin.prompt_adapter import render_bunshin_task_prompt
 from pal.bunshin.git_shim import GIT_TRAP_EXIT_CODE, _RoleGatewayClient, main as git_shim_main
 from pal.bunshin.user_interaction import BunshinUserInteractionPort

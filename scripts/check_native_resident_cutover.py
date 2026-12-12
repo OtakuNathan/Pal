@@ -67,7 +67,7 @@ PROBES = (
           "Root preparation must not instantiate a second resident."),
     Probe("6", "src/pal/bunshin/manager.py", "BunshinManager.__post_init__", ("NativeSemanticBroker.from_runtime_root", "LLMProxy"),
           "The Manager must not construct a second semantic or wire model service."),
-    Probe("6", "src/pal/bunshin/llm_semantic_proxy.py", "NativeSemanticBroker.from_runtime_root", ("LLMRuntime",),
+    Probe("6", "src/pal/bunshin/manager.py", "*", ("LLMRuntime", "MemoryService", "DirectEndpointTransport"),
           "Manager-side model requests must share the native Model contract."),
     Probe("6", "src/pal/eval_tools.py", "*", ("open_runtime", "build_runtime_app", "compose_runtime"),
           "The tools evaluation command must not reconstruct the whole Python resident."),
@@ -175,10 +175,11 @@ def audit_sources(root: Path) -> SourceAudit:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError, AttributeError):
         unreadable.append("pyproject.toml: project.scripts.pal")
 
-    retired_runner = "src/pal/bunshin/runner_components/runtime_build.py"
-    if (root / retired_runner).exists():
-        blockers.append(Finding("6", retired_runner, "<module>", "runtime_build", 1,
-                                "Retired Python role composition reappeared. Review its callers."))
+    for retired in ("runner_components/runtime_build.py", "llm_semantic_proxy.py", "llm_semantic_client.py", "llm_transport.py"):
+        path = "src/pal/bunshin/" + retired
+        if (root / path).exists():
+            blockers.append(Finding("6", path, "<module>", Path(retired).stem, 1,
+                                    "Retired Python role composition reappeared. Review its callers."))
 
     indexed: dict[str, _Calls | None] = {}
     for probe in PROBES:

@@ -20971,3 +20971,39 @@ in main.py, bootstrap/service.py and core/native_host.py. This count describes
 source matches, not calls observed in a native turn. The four CI batches,
 full TLC, full resident Memcheck and release acceptance were outside this
 focused check. No generated transition relation changed. No live activation.
+
+## 2026-12-12 — Public run, independent handoff and Bunshin Manager
+
+Public run delegates to the standalone binary (38588439). A missing binary
+is an error. The retired --python-core option requires a separate legacy
+installation. For offline comparison only, the harness uses isolated roots
+and clean legacy revision 27874658. The launch and architecture selection
+passed 75 tests. No installed host was changed.
+
+Both three-turn restart orders passed with explicit offline journal import
+and export (701bebf8). Legacy does not consume the mapped journal directly.
+The harness checks decoded state before starting the next process. Four
+shutdown cases passed, including lost response before headers with uncertain
+submission, nonzero exit and user-only history. The standalone binary SHA256
+was 46365988e3b293e1bb3cc95a60ffa0c1e09848bcf8c8e75836c83e8802fc6366.
+
+Local SSE fixture, 25 timed samples after warmup, same settled messages.
+The legacy run mounted built-ins and had a larger prompt. The native run had
+an empty inventory. These measurements cannot isolate the core speedup.
+
+| Host | p50 / p95 / p99 ms | RSS / PSS KiB |
+| --- | --- | --- |
+| Legacy | 81.87 / 134.86 / 139.55 | 217556 / 193061 |
+| Native | 1.68 / 2.49 / 3.57 | 33976 / 16499 |
+
+Manager no longer composes a second model service. Old stream implementations
+live under tests only. Role HTTP relay, checkpoint authentication, Memory
+source checks and workflow approval remain separate. The role selection
+passed 454 tests, followed by 33 focused checks and 172 tests after service
+validation was unified. These sets overlap. Both cold Manager profiles passed
+the isolated import check. Contract mypy passed 145 files.
+
+The binary probe observed the expected commands. The release gate still
+refuses 14 source matches across bootstrap/service.py (10), core/native_host.py
+(3) and eval_tools.py (1). The tools evaluation entry opens the Python runtime.
+Full CI, TLC, resident Memcheck and complete dogfood remain outstanding.

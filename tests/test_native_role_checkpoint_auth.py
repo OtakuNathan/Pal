@@ -274,16 +274,10 @@ def test_native_checkpoint_direct_authenticator_matches_bridge(tmp_path, opener)
 def test_actual_manager_binds_native_authenticator_without_starting_a_role(tmp_path, native_module, opener, monkeypatch):
     from pal.bunshin import checkpoint as legacy
     from pal.bunshin.manager import BunshinManager
-    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 
     # This tests only cold dependency composition. No model, role, tool
     # invocation or remote execution authority is opened.
     monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    from types import SimpleNamespace
-    from pal.llm.usage import LLMUsageLedger
-    # This fixture isolates the checkpoint/review owner from model construction.
-    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root",
-        classmethod(lambda cls, *args, **kwargs: SimpleNamespace(usage=LLMUsageLedger())))
     manager = BunshinManager(tmp_path, native_model_service=True)
     selected = manager.workflow_service.repository.role_sessions.checkpoint_opener
     assert isinstance(selected, NativeRoleCheckpointOpener)

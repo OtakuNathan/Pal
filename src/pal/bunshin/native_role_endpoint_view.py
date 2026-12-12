@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Protocol, cast
 
-from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.numeric_values import _optional_positive_int
 from pal.llm import EndpointResolver
 from pal.foundation.native_contracts import bind_native_factory
@@ -86,6 +86,26 @@ class NativeRoleOutputProjection:
 
 def _cap(value: int | None) -> int | None:
     return None if value is None else min(int(value), _CEILING)
+
+
+@dataclass
+class BunshinEndpointResolver(EndpointResolver):
+    max_output_tokens_override: int | None = None
+    initial_capture: tuple[LLMEndpointModel | LLMEndpointSpec, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.initial_capture is None:
+            super().__post_init__()
+            return
+        # Empty is an actual observed inventory, not permission to re-read.
+        self.publish(tuple(with_role_output_budget(item, self.max_output_tokens_override)
+                           for item in self.initial_capture))
+        self.initial_capture = None
+        self._validate()
+
+    def candidate(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+        return tuple(with_role_output_budget(endpoint, self.max_output_tokens_override)
+                     for endpoint in super().candidate())
 
 
 @dataclass

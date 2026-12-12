@@ -322,7 +322,7 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
             assert record["attached"], record.get("last_error")
             manager = handle.core.context.module_registry.require("bunshin").ports["bunshin"]
             health = manager._require_manager()
-            assert health["llm_model_service"] == "native_semantic_v3"
+            assert health["llm_model_service"] == "native_role_v1" and health["native_memory_checks"] is True
             assert all(sys.modules.get(name) is module for name, module in stable.items())
             facade = sys.modules["pal.bunshin.capabilities"]
             outcome = handle.plugin_host.reattach("bunshin")
@@ -330,7 +330,7 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
             replacement = handle.core.context.module_registry.require("bunshin").ports["bunshin"]
             assert replacement is not manager
             replacement_health = replacement._require_manager()
-            assert replacement_health["llm_model_service"] == "native_semantic_v3"
+            assert replacement_health["llm_model_service"] == "native_role_v1" and replacement_health["native_memory_checks"] is True
             assert replacement_health["manager_pid"] != health["manager_pid"]
             assert sys.modules["pal.bunshin.capabilities"] is not facade
             assert all(sys.modules.get(name) is module for name, module in stable.items())

@@ -18,8 +18,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pal.bunshin.ipc import cleanup_manager_endpoint, start_manager_server
-from pal.bunshin.llm_transport import ManagerProxyTransport
-from pal.bunshin.manager import BunshinManager, BunshinRunState
+from tests.legacy_role_transport import ManagerProxyTransport
+from pal.bunshin.manager import BunshinRunState
+from tests.legacy_broker_manager import LegacyBrokerManager
 from pal.foundation import PalV2Database
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
 from pal.llm.ir import LLMUsageIR, WireShape
@@ -36,13 +37,13 @@ from tests.test_bunshin_llm_transport import (
 )
 
 
-def _manager(root: Path) -> tuple[PalV2Database, BunshinManager]:
+def _manager(root: Path) -> tuple[PalV2Database, LegacyBrokerManager]:
     database = PalV2Database(db_path=root / "pal.sqlite3")
     database.initialize(ALL_MODELS)
-    return database, BunshinManager(root)
+    return database, LegacyBrokerManager(root)
 
 
-def _register_run(manager: BunshinManager, run_id: str, endpoint) -> None:
+def _register_run(manager: LegacyBrokerManager, run_id: str, endpoint) -> None:
     manager.runs[run_id] = BunshinRunState(
         bunshin_id=run_id,
         run_id=run_id,

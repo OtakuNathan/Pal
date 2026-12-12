@@ -10,6 +10,18 @@ interrupted registrations at startup and during its existing outbox lifecycle;
 cleanup does not depend on Dreaming. Workflow creation runs in an owned worker
 whose completion is joined through cancellation.
 
+## Current role boundary
+
+Each native role owns its model dialogue. The Manager issues a private role
+root, enforces workflow and approval boundaries, and relays HTTP through
+ModelFront. See Workflow ownership below for endpoint and lifecycle details.
+
+## Historical worker and broker contracts
+
+The following describes the earlier worker migration and its regression
+fixtures. The v2/v3 broker is now test-only. Current checkpoint and Memory
+checks are described separately at the end of this document.
+
 A role using the explicitly selected Native Manager model profile binds
 the passive Memory generation/provider observation before constructing
 its runtime owners. The Native read transaction requires one live
@@ -206,6 +218,8 @@ identity and the actual receipt fields, and joins exactly one receipt
 following any provider admission. Replay window semantics remain with
 the existing typed model window validator, not the envelope guard.
 
+## Workflow ownership
+
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher
 leases and acknowledges durable work. Node acceptance and recovery enter the
@@ -261,13 +275,10 @@ Package layout:
   publishes immutable Family bindings for workflows
 - `architecture_compilation.py` compiles the resources in
   `architecture_templates/` and `architecture_specializations/`
-- `storage/`, `semantic_orchestration/`, and `runner_components/` retain their
-  existing transaction, orchestration, and worker-runtime responsibilities
-- the default worker entrypoint is `python -m pal.bunshin.worker_main`; formal
-  models live in `spec/bunshin/`
+- `storage/` owns transactions and `semantic_orchestration/` coordinates attempts
+- `native_role_attempt.py` runs the role through the standalone resident
+- formal models live in `spec/bunshin/`
 
-All built-in roles, including Architect, run through the Pal worker and use
-Pal's configured LLM endpoints and tool surface.
 `start_bunshin_workflow.role_endpoints` optionally chooses an enabled LLM
 endpoint for each bound role (`architect`, `reviewer`, `implementation`,
 `verifier`) in planned or direct mode. These choices override the role's
@@ -279,12 +290,20 @@ and execution replacement consume the existing binding. Start and workflow
 status report bound roles' pinned endpoints; null denotes resident inheritance.
 Fresh planning from a cancelled, unapproved plan reuses its explicit endpoint
 choices unless the caller supplies a new map (an empty map clears them).
-At the Manager boundary, `llm_admission` checks the role's pinned endpoint,
-output budget and endpoint fingerprint before constructing Pal's
-`EncodedTransportRequest`. The host-side `LLMProxy` streams it through
-`DirectEndpointTransport` and settles usage through `LLMUsageLedger`.
-Each request and its receipt belong to one run and attempt. Endpoint refresh
-allows new requests to use the replacement while admitted streams drain.
+
+Each attempt reads its endpoint and budget when issuing the role root.
+ModelFront holds the upstream credentials and routes the admitted HTTP
+exchange. The native child owns codecs, model dialogue and usage. The Manager
+has no second LLMRuntime or proxy usage aggregate. Endpoint refresh reports
+`runtime_loaded=false` and `refreshed=false`. New attempts read the current
+binding and an in-flight attempt keeps its existing endpoint.
+
+Health reports `llm_model_service=native_role_v1`. The historical
+`--native-model-service` flag requires native checkpoint authentication
+and Memory source checks, reported separately as `native_memory_checks`.
+A client requiring this profile checks both fields at startup and reuse.
+Old v2/v3 model streams receive one unsupported terminal with
+`provider_started=false`. Retired usage receipts are refused after authorization.
 
 `RunLedger` projects live progress for the frontend. A role session can reuse
 its run ID across retries. Registration binds the current assignment and attempt.

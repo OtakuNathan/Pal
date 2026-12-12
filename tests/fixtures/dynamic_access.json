@@ -75,10 +75,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/bunshin/llm_transport.py:_interrupt_proxy_stream:getattr(stream, 'interrupt', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/bunshin/machine_dsl.py:target_resolver.decorate:getattr(resolver, '__name__', 'dynamic_target')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

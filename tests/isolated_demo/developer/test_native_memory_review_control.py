@@ -763,7 +763,6 @@ def test_actual_external_and_l3_provider_share_one_language_image(tmp_path, prov
 def test_installed_native_human_review_observes_only_admitted_producer(tmp_path, provider, mode, request, monkeypatch):
     from pal.bunshin.ipc import start_manager_server, cleanup_manager_endpoint
     from pal.bunshin.manager import BunshinManager
-    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
     from tests.test_native_role_memory_source import seed as seed_producer, source, update
     from tests.isolated_demo.developer.test_native_python_channel import _installed_language_args, _edge_environment
 
@@ -771,11 +770,6 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
     # role. Only its existing local IPC handler and selected read owner.
     native = request.getfixturevalue("native_module")
     monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native)
-    from types import SimpleNamespace
-    from pal.llm.usage import LLMUsageLedger
-    # This fixture isolates the checkpoint/review owner from model construction.
-    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root",
-        classmethod(lambda cls, *args, **kwargs: SimpleNamespace(usage=LLMUsageLedger())))
     root = tmp_path / "r"
     url, seen = provider
     db = _seed(root, url)

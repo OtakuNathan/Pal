@@ -117,7 +117,7 @@ def test_selected_native_receipt_malformed_and_missing_capability(native_module)
 def test_selected_manager_auxiliary_admission_uses_exact_native_model_policy(native_module, monkeypatch, tmp_path):
     """Admit local value commands only; never send to the configured provider."""
     import asyncio
-    from pal.bunshin.manager import BunshinManager
+    from tests.legacy_broker_manager import LegacyBrokerManager
     from pal.bunshin.llm_proxy import LLMProxyError
     from pal.bunshin.semantic_request_policy import PortableSemanticRequestPolicy, SemanticOperation
     from pal.foundation import PalV2Database
@@ -137,7 +137,7 @@ def test_selected_manager_auxiliary_admission_uses_exact_native_model_policy(nat
         RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
         EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("native-role-fixture"), "synthetic")
         monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-        manager = BunshinManager(tmp_path, runtime_db_path=db.db_path, native_model_service=True)
+        manager = LegacyBrokerManager(tmp_path, runtime_db_path=db.db_path, native_model_service=True)
         broker = manager.native_semantic_broker
         assert broker is not None
 

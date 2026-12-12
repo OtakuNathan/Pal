@@ -240,14 +240,8 @@ def test_native_role_memory_source_driver_and_portal_agree(guard, tmp_path):
 
 def test_selected_manager_source_rpc_never_reads_portable_snapshots(native_module, tmp_path, monkeypatch):
     from pal.bunshin.manager import BunshinManager
-    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
 
     monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    from types import SimpleNamespace
-    from pal.llm.usage import LLMUsageLedger
-    # This fixture isolates the checkpoint/review owner from model construction.
-    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root",
-        classmethod(lambda cls, *args, **kwargs: SimpleNamespace(usage=LLMUsageLedger())))
     manager = BunshinManager(tmp_path, native_model_service=True)
     assert isinstance(manager.memory_source_guard, NativeMemoryProposalSourceGuard)
     repo = manager.workflow_service.repository
@@ -311,15 +305,9 @@ print(json.dumps([BunshinManager._validate_memory_proposal_source(manager, x) fo
 def test_human_review_source_receipt_through_existing_local_sidecar(native_module, tmp_path, monkeypatch, mode):
     from pal.bunshin.ipc import start_manager_server, cleanup_manager_endpoint
     from pal.bunshin.manager import BunshinManager
-    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
     from pal.bunshin.native_memory_source_facade import review_source_facet
 
     monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
-    from types import SimpleNamespace
-    from pal.llm.usage import LLMUsageLedger
-    # This fixture isolates the checkpoint/review owner from model construction.
-    monkeypatch.setattr(NativeSemanticBroker, "from_runtime_root",
-        classmethod(lambda cls, *args, **kwargs: SimpleNamespace(usage=LLMUsageLedger())))
     manager = BunshinManager(tmp_path, native_model_service=True)
     repo = manager.workflow_service.repository
     seed(repo)

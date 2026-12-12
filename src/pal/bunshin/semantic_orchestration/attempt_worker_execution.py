@@ -18,7 +18,6 @@ from pal.bunshin.worker_processes import WorkerProcesses
 from pal.bunshin.process_lifecycle import WorkerProcessOwner, WorkerProcessReapError
 from pal.memory.storage import MemoryStorage
 from pal.bunshin.semantic_orchestration.role_leases import RoleLeases
-from pal.bunshin.native_role_attempt import invocation_text
 from pal.bunshin.native_role_attempt import NativeRoleAttempt, invocation_text
 from pal.bunshin.semantic_orchestration.attempt_models import ClaimedRoleAttempt, ExitedRoleProcess, PreparedRoleWorkspace, PublishedRoleAttempt, RoleAttemptRequest
 from pal.shared import BunshinInvocationPack

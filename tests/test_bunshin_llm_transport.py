@@ -33,8 +33,9 @@ from pal.llm.transport import (
     LLMStreamControl,
 )
 from pal.bunshin.ipc import cleanup_manager_endpoint, start_manager_server
-from pal.bunshin.llm_transport import ManagerProxyTransport
-from pal.bunshin.manager import BunshinManager, BunshinRunState
+from tests.legacy_role_transport import ManagerProxyTransport
+from pal.bunshin.manager import BunshinRunState
+from tests.legacy_broker_manager import LegacyBrokerManager
 from pal.bunshin.manager_main import _open_runtime_database
 from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.core.runtime_config import RuntimeConfig
@@ -121,14 +122,13 @@ def _register_endpoint() -> object:
     return endpoint
 
 
-def _manager(root: Path) -> tuple[PalV2Database, BunshinManager]:
+def _manager(root: Path) -> tuple[PalV2Database, LegacyBrokerManager]:
     # Runtime app tests can evict the reloadable Bunshin package before
     # this fixture runs. Use one current Manager/contract generation.
-    from pal.bunshin.manager import BunshinManager
 
     database = PalV2Database(db_path=root / "pal.sqlite3")
     database.initialize(ALL_MODELS)
-    return database, BunshinManager(root)
+    return database, LegacyBrokerManager(root)
 
 
 def _params(endpoint, *, request_id: str = "request-1") -> dict:

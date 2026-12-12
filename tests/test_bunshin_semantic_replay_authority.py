@@ -156,7 +156,8 @@ def test_native_selected_checkpoint_replay_refusals_are_explicit(selected, tmp_p
 def test_selected_manager_binds_native_checkpoint_replay_source(selected, tmp_path, native_module, monkeypatch):
     import asyncio
     from pal.bunshin import llm_replay_authority as module
-    from pal.bunshin.manager import BunshinManager, BunshinCatalogService
+    from pal.bunshin.manager import BunshinCatalogService
+    from tests.legacy_broker_manager import LegacyBrokerManager
     from pal.foundation import PalV2Database
     from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
     from tests.test_bunshin_llm_transport import ALL_MODELS
@@ -167,7 +168,7 @@ def test_selected_manager_binds_native_checkpoint_replay_source(selected, tmp_pa
     monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
     manager = None
     try:
-        manager = BunshinManager(tmp_path, native_model_service=True)
+        manager = LegacyBrokerManager(tmp_path, native_model_service=True)
         assert isinstance(manager.checkpoint_replays, module.NativeCheckpointReplayObserver)
         monkeypatch.setattr(module, "open_agent_session_checkpoint", lambda *args, **kwargs: pytest.fail("portable checkpoint decrypt"))
         messages = manager.checkpoint_replays(tmp_path, "session", pack, attempt_id="attempt/fixture")
@@ -180,7 +181,7 @@ def test_selected_manager_binds_native_checkpoint_replay_source(selected, tmp_pa
         monkeypatch.setattr(native_module, "ROLE_CHECKPOINT_REPLAY_ENABLED", 0)
         monkeypatch.setattr(BunshinCatalogService, "bootstrap", lambda *args: pytest.fail("bootstrap entered before replay ABI admission"))
         with pytest.raises(RuntimeError, match="native Manager checkpoint replay contract unavailable"):
-            BunshinManager(tmp_path, native_model_service=True)
+            LegacyBrokerManager(tmp_path, native_model_service=True)
     finally:
         if manager is not None and manager.native_semantic_broker is not None:
             asyncio.run(manager.close_all())
