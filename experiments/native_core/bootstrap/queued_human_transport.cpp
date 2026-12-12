@@ -90,11 +90,18 @@ class QueuedTransport final : public HumanPhysicalTransport {
       if(auto done = std::exchange(credit.notice, {})) done(code);
     }
   }
-  void fault() noexcept {
+  // A rejected ingress has no delivery receipt to retire. Keep unobserved
+  // listener failures fatal even if shutdown races the next take().
+  bool listener_error_reported_ = false;
+  LocalSocketError report_failure() noexcept {
+    listener_error_reported_ = true;
+    return LocalSocketError::listener_failed;
+  }
+  void fault(bool ingress_only = false) noexcept {
     failure_ = true;
-    clean_ = false;
-    if(poll_initialized_) (void)uv_poll_stop(&poll_);
-    if(deadline_initialized_) (void)uv_timer_stop(&deadline_);
+    if(!ingress_only) clean_ = false;
+    if(poll_initialized_ && uv_poll_stop(&poll_)) clean_ = false;
+    if(deadline_initialized_ && uv_timer_stop(&deadline_)) clean_ = false;
     fail_notices(LocalDeliveryCode::io);
     notify();
   }
@@ -134,12 +141,12 @@ class QueuedTransport final : public HumanPhysicalTransport {
     for(unsigned i = 0; i < limit && input_.size() < limit; ++i) {
       auto taken = port_->take_input();
       if(auto* error = std::get_if<QueueRead>(&taken)) {
-        if(*error == QueueRead::failed) fault();
+        if(*error == QueueRead::failed) fault(/*ingress_only=*/true);
         break;
       }
       auto message = std::get<QueuedHumanInput>(std::move(taken));
       if(!field(message.actor) || !field(message.request) || message.route_token <= last_route_token_) {
-        fault();
+        fault(/*ingress_only=*/true);
         break;
       }
       last_route_token_ = message.route_token;
@@ -154,11 +161,11 @@ class QueuedTransport final : public HumanPhysicalTransport {
           !field(message.interaction->token) || message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
           (message.interaction->input &&
            (message.interaction->input->size() > history::human_text_limit || message.interaction->input->find('\0') != std::string::npos)))) {
-        fault();
+        fault(/*ingress_only=*/true);
         break;
       }
       if(auto* plain = std::get_if<std::string>(&message.body); plain && plain->size() > history::human_text_limit) {
-        fault();
+        fault(/*ingress_only=*/true);
         break;
       }
       input_.push_back(std::move(message));
@@ -310,13 +317,13 @@ public:
   bool reserved() const noexcept override { return !active_.empty(); }
   std::size_t buffered_messages() const noexcept override { return input_.size(); }
   LocalSocketInput take() noexcept override {
-    if(failure_) return LocalSocketError::listener_failed;
+    if(failure_) return report_failure();
     if(!opened_ || closing_) return LocalSocketError::stopped;
     if(input_.empty() || reserved()) return LocalSocketError::pending;
     auto message = std::move(input_.front());
     input_.pop_front();
     pump();
-    if(failure_) return LocalSocketError::listener_failed;
+    if(failure_) return report_failure();
     auto accepted = accept(std::move(message));
     if(!accepted) return LocalSocketError::listener_failed;
     return std::move(*accepted);
@@ -477,7 +484,7 @@ public:
   void begin_close() noexcept override {
     if(closing_) return;
     closing_ = true;
-    clean_ = clean_ && pending_.empty() && receipts_.empty() && cache_routes_.empty();
+    clean_ = clean_ && (!failure_ || listener_error_reported_) && pending_.empty() && receipts_.empty() && cache_routes_.empty();
     fail_notices(LocalDeliveryCode::cleanup);
     observed_.reset();
     cache_routes_.clear();

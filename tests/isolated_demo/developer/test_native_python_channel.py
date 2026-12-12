@@ -177,11 +177,19 @@ def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, pr
     assert all("reset_card_" not in body for body in wire)
 
 
-@pytest.mark.parametrize("host", ["embedded-driver", "native-image"])
+@pytest.mark.parametrize("host", ["embedded-driver", "native-image", "installed-image"])
 @pytest.mark.parametrize("mode", ["normal", "bad-input", "input-exception", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
                                   "start-failure", "quiesce-failure", "stop-failure"])
 def test_optional_python_physical_edge(tmp_path, provider, mode, host):
-    build = _build()
+    if host == "installed-image":
+        prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+        if not prefix:
+            pytest.skip("requires an isolated installation")
+        prefix = Path(prefix).resolve()
+        build = prefix / "bin"
+        assert list((prefix / "lib/pal-native").glob("libpal_native_python_channel_image.*"))
+    else:
+        build = _build()
     executable = build / "native_python_channel_driver"
     if host == "embedded-driver" and not executable.exists():
         pytest.skip("optional physical language bridge build not supplied")
@@ -194,14 +202,33 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         before = connection.execute("SELECT * FROM channel_endpoints").fetchall()
     env = _edge_environment(mode)
     registry = _language_registry(tmp_path / "language.json")
-    if host == "native-image":
+    if host == "installed-image":
+        import shutil
+
+        python = build / "python"
+        site = Path(subprocess.check_output(
+            [python, "-I", "-c", "import pal; print(pal.__path__[0])"], cwd=tmp_path, text=True,
+        ).strip()).resolve().parent
+        assert site.is_relative_to(prefix)
+        shutil.copyfile(Path(__file__).with_name("python_channel_fixture.py"), tmp_path / "physical_fixture.py")
+        declaration = json.loads(registry.read_text())
+        declaration["python_executable"] = str(python)
+        declaration["search_paths"] = [str(site), str(tmp_path)]
+        declaration["providers"][0]["module"] = "physical_fixture"
+        registry.write_text(json.dumps(declaration))
+    if host != "embedded-driver":
         # The native image must use the explicit interpreter and import
         # roots, not ambient PYTHONHOME/PYTHONPATH or cwd.
         env["PYTHONHOME"] = env["PYTHONPATH"] = "/pal-fixture-no-python"
     previous_trace = 0
     for iteration in range(2 if mode == "normal" else 1):
-        args = ([str(executable), str(root), "tests.isolated_demo.developer.python_channel_fixture"]
-                if host == "embedded-driver" else _native_image_args(build, root, registry))
+        if host == "embedded-driver":
+            args = [str(executable), str(root), "tests.isolated_demo.developer.python_channel_fixture"]
+        elif host == "installed-image":
+            args = [str(build / "pal-native"), "dialogue-configured-socket", "--runtime-root", str(root),
+                    "--language-adapters", str(registry)]
+        else:
+            args = _native_image_args(build, root, registry)
         memcheck = os.environ.get("PAL_NATIVE_PYTHON_CHANNEL_MEMCHECK") == "1"
         if memcheck:
             args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
@@ -226,6 +253,8 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         if mode in ("quiesce-failure", "stop-failure"):
             assert result.returncode == 1 and len(seen) == 1, (messages, result.stderr)
             assert any(item.get("remaining_hubs") == 1 for item in messages), messages
+            assert messages[-1]["channel_cleanup_complete"] is False
+            assert messages[-1]["language_retired"] is False
             assert "Physical provider cleanup failed: OSError" in result.stderr
             return
         if mode == "render-failure":
@@ -257,9 +286,15 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
                 assert "private-fixture-internal-error" not in result.stdout + result.stderr
             if mode in {"bad-input", "input-exception", "stale-token"}:
                 assert not seen
+                error = messages[-1]
+                assert error["listener_failed"] and not error["channel_closed"], error
+                assert error["channel_cleanup_complete"] and error["language_retired"], error
+                assert error["remaining_hubs"] == 0, error
             else:
                 assert len(seen) == 1
                 assert any(item.get("remaining_hubs") == 1 for item in messages), messages
+                assert not messages[-1]["channel_cleanup_complete"]
+                assert not messages[-1]["language_retired"]
                 if mode == "lost-receipt":
                     assert "receipt deadline expired" in result.stderr
             return

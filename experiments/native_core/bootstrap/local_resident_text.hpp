@@ -7,6 +7,7 @@
 namespace pal::native_v1::bootstrap {
 struct LocalResidentChannelReport {
   bool closed = false;
+  bool listener_failed = false, cleanup_complete = false;
   std::optional<LocalHubFailure> failure;
   int system = 0;
   std::uint64_t offered = 0, outbox_accepted = 0, delivered = 0, delivery_failed = 0;

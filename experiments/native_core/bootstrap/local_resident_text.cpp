@@ -959,7 +959,8 @@ class LocalResidentTextChannel::Impl {
     report_.configuration_closed = !configuration_ || *configuration_close_;
     if(hot_publication_) report_.system = UV_EBUSY;
     if(!plugin_confirmation_.discard()) report_.system = UV_EINVAL;
-    report_.closed = !report_.failure && !report_.system && report_.configuration_closed && !report_.configuration_failure;
+    report_.cleanup_complete = !report_.failure && !report_.system && report_.configuration_closed && !report_.configuration_failure;
+    report_.closed = report_.cleanup_complete && !report_.listener_failed;
     socket_.reset();
     configuration_.reset();
     ingress_.reset();
@@ -981,7 +982,7 @@ class LocalResidentTextChannel::Impl {
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
-        report_.closed = false;
+        report_.cleanup_complete = report_.closed = false;
       }
       auto* handle = std::exchange(check_, nullptr);
       uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) { delete reinterpret_cast<uv_check_t*>(h); });
@@ -1068,6 +1069,7 @@ class LocalResidentTextChannel::Impl {
         auto code = std::get<LocalSocketError>(item);
         if(code == LocalSocketError::pending) break;
         if(code != LocalSocketError::again) {
+          if(code == LocalSocketError::listener_failed) report_.listener_failed = true;
           stop_admission();
           ingress_->stop();
           break;

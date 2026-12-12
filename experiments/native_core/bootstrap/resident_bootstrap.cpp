@@ -1907,7 +1907,7 @@ public:
       if(tool_retired) tool_retirement_.reset();
     }
     if(language_ && language_->ports) {
-      language_retired = language_->ports->retire(channel_close.closed && channel_directory_closed && review_retired && tool_retired);
+      language_retired = language_->ports->retire(channel_close.cleanup_complete && channel_directory_closed && review_retired && tool_retired);
       if(language_retired) language_->ports.reset();
     } else if(tool_language_ports_) {
       language_retired = tool_language_ports_->retire(tool_retired);
@@ -2003,6 +2003,8 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
                     {"drain_clean", drained.clean},
                     {"unresolved_effects", std::move(unresolved)},
                     {"channel_closed", service.channel_close.closed},
+                    {"listener_failed", service.channel_close.listener_failed},
+                    {"channel_cleanup_complete", service.channel_close.cleanup_complete},
                     {"channel_directory_closed", service.channel_directory_closed},
                     {"language_retired", service.language_retired},
                     {"cache_owner_clean", service.cache_owner_clean},
