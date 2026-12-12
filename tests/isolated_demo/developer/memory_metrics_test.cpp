@@ -1,6 +1,7 @@
 #include "test_support.hpp"
 
 #include "memory_metrics.hpp"
+#include "supervisor.hpp"
 
 #include <chrono>
 #include <thread>
@@ -32,7 +33,14 @@ void a_missing_root_is_not_an_empty_sample() {
 
 void a_quiet_tree_settles() {
   std::string diagnostic;
-  demo_test::require(wait_until_quiet(::getpid(), 20ms, 5s, diagnostic), "a quiet tree is observed as settled: " + diagnostic);
+  // Sampling /proc consumes CPU and must not count toward the target's ticks.
+  auto child = ChildProcess::spawn(LaunchSpec{"/bin/sleep", {"10"}, {}, {}}, diagnostic);
+  demo_test::require(child.has_value(), "quiet child launched: " + diagnostic);
+  if(!child) return;
+  auto settled = wait_until_quiet(child->pid(), 20ms, 5s, diagnostic);
+  demo_test::require(settled, "a quiet tree is observed as settled: " + diagnostic);
+  child->terminate(2s);
+  demo_test::require(child->reaped(), "quiet child reaped");
 }
 
 void the_monitor_keeps_the_largest_sample() {
