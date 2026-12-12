@@ -318,7 +318,7 @@ def test_cancel_before_task_start_releases_slot_and_pins():
 
 def test_shutdown_checkpoint_cancels_side_and_drains_mainloop():
     from types import SimpleNamespace
-    from pal.runtime_app import PalRuntimeApp
+    from tests.legacy_runtime_app import PalRuntimeApp
 
     async def scenario():
         model = Model(blocked=True)
@@ -346,7 +346,7 @@ def test_shutdown_checkpoint_cancels_side_and_drains_mainloop():
 @pytest.mark.parametrize("operation", ["cancel", "reset", "shutdown"])
 def test_cancellation_during_cleanup_keeps_slot_and_leases_until_cleanup_exits(operation):
     from types import SimpleNamespace
-    from pal.runtime_app import PalRuntimeApp
+    from tests.legacy_runtime_app import PalRuntimeApp
 
     async def scenario():
         core, events = make_core(Model())

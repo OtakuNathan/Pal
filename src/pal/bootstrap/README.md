@@ -94,3 +94,13 @@ before loading the native image. Only an explicitly supplied, prebound
 test profile can select the differential fixture; normal startup never
 runs the matrix selector. This guard grants no new execution, provider or plugin authority;
 it does not publish an independent production Native resident.
+
+### Cutover scope
+
+The public resident entry delegates directly to the installed `pal-native run`.
+The historical signal loop, shutdown checkpoint coordinator and
+`build_runtime_app` now live in `tests/legacy_runtime_app.py` for mixed-host
+comparisons only. The separately pinned legacy checkout retains its own entry.
+The current Python composer is still used by tools evaluation via
+`pal.runtime_app.open_runtime` and by private comparisons. Importing the
+manifest loader or scoring a report must not load this composer.

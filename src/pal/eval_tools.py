@@ -20,7 +20,6 @@ from pal.llm.ir import (
     MessageRole,
 )
 from pal.llm.serde import message_to_payload
-from pal.runtime_app import open_runtime
 
 
 DEFAULT_TOOLS_BENCHMARK = Path(__file__).parents[2] / "benchmarks" / "tools" / "v1.json"
@@ -96,6 +95,8 @@ async def run_tools_eval(
     endpoint_id: str | None = None,
 ) -> dict[str, Any]:
     manifest, cases = load_tools_benchmark(manifest_path)
+    from pal.runtime_app import open_runtime
+
     handle = open_runtime(runtime_root)
     try:
         execution = handle.core.context.execution_runtime

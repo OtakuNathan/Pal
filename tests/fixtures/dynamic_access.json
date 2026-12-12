@@ -2203,18 +2203,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/runtime_app.py:PalRuntimeApp._checkpoint_for_shutdown_async:getattr(core.context.execution_runtime, 'prepare_shutdown_async', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/runtime_app.py:PalRuntimeApp.run:getattr(self.handle.core, 'publish_control_catalog_async', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/runtime_app.py:PalRuntimeApp.run:getattr(signal, 'SIGUSR1', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/shared/__init__.py:__getattr__:getattr(import_module(module_name), attribute)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

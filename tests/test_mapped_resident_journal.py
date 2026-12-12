@@ -656,7 +656,7 @@ def test_resident_startup_consumes_native_recovery_view(native_module, tmp_path,
         pytest.fail("native resident recovery called the portable snapshot transformation")
 
     monkeypatch.setattr("pal.memory.persistence.owner.interrupt_active_resident_turns", forbidden)
-    monkeypatch.setattr("pal.runtime_app.deepcopy", forbidden)
+    monkeypatch.setattr("tests.legacy_runtime_app.deepcopy", forbidden)
 
     async def run():
         assert await source.history.checkpoint_async("submission")

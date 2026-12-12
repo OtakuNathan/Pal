@@ -9,7 +9,7 @@ from pal.bootstrap import compose_runtime
 from pal.control.runtime_contracts import CORE_CONTROL
 from pal.core.native_host import NativeCoreHost
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 from pal.foundation import EventEnvelope
 from pal.shared import ChannelEnvelope, EndpointConfig, EventKind, SourceKind
 from pal.wizard import WizardService

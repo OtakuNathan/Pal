@@ -16,7 +16,7 @@ from pal.memory import (
     MemoryService,
     register_with_core as register_memory_with_core,
 )
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 
 
 def _build_app(root: Path) -> PalRuntimeApp:
@@ -62,7 +62,7 @@ class ResidentCheckpointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             app = _build_app(Path(tmpdir))
             app._publish_checkpoint_async = AsyncMock(side_effect=OSError("disk unavailable"))
-            with self.assertLogs("pal.runtime_app", level="ERROR") as logs:
+            with self.assertLogs("tests.legacy_runtime_app", level="ERROR") as logs:
                 asyncio.run(app._checkpoint_for_shutdown_async())
             self.assertEqual(app.last_checkpoint_status, "save_failed")
             self.assertIn("disk unavailable", "\n".join(logs.output))

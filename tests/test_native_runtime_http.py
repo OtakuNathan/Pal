@@ -12,7 +12,7 @@ import pytest
 
 from pal.bootstrap import compose_runtime
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 from pal.shared import EndpointConfig, EventKind
 from pal.wizard import WizardService
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -318,7 +318,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
             assert recovered["modules"]["memory"]["payload"]["l1_turns"]
             # Current Python resident can restore and durably rebase the
             # exact native file format without invoking the native extension.
-            from pal.runtime_app import build_runtime_app
+            from tests.legacy_runtime_app import build_runtime_app
             from pal.memory.persistence.mapped_journal import MappedJournalStore
             rollback = build_runtime_app(tmp_path / "runtime", native_core=False)
             try:

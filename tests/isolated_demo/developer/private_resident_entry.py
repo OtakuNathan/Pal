@@ -72,7 +72,8 @@ def main() -> int:
         from pal.core.native_foreground import run_foreground
         from pal.foundation.service_logging import NativeServiceLogRedactor, configure_process_logging
         from pal.packages.process import runtime_lease
-        from pal.runtime_app import build_runtime_app
+        sys.path.insert(0, str(source_path.parent))
+        from tests.legacy_runtime_app import build_runtime_app
 
         native = load_native_extension()
 

@@ -121,3 +121,45 @@ def test_retired_role_composition_cannot_reappear_unnoticed(tmp_path, monkeypatc
     runner.write_text("def build_role_llm(): return LLMRuntime()")
     result = audit.audit_sources(tmp_path)
     assert [item.path for item in result.blockers] == ["src/pal/bunshin/runner_components/runtime_build.py"]
+
+
+def test_production_tree_cannot_host_another_python_resident():
+    import ast
+
+    source = Path(__file__).resolve().parents[1] / "src" / "pal"
+    violations = []
+    for path in source.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if not any(token in text for token in ("PalRuntimeApp", "build_runtime_app", "legacy_runtime_app")):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name in {"PalRuntimeApp", "build_runtime_app"}:
+                    violations.append((path, node.lineno))
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [alias.name for alias in node.names]
+                if isinstance(node, ast.ImportFrom):
+                    names.append(node.module or "")
+                if any(name.split(".")[-1] in {"PalRuntimeApp", "build_runtime_app", "legacy_runtime_app"}
+                       for name in names):
+                    violations.append((path, node.lineno))
+    assert not violations
+
+
+def test_tools_manifest_and_scoring_import_no_business_owner():
+    import sys
+
+    source = Path(__file__).resolve().parents[1] / "src"
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from pal.eval_tools import DEFAULT_TOOLS_BENCHMARK, load_tools_benchmark, _build_report
+manifest, cases = load_tools_benchmark(DEFAULT_TOOLS_BENCHMARK)
+assert cases
+_build_report(manifest=manifest, manifest_path=DEFAULT_TOOLS_BENCHMARK,
+              generation_hash="empty", tool_contracts=[], runs=[])
+forbidden = {"pal.bootstrap.service", "pal.runtime_app", "pal.core.native_host",
+             "pal.core.runtime", "pal.llm.runtime", "pal.llm.transport", "tests.legacy_runtime_app"}
+assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
+"""
+    subprocess.run([sys.executable, "-I", "-c", script, str(source)], check=True, timeout=30)

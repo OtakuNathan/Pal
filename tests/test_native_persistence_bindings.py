@@ -223,7 +223,7 @@ def test_frozen_journal_contract_joins_incomplete_actual_binding(native_module, 
 def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(native_module, tmp_path, monkeypatch):
     from pal.bootstrap import compose_runtime
     from pal.core import native_backend
-    from pal.runtime_app import PalRuntimeApp
+    from tests.legacy_runtime_app import PalRuntimeApp
     from pal.wizard import WizardService
 
     clear_pilots(monkeypatch)

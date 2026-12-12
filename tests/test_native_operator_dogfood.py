@@ -24,7 +24,7 @@ from pal.channel.endpoints.socket_protocol import read_socket_message
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from pal.llm.continuity_compaction import CONTINUITY_FIELDS
 from pal.llm.native_model_service import NativeModelHost
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 from pal.tty.session import SocketSession
 from pal.wizard import WizardService
 from tests.test_native_live_bridge import native_module  # noqa: F401

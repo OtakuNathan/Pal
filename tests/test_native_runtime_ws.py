@@ -12,7 +12,7 @@ from websockets.exceptions import ConnectionClosed
 
 from pal.bootstrap import compose_runtime
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 from pal.shared import EndpointConfig, EventKind
 from pal.wizard import WizardService
 from tests.test_native_live_bridge import native_module  # noqa: F401
