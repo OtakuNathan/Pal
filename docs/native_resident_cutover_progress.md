@@ -21169,3 +21169,34 @@ For four read-file turns, possible loss went from 1,104 bytes to zero.
 Definite loss remains 240 bytes in three allocations at pydantic_core
 2.50.5 module import (also reproducible without Pal). The tool path still
 fails Memcheck. No dependency downgrade, suppression or host activation.
+
+### Independent package and local comparison through 80bd250e
+
+* Initial four local pytest batches had 13,348 passes, 260 skips and 206
+  failures/errors. The failed cases passed on targeted reruns with shorter
+  socket paths, corrected legacy fixture imports and a settled legacy turn.
+  This is not a clean single run. Additional HTTP, WS/IR, wire, model and
+  transitional extension checks ran separately. No live provider calls.
+* Release CTest passed 131/131. Under unsuppressed Memcheck 130 completed
+  within the initial limit and published slots passed with fair scheduling.
+  Launchers do not establish child coverage. Fixed failed-exec argv ownership
+  and rechecked the supervisor and memory sampler. The Python tool import
+  loss above remains. Demo public observables matched 13/13, strict internal
+  traces still differed in all 13 scenarios.
+* Staged the binary bundle in a private venv with shared third-party
+  dependencies. Verified the installed CLI through a file read, following
+  model request, receipt and exit. Packaging and launch checks passed 45.
+  No service install or activation.
+* Installed loopback benchmark against 27874658, 35 measured messages after
+  warmup per cell. Latencies in ms, settled RSS in KiB, Python then native.
+
+| Storage / workload | Python p50 / p95 / p99 | Native p50 / p95 / p99 | RSS |
+|---|---|---|---|
+| ext4 read-file | 245.60 / 448.38 / 467.18 | 50.91 / 53.66 / 57.02 | 206988 / 77916 |
+| ext4 text | 80.72 / 123.54 / 204.50 | 37.93 / 39.08 / 39.15 | 203576 / 76664 |
+| tmpfs read-file | 222.97 / 426.07 / 442.43 | 4.84 / 6.10 / 6.41 | 208152 / 77788 |
+| tmpfs text | 64.71 / 113.38 / 192.84 | 2.04 / 3.57 / 4.20 | 203956 / 76716 |
+
+These measure the local path with simulated inference. Tool counts (11 vs
+8) and request sizes differ. The native fixture mounts only the execution
+provider and lacks the legacy memory actions. Recheck after surface parity.
