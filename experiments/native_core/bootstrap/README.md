@@ -1548,6 +1548,17 @@ process is started, stopped, or connected to.
 pal llm replace --declaration <complete-row.json> --runtime-root <offline-directory>
 ```
 
+The first binding of a legacy endpoint uses the same commands. When the
+stored capabilities object has no `native_model` key, supply the complete
+original row with only that key added. Preserve the exact JSON text of
+the modality and thinking lists and each existing capability value,
+including opaque numeric lexemes. The model service compiles the explicit
+successor against the installed images. It treats the primary identity
+and every old replay alias as affected and requires the usual resident
+and role history checks. An explicit null, malformed declaration or
+unavailable old image never qualifies as a missing key. Regular startup
+still requires a declared binding. No image is inferred at request time.
+
 Replacement requires an existing exact endpoint identity. It never
 renames provider/model identity or inserts an absent row. The Native
 owner repeats declaration admission, image observation and the relevant

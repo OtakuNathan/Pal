@@ -167,3 +167,58 @@ def test_native_replace_failure_preserves_catalogue(tmp_path, case, stage):
     assert result.returncode == 2 and diagnostic(result)["stage"] == stage, result
     assert diagnostic(result)["extent"] == 0
     assert dump_state(tmp_path) == before
+
+
+def test_first_binding_only_adds_a_verified_image_and_checks_history(tmp_path):
+    target = seeded(tmp_path)
+    old = dict(target["capabilities_blob"])
+    del old["native_model"]
+    with closing(sqlite3.connect(tmp_path / "pal.sqlite3")) as db, db:
+        db.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                   (json.dumps(old), target["endpoint_id"]))
+    before = dump_state(tmp_path)
+    source = endpoint_rows(tmp_path)[target["endpoint_id"]]
+    for invalid in (
+        {**target, "credential_ref": "different"},
+        {**target, "base_url": target["base_url"] + "/changed"},
+        {**target, "thinking_levels_blob": ["off"]},
+        {**target, "capabilities_blob": {"native_model": target["capabilities_blob"]["native_model"]}},
+        {**target, "capabilities_blob": {**old, "native_model": {
+            "assembly": "unregistered_assembly", "replay_contract": "fixture:1"}}},
+        {**target, "capabilities_blob": {**target["capabilities_blob"], "catalog_extension": {"wide": 2**150 + 18}}},
+    ):
+        rejected = replace(tmp_path, invalid)
+        assert rejected.returncode == 2 and diagnostic(rejected)["stage"] == "policy"
+        assert dump_state(tmp_path) == before
+    observed = check(tmp_path, target)
+    assert observed.returncode == 0, observed.stderr
+    result = json.loads(observed.stdout)
+    assert result["route_changed"] and result["resident_history_checked"]
+    assert dump_state(tmp_path) == before
+    role = tmp_path / "data/bunshin/bunshin.sqlite3"
+    role.parent.mkdir(parents=True, exist_ok=True)
+    role.touch()
+    blocked = replace(tmp_path, target)
+    assert blocked.returncode == 2 and json.loads(blocked.stdout)["role_history_unverified"]
+    assert dump_state(tmp_path) == before
+    role.unlink()
+    role.parent.rmdir()
+    saved = replace(tmp_path, target)
+    assert saved.returncode == 0, saved.stderr
+    assert_exact_row(tmp_path, source, target)
+    assert dump_state(tmp_path)[1:] == before[1:]
+
+
+@pytest.mark.parametrize("existing", [None, {}, {"assembly": "unknown", "replay_contract": "old"}])
+def test_malformed_or_unknown_binding_is_never_treated_as_absent(tmp_path, existing):
+    target = seeded(tmp_path)
+    old = {**target["capabilities_blob"], "native_model": existing}
+    with closing(sqlite3.connect(tmp_path / "pal.sqlite3")) as db, db:
+        db.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                   (json.dumps(old), target["endpoint_id"]))
+    before = dump_state(tmp_path)
+    for operation in ("check-replacement", "replace"):
+        refused = check(tmp_path, target, operation=operation)
+        assert refused.returncode == 2
+        assert diagnostic(refused)["extent"] == 0
+        assert dump_state(tmp_path) == before

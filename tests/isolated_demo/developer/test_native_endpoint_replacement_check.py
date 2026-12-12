@@ -210,3 +210,46 @@ def test_actual_native_transition_observes_authenticated_history_and_legacy_rout
     resumed = _run(app(), root, "second private question\n/quit\n")
     assert resumed[0]["restored"] and resumed[0]["checkpoint"] == previous["sequence"]
     assert resumed[1]["text"] == "answer 2" and len(requests) == 2
+
+
+def test_first_binding_checks_primary_and_alias_against_authenticated_history(tmp_path, provider):
+    import sqlite3
+    from contextlib import closing
+
+    root = tmp_path / "runtime"
+    root.mkdir()
+    seed(root, empty=True)
+    database = root / "pal.sqlite3"
+    create_identity_profile(database)
+    (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n")
+    url, requests = provider
+    target = {**declaration(), "base_url": url, "credential_ref": "PAL_SYNTHETIC_HOST_KEY"}
+    target["capabilities_blob"]["replay_endpoint_aliases"] = {"fixture-alias": "0" * 64}
+    assert invoke(root, data=json.dumps(target)).returncode == 0
+    first = _run(app(), root, "/model fixture-new off\n/confirm\nprivate question\n/quit\n")
+    assert first[3]["text"] == "answer 1"
+    original = open_resident_journal(root, read_only=True).read()
+    # Retain the real checkpoint while recreating the predecessor's unbound row.
+    legacy = dict(target["capabilities_blob"])
+    del legacy["native_model"]
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                   (json.dumps(legacy), target["endpoint_id"]))
+    before = database.read_bytes()
+    for endpoint in ("fixture-new", "fixture-alias"):
+        snapshot = deepcopy(original)
+        turn = snapshot["modules"]["memory"]["payload"]["l1_turns"][0]
+        turn["metadata"]["pal_effort_pin"] = {"endpoint_id": endpoint}
+        journal = open_resident_journal(root)
+        journal.read()
+        assert journal.save(snapshot, rebase=True)
+        journal.close()
+        retained = open_resident_journal(root, read_only=True).read()
+        for op in ("check-replacement", "replace"):
+            result = check(root, target, operation=op)
+            assert result.returncode == 2, result
+            report = json.loads(result.stdout)
+            assert report["conflicts"] == [endpoint] and report["extent"] == 0
+            assert database.read_bytes() == before
+            assert open_resident_journal(root, read_only=True).read() == retained
+    assert len(requests) == 1

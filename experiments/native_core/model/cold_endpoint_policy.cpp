@@ -36,9 +36,44 @@ struct ColdEndpointInspector {
     if(auto* fault = std::get_if<ColdEndpointPolicyFault>(&result)) return std::move(*fault);
     return ColdEndpointAdmission(std::move(std::get<HostEndpointPolicyRecord>(result).declaration.persisted));
   }
+  // A legacy row has no descriptor to compile. Only allow the first explicit
+  // binding, with every other field and opaque capability value preserved.
+  static ColdEndpointTransitionOutcome first_binding(endpoints::Row source, endpoints::Row target, HostEndpointPolicyQuery deployment,
+                                                     ir::JsonObjectMembers old) noexcept {
+    auto invalid = ColdEndpointPolicyFault{HostEndpointPolicyCode::declaration, endpoints::DeclarationField::image};
+    auto split = ir::split_json_object_strict(target.capabilities_blob);
+    auto* members = std::get_if<ir::JsonObjectMembers>(&split);
+    if(!members || members->size() != old.size() + 1) return invalid;
+    std::map<std::string, std::string> remaining;
+    for(auto& member : *members) remaining.emplace(std::move(member.key), std::move(member.value));
+    if(!remaining.erase("native_model")) return invalid;
+    for(auto& member : old) {
+      auto found = remaining.find(member.key);
+      if(found == remaining.end() || found->second != member.value) return invalid;
+    }
+    auto unchanged = target;
+    unchanged.capabilities_blob = source.capabilities_blob;
+    if(unchanged != source) return invalid;
+    auto next = compile(std::move(target), std::move(deployment));
+    if(auto* fault = std::get_if<ColdEndpointPolicyFault>(&next)) return std::move(*fault);
+    auto bound = std::move(std::get<HostEndpointPolicyRecord>(next).declaration);
+    // Without an old replay contract we cannot prove compatibility with
+    // any of the old routes, including retained aliases.
+    std::vector<std::string> affected{source.endpoint_id};
+    auto aliases = bound.request_capabilities.find("replay_endpoint_aliases");
+    if(aliases != bound.request_capabilities.end())
+      for(auto it = aliases->begin(); it != aliases->end(); ++it)
+        if(it.key() != source.endpoint_id) affected.push_back(it.key());
+    return ColdEndpointTransition{std::move(source), ColdEndpointAdmission(std::move(bound.persisted)), true, std::move(affected)};
+  }
   static ColdEndpointTransitionOutcome transition(endpoints::Row source, endpoints::Row target, HostEndpointPolicyQuery deployment) noexcept {
     if(source.endpoint_id != target.endpoint_id || source.provider != target.provider || source.model_id != target.model_id)
       return ColdEndpointPolicyFault{HostEndpointPolicyCode::declaration, endpoints::DeclarationField::identity};
+    auto split = ir::split_json_object_strict(source.capabilities_blob);
+    auto* members = std::get_if<ir::JsonObjectMembers>(&split);
+    if(!members) return ColdEndpointPolicyFault{HostEndpointPolicyCode::declaration, endpoints::DeclarationField::capabilities};
+    if(std::ranges::find(*members, "native_model", &ir::JsonObjectMember::key) == members->end())
+      return first_binding(std::move(source), std::move(target), std::move(deployment), std::move(*members));
     auto previous = compile(std::move(source), deployment);
     if(auto* fault = std::get_if<ColdEndpointPolicyFault>(&previous)) return std::move(*fault);
     auto next = compile(std::move(target), std::move(deployment));
