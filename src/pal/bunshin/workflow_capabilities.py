@@ -326,6 +326,7 @@ class BunshinPublicProvider:
     wake_manager: Callable[[], None] | None = None
     manager_request: Callable[[str, dict[str, Any] | None], dict[str, Any]] | None = None
     capture_delivery: Callable[[str], dict[str, Any]] | None = None
+    submit_workflow: Callable[[dict[str, Any]], CapabilityResult] | None = None
 
     def __post_init__(self) -> None:
         self.service = BunshinWorkflowService(Path(self.runtime_root))
@@ -456,7 +457,9 @@ class BunshinPublicProvider:
     )
     def start_workflow(self, call: CapabilityCall) -> CapabilityResult:
         try:
-            actor, channel = self._actor_and_channel(call)
+            binding = self._capture_delivery_binding(call)
+            actor = str(call.meta.get("actor_id") or call.meta.get("persona_id") or "pal")
+            channel = str(binding.get("channel_id") or "local")
             args = dict(call.args or {})
             task_selector = str(args.pop("task", "") or "").strip()
             artifact_name = str(args.pop("artifact", "") or "").strip()
@@ -468,15 +471,24 @@ class BunshinPublicProvider:
                     name=artifact_name,
                     actor=actor,
                 )
-            payload = self._request_manager(
-                "start_workflow",
-                {
-                    **args,
-                    "actor": actor,
-                    "source_channel": channel,
-                    "delivery_binding": self._capture_delivery_binding(call),
-                }
-            )
+            request = {**args, "actor": actor, "source_channel": channel, "delivery_binding": binding}
+        except Exception as exc:
+            if self.submit_workflow is not None:
+                invalid = isinstance(exc, ValueError)
+                message = "Invalid workflow selector." if invalid else "Workflow preparation failed before submission."
+                return CapabilityResult(
+                    status=RuntimeStatus.INVALID if invalid else RuntimeStatus.ERROR, text=message, llm_text=message,
+                    structured={"kind": "rejected", "retry": "correct_input" if invalid else "do_not_retry"},
+                    effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
+                )
+            if isinstance(exc, ValueError):
+                return _invalid("Bunshin workflow request invalid", exc)
+            return _error("Bunshin workflow start failed", exc)
+
+        if self.submit_workflow is not None:
+            return self.submit_workflow(request)
+        try:
+            payload = self._request_manager("start_workflow", request)
             self._wake()
             return _public_result("bunshin workflow created", payload)
         except ValueError as exc:

@@ -21463,3 +21463,25 @@ Candidate bundle 4cdb1d6abb891b2e661848437d677fb92329d1d369c24414962af082e38b172
 passed the focused 293-case suite with the private installation selected.
 Providers used local fixtures. No live service activation or full release
 gate was attempted for this increment.
+
+### 2026-12-12 — Manager-owned workflow submission
+
+The owned Bunshin mount restores the legacy direct start_bunshin_workflow
+contract. A borrowed attachment retains the four queries only. Each start
+captures its opening route once and calls the Manager once. The existing
+Manager sets its own wake event before returning. Before submission a
+preparation error carries not_started. A missing or malformed creation
+receipt carries unknown and reconcile_first. A confirmed creation remains
+applied even on a presentation failure. The Manager owns the durable effect
+independently of whether L1 publishes the tool result. No compensating
+cancellation, extra wake, automatic resubmission or simulated delivery ACK.
+
+Linux candidate 4c888c6db68636c7b45bf952992663d9ca81b956811f54b09f1089163b38c1c0
+passed 321 focused checks. Installed pal-native run, a private socket and
+a loopback provider created one General Direct workflow awaiting an external
+product in a separate Manager. The persisted task matched the originating
+endpoint and request. The two model requests carried identical tools and
+neither carried those route fields. The fixture uses a 65536-token endpoint.
+The original 4096-token fixture cannot fit this full surface and explicitly
+checks refusal before submission. Workflows requiring interactive decisions
+and unsolicited delivery still need the event/control bridge before release.

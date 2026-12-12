@@ -165,8 +165,8 @@ def test_exclusive_manager_registration_preserves_foreign_owner(tmp_path, monkey
     assert provider.process is None
 
 
-@pytest.mark.parametrize("rollback", [False, True])
-def test_installed_resident_owns_declared_manager(rollback):
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window"])
+def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
@@ -185,6 +185,14 @@ def test_installed_resident_owns_declared_manager(rollback):
 
     def respond(req):
         requests.append(req)
+        if scenario == "submit":
+            if len(requests) == 1:
+                return _tool_calls_reply("start", [("task", "start_bunshin_workflow", {
+                    "title": "research", "profile": "general.generic", "workspace": {"kind": "managed_git"},
+                    "goal": "Write a note", "execution_mode": "direct", "result_recipient": "resident",
+                    "role_overrides": {"implementation": None}, "task_spec": {"deliverable_paths": ["note.md"]},
+                })])
+            return _text_reply("finished", "Submission checked.")
         if len(requests) == 1:
             return _tool_calls_reply("first", [("catalog", "call_tool", {"alias": "read_bunshin_catalog", "arguments": {}})])
         if len(requests) == 2:
@@ -197,6 +205,8 @@ def test_installed_resident_owns_declared_manager(rollback):
             root = Path(directory)
             db = _seed(root, url)
             with sqlite3.connect(db) as conn:
+                if scenario != "small_window":
+                    conn.execute("UPDATE llm_endpoints SET context_window=65536")
                 conn.execute("DELETE FROM channel_endpoints")
                 conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
@@ -207,7 +217,7 @@ def test_installed_resident_owns_declared_manager(rollback):
             manifest.write_bytes((site / "pal/plugins_builtin/bunshin/plugin.toml").read_bytes())
             cmd = [prefix / "bin/pal-native", "run", "--runtime-root", root,
                    "--installed-language-python", python, "--installed-language-path", site]
-            if rollback:
+            if scenario == "rollback":
                 (root / "config/native_tool_providers.json").write_text(json.dumps({
                     "modules": ["pal.plugins_builtin.bunshin.native_tools", "missing_after_bunshin"],
                 }))
@@ -226,9 +236,30 @@ def test_installed_resident_owns_declared_manager(rollback):
                 client = BunshinManagerClient(root, request_timeout_seconds=5)
                 health = client.health_sync()
                 assert health["native_memory_checks"] is True and health["manager_pid"] != proc.pid
-                frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
-                assert "Catalog complete." in "".join(f.get("text") or "" for f in frames), frames
+                if scenario == "small_window":
+                    frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
+                    assert not requests and "context capacity" in frames[-1]["error_text"]
+                elif scenario == "submit":
+                    frames = _send_socket_turn(root / "pal.sock", "Create the research task with an external product.")
+                    assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
+                    assert len(requests) == 2
+                    assert "bunshin workflow created" in _message_texts(requests[1]), _message_texts(requests[1])[-1200:]
+                    assert all("fixture-socket" not in json.dumps(req) and "req-1" not in json.dumps(req) for req in requests)
+                else:
+                    frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
+                    assert "Catalog complete." in "".join(f.get("text") or "" for f in frames), frames
                 assert client.health_sync()["manager_pid"] == health["manager_pid"]
+                if scenario == "submit":
+                    from pal.bunshin.service import BunshinWorkflowService
+
+                    service = BunshinWorkflowService(root)
+                    task_id = service.resolve_task_selector(selector="research", actor="pal")
+                    assert len(service.repository.queries.workflow_ids()) == 1
+                    binding = service.repository.delivery_bindings.read_task_delivery(task_id)["current"]
+                    assert binding["channel_id"] == "fixture-socket"
+                    assert binding["reply_target"]["request_id"] == "req-1"
+                    assert requests[0]["tools"] == requests[1]["tools"]
+                    assert sum(t["function"]["name"] == "start_bunshin_workflow" for t in requests[0]["tools"]) == 1
             finally:
                 proc.send_signal(signal.SIGINT)
                 out, err = proc.communicate(timeout=25)
@@ -238,6 +269,8 @@ def test_installed_resident_owns_declared_manager(rollback):
     finally:
         server.shutdown()
         server.server_close()
+    if scenario in {"submit", "small_window"}:
+        return
     assert len(requests) == 3 and "Bunshin catalog:" in _message_texts(requests[1])
     assert "Bunshin task search:" in _message_texts(requests[2])
     assert all("fixture-socket" not in json.dumps(req) and "req-1" not in json.dumps(req) for req in requests)
@@ -348,5 +381,62 @@ def test_result_checkpoint_identity_requires_successful_owned_reader(tmp_path, m
             assert response[12] == (("read", "runtime_context", "{}", (), workflow),)
         else:
             assert response[0] and len(response[12][0]) == 4
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+@pytest.mark.parametrize("case", ["created", "lost", "malformed", "unbound", "invalid", "render_failed"])
+def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
+    from pal.bunshin.capabilities import BunshinManagerProvider
+    from pal.bunshin.ipc import BunshinManagerClient
+
+    _declare(tmp_path)
+    PluginSettings(tmp_path).set("plugin.enabled:bunshin", True)
+    calls = []
+
+    def request(self, method, params=None):
+        calls.append((method, params))
+        if case == "lost":
+            raise TimeoutError("private-route-secret")
+        payload = {"status": "created", "workflow_id": "private-workflow", "task_name": "Quartz",
+                   "delivery_binding": params["delivery_binding"]}
+        if case != "malformed":
+            payload["task_id"] = "private-task"
+        return payload
+
+    monkeypatch.setattr(BunshinManagerProvider, "attach_manager", lambda self: None)
+    monkeypatch.setattr(BunshinManagerProvider, "detach_manager", lambda self: None)
+    monkeypatch.setattr(BunshinManagerClient, "request_sync", request)
+    if case == "render_failed":
+        def refuse(*args):
+            raise ValueError("private-render-error")
+
+        monkeypatch.setattr("pal.plugins_builtin.bunshin.native_tools._public_result", refuse)
+    root = str(tmp_path)
+    assert facet.open_tool_facet(root, "pal.plugins_builtin.bunshin.native_tools") == 0
+    try:
+        if case != "unbound":
+            assert facet.lifecycle_tool_facet(root, 1, "turn", "local", "socket", '{"session_id":"private-route-secret"}', "scope") == 0
+        args = {"title": "Quartz", "goal": "Read weather", "skill_refs": ["demo", "demo"]}
+        if case == "invalid":
+            args["actor"] = "foreign"
+        reply = facet.invoke_tool_facet(root, (
+            "turn", "c", "start_bunshin_workflow", "op_bunshin_start_workflow", json.dumps(args), "direct", 0, 0, 1,
+        ))
+        assert reply[0] and reply[11] is None and "private-" not in str(reply), reply
+        if case in {"invalid", "unbound"}:
+            assert not calls and reply[-1][:2] == ("rejected", "not_started"), reply
+            return
+        assert len(calls) == 1 and calls[0][0] == "start_workflow"
+        submitted = calls[0][1]
+        assert submitted["skill_refs"] == ["demo"] and submitted["actor"] == "pal"
+        assert submitted["delivery_binding"]["reply_target"] == {"session_id": "private-route-secret"}
+        if case == "created":
+            assert reply[-1] == ("complete", "applied", None) and "Quartz" in reply[3], reply
+        elif case == "render_failed":
+            assert reply[-1] == ("failed", "applied", "reconcile_first"), reply
+        else:
+            assert reply[-1] == ("failed", "unknown", "reconcile_first"), reply
+            assert "read_bunshin_task_status" in reply[3]
     finally:
         assert facet.close_tool_facet(root) == 0
