@@ -21007,3 +21007,18 @@ The binary probe observed the expected commands. The release gate still
 refuses 14 source matches across bootstrap/service.py (10), core/native_host.py
 (3) and eval_tools.py (1). The tools evaluation entry opens the Python runtime.
 Full CI, TLC, resident Memcheck and complete dogfood remain outstanding.
+
+### Standalone resident Memcheck follow-up
+
+`experiments/native_core/live/benchmark_runtime.py --memcheck --workload sse
+--messages 25` ran the direct binary above with Valgrind 3.24.0, origin
+tracking, full leak checks and default suppressions disabled. Loopback
+socket warmup plus 25 requests settled 26 L1 turns before graceful exit.
+Zero errors, zero suppressed errors, zero definite, indirect or possible
+loss. 6,554 bytes remained reachable in 21 blocks. A shorter six-turn run
+retained 6,010 bytes in 21 blocks. The differing allocation was a hash
+table bucket array on the history projection path. Reachable allocations
+also included CCTZ, the loader and Lease. This does not establish a
+steady-state bound. No plugin images or sidecar processes were profiled.
+The ordinary dual-process single-delta fixture also passed with strict
+stop and exact answer checks. Repeat on the final release candidate.

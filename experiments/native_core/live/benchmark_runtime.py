@@ -108,7 +108,10 @@ def provision(root: Path, provider_url: str) -> None:
             "'{}', '{}', datetime('now'), datetime('now'))", (str(default_socket_path(root)),))
 
 
-async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str) -> dict:
+async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str,
+                  *, memcheck: bool = False) -> dict:
+    if memcheck and backend != "native":
+        raise ValueError("Memcheck requires the standalone resident")
     provision(root, provider_url)
     socket = default_socket_path(root)
     latencies: list[float] = []
@@ -119,7 +122,15 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
         environment = {name: value for name, value in os.environ.items() if name not in _PILOTS.values()}
         environment.update(PAL_BENCHMARK_LOCAL_KEY="local-only-benchmark", NO_PROXY="127.0.0.1,localhost",
                            no_proxy="127.0.0.1,localhost")
-        child = subprocess.Popen(resident_command(root, backend),
+        command = resident_command(root, backend)
+        if memcheck:
+            command = [
+                "valgrind", "--tool=memcheck", "--leak-check=full", "--show-leak-kinds=all",
+                "--errors-for-leak-kinds=definite,indirect,possible", "--error-exitcode=91",
+                "--track-origins=yes", "--default-suppressions=no", "--num-callers=32",
+                f"--log-file={root / 'memcheck.log'}", *command,
+            ]
+        child = subprocess.Popen(command,
                                  stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
             async with asyncio.timeout(90):
@@ -143,7 +154,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
                                 terminal = payload
                         answer = terminal.get("final_text") or "".join(chunks)
                         expected = "stub response" if workload == "stub" else "private loopback response"
-                        if terminal.get("finish_reason") not in {"stub", "stop", "fallback"} or expected not in answer:
+                        if terminal.get("finish_reason") != "stop" or expected != answer:
                             raise AssertionError(f"{backend} returned {terminal!r}, {answer!r}")
                     finally:
                         await session.aclose()
@@ -200,6 +211,12 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
              for message in turn["messages"]]) for turn in memory["l1_turns"]]
     if len(turns) != messages + 1 or any(turn["state"] != "settled" for turn in turns):
         raise AssertionError(f"{backend} did not settle every benchmark turn")
+    if memcheck:
+        # Instrumented process metrics are meaningless as benchmark data.
+        report = root / "memcheck.log"
+        if "ERROR SUMMARY: 0 errors" not in report.read_text():
+            raise AssertionError(f"Missing clean Memcheck summary in {report}")
+        return dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report))
     ordered = sorted(latencies)
     p95 = ordered[(95 * len(ordered) + 99) // 100 - 1]
     p99 = ordered[(99 * len(ordered) + 99) // 100 - 1]
@@ -274,7 +291,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--messages", type=int, default=5)
     parser.add_argument("--workload", choices=("stub", "sse"), default="stub")
+    parser.add_argument("--memcheck", action="store_true",
+                        help="Run only the private native resident under Valgrind without timing comparisons")
     args = parser.parse_args()
     if args.messages < 1:
         parser.error("--messages must be positive")
-    asyncio.run(run(args.messages, args.workload))
+    if args.memcheck:
+        root = Path(tempfile.mkdtemp(prefix="p.mem."))
+        print(f"Private resident logs in {root}", file=sys.stderr)
+        with loopback_sse(args.workload) as url:
+            print(json.dumps(asyncio.run(measure(root, "native", args.messages, url, args.workload, memcheck=True))))
+    else:
+        asyncio.run(run(args.messages, args.workload))
