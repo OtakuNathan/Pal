@@ -23587,3 +23587,29 @@ fixture performs no inference. Native exposed 12 direct tools and sent
 75660 bytes. The report records names and image digests. These are
 composition measurements with different prompt and tool surfaces.
 No claim about equal tool coverage or real provider speed follows.
+
+### Stage 6 — Skill import ownership on the installed graph
+
+The iso216 focused suite passed 151 cases with two extension type
+deprecation warnings. This included both independent legacy comparisons
+(mixed and installed), catalogue, replacement, role history, plugin
+management, LSP and MCP. The mixed source was a clean f2bc7696 checkout
+and the installed executable was built from 3c106cdf.
+
+A private copy of the installation recorded Python call sites using
+sys.setprofile and threading.setprofile during the installed fresh wizard
+test, including a proactive task listing and a subsequent model response.
+In the embedded interpreter, Skill delivery imported SkillService, then
+LLM contracts and projection spans. Importing shapes.base executed the
+Python shapes package initializer and instantiated all four legacy codecs.
+No legacy generation call was observed. After 9c3a2594, the Python
+sanitizer imports generation only when supplied with a Python runtime.
+The same probe on the copy with the replacement service saw no Python
+shape modules. Bunshin workflow_catalog still imports endpoint repository
+and configuration definitions. This sample does not cover every plugin,
+role or thread. The probe was confined to the private copy.
+
+The isolated import regression and related skill and boundary tests
+passed 135 cases. Contract mypy passed 153 files.
+The rebuilt iso217 wheel and bundle passed all five installed composition
+cases with three jieba syntax warnings, without profiling instrumentation.
