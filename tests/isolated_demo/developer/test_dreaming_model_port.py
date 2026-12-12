@@ -65,49 +65,90 @@ class Guard:
             raise AssertionError(fullname)
 sys.meta_path.insert(0, Guard())
 """ + INPUT + """
-from pal.shared.isolated_text import TextMeasurement, TextCompletion
-from pal.shared.native_text_endpoint import text_endpoint_from_capture
+from pal.plugins.native_text import NativeTextRun, TextInvocationError
+from pal.shared.isolated_text import IsolatedTextRequest, TextPolicy
 
 oracle = json.load(sys.stdin)
-class TextModel:
-    def __init__(self):
-        self.calls = []
-        self.measured = []
-    def capture(self, preferred=None):
-        facts = dict(oracle["facts"][preferred])
-        facts["capabilities_wire"] = json.dumps(facts.pop("capabilities"))
-        facts["direct_projection"] = False
-        for name in ("context_window", "max_output_tokens", "max_output_tokens_upper_limit"):
-            if facts[name] is not None:
-                facts[name] = str(facts[name])
-        return text_endpoint_from_capture(preferred, json.dumps(facts))
-    async def measure(self, request):
-        self.measured.append(request)
-        return TextMeasurement(True, 300)
-    async def generate(self, request):
-        assert any(request is measured for measured in self.measured)
-        self.calls.append(dict(system=request.system, user=request.user, scope=request.scope, purpose=request.purpose,
-            endpoint=request.endpoint.endpoint_id, level=request.policy.thinking_level,
-            output=request.policy.max_output_tokens, timeout=request.policy.timeout_seconds))
-        text = oracle["responses"][len(self.calls) - 1]
-        return TextCompletion(text, "stop", 300, 80, 0.25)
+def capture_payload(preferred):
+    facts = dict(oracle["facts"][preferred])
+    facts["capabilities_wire"] = json.dumps(facts.pop("capabilities"))
+    facts["direct_projection"] = False
+    for name in ("context_window", "max_output_tokens", "max_output_tokens_upper_limit"):
+        if facts[name] is not None:
+            facts[name] = str(facts[name])
+    return json.dumps(facts)
 
-model = TextModel()
+calls, measured = [], []
+async def exchange(wire):
+    operation, key, scope, purpose, system, user, output, level, timeout_ms = wire
+    if operation == "measure":
+        measured.append(wire[1:])
+        return ("measurement", True, 300)
+    assert operation == "generate" and wire[1:] in measured
+    calls.append(dict(system=system, user=user, scope=scope, purpose=purpose,
+        endpoint=key, level=level, output=output, timeout=timeout_ms / 1000))
+    text = oracle["responses"][len(calls) - 1]
+    return ("completion", text, "stop", 300, 80, 0.25)
+
+captures = tuple((name, capture_payload(name)) for name in ("merge", "review"))
+model = NativeTextRun("merge", captures, exchange)
+assert model.capture() is model.capture("merge")
 pipeline = DreamingPipeline(model=model, config=config, storage=storage)
 assert pipeline.config_fingerprint == oracle["fingerprint"]
 results = asyncio.run(pipeline.process([cluster]))
-assert model.calls == oracle["calls"], model.calls
+assert calls == oracle["calls"], calls
 assert [item.model_dump() for item in results] == oracle["results"]
 assert pipeline.usage == dict(calls=2, input_tokens=600, output_tokens=160, cost=0.5)
-assert asyncio.run(pipeline.process([cluster])) == results and len(model.calls) == 2
-oracle["facts"]["review"]["model_id"] = "replacement"
+assert asyncio.run(pipeline.process([cluster])) == results and len(calls) == 2
+model.retire()
 try:
     asyncio.run(pipeline.process([cluster]))
 except RuntimeError as exc:
     assert "configuration changed" in str(exc)
 else:
     raise AssertionError("stale cache admitted")
-assert len(model.calls) == 2
+assert len(calls) == 2
+oracle["facts"]["review"]["model_id"] = "replacement"
+pipeline.model = NativeTextRun("merge", (captures[0], ("review", capture_payload("review"))), exchange)
+try:
+    asyncio.run(pipeline.process([cluster]))
+except RuntimeError as exc:
+    assert "configuration changed" in str(exc)
+else:
+    raise AssertionError("changed model reused stale cache")
+assert len(calls) == 2
+
+async def failures():
+    replies = [("measurement", False, 50000), ("completion", "partial", "length", 10, 2, 0.0),
+               ("failure", "submitted", "provider", "HTTP 429")]
+    async def submit(wire):
+        assert wire[-1] == 2
+        return replies.pop(0)
+    run = NativeTextRun(None, captures, submit)
+    try:
+        run.capture()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("selected implicit fallback")
+    request = IsolatedTextRequest(run.capture("merge"), "private", "review", "system", "user", TextPolicy(10, "low", 0.0015))
+    other = NativeTextRun(None, captures, submit)
+    try:
+        await other.generate(request)
+    except RuntimeError as exc:
+        assert "configuration changed" in str(exc)
+    else:
+        raise AssertionError("reused a foreign capture")
+    assert not (await run.measure(request)).ready
+    assert (await run.generate(request)).finish_reason == "length"
+    try:
+        await run.generate(request)
+    except TextInvocationError as exc:
+        assert exc.kind == "provider" and exc.submission == "submitted" and exc.diagnostic == "HTTP 429"
+    else:
+        raise AssertionError("lost failure")
+    assert not replies
+asyncio.run(failures())
 """
 
 

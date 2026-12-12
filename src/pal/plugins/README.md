@@ -373,3 +373,12 @@ Trimmed descriptions use at most 256 Unicode code points. Hidden commands,
 aliases and blank descriptions consume no menu entries. An invalid or
 oversized projection fails before the native registry commits. See the installed example
 in `tests/test_native_plugin_controls.py`.
+
+`native_text.NativeTextRun` is the isolated text presentation adapter for
+one run. Its constructor takes pre-captured public endpoint facts, an
+optional selected endpoint and a bound async exchange. The caller must
+retire it on generation retirement or run closure, including cache-only
+runs. Capturing a name cannot select another endpoint. Only the original
+objects are usable for that run. This local check is a programming guard.
+The resident must validate scope, run, generation and endpoint authority
+before accepting any request. The adapter never retries a generation.

@@ -23092,3 +23092,20 @@ and no lost bytes, with 656 bytes reachable. Native SHA-256
 b3fe24529943717ceb779d9ab5db60a202e3415043147fca59cf1a9dc0af14fd.
 Source gate no_known_blockers, release_ready=false. No activation.
 Run-bound plugin exchange and installed service composition remain open.
+
+### Run-scoped isolated text language adapter (iso187)
+
+The installed Dreaming pipeline uses NativeTextRun in the plugin-only
+test. It reads captured public endpoint facts synchronously, passes text
+requests to an injected asynchronous exchange and preserves submission
+extent on failures. There is no access to a native binding, interpreter
+extension or Python LLM service. The run rejects foreign captures, absent
+defaults and use after retirement, including a cached batch.
+
+The isolated wheel with recorded exchange replies matched the pinned
+27874658 prompts, policy, usage, cache fingerprint and results. Refusal,
+length and submitted provider failure passed. 23 tests passed including
+the boundary suite, with three dependency warnings. Contract mypy passed
+for 152 files. This fixture does not exercise the production Portal
+transport, generation retirement hooks or maintenance scheduler.
+No activation.
