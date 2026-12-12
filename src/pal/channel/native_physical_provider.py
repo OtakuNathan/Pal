@@ -15,7 +15,7 @@ import threading
 from typing import Protocol
 
 from pal.channel.native_physical_queue import (
-    NativeBody, NativeCacheNotice, NativeFrame, NativeInput, NativePhysicalQueue, NativePresentation, NativeReceipt,
+    NativeBody, NativeCacheNotice, NativeFrame, NativeInput, NativePhysicalQueue, NativePresentation, NativeReceipt, NativeTaskNotice,
 )
 from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 
@@ -51,7 +51,7 @@ class PhysicalProvider(Protocol):
 
 ProviderFactory = Callable[[PhysicalBinding, IngressOffer], PhysicalProvider]
 # Ordered exact capability receipt shared by the installed edge and registry.
-QueueOpening = int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool, bool]
+QueueOpening = int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool, bool, bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,13 +69,15 @@ class PhysicalRegistration:
     reset_confirmation: bool = False
     model_menu: bool = False
     control_panel: bool = False
+    task_notice: bool = False
 
 
 class PhysicalProviderRuntime:
     """One language-owned transport instance, retained until its exact join."""
 
     def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False,
-                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False) -> None:
+                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
+                 task_notice: bool = False) -> None:
         self.binding = binding
         self._factory = factory
         self._timeout = timeout
@@ -89,7 +91,7 @@ class PhysicalProviderRuntime:
         self._queue_closed = False
         self._queue_clean = False
         self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice,
-                                         model_confirmation=model_confirmation, cache_notice=cache_notice, cache_hot_result=cache_hot_result, reset_confirmation=reset_confirmation, model_menu=model_menu, control_panel=control_panel)
+                                         model_confirmation=model_confirmation, cache_notice=cache_notice, cache_hot_result=cache_hot_result, reset_confirmation=reset_confirmation, model_menu=model_menu, control_panel=control_panel, task_notice=task_notice)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
 
@@ -204,6 +206,7 @@ class PhysicalProviderRegistry:
         for registration in registrations:
             if (
                 not registration.provider or not registration.version or not registration.kinds
+                or type(registration.task_notice) is not bool
                 or type(registration.interactive) is not bool or type(registration.sleep_notice) is not bool
                 or type(registration.model_confirmation) is not bool or type(registration.cache_notice) is not bool
                 or type(registration.model_menu) is not bool or (registration.model_menu and not registration.interactive)
@@ -256,9 +259,13 @@ class PhysicalProviderRegistry:
         binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket, command_menu)
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
-                                        cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu, control_panel=registration.control_panel)
+                                        cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu, control_panel=registration.control_panel, task_notice=registration.task_notice)
         self._instances[ticket] = owner
         fd = owner.open()
+        if fd >= 0 and registration.task_notice:
+            return (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation,
+                    registration.cache_notice, registration.cache_hot_result, registration.reset_confirmation,
+                    registration.model_menu, registration.control_panel, True)
         if fd >= 0 and registration.control_panel:
             return (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation, registration.cache_notice, registration.cache_hot_result, registration.reset_confirmation, registration.model_menu, True)
         if fd >= 0 and registration.model_menu:
@@ -284,6 +291,10 @@ class PhysicalProviderRegistry:
 
     def submit(self, ticket: str, presentation: NativePresentation) -> int:
         return self._instances[ticket].queue.submit(presentation)
+
+    def submit_task_notice(self, ticket: str, notice: NativeTaskNotice) -> int:
+        owner = self._instances.get(ticket)
+        return -1 if owner is None else owner.queue.submit_task_notice(*notice)
 
     def submit_sleep_notice(self, ticket: str, notice: tuple[int, str, str]) -> int:
         owner = self._instances.get(ticket)

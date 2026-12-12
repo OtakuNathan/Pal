@@ -86,6 +86,8 @@ class Bot:
             _event("telegram_send", **kwargs)
             if "Memory review complete" in kwargs["text"]:
                 self.app.cards.put_nowait(("resolve", identity, {}))
+        if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "task-notice-lost" and kwargs["text"] == "Observation complete":
+            raise TimeoutError("offline lost task receipt")
         if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "send-failure" and "answer 1" in kwargs["text"]:
             raise OSError("offline delivery unknown")
         if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-unknown" and isinstance(markup, InlineKeyboardMarkup):
@@ -148,6 +150,9 @@ class App:
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
+        if mode in ("task-notice", "task-notice-lost"):
+            await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Prepare a note.", 11)), None)
+            return
         unpaired = message("unpaired", 9, 999)
         if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card"):
             unpaired.chat.id = 999

@@ -333,9 +333,9 @@ class LocalResidentTextChannel::Impl {
   void delivery(LocalDeliveryReceipt receipt) noexcept {
     if(notice_ && notice_->route == receipt.route) {
       auto credit = std::exchange(notice_, {});
-      event_work(std::move(credit->claim), receipt.code == LocalDeliveryCode::ok ? TaskDisposition::accepted
-                                           : receipt.written                     ? TaskDisposition::uncertain
-                                                                                 : TaskDisposition::refused);
+      event_work(std::move(credit->claim), receipt.code == LocalDeliveryCode::ok                             ? TaskDisposition::accepted
+                                           : (receipt.written || receipt.code == LocalDeliveryCode::cleanup) ? TaskDisposition::uncertain
+                                                                                                             : TaskDisposition::refused);
     }
     if(receipt.kind == LocalDeliveryKind::preview || receipt.preview_bytes) {
       // An appended terminal shares one physical batch with its preview.

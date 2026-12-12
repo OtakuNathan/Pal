@@ -18,7 +18,7 @@ import tomllib
 from types import ModuleType
 
 from pal.channel.native_physical_provider import CommandMenu, PhysicalProviderRegistry, PhysicalRegistration, QueueOpening
-from pal.channel.native_physical_queue import NativeCacheNotice, NativeInput, NativePresentation, NativeReceipt
+from pal.channel.native_physical_queue import NativeCacheNotice, NativeInput, NativePresentation, NativeReceipt, NativeTaskNotice
 
 _MODULE = "pal.channel.native_installed_provider"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
@@ -155,6 +155,11 @@ def route_snapshot(ticket: str, key: tuple[str, int] | tuple[str, int, bool]) ->
 def submit(ticket: str, presentation: NativePresentation) -> int:
     package = _attempts.get(ticket)
     return -1 if package is None else package.registry.submit(ticket, presentation)
+
+
+def submit_task_notice(ticket: str, notice: NativeTaskNotice) -> int:
+    package = _attempts.get(ticket)
+    return -1 if package is None else package.registry.submit_task_notice(ticket, notice)
 
 
 def submit_sleep_notice(ticket: str, notice: tuple[int, str, str]) -> int:

@@ -387,3 +387,16 @@ new ingress cannot redirect it. A queued show replaced before
 physical execution is known absent; its withdrawal needs no provider
 effect. A failed/unknown show does not lose its cleanup obligation.
 Other physical providers retain their existing receipt shapes.
+
+### Detached task notices
+
+The optional tenth queue opening field opts into the Portal operation
+`submit_task_notice`. Its payload contains a physical ticket, original
+control scope, opaque provider target, delivery ID and plain text. It does
+not borrow an active turn or use the most recently observed route. The
+provider checks the target against the opening scope and its current
+binding before sending. A task receipt has one logical unit. Code 0 with
+extent 1 confirms provider acceptance. Code 1 with extent 0 is reserved
+for a proven refusal. Code 2 reports uncertain submission. A deadline or
+provider failure while a ticket is outstanding also settles as uncertain.
+Only the resident can return that disposition to the task producer.

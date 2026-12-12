@@ -371,10 +371,10 @@ template <> struct py_backend::converter<c::CommandMenu> {
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
     bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false, cache_hot_result = false, reset_confirmation = false,
-         model_menu = false, control_panel = false;
+         model_menu = false, control_panel = false, task_notice = false;
     if(PyTuple_CheckExact(row)) {
       auto n = PyTuple_GET_SIZE(row);
-      if((n < 2 || n > 9) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      if((n < 2 || n > 10) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
       if(n >= 3) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 2))) return {};
         sleep_notice = PyTuple_GET_ITEM(row, 2) == Py_True;
@@ -405,10 +405,14 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
         model_menu = PyTuple_GET_ITEM(row, 7) == Py_True;
         if(model_menu && !interactive) return {};
       }
-      if(n == 9) {
+      if(n >= 9) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 8))) return {};
         control_panel = PyTuple_GET_ITEM(row, 8) == Py_True;
         if(control_panel && !interactive) return {};
+      }
+      if(n == 10) {
+        if(!PyBool_Check(PyTuple_GET_ITEM(row, 9))) return {};
+        task_notice = PyTuple_GET_ITEM(row, 9) == Py_True;
       }
       row = PyTuple_GET_ITEM(row, 0);
     }
@@ -418,9 +422,10 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
       PyErr_Clear();
       return {};
     }
-    if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice || reset_confirmation || model_menu || control_panel)) return {};
+    if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice || reset_confirmation || model_menu || control_panel || task_notice))
+      return {};
     return b::QueueOpenReceipt{static_cast<int>(fd), interactive,        sleep_notice, model_confirmation, cache_notice,
-                               cache_hot_result,     reset_confirmation, model_menu,   control_panel};
+                               cache_hot_result,     reset_confirmation, model_menu,   control_panel,      task_notice};
   }
 };
 template <> struct py_backend::converter<b::QueuedHumanIngress> {
@@ -491,9 +496,19 @@ template <> struct py_backend::converter<b::QueuedHumanDelivery> {
     auto ticket = unsigned_value(PyTuple_GET_ITEM(row, 0));
     auto code = unsigned_value(PyTuple_GET_ITEM(row, 1));
     auto written = unsigned_value(PyTuple_GET_ITEM(row, 2));
-    if(!ticket || !code || !written || *code > 1 || *written > std::numeric_limits<std::size_t>::max()) return {};
-    return b::QueuedHumanDelivery{
-        b::QueuedHumanReceipt{*ticket, *code == 0 ? b::LocalDeliveryCode::ok : b::LocalDeliveryCode::io, static_cast<std::size_t>(*written)}};
+    if(!ticket || !code || !written || *code > 2 || *written > std::numeric_limits<std::size_t>::max()) return {};
+    return b::QueuedHumanDelivery{b::QueuedHumanReceipt{*ticket,
+                                                        *code == 0   ? b::LocalDeliveryCode::ok
+                                                        : *code == 2 ? b::LocalDeliveryCode::cleanup
+                                                                     : b::LocalDeliveryCode::io,
+                                                        static_cast<std::size_t>(*written)}};
+  }
+};
+template <> struct py_backend::converter<b::QueuedTaskNotice> {
+  static PyObject* to(context_t& ctx, b::QueuedTaskNotice value) {
+    auto text = [&](std::string part) { return Backend::converter<std::string>::to(ctx, std::move(part)); };
+    return Py_BuildValue("(KNNNN)", static_cast<unsigned long long>(value.ticket), text(std::move(value.scope)), text(std::move(value.reply_target)),
+                         text(std::move(value.delivery_id)), text(std::move(value.text)));
   }
 };
 template <> struct py_backend::converter<b::QueuedSleepNotice> {
@@ -582,16 +597,17 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
 class PythonPort final : public HumanQueuePort {
   channel::CommandMenu menu_;
   std::string module_, ticket_;
-  Backend::context_t open_, input_, snapshot_, submit_, notice_, cache_, receipt_, close_;
+  Backend::context_t open_, input_, snapshot_, submit_, notice_, task_, cache_, receipt_, close_;
   int fd_ = -1;
   bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false, cache_notice_ = false,
-       cache_hot_result_ = false, reset_confirmation_ = false, model_menu_ = false, control_panel_ = false;
+       cache_hot_result_ = false, reset_confirmation_ = false, model_menu_ = false, control_panel_ = false, task_notice_ = false;
   void clear() noexcept {
     open_ = {};
     input_ = {};
     snapshot_ = {};
     submit_ = {};
     notice_ = {};
+    task_ = {};
     cache_ = {};
     receipt_ = {};
     close_ = {};
@@ -627,6 +643,8 @@ public:
       model_menu_ = receipt.model_menu;
       control_panel_ = receipt.control_panel;
       if(cache_notice_) cache_ = portal::import_from<portal::import_symbols::submit_cache_notice, Backend::context_t>(module);
+      task_notice_ = receipt.task_notice;
+      if(task_notice_) task_ = portal::import_from<portal::import_symbols::submit_task_notice, Backend::context_t>(module);
       if(sleep_notice_) notice_ = portal::import_from<portal::import_symbols::submit_sleep_notice, Backend::context_t>(module);
       return fd_ >= 0;
     });
@@ -643,6 +661,14 @@ public:
     if(!cache_notice_) return LocalDeliveryCode::wrong_route;
     auto result = checked(-2, [&] { return portal::call_submit_cache_notice(cache_, ticket_, std::move(value)); });
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : result == -1 ? LocalDeliveryCode::wrong_route : LocalDeliveryCode::io;
+  }
+  LocalDeliveryCode submit_task_notice(QueuedTaskNotice value) noexcept override {
+    if(!task_notice_) return LocalDeliveryCode::wrong_route;
+    auto result = checked(-2, [&] { return portal::call_submit_task_notice(task_, ticket_, std::move(value)); });
+    return result == 0    ? LocalDeliveryCode::ok
+           : result == 1  ? LocalDeliveryCode::busy
+           : result == -1 ? LocalDeliveryCode::wrong_route
+                          : LocalDeliveryCode::cleanup;
   }
   LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept override {
     if(!sleep_notice_) return LocalDeliveryCode::wrong_route;
@@ -666,6 +692,7 @@ public:
   bool close() noexcept override {
     interactive_ = false;
     sleep_notice_ = false;
+    task_notice_ = false;
     model_confirmation_ = false;
     cache_notice_ = false;
     cache_hot_result_ = false;

@@ -217,3 +217,13 @@ and model/reset cards retire their related old physical keyboards;
 the Native owner independently refuses stale/foreign/repeated choices.
 The reset button opens the existing confirmation card, not a committed
 reset. A consumed or expired panel can be reopened with `/control`.
+
+### Native task completion notices (0.3.15)
+
+A paired Telegram endpoint can deliver a plain task result after the
+opening turn has finished. The provider checks the original chat, thread,
+sender and endpoint against the persisted task route and current pairing.
+The message uses a separate delivery ticket and leaves any streamed answer
+intact. A failed send with unknown extent is reported as uncertain, including
+when an earlier text segment may already have reached Telegram. Task notices
+require the corresponding native channel package and physical image ABI 35.

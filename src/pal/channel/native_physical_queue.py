@@ -28,6 +28,21 @@ NativeInput = tuple[str, str, int, NativeBody]
 NativeFrame = tuple[str, ...]
 NativePresentation = tuple[int, str, int, tuple[NativeFrame, ...], int, str]
 NativeReceipt = tuple[int, int, int]
+NativeTaskNotice = tuple[int, str, str, str, str]
+
+
+class TaskRouteRefused(Exception):
+    """The provider proved that no task delivery was attempted."""
+
+
+@dataclass(frozen=True, slots=True)
+class _TaskNotice:
+    ticket: int
+    scope: str
+    handle: ResponseHandle
+    delivery_id: str
+    text: str
+
 
 CacheNoticeShow = tuple[Literal["show"], str, str, str, str, int, int, str]
 CacheNoticeWithdraw = tuple[Literal["withdraw"], str]
@@ -115,7 +130,8 @@ class NativePhysicalQueue:
     CAPACITY = 64
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
-                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False) -> None:
+                 model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
+                 task_notice: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
         self._model_confirmation = model_confirmation
@@ -125,12 +141,13 @@ class NativePhysicalQueue:
         self._reset_confirmation = reset_confirmation
         self._model_menu = model_menu
         self._control_panel = control_panel
+        self._task_notice = task_notice
         self._cache_routes: dict[str, _CacheRoute] = {}
         self._observed: _ObservedRoute | None = None
         self._hot_result_admitted = False
         self._notify_output = notify_output
         self._input: deque[NativeInput] = deque()
-        self._output: deque[NativePresentation | _SleepNotice | _CacheNotice] = deque()
+        self._output: deque[NativePresentation | _SleepNotice | _CacheNotice | _TaskNotice] = deque()
         self._receipts: deque[NativeReceipt] = deque()
         # Provider-private reply authority and its existing durable snapshot
         # stay with the physical owner. The queue carries only an exact token.
@@ -243,6 +260,19 @@ class NativePhysicalQueue:
             self._observed = observed
         return route[2]
 
+    def submit_task_notice(self, ticket: int, scope: str, target: str, delivery_id: str, text: str) -> int:
+        if (not self._task_notice or self._closed or self._failed or type(ticket) is not int
+                or not 0 < ticket < 1 << 64 or not _opaque(delivery_id)
+                or not all(isinstance(v, str) and v and "\0" not in v for v in (scope, target, text))):
+            return -1
+        try:
+            facts = json.loads(target)
+        except (ValueError, RecursionError):
+            return -1
+        if not isinstance(facts, dict):
+            return -1
+        return self._admit(_TaskNotice(ticket, scope, ResponseHandle(self.endpoint_id, facts), delivery_id, text))
+
     def submit_sleep_notice(self, ticket: int, request: str, target: str) -> int:
         observed = self._observed
         if (not self._sleep_notice or self._closed or self._failed
@@ -293,7 +323,7 @@ class NativePhysicalQueue:
             return -1
         return self._admit(presentation)
 
-    def _admit(self, presentation: NativePresentation | _SleepNotice | _CacheNotice) -> int:
+    def _admit(self, presentation: NativePresentation | _SleepNotice | _CacheNotice | _TaskNotice) -> int:
         if self._outstanding >= self.CAPACITY:
             return 1
         self._output.append(presentation)
@@ -336,7 +366,14 @@ class NativePhysicalQueue:
         presentation = self._output.popleft()
         request: str | None
         frames: tuple[NativeFrame, ...]
-        if isinstance(presentation, _CacheNotice) and presentation.projection[0] == "result":
+        if isinstance(presentation, _TaskNotice):
+            ticket = presentation.ticket
+            handle = presentation.handle
+            frames = (("task_notice", presentation.scope, presentation.delivery_id, presentation.text),)
+            extent = 1
+            kind = "task_notice"
+            request = None
+        elif isinstance(presentation, _CacheNotice) and presentation.projection[0] == "result":
             result_projection = presentation.projection
             if self._observed != presentation.route or self._failed:
                 self._receipts.append((presentation.ticket, 1, 0))
@@ -412,7 +449,10 @@ class NativePhysicalQueue:
             # A failed effect is not an accepted delivery. Keep the diagnostic
             # type local to the provider; do not send raw exception text to the model.
             logging.getLogger(__name__).error("Physical presentation failed: %s", type(error).__name__)
-            receipt = (ticket, 1, 0)
+            # Losing a provider response after submission must never
+            # authorize an automatic second send of a task notification.
+            ambiguous = isinstance(presentation, _TaskNotice) and not isinstance(error, TaskRouteRefused)
+            receipt = (ticket, 2 if ambiguous else 1, 0)
         except BaseException:
             # Cancellation/owner failure cannot prove physical completion.
             # Keep the accepted ticket unresolved; the native deadline

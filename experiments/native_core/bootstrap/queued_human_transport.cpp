@@ -56,6 +56,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
     LocalDeliveryKind kind;
     std::uint64_t deadline;
     MaintenanceNoticeDone notice{};
+    bool task = false;
   };
   uv_loop_s* loop_;
   channel::ExternalChannelDeclaration declaration_;
@@ -85,6 +86,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
   }
   void fail_notices(LocalDeliveryCode code) noexcept {
     for(auto& credit : pending_) {
+      if(std::exchange(credit.task, false)) receipts_.push_back({LocalDeliveryCode::cleanup, credit.route, 0, credit.extent, 0, 0, credit.kind});
       if(auto done = std::exchange(credit.notice, {})) done(code);
     }
   }
@@ -175,6 +177,16 @@ class QueuedTransport final : public HumanPhysicalTransport {
         break;
       }
       auto credit = std::move(pending_.front());
+      if(credit.task) {
+        pending_.pop_front();
+        // A detached effect has one logical unit. A failed render with
+        // any observed extent cannot be classed as a proven refusal.
+        auto result = receipt.code != LocalDeliveryCode::ok && receipt.written ? LocalDeliveryCode::cleanup : receipt.code;
+        receipts_.push_back({result, credit.route, receipt.written, credit.extent, 0, 0, credit.kind});
+        arm_deadline();
+        notify();
+        continue;
+      }
       if(credit.notice) {
         pending_.pop_front();
         arm_deadline();
@@ -349,6 +361,25 @@ public:
       observed_ = std::move(next);
     }
     return HumanRouteFacts{std::move(*snapshot.reply_target), std::move(scope)};
+  }
+  LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, std::string text) noexcept override {
+    if(!opened_ || closing_ || failure_ || route.endpoint != declaration_.endpoint || route.channel != declaration_.kind || !field(route.scope) ||
+       !field(route.reply_target) || !field(id) || text.empty() || text.size() > extent_limit)
+      return {LocalDeliveryCode::wrong_route, {}};
+    if(!next_request_ || !next_ticket_ || next_scope_ > human_scope_mask || pending_.size() >= limit) return {LocalDeliveryCode::busy, {}};
+    // A detached notification has its own ticket and never retires a live turn.
+    auto ticket = next_ticket_++;
+    auto code = port_->submit_task_notice({ticket, std::move(route.scope), std::move(route.reply_target), std::move(id), std::move(text)});
+    if(code != LocalDeliveryCode::ok) {
+      if(code == LocalDeliveryCode::cleanup) fault();
+      return {code, {}};
+    }
+    HumanReplyRoute address{prefix_ + next_scope_++, next_request_++};
+    uv_update_time(loop_);
+    pending_.push_back({ticket, address, 1, LocalDeliveryKind::terminal, uv_now(loop_) + receipt_timeout_ms, {}, true});
+    arm_deadline();
+    notify();
+    return {code, address, 1, LocalDeliveryKind::terminal};
   }
   LocalDeliveryCode maintenance_notice(channel::UserRoute route, MaintenanceNoticeDone done) noexcept override {
     if(!opened_ || closing_ || failure_ || !done || !port_->sleep_notice_capable() || !observed_ || *observed_ != route || !route.correlation)

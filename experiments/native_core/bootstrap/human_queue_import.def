@@ -11,6 +11,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(submit)
     DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::QueuedHumanPresentation)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(submit_task_notice)
+    DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::QueuedTaskNotice)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(submit_sleep_notice)
     DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::QueuedSleepNotice)
 END_CALLABLE_GROUP

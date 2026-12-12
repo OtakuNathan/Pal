@@ -3,6 +3,7 @@ EXTENDS LocalResidentTextPhase, Naturals
 
 \* One outstanding FF loan or physical delivery. A write has zero, partial
 \* or full extent. Even a full write may lack a successful completion.
+\* 3 denotes unknown physical extent, including provider receipt loss.
 VARIABLES job, pending, receipt, extent, success, disposition, lateAdmission
 payload == <<job, pending, receipt, extent, success, disposition, lateAdmission>>
 Idle == job = "none" /\ pending = 0
@@ -35,10 +36,10 @@ JoinRead ==
 Written ==
   /\ pending # 0 /\ job = "none"
   /\ receipt' \in 1..2 /\ receipt' = pending
-  /\ extent' \in 0..2 /\ success' \in BOOLEAN
+  /\ extent' \in 0..3 /\ success' \in BOOLEAN
   /\ success' => extent' = 2
   /\ disposition' = IF success' THEN "accepted" ELSE
-                       IF extent' > 0 THEN "uncertain" ELSE "refused"
+                       IF extent' # 0 THEN "uncertain" ELSE "refused"
   /\ job' = "settle" /\ UNCHANGED pending
   /\ UNCHANGED lateAdmission
 

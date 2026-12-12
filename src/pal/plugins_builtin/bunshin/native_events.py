@@ -27,7 +27,7 @@ def _eligible(event: dict[str, Any]) -> bool:
     if kind not in {"workflow_terminal", "standalone_review_completed"} or body.get("attachments"):
         return False
     route = body.get("route") or {}
-    return bool(route.get("channel_kind") == "socket" and route.get("endpoint_id") and
+    return bool(route.get("channel_kind") in {"socket", "telegram"} and route.get("endpoint_id") and
                 route.get("control_scope_key") and route.get("reply_target"))
 
 

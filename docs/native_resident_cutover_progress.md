@@ -21526,3 +21526,29 @@ External providers, attachments and actionable notifications remain outside
 this socket path. Their Manager rows stay unclaimed. A local part receipt
 bridges an ACK retry within this attachment only. A process crash between
 the write and durable receipt still precludes an exactly-once guarantee.
+
+### 2026-12-12 — Queued task text and Telegram physical receipts
+
+The physical image ABI is 35. The optional tenth queue opening field
+declares detached task notices. The resident reserves a fresh ticket and
+a unique receipt route for one logical provider operation. The provider
+validates the captured target and scope against current pairing. Only a
+proven refusal can be deferred for another attempt. An ambiguous render or
+lost physical receipt settles the Manager event as uncertain. Neither a
+new user turn nor a surviving Memory observation supplies the task target.
+
+In the isolated Linux install, the offline Telegram SDK opened a real
+Manager workflow and received its external result once in the original
+topic. A second case lost the send reply and recorded uncertain with no
+primary part ACK. Both checked that private routing fields stayed out of
+the model requests. The focused suites passed 135 Python cases and 26
+physical channel cases, 11 native checks and 23 delivery TLC checks
+including the unknown-extent mutant. After bumping the Telegram provider
+to 0.3.15, the rebuilt bundle passed 17 selected checks. Provider Python
+sources matched the wheel byte for byte. No live Telegram send occurred.
+
+The WebSocket bridge is a peer exchange with a bounded message count.
+Its explicit send starts a new conversation and cannot stand in for an
+unsolicited notification to a human. That provider's native integration
+remains separate. The task text path still excludes interactive actions,
+memory candidates and attachments.

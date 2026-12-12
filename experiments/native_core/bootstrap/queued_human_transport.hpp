@@ -23,7 +23,7 @@ struct QueueOpenReceipt {
   bool interactive = false;
   bool sleep_notice = false;
   bool model_confirmation = false;
-  bool cache_notice = false, cache_hot_result = false, reset_confirmation = false, model_menu = false, control_panel = false;
+  bool cache_notice = false, cache_hot_result = false, reset_confirmation = false, model_menu = false, control_panel = false, task_notice = false;
 };
 enum class QueueRead { empty, failed };
 using QueuedHumanIngress = std::variant<QueueRead, QueuedHumanInput>;
@@ -34,6 +34,10 @@ struct QueuedHumanPresentation {
   channel::HumanFrames frames;
   std::size_t extent;
   LocalDeliveryKind kind;
+};
+struct QueuedTaskNotice {
+  std::uint64_t ticket;
+  std::string scope, reply_target, delivery_id, text;
 };
 // Fixed Memory maintenance presentation. The provider already owns the
 // selected handle; this is a matching proof rather than an address.
@@ -65,6 +69,7 @@ public:
   virtual bool cache_notice_capable() const noexcept { return false; }
   virtual bool cache_hot_result_capable() const noexcept { return false; }
   virtual LocalDeliveryCode submit_cache_notice(QueuedCacheNotice) noexcept { return LocalDeliveryCode::wrong_route; }
+  virtual LocalDeliveryCode submit_task_notice(QueuedTaskNotice) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
   virtual QueuedHumanIngress take_input() noexcept = 0;

@@ -21,7 +21,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.14"
+VERSION = "0.3.15"
 
 
 def _endpoint_row(db):
@@ -309,7 +309,7 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
     db = _seed(root, "http://127.0.0.1:1")
     _endpoint_row(db)
     module = load_runtime_channel_provider_module("telegram", "native_physical")
-    queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True)
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True, task_notice=True)
     physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
     endpoint = physical.endpoint
 
@@ -348,6 +348,25 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
         assert await queue.render_one(physical.render)
         assert queue.take_receipt() == (3, 0, SLEEP_NOTICE_EXTENT)
         assert "切换记忆后端" in endpoint.application.bot.send_message.await_args.kwargs["text"]
+        scope = "telegram-fixture:100:7:200"
+        assert queue.submit_task_notice(4, scope, target, "task-1", "Observation complete") == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (4, 0, 1)
+        sent = endpoint.application.bot.send_message
+        assert sent.await_args.kwargs["message_thread_id"] == 7
+        assert sent.await_args.kwargs["text"] == "Observation complete"
+        count = sent.await_count
+        for invalid in ("telegram-fixture:100:8:200", "telegram-fixture:100:7:201"):
+            assert queue.submit_task_notice(5, invalid, target, "task-2", "must not escape") == 0
+            assert await queue.render_one(physical.render)
+            assert queue.take_receipt() == (5, 1, 0)
+        assert sent.await_count == count
+        sent.side_effect = TimeoutError("offline unknown")
+        assert queue.submit_task_notice(6, scope, target, "task-3", "Observation complete") == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (6, 2, 0)
+        assert sent.await_count == count + 1
+        sent.side_effect = None
         with pytest.raises(ChannelDeliveryError):
             await physical.render(ResponseHandle("telegram-fixture", {"chat_id": "999", "user_id": "200"}),
                                   (("text", SLEEP_NOTICE_TEXT),), "maintenance")
