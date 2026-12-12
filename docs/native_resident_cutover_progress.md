@@ -22731,3 +22731,27 @@ execution and memory tools. Legacy exposes read_tool while Native exposes
 man_tool and read_result_snapshot. The system prompts and wire sizes differ.
 The values describe these two compositions and do not isolate language cost.
 No deployment or release claim.
+
+### 2026-12-12 — Stage 5 scheduled result delivery and control receipts
+
+Reproduced two failures where an uncertain interaction closure overwrote
+discarded or not_requested in the background inbox. The Bunshin facade
+now uses the same result audience predicate for the initial delivery loan
+and uncertain settlement. The independent Manager still receives the
+uncertainty receipt. A failed receipt retries without a second send.
+
+Two iso160 installed runs used a pre-existing scheduled outbox record
+with private attachment metadata, internal follow-up and frozen thread.
+The resident and separate Manager delivered through the installed Telegram
+adapter with an offline SDK. A pending primary produced only the immutable
+result text. A confirmed primary did not send again. Both preserved the
+original row and part keys, made no model call during delivery, and
+consumed the handoff once across two subsequent socket turns. No channel
+metadata or private file contents appeared in those requests.
+
+114 tests passed without skips across background engine, receipts,
+installed public Bunshin and native inbox (including checkpoint recovery).
+Targeted mypy passed. Same binary as iso159 with an updated plugin wheel.
+Source probe no_known_blockers, release_ready=false. This covers previously
+admitted scheduled results. Live scheduler admission, destination setup
+and the proactive plugin lifecycle still need integration. No activation.

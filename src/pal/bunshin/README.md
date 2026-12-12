@@ -724,7 +724,13 @@ without changing their original row identity or part acknowledgements. A legacy
 role-only notice with no user action is suppressed, not recorded as delivered.
 The durable background inbox carries General and scheduled terminal results to
 Resident independently of its active conversation. Channel confirmation and
-resident consumption have separate records. The runtime upgrade is an offline
+resident consumption have separate records. A terminal event may close an
+interaction even when no result is destined for a channel. An uncertain
+card closure still requires a Manager receipt, but cannot turn a discarded
+or resident-only result into an uncertain channel delivery. Retrying a lost
+Manager receipt does not send the card again.
+
+The runtime upgrade is an offline
 v31-to-v32 migration, including proactive business-data import and compatibility
 links. Perform it using `pal setup --upgrade --runtime-root <dir>` with the host
 and manager stopped. A resident host restart is required for the new handoff

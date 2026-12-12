@@ -466,7 +466,7 @@ def _check_task_memory(root, store, *, stale, invalid=False):
         ]
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_rebind", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_rebind", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost", "telegram_scheduled", "telegram_scheduled_ack"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -483,6 +483,8 @@ def test_installed_resident_owns_declared_manager(scenario):
     for name in ("PYTHONPATH", "PYTHONHOME", "PAL_NATIVE_LIVE_DIR", "PAL_NATIVE_MODEL_BUILD"):
         env.pop(name, None)
     requests = []
+    scheduled = scenario.startswith("telegram_scheduled")
+    primary_sent = scenario == "telegram_scheduled_ack"
     rebind = scenario == "telegram_rebind"
     telegram = scenario.startswith("telegram")
     memory = scenario.startswith("telegram_memory")
@@ -490,10 +492,12 @@ def test_installed_resident_owns_declared_manager(scenario):
     invalid = scenario.endswith("_invalid")
     file = "_file" in scenario
     lost = scenario.endswith("_lost")
-    submission = telegram or scenario in {"submit", "control", "product", "notify", "notify_card", "notify_file"}
+    submission = (telegram and not scheduled) or scenario in {"submit", "control", "product", "notify", "notify_card", "notify_file"}
 
     def respond(req):
         requests.append(req)
+        if scheduled:
+            return _text_reply(f"handoff-{len(requests)}", "Received.")
         if submission:
             if len(requests) == 1:
                 return _tool_calls_reply("start", [("task", "start_bunshin_workflow", {
@@ -545,7 +549,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                    "--installed-language-python", python, "--installed-language-path", site]
             if telegram:
                 from tests.isolated_demo.developer.test_native_telegram_physical import _endpoint_row
-                _endpoint_row(db, retain=rebind)
+                _endpoint_row(db, retain=rebind or scheduled)
                 checkout = Path(__file__).resolve().parents[1]
                 shutil.copytree(checkout / "providers/telegram", root / "channel/providers/telegram",
                                 ignore=shutil.ignore_patterns("__pycache__"))
@@ -558,8 +562,18 @@ def test_installed_resident_owns_declared_manager(scenario):
                 cmd[-1:] = [sdk.parent, "--installed-language-path", site]
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = ("task-card" if scenario == "telegram_card" else
                                                            "task-notice-lost" if lost else "task-notice")
-            if rebind:
+            if rebind or scheduled:
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-rebind"
+            if scheduled:
+                from tests.test_bunshin_background_engine import _seed_scheduled_packet
+
+                manager, wid, old_row, _ = _seed_scheduled_packet(root, {
+                    "channel_id": "telegram-fixture", "channel_kind": "telegram",
+                    "control_scope_key": "telegram-fixture:100:7:200",
+                    "reply_target": {"chat_id": "100", "user_id": "200", "thread_id": "7", "message_id": "11",
+                                     "control_scope_key": "telegram:telegram-fixture:100:7"},
+                }, primary_sent=primary_sent)
+                store = manager.workflow_service.repository.deliveries
             if memory:
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-memory-invalid" if invalid else "task-memory"
                 store = _pending_task_memory(root, site, stale=stale, invalid=invalid)
@@ -582,7 +596,28 @@ def test_installed_resident_owns_declared_manager(scenario):
                 client = BunshinManagerClient(root, request_timeout_seconds=5)
                 health = client.health_sync()
                 assert health["native_memory_checks"] is True and health["manager_pid"] != proc.pid
-                if memory:
+                if scheduled:
+                    from pal.foundation.background_inbox import BackgroundInbox
+
+                    deadline = time.monotonic() + 12
+                    while store.list_pending_task_deliveries():
+                        assert time.monotonic() < deadline, store.list_pending_task_deliveries()
+                        time.sleep(.05)
+                    final = store.latest_task_delivery(task_id="__PROACTIVE__", workflow_id=wid, event_kind="workflow_terminal")
+                    assert final["status"] == "delivered" and final["delivery_id"] == old_row["delivery_id"]
+                    assert final["payload"] == old_row["payload"]
+                    assert store.delivered_task_delivery_parts(final["delivery_id"]) == ("attachment:0", "primary")
+                    handoff, = BackgroundInbox(root).pending()
+                    assert handoff["delivery_status"] == "delivered" and handoff["next_steps"] == ["Grade on reply"]
+                    assert not requests
+                    for index in (1, 2):
+                        frames = _send_socket_turn(root / "pal.sock", "Check handoff.", f"handoff-{index}")
+                        assert frames[-1]["type"] == "llm_done" and len(requests) == index
+                        assert not BackgroundInbox(root).pending()
+                        text = _message_texts(requests[-1])
+                        assert text.count(json.dumps(handoff, ensure_ascii=False)) == 1
+                        assert "private fixture answer" not in text and "telegram-fixture" not in text
+                elif memory:
                     _check_task_memory(root, store, stale=stale, invalid=invalid)
                     assert not requests
                 elif rebind:
@@ -655,7 +690,12 @@ def test_installed_resident_owns_declared_manager(scenario):
             if telegram:
                 messages = [json.loads(line) for line in out.splitlines()]
                 sent = [m for m in messages if m["event"] == "telegram_send" and m["text"] == "Observation complete"]
-                if memory:
+                if scheduled:
+                    notices = [m for m in messages if m["event"] == "telegram_send"]
+                    assert [m["text"] for m in notices] == ([] if primary_sent else ["Question text only"])
+                    assert all(m["message_thread_id"] == 7 for m in notices)
+                    assert "Grade on reply" not in out and "answer-key.md" not in out
+                elif memory:
                     assert len([m for m in messages if m["event"] == "telegram_task_review_callback"]) == (0 if invalid else 2)
                     if invalid:
                         assert "Extraction normalized or skipped" in out and "telegram_keyboard" not in out
@@ -680,7 +720,7 @@ def test_installed_resident_owns_declared_manager(scenario):
     finally:
         server.shutdown()
         server.server_close()
-    if submission or scenario == "small_window":
+    if submission or scheduled or scenario == "small_window":
         return
     assert len(requests) == 3 and "Bunshin catalog:" in _message_texts(requests[1])
     assert "Bunshin task search:" in _message_texts(requests[2])

@@ -338,3 +338,49 @@ def test_card_selection_never_retries_an_unconfirmed_action(tmp_path, delivery, 
         assert len(calls) == int(outcome != "terminal")
     finally:
         events.close()
+
+
+@pytest.mark.parametrize("status", ["discarded", "not_requested", "pending"])
+def test_native_uncertain_card_close_preserves_silent_result(tmp_path, delivery, monkeypatch, status):
+    from pal.foundation.background_inbox import BackgroundInbox
+    from pal.plugins_builtin.bunshin.native_events import ADVANCED, EMPTY, RETRY, UNCERTAIN, NativeTaskEvents
+
+    store, event, payload = delivery
+    owner = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    inbox = BackgroundInbox(tmp_path)
+    inbox.publish(payload["workflow_id"], {"result_text": "private result"}, delivery_status=status)
+    packet = {**event, "frozen_delivery_binding": {
+        "channel_id": "local", "channel_kind": "socket", "control_scope_key": "opaque",
+        "reply_target": {"session_id": "one"},
+    }, "payload": {
+        "summary": "private result", "background_handoff": True, "channel_delivery_requested": status == "pending",
+        "resolved_interactions": [{"interaction_kind": "bunshin_clarification", "interaction_id": "old-card"}],
+    }}
+    attempts = []
+
+    def request(method, params):
+        key = params["delivery_id"]
+        if method == "list_task_delivery_parts":
+            return {"parts": store.delivered_task_delivery_parts(key)}
+        assert method == "mark_task_delivery_uncertain"
+        attempts.append(key)
+        if len(attempts) == 1:
+            raise TimeoutError("Manager receipt lost")
+        return {"settled": store.mark_task_delivery_uncertain(key)}
+
+    monkeypatch.setattr(owner.client, "request_sync", request)
+    events = NativeTaskEvents(owner)
+    try:
+        owner._buffer_event(packet)
+        claim, identity, content, *_ = events.take()
+        assert identity == payload["delivery_id"] and content[0] == "resolve"
+        if status != "pending":
+            assert "private result" not in content[1]
+        assert events.settle(claim, UNCERTAIN) == RETRY
+        first = inbox.pending()[0]["delivery_status"]
+        assert events.take() == ADVANCED and events.take() == EMPTY
+        assert attempts == [identity, identity]
+        assert not store.list_pending_task_deliveries()
+        assert first == inbox.pending()[0]["delivery_status"] == ("unknown" if status == "pending" else status)
+    finally:
+        events.close()

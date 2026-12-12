@@ -44,6 +44,11 @@ def _proposal(event: dict[str, Any]) -> TaskProposalPacket:
     return packet
 
 
+def _delivers_background_result(event: dict[str, Any]) -> bool:
+    # A card closure can have its own delivery receipt even for a silent result.
+    return bool(event.get("background_handoff")) and not terminal_is_control_only(event["event_kind"], event)
+
+
 def _eligible(event: dict[str, Any]) -> bool:
     body = event.get("payload") or {}
     kind = event.get("event_kind")
@@ -237,7 +242,7 @@ class NativeTaskEvents:
                 append("memory_proposals", _proposal(event))
             if not parts:
                 return ADVANCED if self.owner.settle_event(event, accepted=True) else RETRY
-            if not control_only and event.get("background_handoff") and not self.owner.begin_background_delivery(event):
+            if _delivers_background_result(event) and not self.owner.begin_background_delivery(event):
                 return ADVANCED
             self.claim = _Delivery(event, parts, issued)
             return self.claim.packet
@@ -285,7 +290,7 @@ class NativeTaskEvents:
         key = event["delivery_id"]
         self.uncertain.add(key)
         try:
-            self.owner.mark_delivery_uncertain(event, background=bool(event.get("background_handoff")))
+            self.owner.mark_delivery_uncertain(event, background=_delivers_background_result(event))
         except Exception as exc:
             logging.getLogger(__name__).error("Manager uncertainty receipt failed (%s)", type(exc).__name__)
             return RETRY
