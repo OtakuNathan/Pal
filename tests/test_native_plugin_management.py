@@ -742,3 +742,38 @@ def register_service_native_tools(add, root, policy, *, enabling=False):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_man_tool_projects_only_requested_contracts(tmp_path):
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("manuals", [
+                ("default", "man_tool", {"alias": "read_checklist"}),
+                ("output", "man_tool", {"name": "read_checklist", "view": "output"}),
+                ("full", "man_tool", {"alias": "read_checklist", "view": "full"}),
+                ("missing", "man_tool", {"alias": "search_tools", "view": "output"}),
+                ("invalid", "man_tool", {"alias": "read_checklist", "view": False}),
+            ])
+        return _text_reply("done", "Reviewed.")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        with installed_services(root, url, "checklist", management=True):
+            frames = _send_socket_turn(root / "pal.sock", "Inspect the tool contracts.")
+            assert "Reviewed." in str(frames), frames
+        assert len(requests) == 2
+        assert requests[0]["tools"] == requests[1]["tools"]
+        results = {msg["tool_call_id"]: _message_texts({"messages": [msg]})
+                   for msg in requests[1]["messages"] if msg["role"] == "tool"}
+        assert '"input_schema"' in results["default"] and '"output_schema"' not in results["default"]
+        assert '"input_schema"' not in results["output"] and '"output_schema"' in results["output"]
+        assert '"input_schema"' in results["full"] and '"output_schema"' in results["full"]
+        assert "No output schema" in results["missing"]
+        assert "invalid_arguments" in results["invalid"]
+    finally:
+        server.shutdown()
+        server.server_close()

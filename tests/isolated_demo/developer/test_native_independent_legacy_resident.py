@@ -645,6 +645,9 @@ def test_independent_installed_plugin_schemas(legacy_root):
     legacy, resident = surfaces
     assert legacy.keys() - resident.keys() == {"read_tool"}
     assert resident.keys() - legacy.keys() == {"man_tool", "read_result_snapshot"}
+    assert resident["man_tool"]["parameters"]["properties"]["view"] == (
+        legacy["read_tool"]["parameters"]["properties"]["view"]
+    )
     assert resident["search_tools"]["parameters"]["properties"]["facets"] == (
         legacy["search_tools"]["parameters"]["properties"]["facets"]
     )

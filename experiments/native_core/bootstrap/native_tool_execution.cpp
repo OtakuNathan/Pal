@@ -124,7 +124,13 @@ ir::ToolDefinition builtin_man_tool_def() {
   def.name = "man_tool";
   def.description = "Inspect the full parameter schema and contract for a discovered tool alias.";
   def.input_schema = {{"type", "object"},
-                      {"properties", {{"alias", {{"type", "string"}, {"description", "Tool alias to inspect"}}}}},
+                      {"properties",
+                       {{"alias", {{"type", "string"}, {"description", "Tool alias to inspect"}}},
+                        {"view",
+                         {{"type", "string"},
+                          {"enum", ir::Json::array({"input", "output", "full"})},
+                          {"default", "input"},
+                          {"description", "Input contract by default; output/full includes the output schema for provider contract diagnosis."}}}}},
                       {"required", ir::Json::array({"alias"})},
                       {"additionalProperties", false}};
   return def;
@@ -672,22 +678,33 @@ struct NativeToolExecutionHost::Impl {
   ToolCallOutcome handle_man_tool(ToolCallRequest const& req) const {
     if(!catalog_) return make_error_result(req, "unavailable", "discovery catalog unavailable");
     const auto key = req.arguments.contains("alias") ? "alias" : "name";
-    if(req.arguments.size() != 1 || !req.arguments.contains(key) || !req.arguments[key].is_string())
+    auto selection = req.arguments.find("view");
+    bool const specified = selection != req.arguments.end();
+    if(specified && *selection != "input" && *selection != "output" && *selection != "full")
+      return make_error_result(req, "invalid_arguments", "man_tool view must be input, output or full");
+    if(req.arguments.size() != (specified ? 2u : 1u) || !req.arguments.contains(key) || !req.arguments[key].is_string())
       return make_error_result(req, "invalid_arguments", "man_tool requires one tool alias");
     auto alias = trim_whitespace(req.arguments[key].get<std::string>());
     if(alias.empty()) return make_error_result(req, "invalid_arguments", "man_tool requires a nonempty tool alias");
+    auto project = [&](ir::Json contract) -> ToolCallOutcome {
+      if(!contract.is_object()) return make_error_result(req, "invalid_contract", "invalid tool contract");
+      if(!specified || *selection == "input") contract.erase("output_schema");
+      else {
+        if(!contract.contains("output_schema")) return make_error_result(req, "unavailable", "No output schema was published for this tool.");
+        if(*selection == "output") contract.erase("input_schema");
+      }
+      return make_ok_result(req, {{"ok", true}, {"alias", alias}, {"contract", std::move(contract)}});
+    };
     // Discovery builtins are frozen on the wire but have no provider dispatch row.
     if(alias == "search_tools" || alias == "man_tool" || alias == "call_tool" || (snapshot_reader_builtin_ && alias == "read_result_snapshot")) {
       for(auto const& def : ir::tool_definitions(frozen_tools_))
-        if(def.name == alias)
-          return make_ok_result(
-              req, {{"ok", true}, {"alias", alias}, {"contract", {{"alias", alias}, {"description", def.description}, {"input_schema", def.input_schema}}}});
+        if(def.name == alias) return project({{"alias", alias}, {"description", def.description}, {"input_schema", def.input_schema}});
     }
     auto raw = catalog_->payload(alias, static_cast<int>(execution::CatalogView::contract));
     if(raw.code != execution::CatalogCode::ok) { return make_error_result(req, "unknown_tool", "unknown tool alias: " + alias); }
     auto parsed = ir::parse_json(raw.value);
     if(!std::holds_alternative<ir::Json>(parsed)) return make_error_result(req, "invalid_contract", "corrupt tool contract payload");
-    return make_ok_result(req, {{"ok", true}, {"alias", alias}, {"contract", std::get<ir::Json>(std::move(parsed))}});
+    return project(std::get<ir::Json>(std::move(parsed)));
   }
 
   ToolCallOutcome handle_read_snapshot(ToolCallRequest const& req) const {

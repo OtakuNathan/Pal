@@ -1563,6 +1563,10 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     ir::Json search_doc = {{"alias", alias},     {"domain", domain}, {"summary", summary},    {"mode", mode_str},
                            {"namespace", space}, {"family", family}, {"module_id", module_id}};
     ir::Json contract_doc = {{"alias", alias}, {"canonical", canonical}, {"description", desc}, {"input_schema", schema}};
+    if(auto output = item.find("output_schema"); output != item.end()) {
+      if(!output->is_object()) return std::string("invalid tool output schema");
+      contract_doc["output_schema"] = *output;
+    }
     manifest.catalog.rows.push_back({alias, tool_lower_ascii(alias), domain, std::move(space), std::move(family), std::move(module_id), std::move(tags),
                                      search_doc.dump(), provider_visible ? signature : std::string{}, contract_doc.dump()});
   }

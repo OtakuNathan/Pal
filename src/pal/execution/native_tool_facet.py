@@ -85,6 +85,8 @@ class FacetToolDescriptor:
     # Compiled model presentation only. Keep the full schema for validation
     # and contract inspection, even when local references are expanded.
     provider_schema: dict[str, Any] | None = field(default=None, kw_only=True)
+    # Only man_tool exposes this. Never append it to the model tool surface.
+    output_schema: dict[str, Any] | None = field(default=None, kw_only=True)
 
 
 @dataclass
@@ -564,8 +566,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             raise ValueError(f"duplicate tool alias: {descriptor.alias}")
         if descriptor.provider_schema is not None and not isinstance(descriptor.provider_schema, dict):
             raise ValueError("invalid provider schema")
+        if descriptor.output_schema is not None and not isinstance(descriptor.output_schema, dict):
+            raise ValueError("invalid tool output schema")
         snapshot = replace(
-            descriptor, provider_schema=json.loads(json.dumps(descriptor.provider_schema, allow_nan=False)),
+            descriptor, output_schema=json.loads(json.dumps(descriptor.output_schema, allow_nan=False)),
+            provider_schema=json.loads(json.dumps(descriptor.provider_schema, allow_nan=False)),
             input_schema=json.loads(json.dumps(descriptor.input_schema, allow_nan=False)),
             tags=tuple(descriptor.tags),
         )
@@ -898,6 +903,8 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
             "resident_mutation": desc.resident_mutation,
             "resident_management": desc.resident_management,
         })
+        if desc.output_schema is not None:
+            tools_list[-1]["output_schema"] = desc.output_schema
         if desc.mode == "direct" and desc.provider_schema is not None:
             tools_list[-1]["provider_schema"] = desc.provider_schema
         transform = session.tools[alias].transform

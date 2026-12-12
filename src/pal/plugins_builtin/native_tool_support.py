@@ -294,6 +294,7 @@ def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGenerat
         canonical=record.canonical_path,
         description=record.compiled_description,
         input_schema=dict(record.input_schema),
+        output_schema=dict(record.output_schema),
         provider_schema=dict(provider["function"]["input_schema"]) if provider is not None else None,
         mode=record.execution.invocation_mode.value,
         domain=str(search["domain"]),
