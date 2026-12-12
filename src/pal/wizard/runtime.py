@@ -134,7 +134,7 @@ DEFAULT_WEB_SEARCH_PROVIDERS = (
 
 DEFAULT_RESIDENT_TOOL_PROVIDERS = (
     *(f"pal.plugins_builtin.{name}.native_tools" for name in (
-        "artifact", "bunshin", "checklist", "dreaming", "lsp", "mcp",
+        "artifact", "bunshin", "checklist", "dreaming", "emotion", "lsp", "mcp",
         "proactive", "skill", "web_fetch", "web_search", "memory",
     )),
     "pal.plugins.native_tools",

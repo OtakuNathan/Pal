@@ -8,6 +8,7 @@ from pathlib import Path
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
 from pal.checklist.capabilities import ChecklistIntrospectionProvider
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
+from pal.emotion.runtime import EmotionRegistry, broadcast_provider
 from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.tool_registry import compile_registry_generation
 from pal.plugins_builtin.native_tool_support import facet_descriptor
@@ -24,6 +25,7 @@ class _Declarations:
 def surfaces():
     for declaration in (
         ChecklistIntrospectionProvider(service=_Declarations()),
+        broadcast_provider(EmotionRegistry(None).broadcast),
         ProactiveIntrospectionProvider(ProactiveManager()),
         WebFetchIntrospectionProvider(service=_Declarations()),
         WebSearchIntrospectionProvider(service=_Declarations()),

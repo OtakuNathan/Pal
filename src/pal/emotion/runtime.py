@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pal.foundation.diagnostics import exception_reason
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import threading
 from typing import Callable, Literal
@@ -111,59 +112,75 @@ class EmotionRegistry:
     def broadcast(self, emotion: str):
         with self._lock:
             renderers = list(self._renderers.items())
-        accepted, skipped, failures = [], [], []
-        targets = 0
-        for name, renderer in renderers:
-            handle = getattr(renderer.scope, "handle", None)
-            if not renderer.scope.published or (handle is not None and not handle.mounted):
-                continue
-            try:
-                receivers = renderer.receivers()
-            except Exception as exc:
-                failures.append({"renderer": name, "reason": exception_reason(exc)})
-                continue
-            for receiver in receivers:
-                targets += 1
-                if emotion not in receiver.emotions:
-                    skipped.append({"renderer": receiver.name, "reason": "unsupported"})
-                    continue
-                try:
-                    receiver.send(emotion)
-                except Exception as exc:
-                    failures.append({"renderer": receiver.name, "reason": exception_reason(exc)})
-                else:
-                    accepted.append(receiver.name)
-        outcome = ("partial" if failures else "accepted") if accepted else (
-            "failed" if failures else "unsupported" if targets else "unavailable")
-        payload = {"emotion": emotion, "outcome": outcome, "accepted": accepted, "skipped": skipped, "failures": failures}
-        effect = EffectOutcome.UNKNOWN if failures else EffectOutcome.APPLIED if accepted else EffectOutcome.NOT_STARTED
-        return CapabilityResult(
-            status=RuntimeStatus.OK if accepted else RuntimeStatus.ERROR,
-            text="Emotion broadcast", structured=payload,
-            llm_text=render_titled_structured_for_llm("Emotion broadcast", payload),
-            effect_receipt=EffectReceipt(outcome=effect),
-            recovery_hint=("Inspect the failed renderer health; accepted receivers may already display the emotion."
-                           if failures else ""),
+
+        # A prior send may withdraw the next renderer. Check at delivery time.
+        published = (
+            (name, renderer.receivers) for name, renderer in renderers
+            if renderer.scope.published and (
+                (handle := getattr(renderer.scope, "handle", None)) is None or handle.mounted
+            )
         )
+        return broadcast_emotion(emotion, published)
 
     def build_mounted_subtree(self, *, module_id, lifecycle_scope, detachable):
-        values = self.vocabulary()
-        Input, guidance = emotion_contract(values)
-        registry = self
-
-        @capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module",
-                         source="builtin:emotion", target_kind="module")
-        class BroadcastProvider:
-            @capability_action(
-                namespace=OPERATION_NAMESPACE, scope="module", action_name="show",
-                aliases=EMOTION_ALIASES, InputModel=Input, OutputModel=StructuredToolOutput,
-                guidance=guidance, execution=DIRECT_EXTERNAL_WRITE, examples=({"emotion": values[0] if values else "happy"},),
-            )
-            def show(self, call):
-                return registry.broadcast(call.args["emotion"])
-
-        return compile_provider_subtree(BroadcastProvider(), module_id=module_id,
+        provider = broadcast_provider(self.broadcast, self.vocabulary())
+        return compile_provider_subtree(provider, module_id=module_id,
                                         lifecycle_scope=lifecycle_scope, detachable=detachable)
+
+
+def broadcast_emotion(
+    emotion: str, renderers: Iterable[tuple[str, Callable[[], list[EmotionReceiver]]]],
+) -> CapabilityResult:
+    accepted, skipped, failures = [], [], []
+    targets = 0
+    for name, resolve in renderers:
+        try:
+            receivers = list(resolve())
+        except Exception as exc:
+            failures.append({"renderer": name, "reason": exception_reason(exc)})
+            continue
+        for receiver in receivers:
+            targets += 1
+            if emotion not in receiver.emotions:
+                skipped.append({"renderer": receiver.name, "reason": "unsupported"})
+                continue
+            try:
+                receiver.send(emotion)
+            except Exception as exc:
+                failures.append({"renderer": receiver.name, "reason": exception_reason(exc)})
+            else:
+                accepted.append(receiver.name)
+    outcome = ("partial" if failures else "accepted") if accepted else (
+        "failed" if failures else "unsupported" if targets else "unavailable")
+    payload = {"emotion": emotion, "outcome": outcome, "accepted": accepted, "skipped": skipped, "failures": failures}
+    effect = EffectOutcome.UNKNOWN if failures else EffectOutcome.APPLIED if accepted else EffectOutcome.NOT_STARTED
+    return CapabilityResult(
+        status=RuntimeStatus.OK if accepted else RuntimeStatus.ERROR,
+        text="Emotion broadcast", structured=payload,
+        llm_text=render_titled_structured_for_llm("Emotion broadcast", payload),
+        effect_receipt=EffectReceipt(outcome=effect),
+        recovery_hint=("Inspect the failed renderer health; accepted receivers may already display the emotion."
+                       if failures else ""),
+    )
+
+
+def broadcast_provider(broadcast: Callable[[str], CapabilityResult], values=()):
+    Input, guidance = emotion_contract(values)
+
+    @capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module",
+                     source="builtin:emotion", target_kind="module")
+    class BroadcastProvider:
+        module_id = "emotion"
+
+        @capability_action(
+            namespace=OPERATION_NAMESPACE, scope="module", action_name="show",
+            aliases=EMOTION_ALIASES, InputModel=Input, OutputModel=StructuredToolOutput,
+            guidance=guidance, execution=DIRECT_EXTERNAL_WRITE, examples=({"emotion": values[0] if values else "happy"},),
+        )
+        def show(self, call):
+            return broadcast(call.args["emotion"])
+
+    return BroadcastProvider()
 
 
 def build_emotion_handle(context):

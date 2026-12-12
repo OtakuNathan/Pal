@@ -83,6 +83,7 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
 
 
 @pytest.mark.parametrize("name,version", [
+    ("emotion", "0.1.0"),
     ("bunshin", "0.1.0"), ("artifact", "1.0.0"), ("checklist", "1.0.0"), ("skill", "1.0.0"), ("web_search", "0.1.0"),
     ("web_fetch", "0.2.0"), ("lsp", "0.1.0"), ("proactive", "1.0.0"),
 ])
@@ -419,7 +420,7 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
     from pal.proactive import ProactiveRepository
     from tests.test_native_proactive_tools import _role_schema
 
-    plugins = ("artifact", "bunshin", "checklist", "dreaming", "lsp", "mcp", "proactive", "skill", "web_fetch", "web_search")
+    plugins = ("artifact", "bunshin", "checklist", "dreaming", "emotion", "lsp", "mcp", "proactive", "skill", "web_fetch", "web_search")
     requests = []
     actions = []
     expected = {}
@@ -427,7 +428,7 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
     def schedule(alias, args, marker):
         call_id = f"call{len(expected)}"
         expected[call_id] = marker
-        if alias in {"recall_memory", "list_proactive_tasks"}:
+        if alias in {"recall_memory", "list_proactive_tasks", "show_emotion"}:
             actions.append((call_id, alias, args))
         else:
             actions.append((call_id, "call_tool", {"alias": alias, "arguments": args}))
@@ -453,13 +454,14 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
             for restart in (False, True):
                 with installed_services(root, url, *plugins, management=True, memory=True,
                                         restart=restart, public_cli=True, channel_fixture=_role_schema,
-                                        passive_plugins=("null_channel", "cache_reminder", "emotion")) as proc:
+                                        passive_plugins=("null_channel", "cache_reminder")) as proc:
                     if not restart:
                         before = _index_rows(root)
                         ref = before[0][0]
-                        for name in ("skill", "dreaming", "proactive"):
+                        for name in ("skill", "dreaming", "proactive", "emotion"):
                             schedule("manage_plugin", {"name": name, "operation": "reload"},
                                      '"logical_unload_committed":true')
+                    schedule("show_emotion", {"emotion": "happy"}, "unavailable")
                     schedule("list_proactive_tasks", {}, '"items":[]')
                     schedule("inspect_lsp_status", {}, "LSP host status:")
                     schedule("inspect_artifact_state", {}, "record_count")
@@ -542,7 +544,7 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
                 assert len(requests) == 2
                 assert '"items":[]' in _message_texts(requests[1])
                 names = {tool["function"]["name"] for tool in requests[0].get("tools", [])}
-                assert {"recall_memory", "list_proactive_tasks", "upsert_checklist"} <= names
+                assert {"recall_memory", "list_proactive_tasks", "upsert_checklist", "show_emotion"} <= names
                 optional = {"read_file", "write_file", "edit_file", "run_shell",
                             "remember_memory", "update_memory", "forget_memory"}
                 assert names & optional == (optional if enabled else set())
@@ -651,3 +653,65 @@ def test_sidecar_package_exports_keep_the_manager_and_connector_types():
     assert LspProtocolError is lsp_connector.LspProtocolError
     assert AsyncStdioMcpConnector is mcp_connector.AsyncStdioMcpConnector
     assert McpConnector is mcp_connector.McpConnector
+
+
+def test_installed_emotion_uses_only_current_renderers():
+    def package(builtin):
+        _install_dependency_fixture(builtin, (("panel", ["emotion"]),))
+        with (builtin / "panel/plugin.toml").open("a") as stream:
+            stream.write('\n[native_tools]\nregistration = "service.v1"\n')
+        (builtin / "panel/native_tools.py").write_text('''from pal.emotion import EmotionReceiver
+from pal.execution.native_tool_facet import FacetToolSession
+from pal.plugins_builtin.emotion_contract import publish_renderer
+
+def register_service_native_tools(add, root, policy, *, enabling=False):
+    log = root / "display.txt"
+    def record(value):
+        with log.open("a") as stream:
+            print(value, file=stream)
+    record("open")
+    def broken(value):
+        raise RuntimeError("display offline")
+    def receivers():
+        return [
+            EmotionReceiver("failed", frozenset({"happy"}), broken),
+            EmotionReceiver("panel", frozenset({"happy"}), record),
+        ]
+    return FacetToolSession(close=lambda: record("close"), publication=publish_renderer(receivers))
+''')
+
+    def manage(operation):
+        return "call_tool", {"alias": "manage_plugin", "arguments": {"name": "panel", "operation": operation}}
+
+    show = ("show_emotion", {"emotion": "happy"})
+    steps = [show, ("show_emotion", {"emotion": "wink"}), manage("reload"), show,
+             manage("detach"), show, manage("attach"), show]
+    requests = []
+
+    def respond(req):
+        n = len(requests)
+        requests.append(req)
+        if n == len(steps):
+            return _text_reply("done", "Checked.")
+        alias, args = steps[n]
+        return _tool_calls_reply(f"op{n}", [(f"call{n}", alias, args)])
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "panel", "emotion", management=True, package_fixture=package):
+                frames = _send_socket_turn(root / "pal.sock", "Check expressions.", "check-face")
+                assert "Checked." in str(frames), frames
+            assert (root / "display.txt").read_text().splitlines() == [
+                "open", "happy", "close", "open", "happy", "close", "open", "happy", "close",
+            ]
+        assert len(requests) == len(steps) + 1
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        for i, marker in enumerate(("partial", "unsupported", "logical_unload_committed", "partial",
+                                    "logical_unload_committed", "unavailable", "attached", "partial")):
+            msg = next(m for m in requests[i + 1]["messages"] if m.get("tool_call_id") == f"call{i}")
+            assert marker in _message_texts({"messages": [msg]}), msg
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -389,3 +389,28 @@ the ticket and typed request through Portal, and settles only that ticket
 on that registration. The facet joins accepted work even on cancellation.
 Calling close during an exchange revokes new work and reports the
 outstanding operation. Close again after the join to release the sockets.
+
+### Resident emotion renderers
+
+An installed `service.v1` renderer can declare `requires_plugins = ["emotion"]`
+and publish its receiver lookup through the existing plugin session. For
+example, a renderer whose `panel.send` raises on rejection can return
+
+```python
+from pal.emotion import EmotionReceiver
+from pal.execution.native_tool_facet import FacetToolSession
+from pal.plugins_builtin.emotion_contract import publish_renderer
+
+def panel_session(panel):
+    def receivers():
+        return [EmotionReceiver("panel", frozenset({"happy", "wink"}), panel.send)]
+
+    return FacetToolSession(close=panel.close, publication=publish_renderer(receivers))
+```
+
+The stable publication type lives outside both reload scopes. The facet
+binds a snapshot of publishers to each invocation generation. A renderer
+can publish without declaring any model tools. The coordinator keeps one
+fixed string input for `show_emotion` and reports accepted, unsupported
+and failed targets separately. Acceptance means the receiver accepted
+the request. Hardware display completion is outside the receipt.

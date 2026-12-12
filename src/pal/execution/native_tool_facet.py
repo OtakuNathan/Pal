@@ -721,6 +721,11 @@ def _bind_artifact_consumers(session: _RootToolSession) -> None:
         session.tools[alias] = replace(tool, handler=handler)
 
 
+def _has_contribution(session: _RootToolSession, entry: str) -> bool:
+    # A service may only publish to another plugin, without any model aliases.
+    return bool(session.aliases[entry]) or entry in session.controls or entry in session.publications
+
+
 def open_tool_facet(root: str, owned_provider: str = "") -> int:
     return open_installed_tool_facet(root, owned_provider, ())
 
@@ -753,7 +758,7 @@ def open_installed_tool_facet(
             session.detachable = frozenset(
                 entry for entry, aliases in session.aliases.items()
                 if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None))
-                and (aliases or entry in session.controls)
+                and _has_contribution(session, entry)
                 and all(_detachable_tool(session.tools[alias]) for alias in aliases)
             ) | frozenset(session.dormant)
             session.bindings[1] = _bindings(session)
@@ -963,7 +968,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                     _mount_provider(staged, entry, register)
             aliases = staged.aliases[entry]
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
-            if ((not aliases and entry not in staged.controls) or direct != owner.original_direct[entry]
+            if (not _has_contribution(staged, entry) or direct != owner.original_direct[entry]
                     or any(not _detachable_tool(staged.tools[a]) for a in aliases)):
                 raise ValueError("service registration changed scope")
             if entry == owner.owned_provider and staged.events is None:
