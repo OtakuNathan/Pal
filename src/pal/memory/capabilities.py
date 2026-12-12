@@ -11,11 +11,8 @@ from pal.execution.tool_semantics import (
 )
 from pal.execution.tool_facade import NextToolHint, ToolGuidance
 
-from pal.execution.generated_tool_models import (
-    MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput,
+from pal.execution.memory_tool_models import (
     MemoryCapabilitiesMemoryIntrospectionProviderRecallInput,
-    MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput,
-    MemoryCapabilitiesMemoryIntrospectionProviderWriteInput,
 )
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -25,6 +22,7 @@ from pal.control.interactions import delivery_for_interaction
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.execution.contracts import CapabilityCall
 from pal.foundation.diagnostics import exception_reason
+from pal.memory.mutation_actions import delete_action, update_action, write_action
 from pal.memory.mutations import mutation_id_from_call
 from pal.memory.review_models import CommitMemoryCandidatesInput
 from pal.memory.dreaming.tool_models import DreamingInput, MemoryHistoryInput
@@ -340,38 +338,7 @@ class MemoryIntrospectionProvider:
             raise RuntimeError("memory recall provider selector unavailable")
         return self.service.recall_policy.recall(call.args, selector.active_provider_id, selector.resolver)
 
-    @capability_action(
-        namespace=OPERATION_NAMESPACE,
-        scope="module",
-        family="commit",
-        action_name="write",
-        guidance=ToolGuidance(
-            search_objects=('memory', 'memories', 'record', 'records'),
-            search_terms=('save', 'store', 'write', 'add',),
-            purpose="Remember a new durable memory record.",
-            use_when=(
-                "Only when the user explicitly asks to remember/save, or states a clear durable fact/preference. "
-                "For facts, preferences, project context, prior decisions. "
-                "After fixing a bug or completing a debugging session with reusable lessons — write kind='case'. "
-                "Remember creates a new record; semantic duplicates are handled by dreaming. "
-                "If a corresponding record is already recalled, use update_memory to add, correct or supersede its information. "
-                "Do not recall solely as a prerequisite for every new memory, or consolidate unrelated records speculatively."
-            ),
-            do_not_use_when=(
-                "Not for current runtime state or external facts. "
-                "Do not invent mem_ref values. Canonical conflicts require explicit update."
-            ),
-            failure_next_steps=(
-                "Use summary for prompt-ready text and search_text for retrieval; mem_ref prefixes (fact:/case:) are "
-                "part of the ref. If creation may have succeeded, reconcile with recall_memory using the candidate "
-                "text before retrying so a duplicate record is not created."
-            ),
-        ),
-        metadata={"omit_family_in_canonical": True, "native_function": True},
-        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderWriteInput,
-        execution=INDIRECT_EXTERNAL_WRITE,
-        aliases=("remember_memory",),
-    )
+    @write_action
     def write(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
         kind = str(call.args.get("kind") or "").strip()
         summary = str(call.args.get("summary") or "").strip()
@@ -434,32 +401,7 @@ class MemoryIntrospectionProvider:
             llm_failure_details={},
         )
 
-    @capability_action(
-        namespace=OPERATION_NAMESPACE,
-        scope="module",
-        family="correct",
-        action_name="update",
-        guidance=ToolGuidance(
-            search_objects=('memory', 'memories', 'record', 'records'),
-            search_terms=('edit', 'modify', 'correct', 'replace', 'revise'),
-            purpose="Replace an existing durable memory record's current content while retaining prior revisions.",
-            use_when=(
-                "Instead of remember_memory when a corresponding recalled record needs additional, corrected or superseding information. "
-                "If it already contains all the candidate information, no write is needed; recalling alone does not require an update. "
-                "Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:."
-                " Supply content with the complete replacement memory; the backend updates both its current summary and retrieval/origin text together."
-            ),
-            do_not_use_when=(
-                "Not for new memories (use remember_memory). "
-                "Do not invent or shorten mem_ref values."
-            ),
-            failure_next_steps="Correct invalid input and copy mem_ref exactly from recall_memory. If the update outcome is uncertain, use recall_memory with that exact mem_ref and reconcile its current content before following any retry affordance.",
-        ),
-        metadata={"omit_family_in_canonical": True, "native_function": True},
-        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput,
-        execution=INDIRECT_EXTERNAL_WRITE,
-        aliases=("update_memory",),
-    )
+    @update_action
     def update(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
         mem_ref = _read_mem_ref(call.args)
         if not mem_ref:
@@ -504,29 +446,7 @@ class MemoryIntrospectionProvider:
             llm_failure_details={},
         )
 
-    @capability_action(
-        namespace=OPERATION_NAMESPACE,
-        scope="module",
-        family="delete",
-        action_name="delete",
-        guidance=ToolGuidance(
-            search_objects=('memory', 'memories', 'record', 'records'),
-            search_terms=('delete', 'remove', 'erase',),
-            purpose="Forget an existing durable memory record.",
-            use_when=(
-                "Only when the user explicitly asks to forget/delete a specific memory, or approves deleting a clearly invalid record. "
-                "Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:."
-            ),
-            do_not_use_when=(
-                "Do not invent or shorten mem_ref values."
-            ),
-            failure_next_steps="Correct invalid input and copy mem_ref exactly from recall_memory. If deletion may have succeeded, reconcile with recall_memory(mem_ref=<exact returned ref>) before following any retry affordance; do not issue a blind duplicate delete.",
-        ),
-        metadata={"omit_family_in_canonical": True, "native_function": True},
-        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput,
-        execution=INDIRECT_EXTERNAL_WRITE,
-        aliases=("forget_memory",),
-    )
+    @delete_action
     def delete(self, call: IntrospectionCall) -> CapabilityResult:
         mem_ref = _read_mem_ref(call.args)
         provider = self.service.l3_selector.resolve()

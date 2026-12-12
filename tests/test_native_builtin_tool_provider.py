@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -455,3 +456,48 @@ def test_resident_memory_contract_excludes_role_roots_and_legacy_execution(tmp_p
         assert not result[1] and "resident provider binding" in result[3]
     finally:
         facet.close_tool_facet(root)
+
+
+def test_memory_registration_and_review_do_not_import_legacy_owners(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({
+        "modules": ["pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.memory.native_mutations"],
+    }))
+    script = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from pal.execution import native_tool_facet as facet
+from pal.plugins.l3 import native_review_facade
+
+root = sys.argv[2]
+assert facet.open_tool_facet(root) == 0
+try:
+    tools = json.loads(facet.describe_tool_facet(root))["tools"]
+    assert {tool["alias"] for tool in tools} == {"recall_memory", "remember_memory", "update_memory", "forget_memory"}
+    assert "pal.execution.memory_tool_models" in sys.modules
+    for module in ("pal.execution.generated_tool_models", "pal.memory.capabilities", "pal.memory.service",
+                   "pal.memory.review", "pal.control.service", "pal.skill.tool_models"):
+        assert module not in sys.modules, module
+finally:
+    assert facet.close_tool_facet(root) == 0
+"""
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src"),
+                    str(tmp_path)], check=True, timeout=30)
+
+
+def test_memory_declarations_share_schemas_but_never_call_legacy_mutations():
+    from pal.execution import generated_tool_models, memory_tool_models
+    from pal.memory import MemoryIntrospectionProvider
+    from pal.plugins_builtin.memory.native_mutations import _MutationDeclaration
+
+    for resident, legacy in (
+        (_MutationDeclaration.write, MemoryIntrospectionProvider.write),
+        (_MutationDeclaration.update, MemoryIntrospectionProvider.update),
+        (_MutationDeclaration.delete, MemoryIntrospectionProvider.delete),
+    ):
+        assert resident is not legacy
+        assert resident.__capability_action_blueprints__ == legacy.__capability_action_blueprints__
+        with pytest.raises(RuntimeError, match="resident provider binding"):
+            resident(_MutationDeclaration(), object())
+    assert (generated_tool_models.MemoryCapabilitiesMemoryIntrospectionProviderWriteInput
+            is memory_tool_models.MemoryCapabilitiesMemoryIntrospectionProviderWriteInput)

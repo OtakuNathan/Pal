@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from pal.memory.contracts import (
     L1Store,
     L1MessageKind,
@@ -40,13 +42,15 @@ from pal.memory.embedding import (
     SentenceTransformerBGEEmbedder,
     build_ollama_embedding_provider_from_config,
 )
-from pal.memory.capabilities import MemoryIntrospectionProvider, MemorySnapshot, inspect_memory, register_with_core
 from pal.memory.models import MemoryCaseModel, MemoryEmbeddingModel, MemoryEmbeddingVecModel, MemoryFactModel, MemoryTopicModel
 from pal.memory.repository import L3ProviderSelector, MemoryDurableRepository
 from pal.memory.schema import ensure_memory_schema, ensure_sqlite_vec_loaded
-from pal.memory.service import MemoryService
 from pal.memory.proposals import MemoryProposalBatch
-from pal.memory.review import MemoryReviewService
+
+if TYPE_CHECKING:
+    from pal.memory.capabilities import MemoryIntrospectionProvider, MemorySnapshot, inspect_memory, register_with_core
+    from pal.memory.service import MemoryService
+    from pal.memory.review import MemoryReviewService
 
 __all__ = [
     "DEFAULT_OLLAMA_BASE_URL",
@@ -104,3 +108,26 @@ __all__ = [
     "inspect_memory",
     "register_with_core",
 ]
+
+
+def __getattr__(name: str):
+    # Physical L3 providers share these contracts without constructing
+    # the legacy orchestration graph at package import time.
+    if name == "MemoryService":
+        from pal.memory.service import MemoryService
+
+        return MemoryService
+    if name == "MemoryReviewService":
+        from pal.memory.review import MemoryReviewService
+
+        return MemoryReviewService
+    if name in {"MemoryIntrospectionProvider", "MemorySnapshot", "inspect_memory", "register_with_core"}:
+        from pal.memory.capabilities import MemoryIntrospectionProvider, MemorySnapshot, inspect_memory, register_with_core
+
+        return {
+            "MemoryIntrospectionProvider": MemoryIntrospectionProvider,
+            "MemorySnapshot": MemorySnapshot,
+            "inspect_memory": inspect_memory,
+            "register_with_core": register_with_core,
+        }[name]
+    raise AttributeError(name)

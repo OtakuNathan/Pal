@@ -443,7 +443,7 @@ with zipfile.ZipFile(wheel_path) as wheel:
         if forbidden in scoped_execution:
             fail(f"scoped execution contains legacy capability {forbidden}")
 
-    generated_models = read_text("pal/execution/generated_tool_models.py") + "\n" + read_text("pal/execution/io_tool_models.py")
+    generated_models = read_text("pal/execution/generated_tool_models.py") + "\n" + read_text("pal/execution/io_tool_models.py") + "\n" + read_text("pal/execution/memory_tool_models.py")
     for forbidden in (
         "BunshinContractBuilder",
         "BunshinSkeletonBuilder",

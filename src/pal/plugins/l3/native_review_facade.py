@@ -17,7 +17,7 @@ import logging
 from pal.memory.contracts import L2Entry, L3BatchCommitRequest, L3CommitRequest, L3CorrectRequest, L3MutationResult, L3RecallView, MemoryQuery
 from pal.memory.embedding import build_ollama_embedding_provider_from_config
 from pal.memory.native_proposals import encode_json_value
-from pal.memory.review_presentation import _batch_failure_notice
+from pal.memory.rendering import batch_failure_notice
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.sqlite_vec import ForgottenReviewSource, SQLiteVecL3Plugin
 
@@ -311,7 +311,7 @@ def review_facet(root: str, generation: str, request: ReviewFacet, embedding_val
             return _reply(
                 0, refs=json.dumps([item.document_id for item in result.results], ensure_ascii=False),
                 result=json.dumps(payload, ensure_ascii=False), status=result.status,
-                diagnostic="" if result.status == "ok" else _batch_failure_notice(payload),
+                diagnostic="" if result.status == "ok" else batch_failure_notice(payload),
             )
         finally:
             if provider is not None:

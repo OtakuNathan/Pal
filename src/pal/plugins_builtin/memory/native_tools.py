@@ -10,7 +10,7 @@ from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION
 from pal.execution.native_tool_facet import (
     FacetApprovalPolicy, FacetToolDescriptor, FacetToolHandler, FacetToolOutcome, FacetToolSession,
 )
-from pal.execution.generated_tool_models import MemoryCapabilitiesMemoryIntrospectionProviderRecallInput
+from pal.execution.memory_tool_models import MemoryCapabilitiesMemoryIntrospectionProviderRecallInput
 from pal.execution.tool_facade import ToolGuidance
 from pal.execution.tool_semantics import DIRECT_LOCAL_READ
 from pal.plugins_builtin.native_tool_support import mount_native_tool_provider

@@ -459,34 +459,17 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         missing: list[str] = []
         for path in (ROOT / "src" / "pal").rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
+            # Include shared action declarations applied to multiple handlers.
             for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not isinstance(node, ast.Call):
                     continue
-                for decorator in node.decorator_list:
-                    if not isinstance(decorator, ast.Call):
-                        continue
-                    name = (
-                        decorator.func.id
-                        if isinstance(decorator.func, ast.Name)
-                        else decorator.func.attr
-                        if isinstance(decorator.func, ast.Attribute)
-                        else ""
-                    )
-                    if name != "capability_action":
-                        continue
-                    keywords = {
-                        keyword.arg: keyword.value
-                        for keyword in decorator.keywords
-                        if keyword.arg
-                    }
-                    namespace = keywords.get("namespace")
-                    if not (
-                        isinstance(namespace, ast.Name)
-                        and namespace.id == "OPERATION_NAMESPACE"
-                    ):
-                        continue
-                    if "execution" not in keywords:
-                        missing.append(f"{path.relative_to(ROOT)}:{node.lineno}:{node.name}")
+                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+                if name != "capability_action":
+                    continue
+                keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
+                namespace = keywords.get("namespace")
+                if isinstance(namespace, ast.Name) and namespace.id == "OPERATION_NAMESPACE" and "execution" not in keywords:
+                    missing.append(f"{path.relative_to(ROOT)}:{node.lineno}")
         self.assertEqual(missing, [])
 
     def test_bunshin_does_not_depend_on_user_facing_channel_modules(self) -> None:
@@ -604,6 +587,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         for relative_path in (
             "src/pal/execution/generated_tool_models.py",
             "src/pal/execution/io_tool_models.py",
+            "src/pal/execution/memory_tool_models.py",
             "src/pal/bunshin/profiles.py",
         ):
             content = (ROOT / relative_path).read_text(encoding="utf-8")
@@ -1070,21 +1054,13 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         missing: list[str] = []
         for source_path in source_root.rglob("*.py"):
             tree = ast.parse(source_path.read_text(encoding="utf-8"))
+            # Include shared action declarations applied to multiple handlers.
             for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not isinstance(node, ast.Call):
                     continue
-                for decorator in node.decorator_list:
-                    if not isinstance(decorator, ast.Call):
-                        continue
-                    decorator_name = (
-                        decorator.func.id
-                        if isinstance(decorator.func, ast.Name)
-                        else getattr(decorator.func, "attr", "")
-                    )
-                    if decorator_name != "capability_action":
-                        continue
-                    if not any(keyword.arg == "guidance" for keyword in decorator.keywords):
-                        missing.append(f"{source_path.relative_to(source_root)}:{node.lineno}:{node.name}")
+                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+                if name == "capability_action" and not any(keyword.arg == "guidance" for keyword in node.keywords):
+                    missing.append(f"{source_path.relative_to(source_root)}:{node.lineno}")
         self.assertEqual(missing, [])
 
     def test_tool_guidance_does_not_restore_known_stale_routes(self) -> None:
@@ -1160,7 +1136,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
         generated = [
             statement
-            for name in ("generated_tool_models.py", "io_tool_models.py")
+            for name in ("generated_tool_models.py", "io_tool_models.py", "memory_tool_models.py")
             for statement in ast.parse((source_root / "execution" / name).read_text(encoding="utf-8")).body
         ]
         failures: list[str] = []

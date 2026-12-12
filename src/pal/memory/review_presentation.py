@@ -8,22 +8,11 @@ from pal.control.contracts import (ControlDelivery, ControlRoute, InteractionBut
 from pal.control.interactions import delivery_for_interaction, delivery_for_reply
 from pal.foundation.diagnostics import diagnostic_reason
 from pal.memory.proposals import STAR_FIELDS
+from pal.memory.rendering import batch_failure_notice as _batch_failure_notice
 
 
 FIELD_LABELS = {"title": "Title", "summary": "Body", "search_text": "Search text", "topics": "Topics",
     "situation": "Situation", "task": "Task", "action": "Action", "result": "Result"}
-
-
-def _batch_failure_notice(result: dict[str, Any]) -> str:
-    reasons = []
-    for receipt in (result, *result.get("results", ())):
-        metadata = receipt.get("metadata") or {}
-        reason = metadata.get("error") or metadata.get("backend_error") or metadata.get("reason")
-        if reason:
-            reasons.append(diagnostic_reason(reason))
-    cause = diagnostic_reason("; ".join(dict.fromkeys(reasons)))
-    return (f"Batch returned {result.get('status', 'error')}. " + (cause + "\n" if cause else "")
-            + "Review decisions are saved. Inspect the provider result before retrying.")
 
 
 def editable_fields(draft: dict[str, Any]) -> list[str]:

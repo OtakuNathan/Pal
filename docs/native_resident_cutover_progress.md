@@ -21268,3 +21268,39 @@ authentication. The installed package SHA-256 was
 e0aae56a579d648f181fecc56ca56183832a17b63380020e297d69a4296979d9.
 Also passed 9 focused native tests and 15 deployment/compact cases.
 This does not test an installed chronological update on an official URL.
+
+### Memory facade dependency boundary and Memcheck baseline
+
+Resident mutation handlers and portable handlers now apply the same
+capability declarations to separate methods. The native methods cannot
+execute legacy operations. Importing the review facade and both memory
+declarations after pal.execution.native_tools added 69 modules here
+(previously 125). A clean subprocess mounts the four aliases and checks
+that the full generated catalogue, skill schemas, legacy memory service,
+review, capabilities and control service are absent. Public catalogue
+re-exports retain the original serializer paths. The architecture checks
+now visit shared capability_action calls as well as inline decorators.
+
+Linux Python 3.13, focused regression 299 passed with one skip, both
+expanded AST checks passed independently and mypy passed 148 files.
+Installed bundle SHA-256
+c09ec0c970bbaf4344126c0eda7a5670b216bda1d2109f26f197fcdcb4c26d48.
+benchmark_runtime.py --messages 3 --memcheck --native-execution
+--memory-tools --workload read-file settled four turns including warmup.
+Valgrind still fails with 3 x 80 bytes definite and 1104 bytes possible,
+zero indirect loss and zero suppressions. Independent reproduction with
+the same interpreter and pydantic_core 2.50.5, without importing Pal:
+
+```sh
+valgrind --tool=memcheck --leak-check=full --show-leak-kinds=definite,possible \
+  --errors-for-leak-kinds=definite,indirect,possible --error-exitcode=91 \
+  --track-origins=yes --default-suppressions=no --num-callers=32 \
+  "$py" -I -c 'from pydantic import Field, create_model; M = create_model("Probe", text=(str | None, Field(None, min_length=1, pattern=r"\S")))'
+```
+
+Compared each record by loss kind, size and offsets of contiguous
+_pydantic_core frames relative to the first extension frame. All four
+resident records match (7, 8, 7 and 14 frames respectively). The standalone
+interpreter also reports a separate possible 64 bytes. Importing only
+pydantic_core reproduced the three definite records. No suppressions or
+changes to the resident gate were made.

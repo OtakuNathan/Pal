@@ -9,7 +9,7 @@ from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION
 from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolDescriptor, FacetToolHandler, FacetToolSession
 from pal.execution.tool_registry import compile_registry_generation
-from pal.memory.capabilities import MemoryIntrospectionProvider
+from pal.memory.mutation_actions import delete_action, update_action, write_action
 from pal.plugins_builtin.memory.native_tools import _MemoryDeclaration, _require_resident_root, _resident_only
 from pal.plugins_builtin.native_tool_support import facet_descriptor
 from pal.shared import OPERATION_NAMESPACE, capability_node
@@ -19,9 +19,18 @@ from pal.shared import OPERATION_NAMESPACE, capability_node
 class _MutationDeclaration:
     module_id = "memory"
     recall = _MemoryDeclaration.recall
-    write = MemoryIntrospectionProvider.write
-    update = MemoryIntrospectionProvider.update
-    delete = MemoryIntrospectionProvider.delete
+
+    @write_action
+    def write(self, call: object) -> None:
+        raise RuntimeError("Memory tools require a resident provider binding")
+
+    @update_action
+    def update(self, call: object) -> None:
+        raise RuntimeError("Memory tools require a resident provider binding")
+
+    @delete_action
+    def delete(self, call: object) -> None:
+        raise RuntimeError("Memory tools require a resident provider binding")
 
 
 def register_native_tools(

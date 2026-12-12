@@ -6,7 +6,7 @@ from pal.execution.tool_semantics import (
 )
 from pal.execution.tool_facade import ToolGuidance
 
-from pal.execution.generated_tool_models import (
+from pal.execution.memory_tool_models import (
     PluginsL3StubsL3ProviderCapabilityMixinRefreshIndexesInput,
 )
 

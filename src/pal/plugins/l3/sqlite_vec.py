@@ -7,7 +7,7 @@ from pal.execution.tool_semantics import (
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import ToolGuidance, ToolAffordance, EffectReceipt, EffectOutcome
 
-from pal.execution.generated_tool_models import (
+from pal.execution.memory_tool_models import (
     PluginsL3SqliteVecSQLiteVecL3PluginRefreshIndexesInput,
 )
 
