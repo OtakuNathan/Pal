@@ -94,5 +94,5 @@ class HarnessBinding:
         return BoundRoleHarness(
             durable_prompt_reused=durable_prompt_reused, effective_harness_generation=effective_harness_generation,
             harness_spec=harness_spec, input_fingerprint=input_fingerprint, pack=pack,
-            pal_checkpoint_capable=True,
+            pal_checkpoint_capable=(harness_spec.harness_id == PAL_HARNESS_ID),
         )

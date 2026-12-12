@@ -508,7 +508,10 @@ def _carry_native_role_env(target: dict[str, str], source: Mapping[str, str], *,
     for name in (ROLE_MODEL_TOKEN_ENV, MODEL_ENTRY_SOCKET_ENV):
         if str(source.get(name) or ""):
             target[name] = str(source[name])
-    target[PAL_BUNSHIN_RUNTIME_ROOT_ENV] = str(Path(role_root).expanduser().resolve())
+    # When the attempt is bound to the Manager's role gateway, PAL_BUNSHIN_RUNTIME_ROOT
+    # stays on the Manager's root so git_shim and draft clients reach role-gateway.sock.
+    if not str(target.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip():
+        target[PAL_BUNSHIN_RUNTIME_ROOT_ENV] = str(Path(role_root).expanduser().resolve())
 
 
 def _bind_installed_language(args: list[str], role: NativeRoleSandbox) -> None:
@@ -570,6 +573,17 @@ def _build_bwrap_invocation(
     append_dir_scaffold(args, Path(runtime_root))
     if native_role is not None:
         _bind_installed_language(args, native_role)
+        run_dir_value = str(pack.workspace.get("run_dir") or "").strip()
+        run_dir = Path(run_dir_value).expanduser() if run_dir_value else None
+        if run_dir is not None and run_dir.is_dir():
+            append_bind_path(args, run_dir, read_only=False)
+        if str(env.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip():
+            from pal.bunshin.ipc import bunshin_role_socket_path
+
+            endpoint_path = bunshin_role_socket_path(Path(runtime_root).expanduser())
+            if not endpoint_path.exists():
+                raise RuntimeError("sandboxed Bunshin requires the assignment-scoped Unix role gateway")
+            append_bind_path(args, endpoint_path, read_only=True)
     if role_runtime:
         mount_role_runtime(args, Path(runtime_root), pack, env=env)
     source_root = _pal_source_root()

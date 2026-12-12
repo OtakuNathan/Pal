@@ -124,6 +124,7 @@ class AttemptPublication:
                 python=Path(installed_language_location()[0]),
                 language_paths=(Path(installed_language_location()[1]),),
                 tool_providers=tuple(harness_spec.config.get("tool_providers") or ()),
+                role_gateway_token=assignment_access_token,
             )
             argv, env = list(native.argv), dict(native.env)
         else:

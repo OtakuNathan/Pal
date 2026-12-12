@@ -13,7 +13,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
 from pal.bunshin.native_role import NativeRoleDriver, RoleChannel, RoleIdentity, role_command
+from pal.bunshin.native_tools import write_role_pack
 from pal.bunshin.role_model_front import ModelFront
 from pal.bunshin.role_root import RoleModel, RoleRoot, build_role_root
 from pal.bunshin.sandbox import NativeRoleSandbox, build_sandboxed_runner_invocation
@@ -57,6 +59,7 @@ class NativeRoleAttempt:
         python: Path,
         language_paths: tuple[Path, ...],
         tool_providers: Sequence[str] = (),
+        role_gateway_token: str = "",
     ) -> NativeRoleAttempt:
         """Make the attempt's root, start its model entry, and compose its launch line.
 
@@ -66,13 +69,17 @@ class NativeRoleAttempt:
         root = build_role_root(
             runtime_root, invocation_id, model, native_binary=native_binary, manager_database=manager_database, tool_providers=tool_providers,
         )
+        write_role_pack(root.path, pack, manager_runtime_root=runtime_root)
         entry = ModelFront(model.upstream, socket_path=root.entry_socket)
         entry.start()
         try:
             command = role_command(native_binary, root.path, python=python, language_paths=language_paths, socket_path=root.channel_socket)
+            attempt_env = {**python_subprocess_env(), **root.environment(entry.token)}
+            if str(role_gateway_token or "").strip():
+                attempt_env[ROLE_GATEWAY_TOKEN_ENV] = str(role_gateway_token).strip()
             argv, env = build_sandboxed_runner_invocation(
                 runtime_root=Path(runtime_root), pack=pack, argv=list(command.argv),
-                env={**python_subprocess_env(), **root.environment(entry.token)},
+                env=attempt_env,
                 role_runtime=False,
                 native_role=NativeRoleSandbox(root=root.path, binary=native_binary, python=python, language_paths=language_paths),
             )

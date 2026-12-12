@@ -20759,3 +20759,53 @@ relinked extension: 190 files, every one rc=0, 4001 passed and 9 skipped
 (the same nine opt-in skips). Evidence:
 `build/native-resident-cutover-direct/portal-fixture-regression-evidence/
 pass9/`, 1215 seconds.
+
+### Native role work protocol: authoring and durable submission over the role gateway
+
+A native role now has its own authoring and submission protocol on the facet
+without putting Bunshin RPC into the C++ kernel:
+
+- `pal.bunshin.native_tools` (`register_native_tools`) reads `role_pack.json`
+  written into the role's private root by `NativeRoleAttempt.start` (holding
+  the bound `BunshinInvocationPack` and `manager_runtime_root`) and mounts the
+  role's allowed workflow capabilities from `_WORKSPACE_TOOL_SPECS` directly on
+  the resident's tool surface (`mode="direct"`, domain `"workflow"`, with
+  search rank records so the native host's rank manifest accepts them beside
+  the skill provider). Arguments are validated with each capability's strict
+  Pydantic `InputModel`, and handlers dispatch directly to the existing Bunshin
+  authoring functions (`update_checklist_tool_result`,
+  `contract_submit_tool_result`, `review_submit_tool_result`,
+  `review_finding_tool_result`, `candidate_builder_tool_result` on the facet
+  event loop via `run_async`, `swe_verification_tool_result`, and
+  `_workspace_tool_result`). Host-bound capabilities such as `ask_question`
+  that have no host callback on the facet yet return an explicit typed
+  rejection (`unsupported_role_capability`) instead of silently dropping.
+- `AttemptPublication` passes `assignment_access_token` into
+  `NativeRoleAttempt.start(role_gateway_token=...)`. When bound to a gateway
+  token, `sandbox.py` keeps `PAL_BUNSHIN_RUNTIME_ROOT` on the Manager's root
+  (so both `git_shim` and `SubmissionDraftStore` locate `role-gateway.sock`),
+  mounts only the single role gateway socket read-only (`bunshin_role_socket_path`)
+  plus `pack.workspace["run_dir"]` read-write (for primary report artifacts),
+  still keeping the Manager's database and secrets outside the sandbox.
+- `HarnessBinding` sets `pal_checkpoint_capable=(harness_spec.harness_id == PAL_HARNESS_ID)`:
+  a native role persists its conversation inside its own private role root
+  rather than writing a Python agent-session checkpoint file, so
+  `AttemptCompletion` finishes the invocation from the durable receipt without
+  demanding a Python checkpoint.
+- `native_role_harness_spec()` now mounts both `pal.plugins_builtin.skill.native_tools`
+  and `pal.bunshin.native_tools`.
+
+Verified: `tests/test_native_bunshin_role_protocol.py` drives a real
+`pal-native` child inside bwrap against a real `RoleAssignmentGateway` Unix
+socket and mock model: round 1 calls `update_checklist`, round 2 calls
+`submit_candidate` (reading `bound_input_json` and `git_read` through the
+sandboxed `git_shim` over `role-gateway.sock`, recording `files_changed == ["src/router/router.py"]`
+and freezing the candidate draft at the durable `RESULT_RECORDED` receipt),
+round 3 emits the final summary, and `WorkerExecution -> ProcessResult ->
+TerminalValidation -> AttemptCompletion` finishes cleanly; a second end-to-end
+case confirms that completing a turn without submitting is rejected by
+`TerminalValidation` with `SubmissionInvariantError`. Three consecutive runs
+over all 9 native role/facet suites (79 passed each), `mypy --config-file
+mypy-contracts.ini` (144 sources clean), `mypy --strict` on the changed native
+role modules (3 sources clean), and Bunshin role-gateway / sandbox / worker-event /
+checkpoint-lifecycle / cutover / architecture-boundary regressions all passed.
