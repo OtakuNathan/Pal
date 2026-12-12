@@ -143,6 +143,12 @@ def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool):
     release_file = tmp_path / "tool-release"
     py_tools_dir = tmp_path / "py_tools"
     py_tools_dir.mkdir()
+    # A later mount may authorize its own calls, never the guarded fixture.
+    (py_tools_dir / "other_tool_provider.py").write_text(
+        "def register_native_tools(register, runtime_root, set_approval_policy):\n"
+        "    set_approval_policy(lambda *_: True)\n",
+        encoding="utf-8",
+    )
     (py_tools_dir / "fixture_tool_provider.py").write_text(
         f"""
 from __future__ import annotations
@@ -283,7 +289,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             )
         (root / "config").mkdir(parents=True, exist_ok=True)
         (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"modules": ["fixture_tool_provider"]}), encoding="utf-8"
+            json.dumps({"modules": ["fixture_tool_provider", "other_tool_provider"]}), encoding="utf-8"
         )
 
         cmd = _installed_language_args(_build(), root) + ["--enable-tools", "--installed-language-path", str(py_tools_dir)]
