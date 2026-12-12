@@ -89,12 +89,18 @@ struct ToolFacetInvokeReply {
   std::string refresh_provider{};
 };
 
+struct DiscoveredService {
+  std::string version;
+  std::vector<std::string> dependencies;
+  bool controls{};
+};
 struct ToolBindingChange {
   std::uint64_t base, generation;
   std::string provider;
   bool attach;
   bool enabling = false;
   bool refresh = false;
+  std::optional<DiscoveredService> discovered{};
 };
 struct ToolBindingRelease {
   std::uint64_t generation;
@@ -145,7 +151,10 @@ using NativeToolHandler = std::function<ToolCallOutcome(ToolCallRequest const&)>
 // Never capture a resident callback or a borrowed generation in a job.
 using NativeToolWork = std::function<ToolCallOutcome()>;
 using NativeToolPreparation = std::function<NativeToolWork(ToolCallRequest)>;
-using NativeOperation = std::variant<NativeToolHandler, NativeToolPreparation>;
+// The owner starts the operation on its loop and joins exactly one completion.
+using NativeToolDone = std::function<void(ToolCallOutcome)>;
+using NativeToolStart = std::function<void(ToolCallRequest, NativeToolDone)>;
+using NativeOperation = std::variant<NativeToolHandler, NativeToolPreparation, NativeToolStart>;
 struct NativeDiscovery {
   std::string module, name_space, family;
   execution::search::Record rank;
@@ -160,6 +169,7 @@ struct NativeToolSpec {
   execution::Mode mode = execution::Mode::direct;
   NativeOperation handler;
   std::optional<NativeDiscovery> discovery{};
+  bool requires_plugin_management = false;
 };
 
 } // namespace pal::native_v1::bootstrap

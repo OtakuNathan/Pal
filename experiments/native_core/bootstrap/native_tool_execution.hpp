@@ -119,6 +119,15 @@ public:
   ~NativeToolExecutionHost() override;
   using DetachedModules = std::function<std::vector<std::string>()>;
   [[nodiscard]] DetachedModules detached_modules() const;
+  struct Discovery {
+    std::string id;
+    bool enabled, default_enabled;
+    DiscoveredService service;
+  };
+  using DiscoverPlugins = std::function<bool(std::vector<Discovery>)>;
+  [[nodiscard]] DiscoverPlugins discoverer() const;
+  using AttachPlugin = std::function<Enqueue(std::string, std::function<void(ToolPluginReceipt)>)>;
+  [[nodiscard]] AttachPlugin attacher() const;
   using MembershipView = std::function<PluginMemberships()>;
   [[nodiscard]] MembershipView memberships() const;
   using DeadlinePort = std::function<Enqueue(channel::TaskDestinations, std::function<void(int)>)>;

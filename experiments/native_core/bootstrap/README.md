@@ -3349,6 +3349,34 @@ can request the operation. The management declaration, Memory,
 and registry inspection cannot be detached
 through this path.
 
+Physical language ABI 63 extends the Portal binding request for services
+discovered after startup. Build the resident and language image together.
+The optional payload carries a version, dependencies and a control flag.
+The resident supplies a canonical first-party provider identity. Python
+checks the installed package and explicit provider list before import.
+A runtime manifest cannot choose an entry point. Existing cold bindings
+keep their original admission and frozen direct tool definitions.
+
+The management declaration enables the exclusive indirect `rescan_plugins`
+route. FF reads manifests and preferences under the running host's lease.
+The loop rechecks the host identity before publishing a catalogue. A
+failed scan updates scan diagnostics and preserves the prior catalogue.
+Discovery adds detached registrations for eligible first-party tools.
+It never reruns the startup dependency initializer or changes a live
+mount. An existing registration retains its admitted service contract.
+Disappearing files do not retire an owned registration.
+
+Explicit `scan_and_attach_new_first_party` submits eligible new members
+in dependency order through PluginBatchPhase and the existing attachment
+owner. Each submission yields to the loop before starting. Even a
+synchronous dependency refusal must return after the previous exclusive
+attempt lease has expired. A failure appears in `attach_errors` and
+independent members can still attach. Use `manage_plugin` to retry an
+already discovered member. A late provider can add indirect tools only.
+New resident roles, turn destination readers and direct tool signatures
+require a cold composition. Community metadata discovery grants no
+first-party import authority.
+
 `ToolPluginAction` covers temporary attach, detach and reload. C++ drives
 the existing management, retirement and attach Jacquard owners. A
 preserved attachment keeps its instance. Reload publishes withdrawal,

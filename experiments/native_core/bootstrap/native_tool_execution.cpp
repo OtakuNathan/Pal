@@ -1102,12 +1102,10 @@ struct NativeToolExecutionHost::Impl {
   }
 
   template <class Work, class Result> Enqueue submit_lane(Work, std::function<void(Result)>) const noexcept;
-  struct NativeDelivery {
-    NativeToolWork work;
+  struct NativeOutput {
     std::string outer, root;
     std::size_t limit{};
-    ToolCallOutcome apply() {
-      auto result = work();
+    ToolCallOutcome deliver(ToolCallOutcome result) {
       if(auto* ok = std::get_if<ToolCallResult>(&result)) {
         ok->result.value.name = std::move(outer);
         auto spilled = spill_or_clamp(std::move(ok->result.value.content), limit, root);
@@ -1117,20 +1115,25 @@ struct NativeToolExecutionHost::Impl {
       return result;
     }
   };
-  Enqueue invoke_native(NativeOperation const& operation, ToolCallRequest req, std::string outer, std::function<void(ToolCallOutcome)> finish) {
+  struct NativeDelivery {
+    NativeToolWork work;
+    NativeOutput output;
+    ToolCallOutcome apply() { return output.deliver(work()); }
+  };
+  Enqueue invoke_native(NativeOperation const& operation, ToolCallRequest req, std::string outer, NativeToolDone finish) {
+    NativeOutput output{std::move(outer), snapshot_root_, max_inline_chars_};
+    if(auto* start = std::get_if<NativeToolStart>(&operation)) {
+      return defer([begin = *start, req = std::move(req), output = std::move(output), finish = std::move(finish)]() mutable {
+        begin(std::move(req),
+              [output = std::move(output), finish = std::move(finish)](ToolCallOutcome result) mutable { finish(output.deliver(std::move(result))); });
+      });
+    }
     if(auto* prepare = std::get_if<NativeToolPreparation>(&operation)) {
       auto work = (*prepare)(std::move(req));
       if(!work) return schedule_deferred(std::move(finish), Fault{FaultKind::unavailable, Extent::not_applied, "native work preparation failed"});
-      return submit_lane<NativeDelivery, ToolCallOutcome>({std::move(work), std::move(outer), snapshot_root_, max_inline_chars_}, std::move(finish));
+      return submit_lane<NativeDelivery, ToolCallOutcome>({std::move(work), std::move(output)}, std::move(finish));
     }
-    auto result = std::get<NativeToolHandler>(operation)(req);
-    if(auto* ok = std::get_if<ToolCallResult>(&result)) {
-      ok->result.value.name = std::move(outer);
-      auto spilled = spill_or_clamp(std::move(ok->result.value.content), max_inline_chars_, snapshot_root_);
-      ok->result.value.content = std::move(spilled.text);
-      attach_spill(*ok, std::move(spilled.capture));
-    }
-    return schedule_deferred(std::move(finish), std::move(result));
+    return schedule_deferred(std::move(finish), output.deliver(std::get<NativeToolHandler>(operation)(req)));
   }
 
   Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish,
@@ -1452,6 +1455,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     if(entry.mode == execution::Mode::indirect) any_indirect = true;
   }
 
+  if(!merged.resident_management) std::erase_if(options.native_tools, [](auto const& tool) { return tool.requires_plugin_management; });
   for(auto& spec : options.native_tools) {
     if(spec.definition.name.empty() || spec.canonical.empty() || (!replacing && !std::visit([](auto const& handler) { return bool(handler); }, spec.handler))) {
       return ToolHostError{ToolHostCode::invalid_manifest, "invalid native tool spec"};
@@ -1832,6 +1836,40 @@ std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> Nativ
   if(!management_) return {};
   return [port = management_->continuation](PluginControlInput call, std::string text, PluginControlDone done) {
     return port->state->host->submit_control(std::move(call), std::move(text), std::move(done));
+  };
+}
+NativeToolExecutionHost::DiscoverPlugins NativeToolExecutionHost::discoverer() const {
+  if(!management_) return {};
+  return [port = management_->continuation](std::vector<Discovery> rows) {
+    if(rows.empty()) return true;
+    auto& state = *port->state;
+    if(state.current || state.review_pending || state.control_done) return false;
+    auto nodes = port->nodes();
+    std::map<std::string, Management::Registration> additions;
+    for(auto& row : rows) {
+      if(state.entries.contains(row.id) || additions.contains(row.id)) return false;
+      nodes.push_back({row.id, row.service.dependencies, {}, false});
+      Management::Registration reg{false, row.enabled, {}, row.default_enabled, row.service.dependencies};
+      reg.discovered.emplace(std::move(row.service));
+      additions.emplace(std::move(row.id), std::move(reg));
+    }
+    namespace graph = config::plugin_dependency;
+    auto plan = graph::plan({std::move(nodes), graph::Topological{}});
+    if(plan.code != graph::Code::ok) return false;
+    state.entries.merge(additions);
+    state.order = std::move(plan.values);
+    return true;
+  };
+}
+NativeToolExecutionHost::AttachPlugin NativeToolExecutionHost::attacher() const {
+  if(!management_) return {};
+  return [port = management_->continuation](std::string id, std::function<void(ToolPluginReceipt)> done) {
+    if(!port->manages(id)) return Enqueue::invalid;
+    // Refusals may complete synchronously. Yield between batch items so
+    // a chain of missing dependencies cannot recurse through the roster.
+    return port->state->host->impl_->defer([port, id = std::move(id), done = std::move(done)]() mutable {
+      if(port->begin(std::move(id), ToolPluginAction::attach, done) != Enqueue::queued) done({false, false, false, false, 0, "Plugin attachment unavailable"});
+    });
   };
 }
 NativeToolExecutionHost::MembershipView NativeToolExecutionHost::memberships() const {

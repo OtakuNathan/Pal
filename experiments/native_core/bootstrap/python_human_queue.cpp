@@ -420,6 +420,14 @@ template <> struct CheckedPython::converter<gf::Reply> {
 };
 template <> struct CheckedPython::converter<b::ToolBindingChange> {
   static PyObject* to(context_t& ctx, b::ToolBindingChange change) {
+    if(change.discovered) {
+      auto facts = std::move(*change.discovered);
+      return Py_BuildValue("(KKNOOO(NNO))", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
+                           Backend::converter<std::string>::to(ctx, std::move(change.provider)), change.attach ? Py_True : Py_False,
+                           change.enabling ? Py_True : Py_False, change.refresh ? Py_True : Py_False,
+                           Backend::converter<std::string>::to(ctx, std::move(facts.version)), string_tuple(ctx, std::move(facts.dependencies)),
+                           facts.controls ? Py_True : Py_False);
+    }
     return Py_BuildValue("(KKNOOO)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
                          Backend::converter<std::string>::to(ctx, std::move(change.provider)), change.attach ? Py_True : Py_False,
                          change.enabling ? Py_True : Py_False, change.refresh ? Py_True : Py_False);

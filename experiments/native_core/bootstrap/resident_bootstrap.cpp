@@ -3,6 +3,7 @@
 #include "core_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
+#include "plugin_rescan.hpp"
 #include "package_observation.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
@@ -90,9 +91,15 @@ class CommonTextService final : public LoopService {
     void finish(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) const {
       owner->review_finished(std::move(run), std::move(done), std::move(result));
     }
+    void scan(ToolCallRequest req, NativeToolDone done) const { owner->scan(std::move(req), std::move(done)); }
+    void scanned(InstalledRegistryObservation value) const { owner->scanned(std::move(value)); }
+    void attached(plugin_rescan::batch::Step step, ToolPluginReceipt receipt) const {
+      auto joined = owner->scan_attempt_->settled(std::move(step), receipt.ok && receipt.attached, "Plugin attachment failed; inspect the plugin lifecycle.");
+      owner->advance_scan(std::move(joined));
+    }
     std::optional<plugin_observation::Snapshot> plugins() const {
       if(!owner->ticket_ || !owner->host_ || !owner->memberships_) return {};
-      auto declarations = owner->host_->plugin_declarations(*owner->ticket_);
+      auto declarations = owner->scan_catalogue_.published ? owner->scan_catalogue_.published : owner->host_->plugin_declarations(*owner->ticket_);
       if(!declarations) return {};
       auto live = owner->memberships_();
       if(owner->cache_owner_) live.try_emplace("cache_reminder", PluginMembership{true, true, false, false, 0, {}, {}, false});
@@ -107,7 +114,7 @@ class CommonTextService final : public LoopService {
       };
       if(owner->review_bound()) append(owner->review_selection_->provider, *owner->review_mount_);
       for(auto const& mount : owner->detached_review_mounts_) append(mount.provider, mount.membership);
-      return plugin_observation::Snapshot{std::move(*declarations), std::move(live)};
+      return plugin_observation::Snapshot{std::move(*declarations), std::move(live), owner->scan_catalogue_.status, owner->scan_catalogue_.errors};
     }
     std::variant<ModelObservation, DialogueFault> inspect_model() const { return owner->effects_.inspect_model(); }
     std::optional<core_observation::Snapshot> observe() const {
@@ -182,6 +189,46 @@ class CommonTextService final : public LoopService {
   NativeToolExecutionHost::DeadlinePort deadline_port_;
   NativeToolExecutionHost::DetachedModules detached_modules_;
   NativeToolExecutionHost::MembershipView memberships_;
+  NativeToolExecutionHost::DiscoverPlugins discover_plugins_;
+  NativeToolExecutionHost::AttachPlugin attach_plugin_;
+  plugin_rescan::Catalogue scan_catalogue_;
+  std::optional<plugin_rescan::Attempt> scan_attempt_;
+  void scan(ToolCallRequest req, NativeToolDone done) {
+    auto request = plugin_rescan::validate(std::move(req), std::move(done));
+    if(!request) return;
+    if(scan_attempt_ || configuration_done_ || !configuration_loop_ || !ticket_ || !host_) {
+      request->done(Fault{FaultKind::unavailable, Extent::not_applied, "plugin scan unavailable"});
+      return;
+    }
+    scan_attempt_.emplace(std::move(*request));
+    auto code =
+        plugin_inventory_work::submit(*configuration_loop_, root_, [port = callback_](InstalledRegistryObservation value) { port->scanned(std::move(value)); });
+    if(code != Enqueue::queued) scanned(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
+  }
+  void finish_scan(bool committed) {
+    auto completed = std::move(*scan_attempt_);
+    scan_attempt_.reset();
+    completed.finish(committed);
+  }
+  void scanned(InstalledRegistryObservation value) {
+    auto prior = callback_->plugins();
+    if(!prior || !host_->physical_admission_current()) {
+      auto done = std::move(scan_attempt_->request.done);
+      scan_attempt_.reset();
+      done(Fault{FaultKind::stale, Extent::not_applied, "plugin host no longer available"});
+      return;
+    }
+    auto step = plugin_rescan::publish(lease::access::make_rw(scan_catalogue_), lease::access::make_rw(*scan_attempt_), std::move(*prior), std::move(value),
+                                       discover_plugins_);
+    if(!step) return finish_scan(false);
+    advance_scan(std::move(*step));
+  }
+  void advance_scan(plugin_rescan::batch::Step step) {
+    if(plugin_rescan::advance(
+           lease::access::make_rw(*scan_attempt_), std::move(step), attach_plugin_,
+           [port = callback_](plugin_rescan::batch::Step target, ToolPluginReceipt receipt) { port->attached(std::move(target), std::move(receipt)); }))
+      finish_scan(true);
+  }
   cache_notice::Owner::TimerPort schedule_service_;
   cache_notice::Owner::CancelPort cancel_service_;
   std::function<channel::TaskDestinations()> service_routes_;
@@ -929,7 +976,7 @@ class CommonTextService final : public LoopService {
                         std::optional<memory::l3_inventory::SwapStatusQuery> swap, std::optional<ProviderLifecycleRequest> provider, bool cache_idle,
                         LocalConfigurationDone done) noexcept {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
-    if(configuration_done_ || (cache_owner_ && cache_owner_->observing())) return Enqueue::full;
+    if(scan_attempt_ || configuration_done_ || (cache_owner_ && cache_owner_->observing())) return Enqueue::full;
     configuration_done_ = std::move(done);
     if(query == ConfigurationQuery::plugins_inspect) {
       if(provider || patch || refresh || swap) {
@@ -1691,6 +1738,8 @@ public:
           for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})
             tool_options.native_tools.push_back(plugin_observation::declaration(query, [port = callback_] { return port->plugins(); }, root_));
           tool_options.native_tools.push_back(package_observation::declaration(root_));
+          tool_options.native_tools.push_back(
+              plugin_rescan::declaration([port = callback_](ToolCallRequest req, NativeToolDone done) { port->scan(std::move(req), std::move(done)); }));
         }
         // Resolve on the owner loop for each invocation. The FF worker
         // receives an owning operation, never this or the mutable directory.
@@ -1727,6 +1776,8 @@ public:
       if(tool_host->has_tools()) {
         detached_modules_ = tool_host->detached_modules();
         memberships_ = tool_host->memberships();
+        attach_plugin_ = tool_host->attacher();
+        discover_plugins_ = tool_host->discoverer();
         socket->bind_plugin_control(tool_host->control_port());
         deadline_port_ = tool_host->bind_deadline([this](bool enabled) {
           service_requested_ = enabled;
@@ -1979,6 +2030,8 @@ public:
     arm_service(0);
     detached_modules_ = {};
     memberships_ = {};
+    attach_plugin_ = {};
+    discover_plugins_ = {};
     deadline_port_ = {};
     service_routes_ = {};
     if(swap_background_) swap_background_->stop();

@@ -964,12 +964,50 @@ def _close_registration(owner: _RootToolSession, entry: str, closer: Callable[[]
     return True
 
 
-def stage_tool_binding(root: str, request: tuple[int, int, str, bool, bool] | tuple[int, int, str, bool, bool, bool]) -> str:
+_DiscoveredService = tuple[str, tuple[str, ...], bool]
+
+
+def _bind_discovered_service(staged: _RootToolSession, entry: str, discovered: _DiscoveredService) -> None:
+    """Validate a late declaration against both local configuration and the installed distribution."""
+    version, dependencies, controls = discovered
+    parts = entry.split(".")
+    if (len(parts) != 4 or parts[:2] != ["pal", "plugins_builtin"] or parts[3] != "native_tools"
+            or not parts[2].isascii() or not parts[2].isidentifier() or parts[2] in {"bunshin", "dreaming"}
+            or type(version) is not str or not version or type(controls) is not bool or type(dependencies) is not tuple
+            or any(type(dep) is not str or not dep.isidentifier() or not dep.isascii() for dep in dependencies)):
+        raise ValueError("invalid discovered service declaration")
+    path = staged.root / "config/native_tool_providers.json"
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("provider declarations unavailable")
+    modules = json.loads(path.read_text(encoding="utf-8"))["modules"]
+    if not isinstance(modules, list) or any(type(name) is not str or not name.strip() for name in modules):
+        raise ValueError("invalid configured service list")
+    configured = {name.strip() for name in modules}
+    if len(configured) != len(modules) or entry not in configured:
+        raise ValueError("service is not explicitly configured")
+    # Only the candidate needs new registration metadata. Previously joined
+    # dependencies are verified from the immutable base table.
+    staged.installed_candidates = ((parts[2], version, dependencies, controls),)
+    staged.control_providers = staged.control_providers.copy()
+    staged.reload_scopes = staged.reload_scopes.copy()
+    for dep in dependencies:
+        module = f"pal.plugins_builtin.{dep}.native_tools"
+        if module not in staged.aliases:
+            raise ValueError("discovered dependency has no active binding")
+        staged.reload_scopes.setdefault(module, ())
+    services = _installed_services(staged, {entry})
+    if entry not in staged.reload_scopes or any(service.turn_destinations for service in services.values()):
+        raise ValueError("discovered service requires a cold binding")
+    staged.service_providers = {**staged.service_providers, **services}
+
+
+def stage_tool_binding(root: str, request: tuple[int, int, str, bool, bool] | tuple[int, int, str, bool, bool, bool]
+                       | tuple[int, int, str, bool, bool, bool, _DiscoveredService]) -> str:
     return stage_tool_generation(root, *request)
 
 
 def stage_tool_generation(root: str, base: int, generation: int, entry: str, attach: bool, enabling: bool = False,
-                          refresh: bool = False) -> str:
+                          refresh: bool = False, discovered: _DiscoveredService | None = None) -> str:
     """Stage callback bindings only. The resident alone publishes routes.
 
     Registration, release and root close are serialized by the native owner.
@@ -982,9 +1020,15 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
     key = _canonical_root(root)
     with _LOCK:
         owner = _SESSIONS.get(key)
-        if owner is None or entry not in owner.detachable or generation <= owner.issued:
+        if owner is None or generation <= owner.issued:
             return _refusal("invalid tool provider or generation")
         previous = owner.bindings.get(base)
+        if discovered is None:
+            if entry not in owner.detachable:
+                return _refusal("invalid tool provider or generation")
+        elif (entry in owner.detachable or entry in owner.original_direct or previous is None
+              or "pal.plugins.native_tools" not in previous.aliases):
+            return _refusal("invalid discovered provider")
         if refresh and (previous is None or entry not in previous.projections):
             return _refusal("tool service cannot refresh")
         if previous is None or (not refresh and (entry in previous.aliases) == attach):
@@ -1004,6 +1048,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
     )
     try:
         if attach:
+            if discovered is not None:
+                _bind_discovered_service(staged, entry, discovered)
             if refresh:
                 staged.publications.pop(entry, None)
                 projection = previous.projections[entry]
@@ -1014,20 +1060,20 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 _mount_provider(staged, entry, projection.refresh, refreshing=True)
                 staged.aliases[entry] |= retained
             else:
-                with registration_imports(entry, owner.reload_scopes.get(entry, ())):
+                with registration_imports(entry, staged.reload_scopes.get(entry, ())):
                     mod = importlib.import_module(entry)
                     if entry == owner.owned_provider:
                         register = mod.register_owned_native_tools
-                    elif entry in owner.service_providers:
+                    elif entry in staged.service_providers:
                         register = mod.register_service_native_tools
                     else:
                         register = mod.register_native_tools
-                    if enabling and (entry == owner.owned_provider or entry in owner.service_providers):
+                    if enabling and (entry == owner.owned_provider or entry in staged.service_providers):
                         register = partial(register, enabling=True)
                     _mount_provider(staged, entry, register)
             aliases = staged.aliases[entry]
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
-            if (not _has_contribution(staged, entry) or direct != owner.original_direct[entry]
+            if (not _has_contribution(staged, entry) or direct != (frozenset() if discovered is not None else owner.original_direct[entry])
                     or any(not _detachable_tool(staged.tools[a]) for a in aliases)):
                 raise ValueError("service registration changed scope")
             if entry == owner.owned_provider and staged.events is None:
@@ -1229,6 +1275,11 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
 
     # Validate the complete Portal reply before publishing a delivery token.
     # A failed conversion must leave no reservation for a future turn to find.
+    if not isinstance(outcome, FacetToolOutcome):
+        err = json.dumps({"ok": False, "error": {"code": "invalid_tool_outcome",
+                          "message": "Provider returned an invalid tool result.", "retry": "reconcile_first"}})
+        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False,
+                None, None, None, (), ("failed", "unknown", "reconcile_first"))
     delivery = outcome.delivery
     diagnostic = "tool facet reply encoding failed"
     try:

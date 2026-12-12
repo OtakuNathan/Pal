@@ -242,7 +242,7 @@ module_id = "{name}"
 requires_plugins = {json.dumps(required)}
 requires_ports = []
 ''')
-        (folder / "native_tools.py").write_text('''from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolSession
+        (folder / "native_tools.py").write_text('''from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolSession, FacetToolOutcome
 
 def register_native_tools(add, root, policy):
     name = __name__.split(".")[-2]
@@ -253,7 +253,7 @@ def register_native_tools(add, root, policy):
         raise ValueError("fixture registration rejected")
     record("+")
     add(FacetToolDescriptor("read_" + name, "op_read_" + name, "Read " + name, {"type":"object"},
-                            mode="indirect", domain="system", module_id=name), lambda *_: (True, name))
+                            mode="indirect", domain="system", module_id=name), lambda *_: (True, name) if (root / "invalid-outcome").exists() else FacetToolOutcome(True, name))
     def close():
         record("-")
         if (root / ("fail-close-" + name)).exists():
@@ -1139,3 +1139,136 @@ def test_package_status_rejects_invalid_reads(plugin_inspector):
         folder.rmdir()
         folder.symlink_to(root.parent)
         assert "package_operation_failed" in invoke(alias)
+
+
+def test_installed_rescan_preserves_live_bindings(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+
+    def manifest(name, source="_builtin", enabled=True):
+        file = root / "plugins" / source / name / "plugin.toml"
+        file.parent.mkdir(parents=True)
+        file.write_text(f'plugin_id = "{name}"\nentrypoint = "unused"\nversion = "1.0"\n'
+                        f'enabled_by_default = {str(enabled).lower()}\nlifecycle_protocol = "raii.v1"\n')
+        return file
+
+    def query(alias="rescan_plugins", **kwargs):
+        return json.loads(invoke(alias, **kwargs))
+
+    mode = "scan_and_attach_new_first_party"
+    with installed_services(root, url, "checklist", management=True):
+        for args in ({"mode": "attach"}, {"mode": None}, {"extra": 1}):
+            assert "invalid_arguments" in invoke("rescan_plugins", **args)
+        before = query("inspect_plugin", name="checklist")
+        assert before["attached"]
+        assert query()["scan_errors"] == []
+        assert query("inspect_plugin", name="checklist")["generation"] == before["generation"]
+        assert query("manage_plugin", name="checklist", operation="detach")["status"] == "ok"
+        manifest("additional")
+        manifest("external", "community")
+        assert "unknown_plugin" in invoke("inspect_plugin", name="additional")
+        scanned = query()
+        assert scanned == {"first_party_discovered": 2, "third_party_discovered": 1, "scan_errors": []}
+        assert query("inspect_plugin", name="additional")["lifecycle_state"] == "detached"
+        assert query("inspect_plugin", name="external")["source"] == "third_party"
+        assert not query("inspect_plugin", name="checklist")["attached"]
+        bad = manifest("broken")
+        bad.write_text("[")
+        failed = invoke("rescan_plugins")
+        assert "plugin_scan_failed" in failed
+        health = query("inspect_plugin")
+        assert health["scan_status"] == "error" and health["scan_errors"]
+        assert query("inspect_plugin", name="additional")["version"] == "1.0"
+        bad.unlink()
+        external = root / "plugins/community/external/plugin.toml"
+        external.unlink()
+        switched = manifest("external")
+        assert "plugin_source_changed" in invoke("rescan_plugins")
+        assert query("inspect_plugin", name="external")["source"] == "third_party"
+        switched.unlink()
+        manifest("disabled", enabled=False)
+        assert query(mode=mode)["new_first_party_plugins"] == ["disabled"]
+        assert query("inspect_plugin", name="disabled")["lifecycle_state"] == "disabled"
+        assert not query("inspect_plugin", name="checklist")["attached"]
+        manifest("unbound")
+        failure = invoke("rescan_plugins", mode=mode)
+        assert "attach_errors" in failure and "unbound" in failure
+        assert query("inspect_plugin")["scan_status"] == "ok"
+        assert query(mode=mode)["new_first_party_plugins"] == []
+        assert query("manage_plugin", name="checklist", operation="attach")["status"] == "ok"
+        assert query("inspect_plugin", name="checklist")["attached"]
+        assert query()["scan_errors"] == []
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
+def test_installed_rescan_registers_configured_indirect_services(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+    declarations = (("late", []), ("child", ["late"]), ("manual", []), ("unlisted", []),
+                    ("directlate", []), ("wrongversion", []), ("orphan", ["absent"]), ("good", []))
+    with installed_services(root, url, "checklist", management=True,
+                            package_fixture=lambda folder: _install_dependency_fixture(folder, declarations)):
+        config = root / "config/native_tool_providers.json"
+        providers = json.loads(config.read_text())
+
+        def install(name, *, configured=True):
+            folder = root / "plugins/_builtin" / name
+            folder.mkdir()
+            src = root / "fixture-site/pal/plugins_builtin" / name / "plugin.toml"
+            (folder / "plugin.toml").write_bytes(src.read_bytes())
+            if configured:
+                providers["modules"].append(f"pal.plugins_builtin.{name}.native_tools")
+                config.write_text(json.dumps(providers))
+
+        def change(name, operation):
+            reply = json.loads(invoke("manage_plugin", name=name, operation=operation))
+            assert reply["status"] == "ok", reply
+
+        install("child")
+        install("late")
+        mode = "scan_and_attach_new_first_party"
+        body = json.loads(invoke("rescan_plugins", mode=mode))
+        assert body["attach_errors"] == {}, body
+        assert body["attached_new_first_party_plugins"] == ["late", "child"]
+        assert (root / "order.txt").read_text().splitlines() == ["+late", "+child"]
+        malformed = root / "invalid-outcome"
+        malformed.touch()
+        assert "invalid_tool_outcome" in invoke("read_child")
+        malformed.unlink()
+        assert invoke("read_child") == "child"
+        change("late", "detach")
+        assert not json.loads(invoke("inspect_plugin", name="child"))["attached"]
+        change("late", "attach")
+        assert json.loads(invoke("inspect_plugin", name="child"))["attached"]
+        change("child", "reload")
+        install("manual")
+        assert json.loads(invoke("rescan_plugins"))["scan_errors"] == []
+        assert "+manual" not in (root / "order.txt").read_text()
+        change("manual", "attach")
+        assert "+manual" in (root / "order.txt").read_text()
+        install("unlisted", configured=False)
+        rejected = invoke("rescan_plugins", mode=mode)
+        assert "attach_errors" in rejected and "unlisted" in rejected
+        assert "+unlisted" not in (root / "order.txt").read_text()
+        install("wrongversion")
+        stale = root / "plugins/_builtin/wrongversion/plugin.toml"
+        stale.write_text(stale.read_text().replace("1.0.0", "2.0.0"))
+        install("directlate")
+        direct = root / "fixture-site/pal/plugins_builtin/directlate/native_tools.py"
+        direct.write_text(direct.read_text().replace('mode="indirect"', 'mode="direct"'))
+        install("orphan")
+        install("good")
+        mixed = invoke("rescan_plugins", mode=mode)
+        assert all(name in mixed for name in ("wrongversion", "directlate", "orphan", "good")), mixed
+        for name in ("directlate", "wrongversion", "orphan"):
+            assert not json.loads(invoke("inspect_plugin", name=name))["attached"]
+        log = (root / "order.txt").read_text().splitlines()
+        assert "+wrongversion" not in log and "+orphan" not in log
+        assert "-directlate" in log
+        assert invoke("read_good") == "good"
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
+def test_rescan_requires_management_provider(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist"):
+        response = invoke("rescan_plugins")
+        assert "invalid_route" in response or "unknown_alias" in response, response

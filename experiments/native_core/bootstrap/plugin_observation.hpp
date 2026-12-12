@@ -8,6 +8,8 @@ namespace pal::native_v1::bootstrap::plugin_observation {
 struct Snapshot {
   config::plugins::Roster roster;
   PluginMemberships live;
+  std::string scan_status = "startup";
+  ir::Json scan_errors = ir::Json::array();
 };
 using Observe = std::function<std::optional<Snapshot>()>;
 enum class Query { list, inspect };
@@ -87,10 +89,14 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
   if(!name.empty() && detail.is_null()) return ObservationRejected{"unknown_plugin", "Find the plugin name with list_plugins."};
   if(query == Query::list) detail = {{"items", std::move(items)}};
   else if(name.empty()) {
-    detail = {{"first_party_count", first},      {"third_party_count", data.roster.rows.size() - first},
-              {"attached_count", attached},      {"enabled_count", missing.empty() ? ir::Json(enabled) : ir::Json(nullptr)},
-              {"generation_count", generations}, {"cleanup_pending_count", cleanup},
-              {"scan_status", "startup"},        {"scan_errors", ir::Json::array()}};
+    detail = {{"first_party_count", first},
+              {"third_party_count", data.roster.rows.size() - first},
+              {"attached_count", attached},
+              {"enabled_count", missing.empty() ? ir::Json(enabled) : ir::Json(nullptr)},
+              {"generation_count", generations},
+              {"cleanup_pending_count", cleanup},
+              {"scan_status", std::move(data.scan_status)},
+              {"scan_errors", std::move(data.scan_errors)}};
   }
   detail["diagnostics"] = {
       {"observed_at", std::move(timestamp)}, {"source", "resident"}, {"partial", !missing.empty()}, {"unavailable_sections", std::move(missing)}};

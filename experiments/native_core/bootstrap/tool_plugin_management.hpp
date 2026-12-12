@@ -38,6 +38,7 @@ struct NativeToolExecutionHost::Management {
     pm::Source source = pm::Source::first_party;
     // Registry revisions can change while the plugin remains attached.
     std::uint64_t mount_generation{};
+    std::optional<DiscoveredService> discovered{};
   };
   struct Transaction {
     std::string id, target;
@@ -582,7 +583,7 @@ struct NativeToolExecutionHost::Management {
         bool ready = entry.suspended_by.erase(frame.id) && entry.suspended_by.empty() && !entry.attached;
         if(ready) {
           for(auto const& dep : entry.dependencies)
-            if(!state->entries.find(dep)->second.attached) entry.suspended_by.insert(dep);
+            if(auto found = state->entries.find(dep); found == state->entries.end() || !found->second.attached) entry.suspended_by.insert(dep);
           ready = entry.suspended_by.empty() && !std::ranges::any_of(tx.path, [&](auto const& parent) { return parent.id == step.target; });
           if(ready && !available(step.target)) entry.suspended_by.insert(frame.id);
         }
@@ -700,10 +701,10 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     tx.candidate = ++state->issued;
-    auto code =
-        state->host->submit_binding(ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.target + ".native_tools", attach,
-                                                      attach && tx.enabling && tx.id == tx.target, tx.refresh},
-                                    [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
+    auto code = state->host->submit_binding(
+        ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.target + ".native_tools", attach, attach && tx.enabling && tx.id == tx.target,
+                          tx.refresh, state->entries.find(tx.target)->second.discovered},
+        [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
     if(code != Enqueue::queued) on_stage(attach, base, std::string("plugin staging not submitted"));
   }
   void on_stage(bool attach, std::uint64_t base, ToolBindingOutcome result) const {

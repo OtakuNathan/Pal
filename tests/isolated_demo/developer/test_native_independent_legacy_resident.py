@@ -731,7 +731,7 @@ def test_independent_installed_plugin_discovery(legacy_root):
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
-    names = ("list_plugins", "inspect_plugin", "inspect_package_status")
+    names = ("list_plugins", "inspect_plugin", "inspect_package_status", "rescan_plugins")
     queries = tuple({"domain": "plugin", "query": name} for name in names)
     legacy = run_discovery_queries(legacy_root, None, queries)
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)

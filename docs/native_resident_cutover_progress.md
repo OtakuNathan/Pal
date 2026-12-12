@@ -24358,3 +24358,41 @@ has no active package writer. Live completion waits, notifications and
 the private configuration projection are still outstanding.
 The focused group passed 160 tests. All 21 selected CTests passed.
 No production runtime was activated.
+
+### Runtime plugin discovery and late indirect registration
+
+The installed resident now mounts rescan_plugins with the management
+provider. Scanning uses the FF inventory work and a resident catalogue.
+The previous published generation survives malformed manifests and
+source changes. Explicit scan-and-attach uses the existing Jacquard
+batch and management owners. Physical language ABI 63 carries a late
+provider declaration through Portal. The Python adapter verifies the
+installed package, configuration and registration contract. No runtime
+entrypoint or new direct tool signature is accepted. A malformed facade
+outcome produces a failed receipt with unknown effect and reconciliation
+required.
+
+The mixed batch initially aborted in checked Lease. The GDB backtrace
+showed a synchronous missing-dependency refusal re-entering advance_scan
+before the first exclusive attempt lease expired. The owner now defers
+each batch item on the loop. The same case rejects a changed version,
+a direct tool and a missing dependency while keeping the successful
+independent provider callable. The installed tests also exercise
+dependency order, reattachment, reload, disabled providers, changed
+source, absent management authority and an invalid reply followed by a
+successful call.
+
+Local evidence under build/cutover-ci-659cf5c3/check-c4c46a5e includes
+scan-tlc263, attach-tlc266 and management-tlc266. The phase relations
+matched, all six phase and safety models passed TLC, and 25 mutants
+produced the expected counterexamples. The 21 selected CTests passed.
+The iso266/owners.json audit still exits 1 with 96 entries in 17 domains
+versus 111 in 19. Remaining actions include package install, prepare and
+uninstall, seven channel actions, four memory actions and inspect_failure.
+The read_tool rename and recall_memory description delta remain.
+
+The focused group passed 162 cases, including independent discovery hits
+against 27874658. Another 96 plugin control, Bunshin, skill and MCP
+cases passed. The three installed rescan cases passed separately with
+the expanded source-change and management-absent checks. These private
+Linux runs used the installed binary and an offline model. No rollout.
