@@ -1213,6 +1213,7 @@ public:
           continue;
         if(m.id == "lsp" && m.version == "0.1.0") tool_services_.modules.emplace_back("pal.plugins_builtin.lsp.native_tools");
         if(m.id == "web_fetch" && m.version == "0.2.0") tool_services_.modules.emplace_back("pal.plugins_builtin.web_fetch.native_tools");
+        if(m.id == "skill" && m.version == "1.0.0") tool_services_.modules.emplace_back("pal.plugins_builtin.skill.native_tools");
       }
       if(ready.language) {
         language_.emplace(std::move(*ready.language));

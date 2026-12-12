@@ -1,15 +1,4 @@
-"""Native Portal tool facet provider for the real builtin skill plugin.
-
-The plugin owns its data. It reads its `behavior_skills` table through the
-legacy repository over a read-only connection to the runtime root's database,
-and imports no native reader: a plugin never imports `_pal_native_resident`.
-
-The facet publishes the plugin's search, read and injection actions.
-``inject_skill`` declares its manual as context: the kernel publishes it on
-the user's side of the conversation once the batch's results are complete.
-One kind of action is named here as off the native surface: ``assimilate``
-with the candidate writes, which need an LLM owner and delivery custody.
-"""
+"""Skill provider. Only the installed public resident receives write custody."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -24,7 +13,9 @@ from pal.execution.native_tool_facet import (
     FacetToolSession,
 )
 from pal.foundation import PalV2Database
-from pal.plugins_builtin.native_tool_support import NativeToolMountError, mount_native_tool_provider
+from pal.plugins_builtin.native_service_guard import check_service_root
+from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, mount_native_tool_provider
+from pal.plugins_builtin.skill.delivery import SkillDelivery
 from pal.skill import SkillService
 from pal.skill.capabilities import SkillIntrospectionProvider
 from pal.skill.models import SkillModel
@@ -32,10 +23,11 @@ from pal.skill.repository import SkillRepository
 
 
 NATIVE_SKILL_ALIASES = ("inject_skill", "inspect_skill_state", "read_skill", "search_skills")
+_WRITES = ("commit_skill_candidate", "update_skill")
 
 
 def _deny_approval(descriptor: FacetToolDescriptor, args: dict[str, Any], ctx: dict[str, Any]) -> bool:
-    # No admitted skill read action is approval-gated. If one is ever declared
+    # No admitted skill action is approval-gated. If one is ever declared
     # so, it fails closed instead of running on an unset policy.
     return False
 
@@ -46,7 +38,18 @@ def register_native_tools(
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
 ) -> FacetToolSession:
     """Mount the real builtin skill read tools for one private runtime root."""
-    owner = PalV2Database(Path(runtime_root) / "pal.sqlite3", read_only=True)
+    return _mount(register, runtime_root, set_approval_policy, writable=False)
+
+
+def register_service_native_tools(register: FacetRegister, runtime_root: Path,
+                                  set_approval_policy: Callable[[FacetApprovalPolicy], None]) -> FacetToolSession:
+    check_service_root(runtime_root, "skill")
+    return _mount(register, runtime_root, set_approval_policy, writable=True)
+
+
+def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Callable[[FacetApprovalPolicy], None],
+           *, writable: bool) -> FacetToolSession:
+    owner = PalV2Database(Path(runtime_root) / "pal.sqlite3", read_only=not writable)
     try:
         # A plugin reload or another runtime can rebind the shared model.
         # This reader must never mutate or consult that process-wide binding.
@@ -55,6 +58,8 @@ def register_native_tools(
                 database = owner.peewee_db
                 table_name = "behavior_skills"
 
+        if writable:
+            owner.peewee_db.create_tables((MountedSkill,), safe=True)
         repository = SkillRepository(model=MountedSkill)
         repository.list_skills()
     except BaseException as error:
@@ -62,13 +67,21 @@ def register_native_tools(
         raise NativeToolMountError(f"skill: its table is not readable under {runtime_root}: {error}") from error
     try:
         set_approval_policy(_deny_approval)
+        delivery = SkillDelivery(repository, owner, runtime_root) if writable else None
+
+        def publish(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+            if delivery is not None and descriptor.alias in _WRITES:
+                handler = delivery.wrap(descriptor.alias, handler)
+            register(descriptor, handler)
+
         session = mount_native_tool_provider(
-            register,
-            SkillIntrospectionProvider(service=SkillService(repository=repository, runtime_root=Path(runtime_root))),
+            publish,
+            SkillIntrospectionProvider(service=SkillService(repository=delivery or repository)),
             module_id="skill",
             lifecycle_scope=MODULE_TIER_DETACHABLE,
             detachable=True,
-            actions=NATIVE_SKILL_ALIASES,
+            actions=NATIVE_SKILL_ALIASES + (_WRITES if delivery else ()),
+            custody=dict.fromkeys(_WRITES, delivery.custody) if delivery else None,
         )
     except BaseException:
         owner.close()

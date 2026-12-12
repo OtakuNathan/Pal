@@ -21848,3 +21848,22 @@ loss before commit and successful acknowledgement on the same worker.
 The synchronous writer still copies the payload and performs durable
 I/O on the caller's lane. Measure this separately before changing scheduling.
 No production activation or new state-machine transitions.
+
+### 2026-12-12 — Skill delivery on the installed resident
+
+The exact Skill declaration can mount inline commit and update through
+the indirect tool table. Plugin-owned proposals stay private until the
+native delivery callback. Pre-commit abort, stale update, duplicate
+candidate, output validation failure, disk error, disabled plugin and
+role refusal have focused tests. The installed executable committed a
+manual, changed it and read it back after restart with the same direct
+tool list. A separate interpreter pinned to 27874658 produced identical
+structured results for create, edit, disable and enable. The final
+manual was byte-identical with fixed clocks.
+
+142 focused tests and 11 native CTests passed. The configured 148-file
+type check and strict checks of the two plugin files passed. A separate
+strict check of the Skill repository reports the same 14 Peewee typing
+errors with and without this change. Plugin storage is still Python.
+Crash recovery between file and SQLite commit, and model-backed
+candidate preparation remain open. No activation or new FSM.

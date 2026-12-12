@@ -1,4 +1,4 @@
-"""The real skill plugin's read tools on the native facet, through the plugin's own reader."""
+"""Skill reads and resident-only delivery through the native facet."""
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -63,7 +63,7 @@ def test_skill_read_tools_run_through_the_facet_session(native_module, tmp_path)
     assert facet.open_tool_facet(str(root)) == 0
     tools = {tool["alias"]: tool for tool in json.loads(facet.describe_tool_facet(str(root)))["tools"]}
     assert sorted(tools) == sorted([*SKILL_ALIASES, *CHECKLIST_ALIASES])
-    # The three read actions and the injection are published; the candidate writes wait for an LLM owner and delivery custody.
+    # An ordinary reader never acquires the resident write attachment.
     assert "inject_skill" in tools and not {"prepare_skill_candidate", "commit_skill_candidate", "update_skill"} & set(tools)
 
     # The published skill tools are the legacy compiled surface of those four actions.
@@ -163,3 +163,210 @@ def test_skill_reader_retains_its_database_when_another_root_mounts(tmp_path):
     finally:
         for root in reversed(active):
             assert facet.close_tool_facet(str(root)) == 0
+
+
+@pytest.fixture
+def resident_skills(tmp_path):
+    root = _root(tmp_path, database=True, skill=True)
+    owner = PalV2Database(root / "pal.sqlite3")
+    owner.initialize([PalRuntimeSettingModel])
+    owner.close()
+    assert facet.open_tool_facet(str(root), "", ("pal.plugins_builtin.skill.native_tools",)) == 0
+    try:
+        tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(str(root)))["tools"]}
+        assert all(tools[name]["mode"] == "indirect" for name in ("update_skill", "commit_skill_candidate"))
+        yield root, tools
+    finally:
+        assert facet.close_tool_facet(str(root)) == 0
+
+
+def test_resident_skill_update_custody(resident_skills):
+    root, tools = resident_skills
+    target = root / "SKILL/deploy-checks/skill.json"
+    def update(title):
+        reply = _invoke(root, tools["update_skill"], {"name": "deploy-checks", "patch": {"title": title}})
+        assert reply[1] and reply[11], reply
+        return reply[11]
+
+    def title():
+        return json.loads(_invoke(root, tools["read_skill"], {"name": "deploy-checks"})[4])["skill"]["title"]
+
+    first, second = update("First"), update("Second")
+    assert not target.exists() and title() == FIXTURE_SKILL.title
+    assert facet.settle_tool_delivery_facet(str(root), first, 1) == 0
+    assert facet.settle_tool_delivery_facet(str(root), first, 3) == 0
+    assert facet.settle_tool_delivery_facet(str(root), second, 1) == 1
+    assert facet.settle_tool_delivery_facet(str(root), second, 2) == 0
+    assert facet.settle_tool_delivery_facet(str(root), update("Aborted"), 2) == 0
+    assert title() == json.loads(target.read_text())["title"] == "First"
+
+
+def _candidate():
+    return {"candidate": {"decision": "accept", "skill": {
+        "skill_id": "demo.check", "title": "Check release", "manual_text": "Check the version first.",
+    }}}
+
+
+def test_resident_skill_inline_commit_and_conflict(resident_skills):
+    root, tools = resident_skills
+    target = root / "SKILL/demo.check/skill.json"
+    commit = tools["commit_skill_candidate"]
+    for action in (2, 1):
+        reply = _invoke(root, commit, _candidate())
+        assert reply[1] and reply[11], reply
+        assert not target.exists()
+        assert facet.settle_tool_delivery_facet(str(root), reply[11], action) == 0
+    assert facet.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
+    assert json.loads(target.read_text()) == json.loads(reply[4])["skill"]
+    duplicate = _invoke(root, commit, _candidate())
+    assert not duplicate[1] and not duplicate[11] and duplicate[13][1] == "not_started", duplicate
+    replacement = _invoke(root, commit, {**_candidate(), "replace": True})
+    assert replacement[1] and replacement[11], replacement
+    assert facet.settle_tool_delivery_facet(str(root), replacement[11], 1) == 0
+    assert facet.settle_tool_delivery_facet(str(root), replacement[11], 3) == 0
+    assert json.loads(target.read_text())["version"] == 2
+
+
+def test_resident_skill_file_failure_rolls_back_database(resident_skills, monkeypatch):
+    from pal.plugins_builtin.skill import delivery
+    root, tools = resident_skills
+    reply = _invoke(root, tools["commit_skill_candidate"], _candidate())
+    assert reply[1] and reply[11]
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(delivery, "_publish", fail)
+    assert facet.settle_tool_delivery_facet(str(root), reply[11], 1) == 1
+    assert facet.settle_tool_delivery_facet(str(root), reply[11], 2) == 0
+    assert not (root / "SKILL/demo.check/skill.json").exists()
+    assert not _invoke(root, tools["read_skill"], {"name": "demo.check"})[1]
+
+
+def test_installed_skill_commit_update_and_restart():
+    import tempfile
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+    from tests.native_service_fixture import installed_services
+
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        n = len(requests)
+        operations = {
+            1: ("commit_skill_candidate", _candidate()),
+            2: ("update_skill", {"name": "demo.check", "patch": {"title": "Updated release check"}}),
+            4: ("read_skill", {"name": "demo.check", "include_manual": True}),
+        }
+        if n in operations:
+            alias, args = operations[n]
+            return _tool_calls_reply(f"step{n}", [(f"call{n}", "call_tool", {"alias": alias, "arguments": args})])
+        return _text_reply(f"done{n}", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            for restart in (False, True):
+                with installed_services(root, url, "skill", restart=restart):
+                    frames = _send_socket_turn(root / "pal.sock", "Inspect." if restart else "Save and edit.", f"id-{restart}")
+                    assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
+                assert len(requests) == (5 if restart else 3)
+                assert "Updated release check" in _message_texts(requests[-1]), _message_texts(requests[-1])[-2000:]
+                saved = json.loads((root / "SKILL/demo.check/skill.json").read_text())
+                assert saved["title"] == "Updated release check" and saved["version"] == 2
+            assert "Check the version first." in _message_texts(requests[-1])
+            assert all(r["tools"] == requests[0]["tools"] for r in requests)
+            assert "update_skill" not in {t["function"]["name"] for t in requests[0]["tools"]}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("guard", ["role", "disabled"])
+def test_skill_service_refuses_nonresident_writes(tmp_path, guard):
+    import sqlite3
+
+    root = _root(tmp_path, database=True, skill=True)
+    if guard == "role":
+        (root / "role_pack.json").write_text("{}")
+    else:
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            db.execute("CREATE TABLE IF NOT EXISTS pal_runtime_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT)")
+            db.execute("INSERT INTO pal_runtime_settings(setting_key,setting_value) VALUES('plugin.enabled:skill','false')")
+    assert facet.open_tool_facet(str(root), "", ("pal.plugins_builtin.skill.native_tools",)) != 0
+    assert not (root / "SKILL").exists()
+
+
+def test_skill_rejects_invalid_output_before_publication(resident_skills, monkeypatch):
+    from pal.plugins_builtin import native_tool_support
+
+    def fail(*args):
+        raise TypeError("invalid output")
+
+    monkeypatch.setattr(native_tool_support, "validate_output", fail)
+    root, tools = resident_skills
+    reply = _invoke(root, tools["commit_skill_candidate"], _candidate())
+    assert not reply[1] and not reply[11]
+    assert not (root / "SKILL").exists()
+
+
+def test_skill_write_outputs_against_legacy(resident_skills, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    checkout = os.getenv("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not checkout:
+        pytest.skip("requires the pinned legacy checkout")
+    root, tools = resident_skills
+    operations = [
+        ("commit_skill_candidate", _candidate()),
+        ("update_skill", {"name": "demo.check", "patch": {"summary": "核对版本", "activation_terms": ["release"]}}),
+        ("update_skill", {"name": "demo.check", "patch": {"enabled": False, "status": "disabled"}}),
+        ("update_skill", {"name": "demo.check", "patch": {"enabled": True, "status": "active"}}),
+    ]
+    script = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from pal.execution.contracts import CapabilityCall
+from pal.foundation import PalV2Database
+from pal.skill import service, repository
+from pal.skill.models import SkillModel
+from pal.skill.capabilities import SkillIntrospectionProvider
+assert Path(service.__file__).is_relative_to(sys.argv[1])
+service.utc_now = repository.utc_now = lambda: "fixed"
+db = PalV2Database(Path("oracle.sqlite3"))
+db.initialize([SkillModel])
+try:
+    provider = SkillIntrospectionProvider(service.SkillService(runtime_root=Path.cwd()))
+    rows = []
+    for alias, args in json.load(sys.stdin):
+        action = provider.update if alias == "update_skill" else provider.commit
+        reply = action(CapabilityCall(name=alias, args=args))
+        rows.append(reply.structured)
+    print(json.dumps(rows))
+finally:
+    db.close()
+"""
+    legacy = root / "oracle"
+    legacy.mkdir()
+    expected = json.loads(subprocess.check_output(
+        [sys.executable, "-I", "-c", script, str(Path(checkout).resolve() / "src")],
+        input=json.dumps(operations), text=True, cwd=legacy,
+    ))
+    monkeypatch.setattr("pal.skill.service.utc_now", lambda: "fixed")
+    monkeypatch.setattr("pal.skill.repository.utc_now", lambda: "fixed")
+    actual = []
+    for alias, args in operations:
+        reply = _invoke(root, tools[alias], args)
+        assert reply[1] and reply[11], reply
+        assert facet.settle_tool_delivery_facet(str(root), reply[11], 1) == 0
+        assert facet.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
+        actual.append(json.loads(reply[4]))
+    assert actual == expected
+    path = "SKILL/demo.check/skill.json"
+    assert (root / path).read_bytes() == (legacy / path).read_bytes()

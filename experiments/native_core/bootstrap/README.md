@@ -3150,3 +3150,25 @@ The resident checks that the file is still regular and has the expected
 size before committing any provider delivery. Abort attempts both file
 cleanup and provider settlement. A failed write leaves an explicit
 unavailability diagnostic and no reference.
+
+### Skill writes through the resident tool facet
+
+The installed first-party Skill 1.0.0 declaration and explicit
+`pal.plugins_builtin.skill.native_tools` registration admit two additional
+indirect actions, `commit_skill_candidate` and `update_skill`. Ordinary
+mounts keep four read/injection actions. A role cannot own the writable
+attachment. No direct model tool is added.
+
+The Skill plugin owns the schema, descriptor projection and JSON file.
+An invocation stages its projected row privately. The resident commits
+delivery after publishing the tool result. The plugin compares the
+original descriptor under an immediate SQLite transaction before writing
+the row and replacing the file. A refused commit lets Dialogue withdraw
+the provisional result. Cancellation before commit discards the proposal.
+The two storage systems have no shared crash transaction. Recovery from
+process loss between file replacement and database commit still requires
+reconciliation.
+
+Inline candidates are supported. Preparing candidates from arbitrary
+source text still requires a separate native generation with no tools
+or history. A service without that port does not mount the prepare alias.
