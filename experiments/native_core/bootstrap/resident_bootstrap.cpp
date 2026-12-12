@@ -1218,6 +1218,7 @@ public:
     const bool installed = installed_.has_value();
     std::optional<RuntimeRootLease> admitted;
     std::optional<InstalledOwnerRoster> owners;
+    std::optional<bool> dreaming_enabled;
     if(installed) {
       std::error_code ec;
       auto canonical = std::filesystem::canonical(root_, ec);
@@ -1272,7 +1273,14 @@ public:
           tool_services_.candidates.push_back({m.id, m.version, row.enabled, {}, true});
           continue;
         }
-        if(row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module ||
+        if(!row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "dreaming" && m.module == "memory.dreaming" &&
+           m.version == "1.0.0" && m.requires_plugins == std::vector<std::string>{"sqlite_vec_l3"} &&
+           m.requires_ports == std::vector<std::string>{"core:control", "memory:memory", "llm:llm", "l3.sqlite_vec_l3:provider:sqlite_vec_l3"} &&
+           m.channel_types.empty() && !m.native_memory) {
+          dreaming_enabled = row.enabled;
+          continue;
+        }
+        if(m.id == "dreaming" || row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module ||
            (!m.requires_ports.empty() && m.requires_ports != std::vector<std::string>{"core:control"}) || !m.channel_types.empty() || m.native_memory)
           continue;
         tool_services_.candidates.push_back({m.id, m.version, row.enabled, m.requires_plugins, !m.requires_ports.empty()});
@@ -1499,6 +1507,14 @@ public:
         };
         tool_options.preference_database = (std::filesystem::path(root_) / "pal.sqlite3").string();
         tool_options.default_disabled_tool_plugins = std::move(default_disabled_tool_plugins_);
+        // Memory dependencies are proven by the committed mount, outside the
+        // tool dependency graph. Never manufacture a sqlite_vec_l3 tool owner.
+        if(dreaming_enabled && review_bound() && review_selection_->provider == "sqlite_vec_l3") {
+          auto registration = language_->review(review_selection_->provider);
+          if(registration && registration->plugin == "sqlite_vec_l3" && registration->module == "pal.plugins.l3.native_review_facade" &&
+             registration->version == "0.1.1" && registration->index_refresh)
+            tool_services_.candidates.push_back({"dreaming", "1.0.0", *dreaming_enabled, {}, true});
+        }
         std::set<std::string> available;
         for(auto& candidate : tool_services_.candidates) {
           tool_options.installed_tool_plugins.push_back(candidate.id);

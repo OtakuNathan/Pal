@@ -23159,3 +23159,26 @@ The executable SHA-256 remains
 The attachment symbol is in native_text_portal_driver only. The installed
 resident does not yet create the run, pin the plugin generation or schedule
 maintenance. Source gate no_known_blockers, release_ready=false. No activation.
+
+### Installed Dreaming inspection (iso193)
+
+With the Dreaming facade explicitly configured, installed bootstrap checks
+the first-party declaration and the committed sqlite_vec_l3 registration.
+The provider remains owned by Memory. The plugin publishes a human control
+and reads configuration, generation and run data in one read-only snapshot.
+The first installed test exposed a scope mismatch. The action now targets
+the Dreaming mount and preserves the resident's cross-owner refusal.
+
+An isolated public pal run socket matched legacy 27874658 for idle status,
+missing report, saved configuration and a completed report after restart.
+No model request was observed. The facet withdrew and republished its
+command without exporting tools. Contract mypy passed for 153 files.
+Installed executable SHA-256
+ad6cc39463c7ecace0c44e8bfebcc26b869141f14a8a6339d0f6e7943a862163.
+Source gate no_known_blockers, release_ready=false. No activation.
+
+This mount only supports inspection. Start, resume, configuration writes,
+automatic scheduling, outstanding run recovery and the resident exchange
+lifetime still require integration. A stored enabled setting describes
+configuration alone. No scheduler is running for this plugin yet.
+Focused installed, plugin control, model port and boundary regressions passed (33 cases).

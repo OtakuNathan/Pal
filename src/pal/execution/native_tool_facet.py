@@ -372,11 +372,19 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
         with manifest.open("rb") as stream:
             record = tomllib.load(stream)
         producer = module == owner.owned_provider == "pal.plugins_builtin.bunshin.native_tools"
-        if (record.get("plugin_id") != plugin_id or record.get("module_id") != plugin_id
+        # Memory's committed provider is checked by installed bootstrap.
+        # Only tool-to-tool edges participate in facet reload ordering.
+        dreaming = plugin_id == "dreaming"
+        ports = ["core:control"] if controls else []
+        if dreaming:
+            if dependencies or not controls or version != "1.0.0" or record.get("reload_modules") != ["pal.memory.dreaming"]:
+                raise ValueError("invalid installed dreaming contract")
+            ports.extend(["memory:memory", "llm:llm", "l3.sqlite_vec_l3:provider:sqlite_vec_l3"])
+        if (record.get("plugin_id") != plugin_id or record.get("module_id") != ("memory.dreaming" if dreaming else plugin_id)
                 or record.get("version") != version or record.get("lifecycle_protocol") != "raii.v1"
-                or record.get("requires_plugins", []) != list(dependencies)
+                or record.get("requires_plugins", []) != (["sqlite_vec_l3"] if dreaming else list(dependencies))
                 or (producer and not controls)
-                or record.get("requires_ports", []) != (["core:control"] if controls else [])
+                or record.get("requires_ports", []) != ports
                 or "channel" in record or "native_memory" in record):
             raise ValueError("incompatible installed tool service")
         # The resident supplies dependency order. Never add a missing
@@ -389,7 +397,7 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
                 raise ValueError("missing or unordered installed tool dependency")
         scope = record.get("reload_modules", [])
         package = f"pal.plugins_builtin.{plugin_id}"
-        owned = (package, f"pal.{plugin_id}")
+        owned = (package, "pal.memory.dreaming" if dreaming else f"pal.{plugin_id}")
         if not isinstance(scope, list) or any(
                 not isinstance(prefix, str) or not any(prefix == name or prefix.startswith(name + ".") for name in owned)
                 or any(not part.isidentifier() for part in prefix.split(".")) for prefix in scope):
