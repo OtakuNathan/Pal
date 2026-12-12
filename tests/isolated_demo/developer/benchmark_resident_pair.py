@@ -12,10 +12,9 @@ import struct
 import subprocess
 import sys
 import tempfile
-from textwrap import dedent
 
 from tests.isolated_demo.developer.test_native_independent_legacy_resident import (
-    OperatorProvider, prepare_checkout, run_host, run_matrix_session,
+    OperatorProvider, prepare_checkout, prepare_native_plugins, run_host, run_matrix_session,
 )
 from tests.isolated_demo.developer.test_native_independent_legacy_wire import LEGACY_COMMIT
 
@@ -33,35 +32,6 @@ def sample_process(writer, executable):
             assert unit == "kB"
             fields[key] = int(amount)
     return {"rss_kib": fields["Rss:"], "pss_kib": fields["Pss:"]}
-
-
-def prepare_native_plugins(cli, root, env, with_local_tools):
-    # Legacy provisioning writes its own builtin manifests. Provision the
-    # installed versions only after that step, as on a migrated private root.
-    script = dedent("""
-        import json
-        from pathlib import Path
-        import sys
-
-        from pal.memory.storage import MemoryStorage
-        from pal.wizard.resident_tools import ResidentTools
-        from pal.wizard.runtime import DEFAULT_RESIDENT_TOOL_PROVIDERS, WizardService
-
-        service = WizardService()
-        root = Path(sys.argv[1])
-        registration = service.provision_runtime(
-            display_name="PalV2 Stub", runtime_root=root, db_filename="pal.sqlite3", pal_entrypoint="pal.main",
-        )
-        service.provision_builtin_plugins(registration)
-        MemoryStorage(root).create_initial()
-        (root / "config").mkdir(exist_ok=True)
-        with (root / "config/native_tool_providers.json").open("x") as stream:
-            enabled = sys.argv[2] == "yes"
-            tools = ResidentTools(local_execution=enabled, memory_writes=enabled)
-            json.dump({"modules": DEFAULT_RESIDENT_TOOL_PROVIDERS + tools.modules()}, stream)
-    """)
-    subprocess.run([cli.with_name("python"), "-I", "-c", script, root, "yes" if with_local_tools else "no"],
-                   env=env, cwd=root.parent, check=True, timeout=30)
 
 
 def measure(legacy, cli, turns, with_local_tools):

@@ -1528,8 +1528,10 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     ir::ToolDefinition def;
     def.name = alias;
     def.description = desc;
-    def.input_schema = schema;
-    ir::Json sig_doc = {{"name", alias}, {"description", desc}, {"input_schema", schema}};
+    auto presentation = item.find("provider_schema");
+    if(presentation != item.end() && (!provider_visible || !presentation->is_object())) return std::string("invalid provider schema");
+    def.input_schema = presentation == item.end() ? schema : *presentation;
+    ir::Json sig_doc = {{"name", alias}, {"description", desc}, {"input_schema", def.input_schema}};
     auto signature = sig_doc.dump();
     if(provider_visible) {
       manifest.provider_tools.push_back(std::move(def));

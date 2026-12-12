@@ -6,7 +6,6 @@
     "input_schema": {
       "additionalProperties": false,
       "properties": {},
-      "title": "EmptyToolInput",
       "type": "object"
     }
   },
@@ -21,14 +20,12 @@
           "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
           "maxLength": 1000,
           "minLength": 1,
-          "title": "Step",
           "type": "string"
         }
       },
       "required": [
         "step"
       ],
-      "title": "ChecklistCheckInput",
       "type": "object"
     }
   },
@@ -45,7 +42,6 @@
               "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
               "maxLength": 1000,
               "minLength": 1,
-              "title": "Step",
               "type": "string"
             },
             "status": {
@@ -55,14 +51,12 @@
                 "in_progress",
                 "completed"
               ],
-              "title": "Status",
               "type": "string"
             }
           },
           "required": [
             "step"
           ],
-          "title": "ChecklistStepModel",
           "type": "object"
         }
       },
@@ -74,14 +68,12 @@
           },
           "maxItems": 64,
           "minItems": 1,
-          "title": "Plan",
           "type": "array"
         }
       },
       "required": [
         "plan"
       ],
-      "title": "ChecklistUpsertInput",
       "type": "object"
     }
   }

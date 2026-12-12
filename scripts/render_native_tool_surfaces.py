@@ -39,7 +39,9 @@ def surfaces():
         rows = []
         for alias, record in sorted(registry.direct_aliases.items()):
             tool = facet_descriptor(record, registry)
-            rows.append(dict(alias=alias, canonical=tool.canonical, description=tool.description, input_schema=tool.input_schema))
+            if tool.provider_schema is None:
+                raise ValueError(f"missing direct presentation for {alias}")
+            rows.append(dict(alias=alias, canonical=tool.canonical, description=tool.description, input_schema=tool.provider_schema))
         yield name, rows
     for name in ("artifact", "lsp", "skill"):
         yield name, []

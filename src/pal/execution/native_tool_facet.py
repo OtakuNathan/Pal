@@ -82,6 +82,9 @@ class FacetToolDescriptor:
     resident_recall: bool = False
     resident_mutation: bool = False
     resident_management: bool = False
+    # Compiled model presentation only. Keep the full schema for validation
+    # and contract inspection, even when local references are expanded.
+    provider_schema: dict[str, Any] | None = field(default=None, kw_only=True)
 
 
 @dataclass
@@ -548,8 +551,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             raise ValueError("invalid resident mutation owner")
         if descriptor.alias in pending:
             raise ValueError(f"duplicate tool alias: {descriptor.alias}")
+        if descriptor.provider_schema is not None and not isinstance(descriptor.provider_schema, dict):
+            raise ValueError("invalid provider schema")
         snapshot = replace(
-            descriptor, input_schema=json.loads(json.dumps(descriptor.input_schema, allow_nan=False)),
+            descriptor, provider_schema=json.loads(json.dumps(descriptor.provider_schema, allow_nan=False)),
+            input_schema=json.loads(json.dumps(descriptor.input_schema, allow_nan=False)),
             tags=tuple(descriptor.tags),
         )
         pending[descriptor.alias] = (snapshot, handler)
@@ -864,6 +870,8 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
             "resident_mutation": desc.resident_mutation,
             "resident_management": desc.resident_management,
         })
+        if desc.mode == "direct" and desc.provider_schema is not None:
+            tools_list[-1]["provider_schema"] = desc.provider_schema
         transform = session.tools[alias].transform
         if transform is not None:
             tools_list[-1]["isolated_transform"] = {

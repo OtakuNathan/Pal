@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+from textwrap import dedent
 from uuid import uuid4
 
 import pytest
@@ -564,3 +565,69 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
         finally:
             release.set()
             fixture.close()
+
+
+def prepare_native_plugins(cli, root, env, with_local_tools):
+    # Legacy provisioning writes its own builtin manifests. Provision the
+    # installed versions only after that step, as on a migrated private root.
+    script = dedent("""
+        import json
+        from pathlib import Path
+        import sys
+
+        from pal.memory.storage import MemoryStorage
+        from pal.wizard.resident_tools import ResidentTools
+        from pal.wizard.runtime import DEFAULT_RESIDENT_TOOL_PROVIDERS, WizardService
+
+        service = WizardService()
+        root = Path(sys.argv[1])
+        registration = service.provision_runtime(
+            display_name="PalV2 Stub", runtime_root=root, db_filename="pal.sqlite3", pal_entrypoint="pal.main",
+        )
+        service.provision_builtin_plugins(registration)
+        MemoryStorage(root).create_initial()
+        (root / "config").mkdir(exist_ok=True)
+        with (root / "config/native_tool_providers.json").open("x") as stream:
+            enabled = sys.argv[2] == "yes"
+            tools = ResidentTools(local_execution=enabled, memory_writes=enabled)
+            json.dump({"modules": DEFAULT_RESIDENT_TOOL_PROVIDERS + tools.modules()}, stream)
+    """)
+    subprocess.run([cli.with_name("python"), "-I", "-c", script, root, "yes" if with_local_tools else "no"],
+                   env=env, cwd=root.parent, check=True, timeout=30)
+
+
+def test_independent_installed_plugin_schemas(legacy_root):
+    """Compare the actual Responses declarations, including nested validation rules."""
+    if not (prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")):
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    surfaces = []
+    for artifact in (None, cli):
+        fixture = OperatorProvider(first_tool="list_proactive_tasks")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-schema-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, artifact, fixture, root)
+                if artifact:
+                    prepare_native_plugins(artifact, root, env, with_local_tools=True)
+                replies = run_host(args, env, root, ["ORACLE_SCHEMA"], native=bool(artifact), tag="schemas")
+                assert "fixture reply 2" in replies[0]
+                assert len(fixture.requests) == 2
+                tools = fixture.requests[0][1]["tools"]
+                assert fixture.requests[1][1]["tools"] == tools
+                assert all(body["max_output_tokens"] == 8192 for _, body in fixture.requests)
+                index = {tool["name"]: tool for tool in tools}
+                assert len(index) == len(tools)
+                surfaces.append(index)
+        finally:
+            fixture.close()
+
+    legacy, resident = surfaces
+    assert legacy.keys() - resident.keys() == {"read_tool"}
+    assert resident.keys() - legacy.keys() == {"man_tool", "read_result_snapshot"}
+    # Discovery controls have their own native contract. Compare every plugin
+    # parameter verbatim, without deleting titles, $defs or defaults here.
+    plugins = legacy.keys() - {"read_tool", "call_tool", "search_tools"}
+    assert {"remember_memory", "update_memory", "run_shell", "show_emotion"} <= plugins
+    for alias in sorted(plugins):
+        assert resident[alias]["parameters"] == legacy[alias]["parameters"], alias

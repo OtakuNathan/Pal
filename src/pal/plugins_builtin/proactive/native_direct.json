@@ -6,7 +6,6 @@
     "input_schema": {
       "additionalProperties": false,
       "properties": {},
-      "title": "EmptyToolInput",
       "type": "object"
     }
   }

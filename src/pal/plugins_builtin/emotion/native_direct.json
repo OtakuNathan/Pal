@@ -9,14 +9,12 @@
         "emotion": {
           "description": "Emotion to broadcast. Each renderer handles its own aliases and animation timing.",
           "minLength": 1,
-          "title": "Emotion",
           "type": "string"
         }
       },
       "required": [
         "emotion"
       ],
-      "title": "EmotionInput",
       "type": "object"
     }
   }

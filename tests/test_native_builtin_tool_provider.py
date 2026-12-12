@@ -73,6 +73,9 @@ def test_facet_tools_are_the_legacy_compiled_checklist_surface(tmp_path):
         assert descriptor.canonical == record.canonical_path == f"op_checklist_{ {'close_checklist': 'clear', 'complete_checklist_step': 'check', 'read_checklist': 'show', 'upsert_checklist': 'upsert'}[alias] }"
         assert descriptor.mode == record.execution.invocation_mode.value
         assert json.loads(json.dumps(descriptor.input_schema)) == json.loads(json.dumps(record.input_schema))
+        if alias in legacy.direct_aliases:
+            assert descriptor.provider_schema == legacy.provider_specs[alias]["function"]["input_schema"]
+            assert "title" in descriptor.input_schema and "title" not in descriptor.provider_schema
         assert descriptor.description == record.compiled_description
         assert descriptor.domain == legacy.search_records[alias]["domain"] == "checklist"
         assert descriptor.namespace == legacy.search_records[alias]["namespace"]

@@ -15,7 +15,6 @@
                 "existing_repo",
                 "managed_git"
               ],
-              "title": "Kind",
               "type": "string"
             },
             "repo_path": {
@@ -28,8 +27,7 @@
                 }
               ],
               "default": null,
-              "description": "Exact project repository the workflow may inspect and modify. Bind the narrowest repository that owns the deliverable; never pass a parent container merely because it also contains requirements, benchmark comparators, or sibling implementations. Those inputs must remain outside the worker workspace and be supplied explicitly when relevant.",
-              "title": "Repo Path"
+              "description": "Exact project repository the workflow may inspect and modify. Bind the narrowest repository that owns the deliverable; never pass a parent container merely because it also contains requirements, benchmark comparators, or sibling implementations. Those inputs must remain outside the worker workspace and be supplied explicitly when relevant."
             },
             "repo_root": {
               "anyOf": [
@@ -41,8 +39,7 @@
                 }
               ],
               "default": null,
-              "description": "Legacy fallback when repo_path is omitted or blank; prefer repo_path and do not supply both. It is not a broader search root and must identify the same exact project repository.",
-              "title": "Repo Root"
+              "description": "Legacy fallback when repo_path is omitted or blank; prefer repo_path and do not supply both. It is not a broader search root and must identify the same exact project repository."
             },
             "primary_language": {
               "anyOf": [
@@ -53,14 +50,12 @@
                   "type": "null"
                 }
               ],
-              "default": null,
-              "title": "Primary Language"
+              "default": null
             }
           },
           "required": [
             "kind"
           ],
-          "title": "BunshinStartWorkflowWorkspace",
           "type": "object"
         }
       },
@@ -77,13 +72,11 @@
             }
           ],
           "default": null,
-          "description": "Existing actor-owned active Task title; omit profile/workspace when supplied. Otherwise provide profile and workspace to create or reuse a Task.",
-          "title": "Task"
+          "description": "Existing actor-owned active Task title; omit profile/workspace when supplied. Otherwise provide profile and workspace to create or reuse a Task."
         },
         "restart_cancelled_plan": {
           "default": false,
           "description": "With the same Task title, start fresh planning from its cancelled, unapproved plan. Reuse its goal, durable task ledger and explicit role_endpoints. Optionally supply a new role_endpoints map ({} clears overrides); omit other workflow inputs.",
-          "title": "Restart Cancelled Plan",
           "type": "boolean"
         },
         "title": {
@@ -95,8 +88,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Title"
+          "default": null
         },
         "profile": {
           "anyOf": [
@@ -108,8 +100,7 @@
             }
           ],
           "default": null,
-          "description": "Canonical Task profile, such as software_engineering.v2_coder, general.generic (ordinary background tasks), or lifestyle.nutritionist. Required when task is omitted and immutable after Task creation.",
-          "title": "Profile"
+          "description": "Canonical Task profile, such as software_engineering.v2_coder, general.generic (ordinary background tasks), or lifestyle.nutritionist. Required when task is omitted and immutable after Task creation."
         },
         "execution_mode": {
           "default": "planned",
@@ -118,7 +109,6 @@
             "planned",
             "direct"
           ],
-          "title": "Execution Mode",
           "type": "string"
         },
         "result_recipient": {
@@ -135,8 +125,7 @@
             }
           ],
           "default": null,
-          "description": "Final result audience. General Direct defaults to resident (internal handoff to Pal; no channel push). Choose channel for direct delivery to the user. Other workflow types retain channel delivery. Approval and clarification still use the Task route.",
-          "title": "Result Recipient"
+          "description": "Final result audience. General Direct defaults to resident (internal handoff to Pal; no channel push). Choose channel for direct delivery to the user. Other workflow types retain channel delivery. Approval and clarification still use the Task route."
         },
         "memory_policy": {
           "anyOf": [
@@ -151,8 +140,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Memory Policy"
+          "default": null
         },
         "role_overrides": {
           "anyOf": [
@@ -174,8 +162,7 @@
             }
           ],
           "default": null,
-          "description": "Override role profiles; null verifier/reviewer skips independent verification/review. Null executor requires an external product.",
-          "title": "Role Overrides"
+          "description": "Override role profiles; null verifier/reviewer skips independent verification/review. Null executor requires an external product."
         },
         "role_endpoints": {
           "anyOf": [
@@ -190,8 +177,7 @@
             }
           ],
           "default": null,
-          "description": "Workflow-local LLM endpoint IDs from inspect_llm, keyed by architect, reviewer, implementation (Coder/Executor), or verifier. Overrides only the selected role's model, not its Profile. Omitted roles retain their Profile default or inherit the active resident endpoint. Planned and Direct are supported; a null/unbound role cannot have an endpoint.",
-          "title": "Role Endpoints"
+          "description": "Workflow-local LLM endpoint IDs from inspect_llm, keyed by architect, reviewer, implementation (Coder/Executor), or verifier. Overrides only the selected role's model, not its Profile. Omitted roles retain their Profile default or inherit the active resident endpoint. Planned and Direct are supported; a null/unbound role cannot have an endpoint."
         },
         "operation": {
           "default": "new_requirement",
@@ -203,7 +189,6 @@
             "standalone_review",
             "review_and_repair"
           ],
-          "title": "Operation",
           "type": "string"
         },
         "goal": {
@@ -216,8 +201,7 @@
             }
           ],
           "default": null,
-          "description": "Short routing objective only. It cannot substitute for, summarize, or carry the authoritative requirements. Supply those in task_spec or task_spec_file, or use restart_cancelled_plan to reuse the durable ledger.",
-          "title": "Goal"
+          "description": "Short routing objective only. It cannot substitute for, summarize, or carry the authoritative requirements. Supply those in task_spec or task_spec_file, or use restart_cancelled_plan to reuse the durable ledger."
         },
         "workspace": {
           "anyOf": [
@@ -247,8 +231,7 @@
             {
               "authoritative_text": "# Complete requirement\n\nPreserve every example exactly, including `0000 / 0248 / 69`.\n\n"
             }
-          ],
-          "title": "Task Spec"
+          ]
         },
         "task_spec_file": {
           "anyOf": [
@@ -260,8 +243,7 @@
             }
           ],
           "default": null,
-          "description": "Absolute path to a local UTF-8 requirement file for new_requirement. The harness reads it once, preserves exact text and line endings in the immutable task ledger, and records its source digest. The file may be outside the worker repository; it does not widen workspace access. Do not also supply task_spec.authoritative_text or task_spec.authoritative_source. No foreground read is required.",
-          "title": "Task Spec File"
+          "description": "Absolute path to a local UTF-8 requirement file for new_requirement. The harness reads it once, preserves exact text and line endings in the immutable task ledger, and records its source digest. The file may be outside the worker repository; it does not widen workspace access. Do not also supply task_spec.authoritative_text or task_spec.authoritative_source. No foreground read is required."
         },
         "skill_refs": {
           "anyOf": [
@@ -276,8 +258,7 @@
             }
           ],
           "default": null,
-          "description": "Exact active Pal skill names already known or discovered with search_skills that the user explicitly approved for this workflow. The Manager injects their manuals as user-side system reminders when each logical role session is first spawned.",
-          "title": "Skill Refs"
+          "description": "Exact active Pal skill names already known or discovered with search_skills that the user explicitly approved for this workflow. The Manager injects their manuals as user-side system reminders when each logical role session is first spawned."
         },
         "constraints": {
           "anyOf": [
@@ -290,8 +271,7 @@
             }
           ],
           "default": null,
-          "description": "Optional machine/environment constraints for execution and fingerprinting. Product-visible obligations belong in task_spec; Bunshin orchestration policy belongs to the family binding.",
-          "title": "Constraints"
+          "description": "Optional machine/environment constraints for execution and fingerprinting. Product-visible obligations belong in task_spec; Bunshin orchestration policy belongs to the family binding."
         },
         "approved_evidence": {
           "anyOf": [
@@ -304,8 +284,7 @@
             }
           ],
           "default": null,
-          "description": "Already-approved evidence entries used when research_mode=none; source_kind must be approved, user_supplied, or input_artifact.",
-          "title": "Approved Evidence"
+          "description": "Already-approved evidence entries used when research_mode=none; source_kind must be approved, user_supplied, or input_artifact."
         },
         "references": {
           "anyOf": [
@@ -317,8 +296,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "References"
+          "default": null
         },
         "research_mode": {
           "default": "local_only",
@@ -328,7 +306,6 @@
             "local_only",
             "external_allowed"
           ],
-          "title": "Research Mode",
           "type": "string"
         },
         "artifact": {
@@ -341,11 +318,9 @@
             }
           ],
           "default": null,
-          "description": "Natural-language name previously given to submit_bunshin_artifact.",
-          "title": "Artifact"
+          "description": "Natural-language name previously given to submit_bunshin_artifact."
         }
       },
-      "title": "BunshinCapabilitiesBunshinPublicProviderStartWorkflowInput",
       "type": "object"
     }
   }

@@ -17,15 +17,13 @@
             }
           ],
           "default": null,
-          "description": "Omit to read the current page; supplying a URL navigates first.",
-          "title": "Url"
+          "description": "Omit to read the current page; supplying a URL navigates first."
         },
         "timeout_ms": {
           "default": 60000,
           "description": "Timeout in milliseconds.",
           "maximum": 120000,
           "minimum": 1000,
-          "title": "Timeout Ms",
           "type": "integer"
         },
         "max_chars": {
@@ -33,7 +31,6 @@
           "description": "Inline page-text preview budget; the complete captured text is saved to text_file for rg/read_file.",
           "maximum": 100000,
           "minimum": 1000,
-          "title": "Max Chars",
           "type": "integer"
         },
         "max_links": {
@@ -41,11 +38,9 @@
           "description": "Maximum inline links; the complete captured list is saved to links_file. Zero skips link collection.",
           "maximum": 500,
           "minimum": 0,
-          "title": "Max Links",
           "type": "integer"
         }
       },
-      "title": "BrowserReadInput",
       "type": "object"
     }
   }

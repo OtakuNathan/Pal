@@ -284,6 +284,7 @@ def _facet_handler(
 def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGeneration) -> FacetToolDescriptor:
     """Project a compiled declaration independently of its execution owner."""
     search = generation.search_records[record.alias]
+    provider = generation.provider_specs.get(record.alias)
     tags: list[str] = []
     for key in _SEARCH_TAG_KEYS:
         value = search[key]
@@ -293,6 +294,7 @@ def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGenerat
         canonical=record.canonical_path,
         description=record.compiled_description,
         input_schema=dict(record.input_schema),
+        provider_schema=dict(provider["function"]["input_schema"]) if provider is not None else None,
         mode=record.execution.invocation_mode.value,
         domain=str(search["domain"]),
         namespace=record.namespace,
