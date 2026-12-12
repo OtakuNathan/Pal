@@ -123,7 +123,7 @@ def _exercise_installed_tools(tmp_path, binary, source):
             LLMEndpointRepository().upsert(
                 provider="openai", model_id="resident", wire_shape="openai_completion", base_url=url,
                 auth_kind="api_key_ref", credential_ref="RUN_KEY", thinking_levels_blob=["off"],
-                default_thinking_level="off", capabilities_blob=DECLARATION,
+                default_thinking_level="off", capabilities_blob=DECLARATION if source is not None else {},
             )
             RuntimeSettingRepository().set_active_llm_endpoint_id("openai-resident")
             EncryptedFileSecretStore(root / "secrets.json").set_secret(SecretRef("RUN_KEY"), "sk-native-run")
@@ -166,7 +166,22 @@ raise SystemExit(main())
         if source is None:
             env.pop("PYTHONPATH", None)
             env.pop("PYTHONHOME", None)
-            command = [str(binary.with_name("pal")), "run", "--runtime-root", str(root)]
+            cli = str(binary.with_name("pal"))
+            # Exercise an existing undeclared row through the installed wizard.
+            # Keep, no edits, no extra endpoints, accept image, active, save.
+            settings = [cli, "setup", "--llm", "--runtime-root", str(root)]
+            answers = "y\nn\nn\n\n1\n"
+            cancelled = subprocess.run(settings, input=answers + "n\n", env=env, capture_output=True, text=True, timeout=30)
+            assert cancelled.returncode == 1 and "Save LLM configuration?" in cancelled.stdout
+            with sqlite3.connect(root / "pal.sqlite3") as conn:
+                original = conn.execute("SELECT capabilities_blob FROM llm_endpoints WHERE endpoint_id = 'openai-resident'").fetchone()
+                assert "native_model" not in json.loads(original[0])
+            setup = subprocess.run(settings, input=answers + "y\n", env=env, capture_output=True, text=True, timeout=30)
+            assert setup.returncode == 0 and "pal.v1:default_assembly:openai_completion" in setup.stdout, (setup.stdout, setup.stderr)
+            with sqlite3.connect(root / "pal.sqlite3") as conn:
+                assert conn.execute("SELECT context_window, max_output_tokens, credential_ref FROM llm_endpoints "
+                                    "WHERE endpoint_id = 'openai-resident'").fetchone() == (None, None, "RUN_KEY")
+            command = [cli, "run", "--runtime-root", str(root)]
         else:
             command = [sys.executable, "-I", "-c", launcher, str(source), str(binary), str(root)]
         proc = subprocess.Popen(

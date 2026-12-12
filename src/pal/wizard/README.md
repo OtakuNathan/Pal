@@ -27,6 +27,21 @@ Boundary:
 - it does not publish capabilities into `Execution`
 - it does not participate in the in-process `MainLoop`
 
+## Native model bindings
+
+Interactive setup and `pal setup --llm --runtime-root <dir>` ask for a
+bundled assembly when an endpoint lacks a native declaration. Review the
+displayed assembly, common strategy and replay contract before saving.
+Only listed logical image names are accepted. Keep an existing declaration
+to preserve a custom deployment. The model host still checks the actual
+installed images and endpoint policy during catalogue preparation.
+
+Adding a replay contract changes the route identity. For an existing
+runtime, perform the change offline. The history guard can require a
+semantic handoff first when the resident or Bunshin still needs the old
+binding. Setup preserves unspecified token limits on existing rows.
+Cancelling before saving leaves endpoint declarations unchanged.
+
 ## LLM thinking configuration
 
 Setup collects the exact endpoint-supported thinking levels and one default

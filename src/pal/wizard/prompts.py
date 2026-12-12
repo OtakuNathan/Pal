@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -714,13 +714,49 @@ def _append_prompted_endpoints(endpoints: list[WizardLLMEndpoint], *, start_inde
             break
 
 
+def _prompt_native_binding(endpoint: WizardLLMEndpoint) -> WizardLLMEndpoint:
+    """Choose a shipped image at provisioning time, never during generation."""
+    caps = endpoint.capabilities_blob
+    if caps.get("native_model") is not None:
+        return endpoint
+    shape = endpoint.wire_shape
+    if endpoint.auth_kind == "oauth" and endpoint.provider == "chatgpt":
+        if endpoint.transport != "websocket" or shape != "openai_response":
+            raise ValueError(f"{endpoint.endpoint_id}: ChatGPT plan requires WebSocket Responses")
+        choices = ["chatgpt_assembly"]
+    elif endpoint.auth_kind == "api_key_ref" and endpoint.transport == "http":
+        if shape == "gemini_interactions" and caps.get("continuation_mode") != "full":
+            choices = ["gemini_assembly"]
+        elif shape == "anthropic_messages":
+            choices = ["default_assembly", "deepseek_assembly"]
+            if endpoint.provider == "deepseek":
+                choices.reverse()
+        else:
+            choices = ["default_assembly"]
+    else:
+        raise ValueError(f"{endpoint.endpoint_id}: no bundled image for this access and transport combination")
+    print(f"  {endpoint.endpoint_id} ({shape}) needs an explicit native binding.")
+    if len(choices) > 1:
+        print("  Choose deepseek_assembly only for the DeepSeek Messages hook.")
+    while True:
+        assembly = ask(f"  Native assembly ({', '.join(choices)})", choices[0])
+        if assembly in choices:
+            break
+        print("  Select a listed assembly. Use a separate deployment for custom images.")
+    contract = f"pal.v1:{assembly}:{shape}"
+    print(f"  Strategy: common_strategies. Replay contract: {contract}")
+    return replace(endpoint, capabilities_blob={**caps, "native_model": {
+        "assembly": assembly, "common_strategy": "common_strategies", "replay_contract": contract,
+    }})
+
+
 def prompt_llm_endpoints_with_current(
     current_endpoints: list[WizardLLMEndpoint] | None = None,
     current_active_endpoint_id: str | None = None,
     *, runtime_root: Path | None = None,
 ) -> tuple[list[WizardLLMEndpoint], str]:
     _print_step(2, WIZARD_STEP_TOTAL, "LLM Endpoints")
-    print("(OpenAI Completion, OpenAI Responses, and Anthropic Messages wire shapes are supported.)\n")
+    print("(OpenAI Completion, OpenAI Responses, Anthropic Messages, and Gemini Interactions wire shapes are supported.)\n")
 
     endpoints: list[WizardLLMEndpoint] = []
     current_endpoints = list(current_endpoints or [])
@@ -764,6 +800,7 @@ def prompt_llm_endpoints_with_current(
             except (ValueError, IndexError):
                 print("  Invalid order, keeping current.")
 
+    endpoints = [_prompt_native_binding(ep) for ep in endpoints]
     for i, ep in enumerate(endpoints):
         ep.priority = i
 
@@ -1112,7 +1149,9 @@ def prompt_chatgpt_endpoint(runtime_root: Path | None, current: WizardLLMEndpoin
             supports_tools=True, supports_streaming=True,
             supports_vision=current.supports_vision if current else "image" in model.get("input_modalities", []),
             priority=current.priority if current else 0, provider="chatgpt", auth_kind="oauth",
-            credential_ref=credential_ref(client_id), capabilities_blob={"access_profile": PROFILE},
+            credential_ref=credential_ref(client_id),
+            capabilities_blob={**(current.capabilities_blob if current and current.endpoint_id == label else {}),
+                               "access_profile": PROFILE},
             notes="Using ChatGPT plan. Switch endpoints manually with /model.",
         )
         print("  Checking text and a harmless tool round trip uses your ChatGPT plan.")

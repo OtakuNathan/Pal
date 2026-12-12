@@ -485,7 +485,7 @@ def run_setup_wizard(*, runtime_root: Path | None = None) -> int:
             existing_loader=service.load_existing_wizard_data,
             runtime_root=runtime_root,
         )
-    except LLMEndpointSchemaError as exc:
+    except (LLMEndpointSchemaError, ValueError) as exc:
         print(f"  Setup could not proceed: {exc}")
         return 2
     if result is None:

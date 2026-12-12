@@ -869,3 +869,48 @@ def test_wizard_provisions_private_socket_root_without_changing_existing_permiss
     root.chmod(0o750)
     provision()
     assert root.stat().st_mode & 0o777 == 0o750
+
+
+class TestNativeModelBinding(unittest.TestCase):
+    def test_shipped_bindings_are_explicit_and_leave_source_untouched(self):
+        from dataclasses import replace
+        from pal.wizard.prompts import _prompt_native_binding
+
+        for shape, provider, caps, expected in (
+            ("openai_completion", "example", {}, "default_assembly"),
+            ("openai_response", "openai", {}, "default_assembly"),
+            ("openai_response", "chatgpt", {"access_profile": "openai_chatgpt"}, "chatgpt_assembly"),
+            ("gemini_interactions", "google", {}, "gemini_assembly"),
+            ("gemini_interactions", "google", {"continuation_mode": "full"}, "default_assembly"),
+            ("anthropic_messages", "anthropic", {}, "default_assembly"),
+            ("anthropic_messages", "deepseek", {}, "deepseek_assembly"),
+        ):
+            with self.subTest(shape=shape, provider=provider, caps=caps):
+                subscription = provider == "chatgpt"
+                ep = replace(_make_collected().endpoints[0], provider=provider, wire_shape=shape,
+                             auth_kind="oauth" if subscription else "api_key_ref",
+                             transport="websocket" if subscription else "http", capabilities_blob=caps)
+                with patch("pal.wizard.prompts._read_line", side_effect=["/path/to/image.so", ""]) as answers:
+                    bound = _prompt_native_binding(ep)
+                self.assertEqual(answers.call_count, 2)
+                self.assertNotIn("native_model", caps)
+                self.assertEqual(bound.capabilities_blob, {**caps, "native_model": {
+                    "assembly": expected, "common_strategy": "common_strategies",
+                    "replay_contract": f"pal.v1:{expected}:{shape}",
+                }})
+
+    def test_existing_image_is_not_replaced_or_inferred_from_provider(self):
+        from pal.wizard.prompts import _prompt_native_binding
+
+        ep = _make_collected().endpoints[0]
+        ep.capabilities_blob = {"native_model": {"assembly": "private_image", "replay_contract": "private:v3"}}
+        with patch("pal.wizard.prompts.ask", side_effect=AssertionError):
+            self.assertIs(_prompt_native_binding(ep), ep)
+
+    def test_no_generic_binding_for_unsupported_transport(self):
+        from pal.wizard.prompts import _prompt_native_binding
+
+        ep = _make_collected().endpoints[0]
+        ep.transport = "websocket"
+        with self.assertRaisesRegex(ValueError, "no bundled image"):
+            _prompt_native_binding(ep)

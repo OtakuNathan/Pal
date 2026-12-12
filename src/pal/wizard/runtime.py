@@ -409,8 +409,10 @@ class WizardService(WizardServicePort):
                 "base_url": base_url,
                 "auth_kind": auth_kind,
                 "credential_ref": credential_ref,
-                "context_window": ep.context_window or 8192,
-                "max_output_tokens": ep.max_output_tokens or 4096,
+                # Unspecified limits on existing rows are meaningful. Binding
+                # an image must not install smaller setup defaults.
+                "context_window": 8192 if existing is None and ep.context_window is None else ep.context_window,
+                "max_output_tokens": 4096 if existing is None and ep.max_output_tokens is None else ep.max_output_tokens,
                 "thinking_levels_blob": list(ep.thinking_levels),
                 "default_thinking_level": ep.default_thinking_level,
                 "supports_tools": ep.supports_tools,
