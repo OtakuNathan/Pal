@@ -400,6 +400,7 @@ struct NativeToolExecutionHost::Impl {
   uv_thread_t owner_ = uv_thread_self();
   std::uint64_t generation_{};
   std::vector<NativeToolSpec> native_specs_;
+  std::unordered_map<std::string, std::string> frozen_bindings_;
   static std::variant<std::unique_ptr<Impl>, ToolHostError> assemble(ToolFacetManifest, NativeToolHostOptions, bool);
   std::shared_ptr<SharedFacetState> shared_facet_;
   std::optional<execution::FrozenSurface> surface_;
@@ -1023,6 +1024,8 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
   auto impl = std::get<std::unique_ptr<Impl>>(std::move(assembled));
   impl->loop_ = loop;
+  for(auto const& tool : ir::tool_definitions(impl->frozen_tools_))
+    impl->frozen_bindings_.emplace(tool.name, impl->dispatch_ ? impl->dispatch_->canonical(tool.name).canonical : std::string{});
   impl->shared_facet_ = std::make_shared<SharedFacetState>();
   impl->shared_facet_->facet = std::move(facet);
   if(impl->shared_facet_->facet) {
@@ -1187,6 +1190,81 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   return impl;
 }
 
+Enqueue NativeToolExecutionHost::submit_binding(ToolBindingWork work, std::function<void(ToolBindingOutcome)> finish) noexcept {
+  auto caller = uv_thread_self();
+  if(!uv_thread_equal(&caller, &impl_->owner_) || !finish) return Enqueue::invalid;
+  auto state = impl_->shared_facet_;
+  if(!state->worker || !state->facet || state->calls.closing()) return Enqueue::closed;
+  if(auto* change = std::get_if<ToolBindingChange>(&work)) {
+    if(change->base != generation() || change->generation <= generation() || change->provider.empty()) return Enqueue::invalid;
+  } else {
+    auto id = std::get<ToolBindingRelease>(work).generation;
+    if(!id || id == generation() || state->pins.contains(id)) return Enqueue::invalid;
+  }
+  struct Job {
+    uv_async_t async{};
+    std::shared_ptr<SharedFacetState> owner;
+    ToolBindingWork work;
+    std::function<void(ToolBindingOutcome)> finish;
+    ToolBindingOutcome result;
+    std::atomic<bool> sent{false};
+  };
+  auto* job = new(std::nothrow) Job{};
+  if(!job) return Enqueue::full;
+  if(!state->calls.try_acquire()) {
+    delete job;
+    return Enqueue::closed;
+  }
+  job->owner = state;
+  job->work = std::move(work);
+  job->finish = std::move(finish);
+  job->async.data = job;
+  if(uv_async_init(impl_->loop_, &job->async, [](uv_async_t* handle) {
+       auto* pending = static_cast<Job*>(handle->data);
+       if(!pending->sent.load(std::memory_order_acquire)) {
+         (void)uv_async_send(handle);
+         return;
+       }
+       auto complete = std::move(pending->finish);
+       auto result = std::move(pending->result);
+       uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* closed) {
+         auto* value = static_cast<Job*>(closed->data);
+         auto state = std::move(value->owner);
+         delete value;
+         state->complete();
+       });
+       if(pending->owner->alive.load(std::memory_order_acquire)) complete(std::move(result));
+     }) != 0) {
+    delete job;
+    state->complete();
+    return Enqueue::full;
+  }
+  flux_foundry::task_wrapper_sbo execute{[access = lease::access::make_rw<lease::access::shared>(*job)]() mutable noexcept {
+    // End the worker lease before signaling the owner. Libuv can run
+    // the callback before send returns, so close waits for sent as well.
+    uv_async_t* signal = nullptr;
+    {
+      auto writer = std::move(access);
+      writer.write([&](Job& value) {
+        value.result = value.owner->facet->bindings(std::move(value.work));
+        signal = &value.async;
+      });
+    }
+    (void)uv_async_send(signal);
+    static_cast<Job*>(signal->data)->sent.store(true, std::memory_order_release);
+  }};
+  if(!state->worker->submit(std::move(execute))) {
+    uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* closed) {
+      auto* value = static_cast<Job*>(closed->data);
+      auto owner = std::move(value->owner);
+      delete value;
+      owner->complete();
+    });
+    return Enqueue::full;
+  }
+  return Enqueue::queued;
+}
+
 std::uint64_t NativeToolExecutionHost::generation() const noexcept { return impl_->generation_; }
 
 std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
@@ -1209,18 +1287,26 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   auto next = std::get<std::unique_ptr<Impl>>(std::move(assembled));
   auto before = ir::tool_definitions(impl_->frozen_tools_);
   auto after = ir::tool_definitions(next->frozen_tools_);
-  if(next->discovery_builtins_ != impl_->discovery_builtins_ ||
-     !std::ranges::equal(before, after, [](auto const& a, auto const& b) { return make_signature(a) == make_signature(b); }))
-    return ToolHostError{ToolHostCode::surface_error, "direct tool surface changed"};
+  if(next->discovery_builtins_ != impl_->discovery_builtins_ || !std::ranges::includes(before, after, {}, &ir::ToolDefinition::name, &ir::ToolDefinition::name))
+    return ToolHostError{ToolHostCode::surface_error, "new direct tool"};
   for(auto const& tool : before) {
-    auto binding = [&](auto const& index) { return index ? index->canonical(tool.name).canonical : std::string{}; };
-    if(binding(impl_->dispatch_) != binding(next->dispatch_)) return ToolHostError{ToolHostCode::surface_error, "direct tool binding changed"};
+    auto active = std::ranges::find(after, tool.name, &ir::ToolDefinition::name);
+    auto current = next->dispatch_ ? next->dispatch_->canonical(tool.name).canonical : std::string{};
+    if(active == after.end()) {
+      if(!current.empty()) return ToolHostError{ToolHostCode::surface_error, "withdrawn direct tool name reused"};
+      continue;
+    }
+    if(make_signature(tool) != make_signature(*active) || impl_->frozen_bindings_.find(tool.name)->second != current ||
+       (!current.empty() && !next->dispatch_->resolve(tool.name, execution::Mode::direct).outcome))
+      return ToolHostError{ToolHostCode::surface_error, "direct tool contract changed"};
   }
 
   // Only no-fail moves from here. Keep the original frozen IR, service
   // callbacks, physical worker and resident handlers (including their state).
   next->loop_ = impl_->loop_;
   next->frozen_tools_ = std::move(impl_->frozen_tools_);
+  next->frozen_bindings_ = std::move(impl_->frozen_bindings_);
+  next->direct_count_ = impl_->direct_count_;
   next->shared_facet_ = std::move(impl_->shared_facet_);
   next->bind_recall_ = std::move(impl_->bind_recall_);
   next->bind_mutation_ = std::move(impl_->bind_mutation_);

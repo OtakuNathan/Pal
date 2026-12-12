@@ -207,6 +207,15 @@ class _InstalledService:
     transform: _TransformBinding | None = None
 
 
+@dataclass(frozen=True)
+class _ToolBindings:
+    generation: int
+    tools: dict[str, _RegisteredTool]
+    search_records: dict[str, dict[str, Any]]
+    aliases: dict[str, frozenset[str]]
+    expose_discovery_builtins: bool
+
+
 @dataclass
 class _RootToolSession:
     root: Path
@@ -229,7 +238,14 @@ class _RootToolSession:
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
     loop: asyncio.AbstractEventLoop | None = None
     loop_thread: threading.Thread | None = None
-    close_callbacks: list[Callable[[], None]] = field(default_factory=list)
+    close_callbacks: dict[str, Callable[[], None]] = field(default_factory=dict)
+    aliases: dict[str, frozenset[str]] = field(default_factory=dict)
+    bindings: dict[int, _ToolBindings] = field(default_factory=dict)
+    detachable: frozenset[str] = frozenset()
+    original_direct: dict[str, frozenset[str]] = field(default_factory=dict)
+    artifact_provider: str = ""
+    issued: int = 1
+    pending_cleanup: dict[str, Callable[[], None]] = field(default_factory=dict)
     search_records: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -424,7 +440,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         active = False
     closer = result.close if isinstance(result, FacetToolSession) else result
     if callable(closer):
-        session.close_callbacks.append(closer)
+        session.close_callbacks[entry] = closer
     if pending.keys() & session.tools.keys():
         raise ValueError("duplicate tool alias across providers")
     if isinstance(result, FacetToolSession):
@@ -436,6 +452,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             if entry != "pal.plugins_builtin.artifact.native_tools" or session.artifacts is not None:
                 raise ValueError("invalid artifact owner attachment")
             session.artifacts = result.artifacts
+            session.artifact_provider = entry
         if result.events is not None:
             if entry != session.owned_provider or session.events is not None or result.events.descriptor < 0:
                 raise ValueError("invalid event producer attachment")
@@ -444,6 +461,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             if alias not in pending:
                 raise ValueError(f"search record outside provider: {alias}")
             session.search_records[alias] = json.loads(json.dumps(dict(record)))
+    session.aliases[entry] = frozenset(pending)
     service = session.service_providers.get(entry, _InstalledService())
     if service.transform is not None:
         target = pending.get(service.transform.alias)
@@ -479,22 +497,51 @@ def open_installed_tool_facet(root: str, owned_provider: str, candidates: tuple[
             _load_declared_providers(session)
         except Exception as exc:
             logging.getLogger(__name__).error("Native tool registration failed (%s)", type(exc).__name__)
-            for closer in reversed(session.close_callbacks):
+            for closer in reversed(session.close_callbacks.values()):
                 try:
                     closer()
                 except Exception as cleanup:
                     logging.getLogger(__name__).error("Native tool rollback failed (%s)", type(cleanup).__name__)
             return 1
+        session.bindings[1] = _bindings(session)
+        session.detachable = frozenset(
+            entry for entry, aliases in session.aliases.items()
+            if entry != session.owned_provider and aliases
+            and all(_detachable_tool(session.tools[alias]) for alias in aliases)
+            and entry != session.artifact_provider
+        )
+        session.original_direct = {
+            entry: frozenset(alias for alias in aliases if session.tools[alias].descriptor.mode == "direct")
+            for entry, aliases in session.aliases.items()
+        }
+        session.bind_artifacts = None  # The consumer holds the resolved port.
         _SESSIONS[key] = session
         return 0
+
+
+def _detachable_tool(tool: _RegisteredTool) -> bool:
+    desc = tool.descriptor
+    return not (desc.inspect_registry or desc.resident_mutation or desc.resident_recall)
+
+
+def _bindings(session: _RootToolSession) -> _ToolBindings:
+    return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
+                         session.expose_discovery_builtins)
+
+
+def _refusal(reason: str) -> str:
+    return json.dumps({"ok": False, "error": reason})
 
 
 def describe_tool_facet(root: str) -> str:
     key = _canonical_root(root)
     with _LOCK:
-        session = _SESSIONS.get(key)
-    if session is None:
-        return json.dumps({"ok": False, "error": "tool facet not open for root"})
+        owner = _SESSIONS.get(key)
+        initial = owner.bindings.get(1) if owner else None
+    return _describe(initial) if initial else _refusal("initial tool facet not open for root")
+
+
+def _describe(session: _ToolBindings) -> str:
     tools_list = []
     for alias in sorted(session.tools):
         desc = session.tools[alias].descriptor
@@ -534,6 +581,104 @@ def describe_tool_facet(root: str) -> str:
     return json.dumps(described)
 
 
+def _close_registration(owner: _RootToolSession, entry: str, closer: Callable[[], None]) -> bool:
+    try:
+        closer()
+    except Exception as error:
+        logging.getLogger(__name__).error("Native registration cleanup failed (%s)", type(error).__name__)
+        owner.pending_cleanup[entry] = closer
+        return False
+    return True
+
+
+def stage_tool_binding(root: str, request: tuple[int, int, str, bool]) -> str:
+    return stage_tool_generation(root, *request)
+
+
+def stage_tool_generation(root: str, base: int, generation: int, entry: str, attach: bool) -> str:
+    """Stage callback bindings only. The resident alone publishes routes.
+
+    Registration, release and root close are serialized by the native owner.
+    Invocation may overlap and resolves the immutable table named by its ticket.
+    """
+    if (type(base) is not int or type(generation) is not int or not 0 < base < generation < 2**64
+            or type(entry) is not str or type(attach) is not bool):
+        return _refusal("invalid tool binding request")
+    key = _canonical_root(root)
+    with _LOCK:
+        owner = _SESSIONS.get(key)
+        if owner is None or entry not in owner.detachable or generation <= owner.issued:
+            return _refusal("invalid tool provider or generation")
+        previous = owner.bindings.get(base)
+        if previous is None or (entry in previous.aliases) == attach:
+            return _refusal("stale tool binding")
+        if attach and (entry in owner.pending_cleanup or any(entry in table.aliases for table in owner.bindings.values())):
+            return _refusal("tool provider retirement pending")
+        owner.issued = generation
+    staged = _RootToolSession(
+        root=owner.root, generation=generation, tools=dict(previous.tools),
+        aliases=dict(previous.aliases), search_records=dict(previous.search_records),
+        expose_discovery_builtins=previous.expose_discovery_builtins,
+        service_providers=owner.service_providers,
+    )
+    try:
+        if attach:
+            mod = importlib.import_module(entry)
+            register = mod.register_service_native_tools if entry in owner.service_providers else mod.register_native_tools
+            _mount_provider(staged, entry, register)
+            aliases = staged.aliases[entry]
+            direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
+            if not aliases or direct != owner.original_direct[entry] or any(not _detachable_tool(staged.tools[a]) for a in aliases):
+                raise ValueError("service registration changed scope")
+            if staged.bind_artifacts and owner.artifacts:
+                staged.bind_artifacts(owner.artifacts)
+        else:
+            for alias in staged.aliases.pop(entry):
+                staged.tools.pop(alias)
+                staged.search_records.pop(alias, None)
+        table = _bindings(staged)
+        description = _describe(table)
+        with _LOCK:
+            if (_SESSIONS.get(key) is not owner or owner.bindings.get(base) is not previous
+                    or generation in owner.bindings):
+                raise ValueError("registration owner changed")
+            owner.close_callbacks.update(staged.close_callbacks)
+            owner.bindings[generation] = table
+        return description
+    except Exception as error:
+        logging.getLogger(__name__).error("Native registration staging failed (%s)", type(error).__name__)
+        closer = staged.close_callbacks.get(entry)
+        if closer and not _close_registration(owner, entry, closer):
+            return _refusal("tool provider rollback failed")
+        return _refusal("tool provider registration failed")
+
+
+def release_tool_generation(root: str, generation: int) -> int:
+    """Called after failed publication or the native retirement receipt."""
+    if type(generation) is not int:
+        return 1
+    key = _canonical_root(root)
+    with _LOCK:
+        owner = _SESSIONS.get(key)
+        if owner is None or generation not in owner.bindings or len(owner.bindings) < 2:
+            return 1
+        retired = owner.bindings.pop(generation)
+        closing = [
+            (entry, owner.close_callbacks.pop(entry))
+            for entry in reversed(retired.aliases)
+            if entry in owner.close_callbacks and not any(entry in table.aliases for table in owner.bindings.values())
+        ]
+        if generation == 1:
+            owner.tools = {}
+            owner.aliases = {}
+            owner.search_records = {}
+    ok = True
+    for entry, closer in closing:
+        if not _close_registration(owner, entry, closer):
+            ok = False
+    return 0 if ok else 1
+
+
 def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     return invoke_tool_generation(root, 1, request)
 
@@ -542,14 +687,14 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
     key = _canonical_root(root)
     with _LOCK:
         session = _SESSIONS.get(key)
+        table = session.bindings.get(generation) if session is not None and type(generation) is int else None
     if session is None:
         return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, (), None)
-
-    if type(generation) is not int or generation != session.generation:
+    if table is None:
         return (False, False, "error", "", "", "python.tool_facet", "unknown tool generation", False, False, None, None, None, (), None)
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request[:9]
     resumed = request[-1] if len(request) == 10 else None
-    registered = session.tools.get(alias)
+    registered = table.tools.get(alias)
     if registered is None or registered.descriptor.canonical != canonical:
         err = json.dumps({"ok": False, "error": {"code": "unknown_tool", "message": f"unknown tool: {alias}", "retry": "correct_input"}})
         return (True, False, "error", err, err, "python.tool_facet", "", False, False, None, None, None, (), ("rejected", "not_started", "correct_input"))
@@ -833,7 +978,7 @@ def close_tool_facet(root: str) -> int:
             except Exception:
                 ok = False
     session.deliveries.clear()
-    for closer in reversed(session.close_callbacks):
+    for closer in reversed([*session.close_callbacks.values(), *session.pending_cleanup.values()]):
         try:
             closer()
         except Exception:

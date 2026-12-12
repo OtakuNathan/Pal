@@ -91,6 +91,12 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(describe_tool_facet)
     DECL_CALLABLE(std::string, std::string)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(stage_tool_binding)
+    DECL_CALLABLE(std::string, std::string, ::pal::native_v1::bootstrap::ToolBindingChange)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(release_tool_generation)
+    DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::ToolGeneration)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(invoke_tool_generation)
     DECL_CALLABLE(::pal::native_v1::bootstrap::ToolFacetInvokeReply, std::string, ::pal::native_v1::bootstrap::ToolGeneration, ::pal::native_v1::bootstrap::ToolFacetInvokeRequest)
 END_CALLABLE_GROUP

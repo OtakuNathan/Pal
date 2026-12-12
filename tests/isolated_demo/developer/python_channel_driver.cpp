@@ -1,4 +1,5 @@
 #include "resident_bootstrap.hpp"
+#include "native_tool_execution.hpp"
 #include "../history/memory_recall.hpp"
 #include "python_human_queue.hpp"
 #include "memory_swap_work.hpp"
@@ -165,6 +166,69 @@ int swap_worker(std::string root, std::string id, std::string mode) {
 void require(bool condition) {
   if(!condition) std::abort();
 }
+int tool_bindings(std::string root) {
+  namespace n = pal::native_v1;
+  auto ports = b::make_python_language_ports({});
+  uv_loop_t loop{};
+  require(ports && uv_loop_init(&loop) == 0);
+  auto* thread = PyEval_SaveThread();
+  auto scope = ports->create_tool_facet(root);
+  require(scope.facet && scope.retirement);
+  b::NativeToolHostOptions options;
+  options.facet = std::move(scope.facet);
+  auto created = b::NativeToolExecutionHost::create(&loop, std::move(options));
+  require(std::holds_alternative<std::unique_ptr<b::NativeToolExecutionHost>>(created));
+  auto host = std::get<std::unique_ptr<b::NativeToolExecutionHost>>(std::move(created));
+  auto frozen = host->frozen_tools();
+  auto identity = n::ir::tool_definitions(frozen).data();
+  require(identity && host->begin_turn("turn"));
+  auto call = [&](std::string name, n::ir::Json args) {
+    std::optional<b::ToolCallOutcome> result;
+    require(host->submit_call({"turn", "call", std::move(name), std::move(args), 0, {0, 1, 0}, true},
+                              [&](b::ToolCallOutcome value) { result.emplace(std::move(value)); }) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    require(result && std::holds_alternative<b::ToolCallResult>(*result));
+    return std::get<b::ToolCallResult>(std::move(*result));
+  };
+  auto binding = [&](b::ToolBindingWork work) {
+    std::optional<b::ToolBindingOutcome> result;
+    require(host->submit_binding(std::move(work), [&](b::ToolBindingOutcome value) { result.emplace(std::move(value)); }) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    require(bool(result));
+    if(auto* error = std::get_if<std::string>(&*result)) std::fprintf(stderr, "%s\n", error->c_str());
+    return std::move(*result);
+  };
+  auto change = [&](std::uint64_t id, bool attach) {
+    auto candidate = binding(b::ToolBindingChange{id - 1, id, "pal.plugins_builtin.checklist.native_tools", attach});
+    require(std::holds_alternative<b::ToolFacetManifest>(candidate));
+    std::uint64_t retire = 0;
+    auto err = host->publish_routes(id - 1, std::get<b::ToolFacetManifest>(std::move(candidate)), [&](std::uint64_t old) { retire = old; });
+    if(err) std::fprintf(stderr, "%s\n", err->diagnostic.c_str());
+    require(!err && retire == id - 1);
+    auto receipt = binding(b::ToolBindingRelease{retire});
+    require(std::holds_alternative<b::ToolBindingReleased>(receipt));
+    auto current = host->frozen_tools();
+    require(n::ir::tool_definitions(current).data() == identity);
+  };
+  auto read = [&] { return call("call_tool", {{"alias", "read_checklist"}}); };
+  require(call("upsert_checklist", {{"plan", n::ir::Json::array({{{"step", "temporary"}}})}}).result.value.ok);
+  require(read().result.value.content.find("temporary") != std::string::npos);
+  change(2, false);
+  require(!read().result.value.ok && !call("close_checklist", n::ir::Json::object()).result.value.ok);
+  change(3, true);
+  require(read().result.value.content == "No active checklist.");
+  host->end_turn("turn");
+  bool closed = false;
+  host->quiesce([&] { closed = true; });
+  require(closed);
+  host.reset();
+  require(scope.retirement->close());
+  scope.retirement.reset();
+  require(uv_loop_close(&loop) == 0 && ports->retire(true));
+  ports.reset();
+  PyEval_RestoreThread(thread);
+  return output({{"generation", 3}, {"fresh", true}}) ? 0 : 1;
+}
 int cache_notice_port(std::string root, std::string module) {
   auto ports = b::make_python_language_ports({});
   require(bool(ports));
@@ -246,6 +310,11 @@ int main(int argc, char** argv) {
   if(!PyStatus_Exception(status)) status = Py_InitializeFromConfig(&config);
   PyConfig_Clear(&config);
   if(PyStatus_Exception(status)) return 2;
+  if(argc == 3 && std::string_view(argv[1]) == "--tool-bindings") {
+    auto code = tool_bindings(argv[2]);
+    auto final = Py_FinalizeEx();
+    return code || final ? 1 : 0;
+  }
   if(cache) {
     auto code = cache_notice_port(argv[2], argv[3]);
     auto final = Py_FinalizeEx();

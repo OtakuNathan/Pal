@@ -21954,3 +21954,33 @@ possible loss, 896 bytes reachable in four blocks. This measurement covers
 the native driver only. The Python facet currently refuses generations it
 does not host. The independent management route still needs to stage and
 release callback tables and drive publication. No production activation.
+
+### 2026-12-12 — Generation-specific Portal registrations on the FF lane
+
+Physical language ABI 45 adds stage and release operations. The callback
+adapter holds separate tables for overlapping generations. Only native
+execution publishes the dispatch change. Retired registrations close when
+no table needs them. Failed cleanup blocks reuse and is retried on close.
+A withdrawn direct route keeps its original frozen definition and must
+match the original operation and signature before reuse.
+
+Private executable SHA-256
+2048cde17fcdfee31a34c08db7caf135a9f1b197ab88370e1368c5414a711fa0.
+200 focused tests passed with 15 warnings plus a separate Portal driver
+case using real Checklist registrations in an embedded interpreter. It
+created a checklist, withdrew direct and indirect routes and reattached
+a fresh empty checklist with identical frozen IR storage. Strict facet
+mypy and 11 native CTests passed. No transition topology changed.
+
+Unsuppressed Valgrind 3.24, Linux Python 3.13, PYTHONHASHSEED=0, same
+driver in import-only and rebind modes. Both default allocator runs
+reported 240 bytes definite across three Pydantic Core allocation stacks,
+zero indirect and 112 possible. Both exited 91. With PYTHONMALLOC=malloc
+the import baseline reported 1,438,173 definite and 1,949,973 possible.
+Rebinding reported 1,434,196 definite and 2,014,852 possible. The larger
+allocator-specific discrepancy remains unclassified. No memory gate pass.
+
+The public command still needs the management transaction connecting
+these port operations to the resident. Registration recreation uses the
+imported module. Source refresh, dependency lifecycles and event and
+artifact owner replacement remain separate work. No production activation.

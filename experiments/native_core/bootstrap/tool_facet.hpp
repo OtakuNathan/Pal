@@ -75,6 +75,20 @@ struct ToolFacetInvokeReply {
   std::optional<ToolTransform> transform{};
 };
 
+struct ToolBindingChange {
+  std::uint64_t base, generation;
+  std::string provider;
+  bool attach;
+};
+struct ToolBindingRelease {
+  std::uint64_t generation;
+};
+using ToolBindingWork = std::variant<ToolBindingChange, ToolBindingRelease>;
+struct ToolBindingReleased {
+  std::uint64_t generation;
+};
+using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string>;
+
 // Pure C++ language-neutral facet for optional external/Python plugin tools.
 // NativeToolExecutionHost owns the frozen tool surface, dispatch index,
 // discovery catalog, and async worker lane; this facet only executes physical
@@ -82,6 +96,7 @@ struct ToolFacetInvokeReply {
 class ToolFacet {
 public:
   virtual std::variant<ToolFacetManifest, std::string> describe() noexcept = 0;
+  virtual ToolBindingOutcome bindings(ToolBindingWork) noexcept { return std::string("tool generation changes unavailable"); }
   virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept = 0;
   virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept = 0;
   virtual bool settle_delivery(std::string token, ToolFacetDeliveryAction) noexcept = 0;

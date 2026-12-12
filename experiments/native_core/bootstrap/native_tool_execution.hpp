@@ -51,6 +51,7 @@ public:
   NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;
   NativeToolExecutionHost& operator=(NativeToolExecutionHost const&) = delete;
 
+  [[nodiscard]] Enqueue submit_binding(ToolBindingWork, std::function<void(ToolBindingOutcome)>) noexcept;
   // Owner loop only. The caller stages physical callbacks by generation first.
   // A refusal leaves the current routes untouched. Retirement can run inline.
   [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate,

@@ -820,3 +820,17 @@ def test_native_physical_cache_notice_port_exact_detached_route(tmp_path):
          "frames": [["cache_hot_result", "cache_warm_result", "compacted", "", "0"]]},
         {"event": "cache_notice_withdraw", "request": "python-private-0", "frames": [["cache_notice_withdraw", "cache_warm_fixture"]]},
     ]
+
+
+def test_checklist_routes_withdraw_and_rebind_through_portal(tmp_path):
+    root = tmp_path / "runtime"
+    (root / "config").mkdir(parents=True)
+    (root / "config/native_tool_providers.json").write_text(json.dumps({
+        "modules": ["pal.plugins_builtin.checklist.native_tools"],
+    }))
+    completed = subprocess.run(
+        [_build() / "native_python_channel_driver", "--tool-bindings", root],
+        capture_output=True, text=True, env=_edge_environment(), timeout=20,
+    )
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    assert json.loads(completed.stdout) == {"generation": 3, "fresh": True}

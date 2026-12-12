@@ -122,3 +122,76 @@ temperature={temperature}
             assert closed == ([tmp_path] if case in {"direct", "renamed", "foreign"} else [])
     finally:
         assert facet.close_tool_facet(root) == 0
+
+
+@pytest.mark.parametrize("failure", ["none", "close", "direct", "duplicate"])
+def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch, failure):
+    _configure(tmp_path, "sample", "second")
+    root = str(tmp_path)
+    history = []
+    version = 0
+    entry = "pal.plugins_builtin.sample.native_tools"
+    second = "pal.plugins_builtin.second.native_tools"
+
+    def provider(name):
+        def register(add, path, policy):
+            nonlocal version
+            version += 1
+            marker = f"{name}-{version}"
+            history.append(("open", marker))
+            alias = "second" if failure == "duplicate" and version == 3 else name
+            mode = "direct" if failure == "direct" and version == 3 else "indirect"
+            add(facet.FacetToolDescriptor(alias, "op_" + name, name, {}, mode=mode),
+                lambda *_: facet.FacetToolOutcome(True, marker))
+
+            def close():
+                history.append(("close", marker))
+                if failure == "close" and marker == "sample-1" and history.count(("close", marker)) == 1:
+                    raise OSError("private cleanup details")
+            return close
+        return SimpleNamespace(register_native_tools=register)
+
+    providers = {entry: provider("sample"), second: provider("second")}
+    monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=providers.__getitem__))
+    assert facet.open_tool_facet(root) == 0
+
+    def stage(base, new, module, attach):
+        return json.loads(facet.stage_tool_generation(root, base, new, module, attach))
+
+    def invoke(generation, name="sample"):
+        return facet.invoke_tool_generation(root, generation, (
+            "turn", "call", name, "op_" + name, "{}", "indirect", 0, 0, 1,
+        ))
+
+    try:
+        assert not stage(1, 2, "unconfigured", False)["ok"]
+        assert not stage(1, 2, entry, True)["ok"]
+        candidate = stage(1, 2, entry, False)
+        assert [row["alias"] for row in candidate["tools"]] == ["second"]
+        assert candidate["generation"] == 2
+        assert invoke(1)[3] == "sample-1" and not invoke(2)[1]
+        assert invoke(2, "second")[3] == "second-2"
+        assert not invoke(0)[0] and not invoke(True)[0]
+        assert not stage(2, 3, entry, True)["ok"]
+        assert facet.release_tool_generation(root, 1) == int(failure == "close")
+        assert not invoke(1)[0]
+        assert not stage(2, 2, entry, True)["ok"]
+        if failure != "none":
+            assert not stage(2, 3, entry, True)["ok"]
+            assert not invoke(3)[0]
+            if failure != "close":
+                assert history[-1] == ("close", "sample-3")
+            return
+        assert stage(2, 3, entry, True)["ok"]
+        assert invoke(3)[3] == "sample-3" and not invoke(2)[1]
+        assert facet.release_tool_generation(root, 3) == 0  # Candidate rejected.
+        assert not stage(2, 3, entry, True)["ok"]
+        assert stage(2, 4, entry, True)["ok"]
+        assert facet.release_tool_generation(root, 2) == 0
+        assert invoke(4)[3] == "sample-4" and invoke(4, "second")[3] == "second-2"
+        assert facet.release_tool_generation(root, 4) == 1
+        assert ("close", "second-2") not in history
+    finally:
+        assert facet.close_tool_facet(root) == 0
+        assert history.count(("close", "second-2")) == 1
+        assert history.count(("close", "sample-1")) == (2 if failure == "close" else 1)

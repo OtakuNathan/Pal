@@ -281,6 +281,12 @@ template <> struct py_backend::converter<gf::Reply> {
                      std::move(fields[2]),         std::move(fields[3]), std::move(fields[4])};
   }
 };
+template <> struct py_backend::converter<b::ToolBindingChange> {
+  static PyObject* to(context_t& ctx, b::ToolBindingChange change) {
+    return Py_BuildValue("(KKNO)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
+                         Backend::converter<std::string>::to(ctx, std::move(change.provider)), change.attach ? Py_True : Py_False);
+  }
+};
 template <> struct py_backend::converter<b::ToolGeneration> {
   static PyObject* to(context_t&, b::ToolGeneration id) { return PyLong_FromUnsignedLongLong(id.value); }
 };
@@ -1327,6 +1333,32 @@ public:
     if(raw.empty()) return std::string("tool facet describe transport failed");
     return parse_tool_facet_manifest(raw);
   }
+  ToolBindingOutcome bindings(ToolBindingWork work) noexcept override {
+    auto release = [this](std::uint64_t generation) {
+      return checked(false, [&] {
+        auto port = portal::import_from<portal::import_symbols::release_tool_generation, Backend::context_t>(tool_facet_module);
+        return portal::call_release_tool_generation(port, root_, ToolGeneration{generation}) == 0;
+      });
+    };
+    if(auto* request = std::get_if<ToolBindingRelease>(&work)) {
+      if(!release(request->generation)) return std::string("tool generation cleanup failed");
+      return ToolBindingReleased{request->generation};
+    }
+    auto change = std::get<ToolBindingChange>(std::move(work));
+    auto generation = change.generation;
+    auto raw = checked(std::string{}, [&] {
+      auto port = portal::import_from<portal::import_symbols::stage_tool_binding, Backend::context_t>(tool_facet_module);
+      return portal::call_stage_tool_binding(port, root_, std::move(change));
+    });
+    if(raw.empty()) return std::string("tool generation staging transport failed");
+    auto parsed = parse_tool_facet_manifest(raw);
+    if(auto* ready = std::get_if<ToolFacetManifest>(&parsed); ready && ready->generation == generation) return std::move(*ready);
+    auto envelope = ir::Json::parse(raw, nullptr, false);
+    if(envelope.is_object() && envelope.contains("ok") && envelope["ok"] == true && !release(generation))
+      return std::string("invalid staged tool generation; rollback failed");
+    if(auto* error = std::get_if<std::string>(&parsed)) return std::move(*error);
+    return std::string("staged tool generation mismatch");
+  }
   ToolFacetInvokeReply invoke(ToolFacetInvokeRequest request) noexcept override {
     ToolFacetInvokeReply fallback;
     fallback.transport_ok = false;
@@ -1468,6 +1500,10 @@ public:
       const char* module = tool_facet_module;
       auto open = portal::import_from<portal::import_symbols::open_installed_tool_facet, Backend::context_t>(module);
       auto describe = portal::import_from<portal::import_symbols::describe_tool_facet, Backend::context_t>(module);
+      auto stage = portal::import_from<portal::import_symbols::stage_tool_binding, Backend::context_t>(module);
+      auto release = portal::import_from<portal::import_symbols::release_tool_generation, Backend::context_t>(module);
+      (void)stage;
+      (void)release;
       auto invoke = portal::import_from<portal::import_symbols::invoke_tool_generation, Backend::context_t>(module);
       auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       auto settle = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);

@@ -3083,7 +3083,7 @@ independent legacy handler for the source hash and normalized content.
 
 ### Service attachments and LSP
 
-Physical language ABI 44 passes enabled first-party candidate IDs and
+Physical language ABI 45 passes enabled first-party candidate IDs and
 versions to `open_installed_tool_facet` alongside the separate Bunshin
 delivery owner. Candidates must have matching module IDs, no outstanding
 removal, no dependencies or ports and no channel or native memory role.
@@ -3233,6 +3233,24 @@ last old physical job, delivery closure and isolated continuation leave.
 The host pins the original operation and arguments during a transform.
 End of turn or shutdown abandons any outstanding continuation. A refused
 publication leaves the caller responsible for disposing of its candidate.
+
+`submit_binding` sends a `ToolBindingChange` or `ToolBindingRelease` to
+the facet's FF lane. Portal carries the original registration module,
+base generation, unused candidate ID and requested membership change.
+The callback adapter can withdraw a configured registration or create
+a fresh instance after its previous registration has drained. The first
+implementation keeps the task delivery owner, artifact producer and
+resident service bindings outside this tool-only operation. A release
+only closes registrations absent from every other surviving table.
+A cleanup error prevents reattachment. Root close retries the failed
+cleanup. A direct route may become unavailable without removing the
+definition from the model prompt. Its original signature and operation
+are checked on return.
+
+The `native_python_channel_driver --tool-bindings` exercise uses the
+real Checklist registration and checks a fresh instance after withdrawal.
+It stages, publishes and releases on one running execution host. It does
+not reload the imported module's source code.
 
 Reopening an existing root with the same attachment returns the same
 session. It does not reload changed code. The
