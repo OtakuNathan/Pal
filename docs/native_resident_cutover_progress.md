@@ -23666,3 +23666,51 @@ on legacy. Socket p50/p95/p99 measured 3.08/5.28/5.61 ms versus
 matched the previous measurements for each host. This single follow-up
 sample has the same scope limitations as the two-order comparison above.
 See installed222-bench-native-first.json.
+
+### Stage 6 — checked Portal images and physical ingress retirement
+
+d2db94c7 completed the checked Python import and export adapters. Ninja
+reported -fno-exceptions on all 94 compile commands for pal-native in
+the checked Release graph. This measures the Pal build, excluding the
+internals of dynamically loaded third-party libraries and the optional
+mixed regression extension. On iso225, 244 guard, artifact, plugin and
+Manager tests passed and 96 channel and memory tests passed. The mixed
+extension passed 146 focused tests. Standalone guard and artifact
+Memcheck with 500 iterations reported zero errors and zero definite,
+indirect or possible losses. With PYTHONMALLOC=malloc, 0, 1 and 2000
+iterations each reported 110550 definite bytes in 2054 blocks. The
+bare interpreter baseline reported 110123 in 2052. This allocator
+comparison establishes no growth across the samples, not zero loss.
+
+6f4e58fa keeps the physical channel independent of legacy ingress, model
+and execution services on import. The public ToolCallIR and channel
+update annotations resolve to the same immutable type. The 336 focused
+channel and architecture cases passed, as did contract mypy on 153 files.
+
+Before this change normal physical shutdown lost 240 definite bytes and
+1584 possible bytes with Pydantic and rpds on the import path. After the
+import change normal shutdown was clean. A failed take_input still left
+4448 possible bytes because the rejected input poisoned the transport
+cleanup result and prevented interpreter finalization.
+
+b26fecdb preserves a failed operation after delivering the listener error
+while separately verifying physical closure. The host requires joined
+handles, clean queue and hub receipts, and retirement of the other owners
+before interpreter finalization. Failed render receipts, missing delivery
+acknowledgements and failed cleanup retain their respective contracts.
+Both Release builds passed 131/131 CTests. The physical matrix passed 22
+build-tree cases and 11 isolated installation cases. The installed CLI
+and composition selection passed 23 tests. The iso228 installed executable
+has ELF build ID 8847d06398e95ed0bb24a2c480c32e0073ce3333 and the
+relocated RUNPATH. The source gate reported no_known_blockers and
+release_ready false. No state machine topology changed.
+
+The other 53 Python channel cases passed. With the default allocator,
+the build-tree and isolated installation each passed five Memcheck
+process runs covering ordinary dialogue, restart, malformed input,
+throwing input and stale tokens. Each had zero errors, zero definite,
+indirect and possible losses and only three standard descriptors open.
+These runs used the fixture provider and explicit plugin roots. They
+do not establish clean shutdown for every plugin combination. See
+check-618c7963/vgch228.log and vgiso228.log. No custom suppressions,
+full CI rerun, TLC rerun or production activation in this slice.

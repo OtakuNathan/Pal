@@ -98,6 +98,32 @@ using the private comparison fixtures. Optional native HTTP requires
 the explicit private fixture (see [transport build and gates](../transport/README.md)).
 Neither wheel changes a running process or its selected runtime configuration.
 
+## Checked Python edges in the standalone host
+
+The role guard and artifact metadata images export their Portal definitions
+through `portal_image.hpp`. Keep registration and method signatures in the
+corresponding Portal declarations. The checked sink builds CPython heap types,
+owns the receiver and translates failed conversions into Python errors.
+`python_receipts.hpp` and the domain converters supply the shared codecs.
+The optional mixed regression extension uses `mixed_receipt_converters.hpp`
+to expose the same receipts through its existing Python backend.
+
+For imports, `bootstrap/python_import.hpp` invokes the selected Portal contract
+while the caller owns the GIL. A missing result retains the Python error for
+the boundary to consume. Check both conversion failures and Python exceptions
+before interpreting any result as a valid empty queue or successful receipt.
+Resolve required hooks before opening a provider. Release Python references
+before retiring the interpreter on its owner thread.
+
+An observed ingress refusal fails the operation even when the provider joins
+cleanly. A failed or missing delivery receipt, failed provider stop or live
+generation prevents clean retirement. Exercise these separately with
+`test_optional_python_physical_edge` in
+`tests/isolated_demo/developer/test_native_python_channel.py`. Set
+`PAL_NATIVE_RELEASE_TEST_PREFIX` to a private installation for the
+`installed-image` cases. The test copies the fixture into a temporary
+directory and selects the installed Python package and native image.
+
 ## Contract
 
 `live_session.hpp` is the C++ owner transport. `live_export.def` exports it via
