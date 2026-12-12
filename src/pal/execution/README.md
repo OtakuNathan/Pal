@@ -305,3 +305,10 @@ and retry directive. Older unannotated plugin results have no receipt.
 The converter never infers effect from text or arbitrary provider JSON.
 The native execution result retains the receipt outside rendered output
 and copies its effect to the existing ToolResult IR field for persistence.
+
+Physical language ABI 27 adds an explicit registry inspection route to
+the tool manifest. Only the regular execution provider registers it.
+The owner validates the indirect binding and snapshots counts after the
+native and provider surfaces merge. Discovery and snapshot builtins count
+once in the direct surface. The role capability allowlist stays unchanged.
+Rebuild and install the executable and language image together.

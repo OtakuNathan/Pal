@@ -23,6 +23,7 @@ from typing import Any, Protocol, TypeVar, cast
 from uuid import uuid4
 
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION
+from pal.execution.capabilities import ExecutionIntrospectionProvider
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_capabilities import FileCapabilityMixin
 from pal.execution.native_tool_facet import (
@@ -51,7 +52,7 @@ from pal.shared import (
 )
 
 
-NATIVE_EXECUTION_ALIASES = ("read_file", "edit_file", "write_file", "run_shell")
+NATIVE_EXECUTION_ALIASES = ("inspect_execution_state", "read_file", "edit_file", "write_file", "run_shell")
 _ALIAS_BY_CANONICAL: dict[str, str] = {
     "op_file_read": "read_file",
     "op_file_edit": "edit_file",
@@ -230,6 +231,12 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
     def _with_runtime(self, call: IntrospectionCall) -> IntrospectionCall:
         return replace(call, meta={**dict(call.meta), "execution_runtime": self.runtime})
 
+    @_inherit_action(ExecutionIntrospectionProvider.show)
+    def show(self, call: IntrospectionCall) -> IntrospectionResult:
+        # Only the native owner sees the final merged, frozen registry.
+        raise ToolRejectedError("Execution inspection requires the native registry owner.",
+                                error_code="missing_registry_owner")
+
     @_inherit_action(FileCapabilityMixin.file_read)
     def file_read(self, call: IntrospectionCall) -> IntrospectionResult:
         return super().file_read(self._with_runtime(call))
@@ -313,8 +320,14 @@ def register_native_tools(
         "run_shell": _shell_custody,
     }
     selected_custody = {alias: all_custody[alias] for alias in actions if alias in all_custody}
+
+    def publish(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+        if descriptor.alias == "inspect_execution_state":
+            descriptor = replace(descriptor, inspect_registry=True)
+        register(descriptor, handler)
+
     session = mount_native_tool_provider(
-        register,
+        publish,
         provider,
         module_id="execution",
         lifecycle_scope=MODULE_TIER_CORE_FOUNDATION,

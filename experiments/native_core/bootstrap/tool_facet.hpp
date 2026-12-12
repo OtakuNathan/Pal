@@ -25,6 +25,7 @@ struct ToolFacetManifest {
   execution::CatalogManifest catalog;
   std::optional<execution::search::Manifest> search_rank;
   bool expose_discovery_builtins = false;
+  bool inspect_registry = false;
 };
 
 struct ToolFacetInvokeRequest {

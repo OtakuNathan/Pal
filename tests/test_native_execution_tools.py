@@ -75,7 +75,12 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
 
     assert open_tool_facet(str(root)) == 0
     try:
-        assert _aliases(root) == ["edit_file", "read_file", "run_shell", "write_file"]
+        assert _aliases(root) == ["edit_file", "inspect_execution_state", "read_file", "run_shell", "write_file"]
+
+        tools = json.loads(describe_tool_facet(str(root)))["tools"]
+        assert [(row["alias"], row["mode"]) for row in tools if row.get("inspect_registry")] == [
+            ("inspect_execution_state", "indirect")
+        ]
 
         # Calling read_file outside an active turn is rejected cleanly.
         outside = _invoke(root, "turn-0", "c0", "read_file", "op_file_read", {"file_path": str(target)})

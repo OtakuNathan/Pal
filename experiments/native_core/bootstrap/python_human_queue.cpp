@@ -898,6 +898,15 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     auto module_id = item.value("module_id", std::string("python"));
     auto mode = mode_str == "indirect" ? execution::Mode::indirect : execution::Mode::direct;
     const bool provider_visible = (mode == execution::Mode::direct);
+    if(item.contains("inspect_registry")) {
+      if(!item["inspect_registry"].is_boolean()) return std::string("invalid registry inspection flag");
+      if(item["inspect_registry"].get<bool>()) {
+        if(manifest.inspect_registry || provider_visible || alias != "inspect_execution_state" || canonical != "intro_module_exec_show" ||
+           space != "introspection" || module_id != "execution")
+          return std::string("invalid registry inspection route");
+        manifest.inspect_registry = true;
+      }
+    }
     auto desc = item.contains("description") && item["description"].is_string() ? item["description"].get<std::string>() : std::string{};
     auto domain = item.contains("domain") && item["domain"].is_string() ? item["domain"].get<std::string>() : std::string{};
     auto summary = item.contains("summary") && item["summary"].is_string() ? item["summary"].get<std::string>() : desc;

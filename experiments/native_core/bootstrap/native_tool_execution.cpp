@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <uv.h>
 #include <utility/close_gate.h>
 
@@ -945,6 +946,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
 
   impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
   impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
+  auto const registered_direct = merged.provider_tools.size();
   auto add_if_absent = [&](ir::ToolDefinition def) {
     bool exists = std::any_of(merged.provider_tools.begin(), merged.provider_tools.end(), [&](auto const& item) { return item.name == def.name; });
     if(!exists) merged.provider_tools.push_back(std::move(def));
@@ -969,6 +971,25 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(!merged.dispatch.aliases.empty() || !merged.dispatch.bindings.empty()) {
     impl->indirect_count_ =
         std::count_if(merged.dispatch.aliases.begin(), merged.dispatch.aliases.end(), [](auto const& item) { return item.mode == execution::Mode::indirect; });
+    if(merged.inspect_registry) {
+      std::unordered_set<std::string_view> modules;
+      for(auto const& row : merged.catalog.rows) modules.insert(row.module);
+      auto direct = merged.provider_tools.size();
+      auto indirect = impl->indirect_count_;
+      auto builtin_count = direct - registered_direct;
+      ir::Json snapshot = {
+          {"registry_generation", merged.generation}, {"module_count", modules.size()}, {"capability_count", merged.dispatch.bindings.size() + builtin_count},
+          {"tool_count", direct + indirect},          {"native_tool_count", direct},    {"search_only_tool_count", indirect}};
+      if(!impl->native_handlers_
+              .emplace("inspect_execution_state",
+                       [snapshot = std::move(snapshot)](ToolCallRequest request) -> ToolCallOutcome {
+                         if(!request.arguments.empty())
+                           return make_error_result(request, "invalid_arguments", "inspect_execution_state expects empty arguments");
+                         return make_ok_result(request, snapshot);
+                       })
+              .second)
+        return ToolHostError{ToolHostCode::invalid_manifest, "duplicate registry inspection handler"};
+    }
     auto compiled = execution::DispatchIndex::compile(std::move(merged.dispatch));
     if(auto* err = std::get_if<execution::Outcome>(&compiled)) { return ToolHostError{ToolHostCode::dispatch_error, std::string(err->diagnostic)}; }
     impl->dispatch_.emplace(std::get<execution::DispatchIndex>(std::move(compiled)));

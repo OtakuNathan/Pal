@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 import asyncio
 import importlib
 import inspect
@@ -55,6 +56,7 @@ class FacetToolDescriptor:
     namespace: str = ""
     family: str = ""
     module_id: str = "python"
+    inspect_registry: bool = False
 
 
 @dataclass
@@ -198,9 +200,14 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     if not isinstance(modules, list):
         raise ValueError("native_tool_providers.json 'modules' must be a list")
 
-    def register(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+    def register(entry: str, descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
         if descriptor.mode not in {"direct", "indirect"}:
             raise ValueError("invalid tool visibility")
+        if descriptor.inspect_registry and (
+            entry != "pal.execution.native_tools" or descriptor.requires_approval
+            or descriptor.provider_id != "builtin:execution" or descriptor.mode != "indirect"
+        ):
+            raise ValueError("invalid native registry inspection owner")
         if descriptor.alias in session.tools:
             raise ValueError(f"duplicate tool alias: {descriptor.alias}")
         session.tools[descriptor.alias] = _RegisteredTool(descriptor=descriptor, handler=handler)
@@ -215,7 +222,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         fn = getattr(mod, "register_native_tools", None)
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} missing register_native_tools")
-        result = fn(register, session.root, set_approval_policy)
+        result = fn(partial(register, entry.strip()), session.root, set_approval_policy)
         closer = result.close if isinstance(result, FacetToolSession) else result
         if callable(closer):
             session.close_callbacks.append(closer)
@@ -268,6 +275,7 @@ def describe_tool_facet(root: str) -> str:
             "description": desc.description,
             "tags": list(desc.tags),
             "input_schema": desc.input_schema,
+            "inspect_registry": desc.inspect_registry,
         })
     described: dict[str, Any] = {
         "ok": True,

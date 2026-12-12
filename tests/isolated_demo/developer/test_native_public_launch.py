@@ -497,7 +497,7 @@ def test_installed_tools_eval(tmp_path):
 
         manifest = json.loads(DEFAULT_TOOLS_BENCHMARK.read_text())
         repair = next(row for row in manifest["cases"] if row["category"] == "enum_repair")
-        manifest.update(repetitions=1, reasoning="off", cases=[manifest["cases"][0], repair])
+        manifest.update(repetitions=1, reasoning="off", cases=[manifest["cases"][0], repair, next(row for row in manifest["cases"] if row["category"] == "direct_indirect")])
         spec = tmp_path / "spec.json"
         spec.write_text(json.dumps(manifest))
         output = tmp_path / "report.json"
@@ -505,6 +505,10 @@ def test_installed_tools_eval(tmp_path):
             _tool_calls_reply("r3", [("man", "man_tool", {"name": "search_tools"})]),
             _tool_calls_reply("r4", [("search", "search_tools", {"namespace": "inspect", "query": "file"})]),
             _text_reply("r5", "Done"),
+            _tool_calls_reply("r6", [("find", "search_tools", {"namespace": "inspect", "module_id": "execution",
+                                                              "query": "execution runtime state"})]),
+            _tool_calls_reply("r7", [("inspect", "call_tool", {"name": "inspect_execution_state", "args": {}})]),
+            _text_reply("r8", "Inspected"),
         ])
         launcher = """
 import sys
@@ -529,13 +533,20 @@ raise SystemExit(code)
         report = json.loads(output.read_text())
         # A partial manifest does not satisfy the global acceptance thresholds.
         assert reply.returncode == 2 and not json.loads(reply.stdout)["passed"], reply
-        read, repaired = report["runs"]
+        read, repaired, inspected = report["runs"]
         assert read["calls"][0]["effect"] == "applied" and read["eventual_correct"]
         assert repaired["seed_call"]["result_kind"] == "rejected" and repaired["enum_repaired"]
         assert report["actual_endpoint_ids"] == ["openai-resident"]
         assert report["actual_model_ids"] == ["resident"]
         assert report["metrics"]["tool_description_tokens_estimate"] > 0
-        assert len(requests) == 5 and len(repaired["usage"]) == 3
+        assert len(requests) == 8 and len(repaired["usage"]) == 3
+        assert "inspect_execution_state" not in json.dumps(requests[5]["tools"])
+        assert "inspect_execution_state" in requests[6]["messages"][-1]["content"][0]["text"]
+        assert inspected["eventual_correct"], inspected
+        snapshot = json.loads(requests[7]["messages"][-1]["content"][0]["text"])
+        assert snapshot["module_count"] == snapshot["search_only_tool_count"] == 1
+        assert snapshot["native_tool_count"] == len(requests[5]["tools"])
+        assert snapshot["tool_count"] == snapshot["capability_count"] == snapshot["native_tool_count"] + 1
         assert "Observed result" in json.dumps(requests[2])
         assert "sk-native-run" not in output.read_text()
     finally:
