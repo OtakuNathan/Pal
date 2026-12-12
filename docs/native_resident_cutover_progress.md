@@ -23383,3 +23383,53 @@ and contract mypy passed. Automatic scheduling and final release checks
 remain open. Source gate no_known_blockers, release_ready=false. SHA-256
 59ea8d90a8699b6a20630b62119f31e4d629317243eb023f74027528ff1b6655.
 No activation.
+
+### Installed automatic review and human control admission (iso208–211)
+
+Dreaming now contributes an independent one-shot wake on the resident
+service timer. No Proactive installation is needed to run a review.
+Proactive still owns optional reminder delivery. The host binds the
+registered review action at publication and invokes the exact slot on
+the FF facet lane. No synthetic human command is parsed. The plugin
+observes the next occurrence, then rechecks the captured configuration
+when claiming a missed slot. The existing catalogue transaction advances
+the deadline with the claim. Configuration writes and review settlement
+wake the timer. Manual and scheduled work share the maintenance path.
+
+The isolated CLI test enabled the schedule, simulated a missed deadline,
+restarted into real loopback merge and review calls, verified publication,
+and restarted again without another occurrence. A stale schedule snapshot
+cannot consume an occurrence. The timer read keeps its generation pin
+until both physical callbacks join. Iso209 passed 100 focused tests, but
+under Memcheck the initial timer pin caused an immediate human command
+to be refused. Iso210 accounts for deadline pins separately from tool
+receipts. The human command queues behind the serial worker and the
+deadline defers if the command owns the callback. The native execution
+driver now submits a command with a deadline still outstanding.
+
+Memcheck on the driver passed all ten groups with zero errors and zero
+lost bytes, 912 bytes reachable. The installed iso210 failure/resume/
+publication scenario passed functionally under Valgrind with a longer
+terminal wait. Both runs closed all non-standard descriptors. The whole
+process still failed the memory gate. Three definite 80-byte allocations
+and one possible 1,104-byte allocation all have matching Pydantic stacks
+in a standalone interpreter. Each of the 36 captured extension return
+addresses differed by the same image load offset. The independent run
+also reported a possible 64-byte allocation and two uninitialized-value
+contexts. No project suppression was added.
+
+Reproduce the dependency baseline with the same installed interpreter:
+`valgrind --leak-check=full --show-leak-kinds=definite,indirect,possible --num-callers=24 <prefix>/bin/python -I tests/isolated_demo/developer/pydantic_memcheck_baseline.py`.
+Logs in build/cutover-ci-659cf5c3 include mem210-driver.log, mem210.log
+and pyd211.log. TLC and generated relation checks passed for timer
+transfer, execution registry, plugin publication, management and
+retirement under deadline-tlc-7LuUPC. No topology changes.
+
+Iso210 passed 153 focused tests including dialogue, control, Proactive,
+Dreaming and architectural boundaries. Iso211 keeps the additional
+registration option keyword-only for compatibility and passed 12 focused
+tests. Contract mypy passed 153 files. Formal inventory passed. Source
+gate no_known_blockers, release_ready=false, native executable SHA-256
+421bb2cdef845225ab62e0f55e688f98e717f347140ddcc84206243947e298f7.
+No production activation. Broader composition, performance and release
+acceptance remain open.

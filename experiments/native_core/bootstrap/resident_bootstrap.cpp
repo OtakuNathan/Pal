@@ -1581,10 +1581,11 @@ public:
           if(registration && registration->plugin == "sqlite_vec_l3" && registration->module == "pal.plugins.l3.native_review_facade" &&
              registration->version == "0.1.1" && registration->index_refresh) {
             tool_services_.candidates.push_back({"dreaming", "1.0.0", *dreaming_enabled, {}, true});
-            tool_options.control_reviews.emplace("dreaming",
+            tool_options.control_reviews.emplace(
+                "dreaming", ControlReviewBinding{"memory_dreaming",
                                                  [port = callback_](std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
                                                    return port->schedule(std::move(run), std::move(source), std::move(start), std::move(done));
-                                                 });
+                                                 }});
             tool_options.control_text.emplace("dreaming", [this](ControlTextAccess input, ControlTextJoin joined) -> int {
               if(!configuration_loop_ || !language_ || !language_->ports || !review_bound() || (swap_busy() && !input.maintenance) ||
                  review_selection_->provider != "sqlite_vec_l3" || input.endpoints.empty() || input.endpoints.size() > 2)

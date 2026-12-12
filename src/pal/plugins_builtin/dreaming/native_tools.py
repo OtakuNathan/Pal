@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import asdict
+from datetime import datetime, timezone
+import math
 import json
 from pathlib import Path
 
@@ -13,7 +15,7 @@ from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeadline, 
 from pal.memory.dreaming.catalog import DreamingCatalog, DreamingConfigurationError
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
-from pal.plugins.native_controls import TextControlAction, reply, review_receipt
+from pal.plugins.native_controls import TextControlAction, deadline_changed, reply, review_receipt
 from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER, SilentOnceSchedulerPort
@@ -28,17 +30,28 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
     # generation before opening this service, so no live run belongs to it.
     catalog.recover_interrupted()
 
+    def review_action(argv: list[str], config: dict, *, preview: bool = False) -> TextControlAction:
+        endpoints = (config["endpoint_id"] or None,)
+        if config["review_endpoint_id"] and config["review_endpoint_id"] != endpoints[0]:
+            endpoints += (config["review_endpoint_id"],)
+        return TextControlAction("memory_dreaming", "dreaming", args={"argv": argv, "config": config},
+                                 text_endpoints=endpoints, text_run=preview, review_request=not preview)
+
+    def review_wake() -> int | TextControlAction:
+        config, due = catalog.schedule()
+        if due is None:
+            return 0
+        seconds = (due - datetime.now(timezone.utc)).total_seconds()
+        if seconds > 0:
+            return min(2**31 - 1, math.ceil(seconds * 1000))
+        return review_action(["scheduled"], config)
+
     def command(invocation: ControlCommandInvocation) -> ControlAction:
         argv = list(invocation.argv) or ["status"]
         args: dict[str, object] = {"argv": argv}
         manual = argv == ["start"] or (argv[0] == "resume" and len(argv) <= 2)
         if manual or argv == ["start", "--dry-run"]:
-            config = catalog.inspect("config")
-            args["config"] = config
-            endpoints = (config["endpoint_id"] or None,)
-            if config["review_endpoint_id"] and config["review_endpoint_id"] != endpoints[0]:
-                endpoints += (config["review_endpoint_id"],)
-            return TextControlAction("memory_dreaming", "dreaming", args=args, text_endpoints=endpoints, text_run=not manual, review_request=manual)
+            return review_action(argv, catalog.inspect("config"), preview=not manual)
         if argv[0] == "configure":
             raw = invocation.raw_text.split(None, 2)
             material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
@@ -58,7 +71,13 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
             if action.reservation is None:
                 if action.args["config"] != catalog.inspect("config"):
                     raise RuntimeError("Dreaming configuration changed during admission")
-                result = catalog.reserve_manual(resume=operation == "resume", run_id=argv[1] if len(argv) > 1 else None)
+                if operation == "scheduled":
+                    due = catalog.claim_due(datetime.now(timezone.utc), expected=action.args["config"])
+                    if due.run_id is None:
+                        return
+                    result = {"status": "reserved", "run_id": due.run_id}
+                else:
+                    result = catalog.reserve_manual(resume=operation == "resume", run_id=argv[1] if len(argv) > 1 else None)
                 if result["status"] != "reserved":
                     await reply(action, json.dumps(result, ensure_ascii=False, indent=2))
                     return
@@ -93,6 +112,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
             try:
                 enabled = frozenset(item.endpoint_id for item in action.captures) if isinstance(action, TextControlAction) else frozenset()
                 result = catalog.configure(changes, enabled=enabled)
+                deadline_changed(action)
             except DreamingConfigurationError as exc:
                 await reply(action, f"Invalid dreaming configuration: {exc}")
                 return
@@ -102,8 +122,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
             await reply(action, "Dreaming execution is unavailable on this host. No run was started.")
             return
         if operation != "config" and result["enabled"]:
-            result["scheduler_ready"] = False
-            result["scheduler_diagnostic"] = "Schedule saved. Automatic execution is unavailable on this host."
+            result["scheduler_ready"] = True
         await reply(action, json.dumps(result, ensure_ascii=False, indent=2))
 
     async def reconcile(scheduler: SilentOnceSchedulerPort, routes: FacetDestinations) -> int:
@@ -112,6 +131,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
         return 0
 
     return FacetToolSession(
+        review_wake=review_wake,
         deadline=FacetDeadline(SILENT_ONCE_SCHEDULER, reconcile, nullcontext),
         control_commands=(ControlCommandSpec(name="dreaming", handler=command,
             description="Inspect or configure memory duplicate consolidation.",

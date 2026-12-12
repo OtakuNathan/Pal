@@ -90,9 +90,11 @@ class DreamingCatalog:
     def _status(self, db: sqlite3.Connection, config: DreamingConfig, run_id: str | None) -> dict[str, Any]:
         row = (db.execute("SELECT * FROM dreaming_runs WHERE run_id=?", (run_id,)).fetchone() if run_id
                else db.execute("SELECT * FROM dreaming_runs ORDER BY created_at DESC LIMIT 1").fetchone())
+        active = db.execute("SELECT run_id,config_json FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
         current = {"enabled": config.enabled, "current_configuration": asdict(config),
                    "next_due": self._setting(db, "dreaming_next_due") if config.enabled else None,
-                   "active_run_id": None, "active_configuration": None}
+                   "active_run_id": active[0] if active else None,
+                   "active_configuration": json.loads(active[1]) if active else None}
         if row is None:
             return {**current, "status": "not_found" if run_id else "idle", "generation_id": self._head(db)}
         return {**current, **{key: row[key] for key in ("run_id", "status", "source_generation", "created_at", "updated_at")},
@@ -147,14 +149,24 @@ class DreamingCatalog:
             raise ValueError("Dreaming deadline has no timezone")
         return instant
 
-    def claim_due(self, now: datetime) -> DreamingDeadline:
+    def schedule(self) -> tuple[dict[str, Any], datetime | None]:
+        with self.connection() as db:
+            config = self._configuration(db)
+            if not config.enabled:
+                return asdict(config), None
+            raw = self._setting(db, "dreaming_next_due")
+            if not raw or (due := datetime.fromisoformat(raw)).tzinfo is None:
+                raise RuntimeError("invalid Dreaming deadline")
+            return asdict(config), due
+
+    def claim_due(self, now: datetime, *, expected: dict[str, Any] | None = None) -> DreamingDeadline:
         """Called by the idle generation owner. Commit the slot and next wake together."""
         if now.tzinfo is None:
             raise ValueError("Dreaming clock has no timezone")
         now = now.astimezone(timezone.utc)
         with self.connection(write=True) as db:
             config = self._configuration(db)
-            if not config.enabled:
+            if not config.enabled or (expected is not None and expected != asdict(config)):
                 return DreamingDeadline(None)
             due = self._due(db, config, now)
             if due > now:

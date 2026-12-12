@@ -5,6 +5,7 @@ command registry or permission decision is retained by the language adapter.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
@@ -40,6 +41,7 @@ class _Delivery:
     replies: list[str]
     active: bool = True
     review: dict[str, Any] | None = None
+    changed: bool = False
 
 
 _delivery: ContextVar[_Delivery | None] = ContextVar("pal_plugin_delivery", default=None)
@@ -53,6 +55,13 @@ async def reply(action: ControlAction, text: str) -> None:
     if type(text) is not str or not text or "\0" in text:
         raise ValueError("invalid plugin control reply")
     delivery.replies.append(text)
+
+
+def deadline_changed(action: ControlAction) -> None:
+    delivery = _delivery.get()
+    if delivery is None or delivery.action is not action or not delivery.active:
+        raise RuntimeError("deadline wake outside control")
+    delivery.changed = True
 
 
 def review_receipt(action: TextControlAction, value: dict[str, Any] | None) -> None:
@@ -70,6 +79,18 @@ class Callbacks:
     commands: tuple[ControlCommandSpec, ...]
     actions: tuple[tuple[str, ControlActionSpec], ...]
     interactions: tuple[ControlInteractionSpec, ...] = ()
+
+    review_wake: Callable[[], int | TextControlAction] | None = None
+
+    def review_due(self, slot: int) -> str:
+        if self.review_wake is None:
+            raise ValueError("review wake unavailable")
+        result = self.review_wake()
+        if type(result) is int and 0 <= result < 2**31:
+            return json.dumps({"delay": result})
+        if not isinstance(result, TextControlAction) or result.action_kind != self.actions[slot - 1][0] or not result.review_request:
+            raise ValueError("invalid review wake")
+        return self._encode_action(result)
 
     def describe(self, owner: str) -> dict[str, Any]:
         commands, actions = [], []
@@ -174,6 +195,8 @@ class Callbacks:
                 if delivery.replies:
                     raise RuntimeError("mixed review and human delivery")
                 return json.dumps(delivery.review, allow_nan=False)
+            if delivery.changed and self.review_wake is not None:
+                return json.dumps({"replies": delivery.replies, "deadline_changed": True})
             return json.dumps({"replies": delivery.replies})
         except TextInvocationError as error:
             if mailbox is None:

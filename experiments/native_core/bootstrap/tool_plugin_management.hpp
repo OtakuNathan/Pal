@@ -84,7 +84,7 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, Transaction> unconfirmed{};
     std::vector<std::string> order{};
     struct Grant {
-      std::uint64_t mount, binding;
+      std::uint64_t mount, binding, review_slot = 0;
     };
     std::map<std::string, Grant> controls{};
     PublishPluginCommands publish_controls{};
@@ -94,8 +94,8 @@ struct NativeToolExecutionHost::Management {
     std::vector<model::replay::CatalogBinding> captured{};
     std::map<std::string, ControlTextOpen> control_text{};
     std::optional<TextLoan> loan{};
-    std::map<std::string, ControlReviewSchedule> control_reviews{};
-    bool review_pending = false;
+    std::map<std::string, ControlReviewBinding> control_reviews{};
+    bool review_pending = false, timer_control = false;
     std::optional<ControlReviewReply> review_reply{};
   };
   std::unique_ptr<State> state;
@@ -107,6 +107,52 @@ struct NativeToolExecutionHost::Management {
     std::uint64_t generation;
     std::string wire;
   };
+  std::uint64_t review_slot(PluginCommands const& group) const {
+    auto registration = state->control_reviews.find(group.owner);
+    if(registration != state->control_reviews.end())
+      for(auto const& action : group.actions)
+        if(action.kind == registration->second.kind && !action.require_confirmation && action.access == execution::GateMode::shared) return action.slot;
+    return 0;
+  }
+  // Service wake is a capability of the mounted review action. It never
+  // builds a human command or inherits a channel identity.
+  void review_deadline(std::uint64_t generation, int delay, std::function<void(int)> done) const {
+    auto found = std::ranges::find_if(state->controls, [](auto const& entry) { return entry.second.review_slot != 0; });
+    if(found == state->controls.end() || delay < 0) return done(delay);
+    auto retry = delay > 0 ? std::min(delay, 250) : 250;
+    if(state->review_pending || state->current || state->control_done) return done(retry);
+    auto owner = found->first;
+    auto grant = found->second;
+    ir::Json request{{"owner", owner}, {"binding", grant.binding}, {"slot", grant.review_slot}, {"operation", "review_due"}};
+    auto wire = request.dump();
+    auto code = state->host->submit_lane<ControlWork, std::string>(
+        {generation, std::move(wire)}, [port = continuation, generation, delay, retry, done, request = std::move(request), owner](std::string text) mutable {
+          auto& slot = *port->state;
+          if(slot.host->generation() != generation) return done(0);
+          auto value = ir::Json::parse(text, nullptr, false);
+          if(!value.is_object()) return done(-1);
+          if(value.contains("delay") && value["delay"].is_number_unsigned()) {
+            auto wake = value["delay"].get<std::uint64_t>();
+            if(wake > std::numeric_limits<int>::max()) return done(-1);
+            return done(!wake ? delay : !delay ? static_cast<int>(wake) : std::min(delay, static_cast<int>(wake)));
+          }
+          if(slot.review_pending || slot.current || slot.control_done) return done(retry);
+          auto registered = slot.control_reviews.find(owner);
+          if(registered == slot.control_reviews.end() || !value.contains("kind") || value["kind"] != registered->second.kind || !value.contains("scope") ||
+             value["scope"] != owner || !value.contains("review_request") || value["review_request"] != true || !value.contains("confirm") ||
+             value["confirm"] != false || !value.contains("text_endpoints") || value.contains("text_run"))
+            return done(-1);
+          request["operation"] = "execute";
+          request["action"] = std::move(value);
+          slot.timer_control = true;
+          slot.control_done = [port, done = std::move(done), retry](PluginControlReply result) {
+            port->state->timer_control = false;
+            done(result.ok ? retry : -1);
+          };
+          port->resolve_endpoints(std::move(request));
+        });
+    if(code != Enqueue::queued) done(code == Enqueue::full ? retry : -1);
+  }
   void deliver_control(PluginControlReply reply) const {
     state->captured.clear();
     auto done = std::exchange(state->control_done, {});
@@ -153,11 +199,14 @@ struct NativeToolExecutionHost::Management {
     }
     ir::Json request{
         {"operation", "execute"}, {"owner", call.owner}, {"binding", call.binding_generation}, {"slot", grant->slot}, {"action", std::move(action)}};
+    resolve_endpoints(std::move(request));
+  }
+  void resolve_endpoints(ir::Json request) const {
     auto& payload = request["action"];
     if(!payload.contains("text_endpoints")) return execute_control(std::move(request));
     auto queries = std::move(payload["text_endpoints"]);
     payload.erase("text_endpoints");
-    if(!queries.is_array() || queries.empty() || queries.size() > 2 || !state->control_captures.contains(call.owner))
+    if(!queries.is_array() || queries.empty() || queries.size() > 2 || !state->control_captures.contains(request["owner"].get<std::string>()))
       return control_finish({false, "Plugin endpoint capture refused."});
     std::vector<std::optional<std::string>> names;
     for(auto const& query : queries) {
@@ -206,12 +255,14 @@ struct NativeToolExecutionHost::Management {
   void end_review(ir::Json request, std::optional<ControlTextFault> failure) const {
     if(!failure) {
       state->review_pending = false;
+      if(state->host->deadline_changed_) state->host->deadline_changed_(true);
       return state->host->release_continuation();
     }
     request["review_failure"] = std::move(failure->diagnostic);
     auto queued = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {
       if(wire.empty()) std::fputs("Review failure recording unconfirmed.\n", stderr);
       port->state->review_pending = false;
+      if(port->state->host->deadline_changed_) port->state->host->deadline_changed_(true);
       port->state->host->release_continuation();
     });
     if(queued != Enqueue::queued) {
@@ -232,7 +283,7 @@ struct NativeToolExecutionHost::Management {
     request["reservation"] = reservation;
     auto run = reservation["run"].get<std::string>();
     auto settle = [port = continuation, request](std::optional<ControlTextFault> failure) mutable { port->end_review(std::move(request), std::move(failure)); };
-    auto code = schedule->second(
+    auto code = schedule->second.schedule(
         run, reservation["source"].get<std::string>(),
         [port = continuation, request = std::move(request), bindings = std::move(state->captured)](std::string profile, ControlReviewReturn send) mutable {
           auto& slot = *port->state;
@@ -293,8 +344,9 @@ struct NativeToolExecutionHost::Management {
     }
     auto input = request.dump();
     auto admitted = state->host->submit_lane<ControlWork, std::string>(
-        {state->host->generation(), std::move(input)}, [port = continuation, reserve, review = request.contains("review_profile"),
-                                                        request = reserve ? std::move(request) : ir::Json{}](std::string wire) mutable {
+        {state->host->generation(), std::move(input)},
+        [port = continuation, reserve, allow_wake = state->control_reviews.contains(request["owner"].get<std::string>()),
+         review = request.contains("review_profile"), request = reserve ? std::move(request) : ir::Json{}](std::string wire) mutable {
           auto response = ir::Json::parse(wire, nullptr, false);
           if(response.is_object() && response.contains("text_failure")) {
             auto& failure = response["text_failure"];
@@ -306,6 +358,9 @@ struct NativeToolExecutionHost::Management {
             if(text.find('\0') != std::string::npos) return port->control_finish({false, "Invalid plugin text failure diagnostic."});
             return port->control_finish({false, std::move(text)});
           }
+          if(allow_wake && response.is_object() && response.contains("deadline_changed") && response["deadline_changed"] == true &&
+             port->state->host->deadline_changed_)
+            port->state->host->deadline_changed_(true);
           if(reserve && response.is_object() && response.contains("reservation"))
             return port->schedule_review(std::move(request), std::move(response["reservation"]));
           if(review && response.is_object() && response.contains("evidence")) {

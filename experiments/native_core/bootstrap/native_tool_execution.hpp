@@ -66,6 +66,10 @@ using ControlReviewReply = std::variant<ControlTextFault, ControlReviewUnchanged
 using ControlReviewReturn = std::function<void(ControlReviewReply)>;
 using ControlReviewStart = std::function<Enqueue(std::string, ControlReviewReturn)>;
 using ControlReviewSchedule = std::function<Enqueue(std::string, std::string, ControlReviewStart, ControlTextJoin)>;
+struct ControlReviewBinding {
+  std::string kind;
+  ControlReviewSchedule schedule;
+};
 struct NativeToolHostOptions {
   std::vector<NativeToolSpec> native_tools;
   std::unique_ptr<ToolFacet> facet{};
@@ -84,7 +88,7 @@ struct NativeToolHostOptions {
   ResolvePluginAction resolve_action{};
   std::map<std::string, ControlTextCapture> control_captures{};
   std::map<std::string, ControlTextOpen> control_text{};
-  std::map<std::string, ControlReviewSchedule> control_reviews{};
+  std::map<std::string, ControlReviewBinding> control_reviews{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };

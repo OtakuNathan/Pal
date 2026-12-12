@@ -1114,8 +1114,13 @@ void test_control_capture() {
     std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
       auto value = manifest(1, true);
       value.manageable = {"weather"};
+      value.service_deadline = true;
       value.controls.push_back({"weather", 0, 1, {}, {{"inspect", 1}}});
       return value;
+    }
+    int service_deadline(std::uint64_t generation, n::channel::TaskDestinations) noexcept override {
+      check(generation == 1);
+      return 91;
     }
     std::string control(std::uint64_t generation, std::string wire) noexcept override {
       check(generation == 1);
@@ -1153,6 +1158,9 @@ void test_control_capture() {
         return n::Enqueue::queued;
       };
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    int wake = 0;
+    auto due = host->bind_deadline([](bool enabled) { check(enabled); });
+    check(due({}, [&](int delay) { wake = delay; }) == n::Enqueue::queued);
     std::optional<b::PluginControlReply> reply;
     check(host->control_port()(b::PluginCommandCall{"weather", "inspect", 9, 1, 1, {}}, scenario.starts_with("loan") ? "/run" : "/inspect",
                                [&](b::PluginControlReply value) {
@@ -1160,6 +1168,7 @@ void test_control_capture() {
                                  reply.emplace(std::move(value));
                                }) == n::Enqueue::queued);
     uv_run(&loop, UV_RUN_DEFAULT);
+    check(wake == 91);
     bool drained = false;
     if(scenario == "denied" || scenario == "busy") check(reply && !reply->ok && !pending);
     else {

@@ -76,7 +76,7 @@ def test_dreaming_installed_controls():
                 split = json.loads(send('configure {"review_endpoint_id":"mirror-offline"}'))
                 assert split["current_configuration"]["review_endpoint_id"] == "mirror-offline"
                 enabled = json.loads(send("enable"))
-                assert enabled["enabled"] and enabled["next_due"] and enabled["scheduler_ready"] is False
+                assert enabled["enabled"] and enabled["next_due"] and enabled["scheduler_ready"] is True
                 assert json.loads(send("disable"))["next_due"] is None
                 with sqlite3.connect(root / "memory/archive.sqlite3") as db:
                     assert db.execute("SELECT count(*) FROM dreaming_runs").fetchone() == (0,)
@@ -184,6 +184,9 @@ def test_dreaming_coalesces_slots_atomically(tmp_path):
     assert status["current_configuration"]["cron"] == "0 3 * * *"
     with storage.connection(write=True) as db:
         db.execute("DROP TRIGGER fail_due")
+    stale = {**catalog.inspect("config"), "neighbors": 42}
+    assert catalog.claim_due(now, expected=stale).run_id is None
+    assert catalog.schedule()[1].isoformat() == due
     receipt = DreamingCatalog(root).claim_due(now)
     assert receipt.run_id and catalog.claim_due(now).run_id is None
     with storage.connection() as db:
@@ -305,6 +308,8 @@ def test_dreaming_manual_reservation_and_resume(tmp_path):
     first = catalog.scheduled_input(run)
     catalog.configure({"neighbors": 8})
     assert catalog.scheduled_input(run) == first
+    status = catalog.inspect("status")
+    assert status["active_run_id"] == run and status["active_configuration"] == json.loads(first.captured)
     catalog.preparation_failed(first, RuntimeError("provider refused"))
     assert "provider refused" in catalog.inspect("status", run)["report"]["error"]
     assert catalog.reserve_manual(resume=True) == reservation
@@ -396,3 +401,53 @@ def test_dreaming_handoff_failure_matches_exact_attempt(tmp_path):
     assert catalog.inspect("status", run)["status"] == "publishing"
     catalog.handoff_failed(run, current.source, current.updated_at, "publication refused")
     assert catalog.inspect("status", run)["report"]["error"] == "publication refused"
+
+
+def test_installed_dreaming_wakes_without_proactive():
+    import time
+    from pal.memory.dreaming.catalog import DreamingCatalog
+    from pal.memory.storage import MemoryStorage
+
+    calls = []
+
+    def respond(req):
+        if "input" in req:
+            return {"embeddings": [[1., 2., 3.] for _ in req["input"]]}
+        calls.append(req)
+        return _merge_reply(req, len(calls))
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+
+            def configure(root, db):
+                with (root / "config.toml").open("a") as stream:
+                    stream.write(f'\n[memory]\nembedding_ollama_local_base_url="http://127.0.0.1:{server.server_port}"\n')
+                db.execute("UPDATE llm_endpoints SET context_window=65536, max_output_tokens=16384")
+
+            with installed_services(root, url, "dreaming", memory=True, public_cli=True, channel_fixture=configure):
+                result = _send_socket_turn(root / "pal.sock", "/dreaming enable")
+                assert "scheduler_ready" in str(result), result
+            catalog = DreamingCatalog(root)
+            with catalog.connection(write=True) as db:
+                db.execute("UPDATE memory_settings SET value='2020-01-01T00:00:00+00:00' WHERE key='dreaming_next_due'")
+            with installed_services(root, url, "dreaming", memory=True, public_cli=True, restart=True) as proc:
+                end = time.monotonic() + 12
+                while time.monotonic() < end:
+                    status = catalog.inspect("status")
+                    if status["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(.05)
+                assert status["status"] == "completed", (status, len(calls), proc.poll())
+                assert status["report"]["merged_groups"] == 1 and len(calls) == 2
+                assert MemoryStorage(root, read_only=True).current() == status["report"]["generation_id"]
+                assert status["next_due"] > "2020-01-01"
+            with installed_services(root, url, "dreaming", memory=True, public_cli=True, restart=True):
+                assert "completed" in str(_send_socket_turn(root / "pal.sock", "/dreaming status"))
+                with catalog.connection() as db:
+                    assert db.execute("SELECT count(*) FROM dreaming_runs WHERE slot IS NOT NULL").fetchone()[0] == 1
+                assert len(calls) == 2
+    finally:
+        server.shutdown()
+        server.server_close()

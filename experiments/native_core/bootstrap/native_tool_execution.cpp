@@ -332,7 +332,7 @@ struct SharedFacetState {
   // The owner loop accounts for accepted calls, including jobs still queued
   // on the worker and delivery handles retained by history publication.
   struct Pins {
-    std::size_t count{};
+    std::size_t count{}, deadlines{};
     std::function<void(std::uint64_t)> retired;
   };
   std::map<std::uint64_t, Pins> pins;
@@ -344,6 +344,10 @@ struct SharedFacetState {
     auto done = std::move(found->second.retired);
     pins.erase(found);
     if(alive.load(std::memory_order_acquire)) done(generation);
+  }
+  void release_deadline(std::uint64_t generation) noexcept {
+    --pins.find(generation)->second.deadlines;
+    release_generation(generation);
   }
   void retire(std::uint64_t generation, std::function<void(std::uint64_t)> done) noexcept {
     auto found = pins.find(generation);
@@ -1192,9 +1196,10 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
       auto found = registry.entries.find(id);
       if(found == registry.entries.end() || !found->second.attached || group.binding_generation != host->generation() || registry.controls.contains(id))
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid human control owner"};
+      auto review_slot = host->management_->review_slot(group);
       auto published = registry.publish_controls(std::move(group), {});
       if(published.code != execution::GateCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "plugin command registration refused"};
-      registry.controls.emplace(id, Management::State::Grant{published.mount, host->generation()});
+      registry.controls.emplace(id, Management::State::Grant{published.mount, host->generation(), review_slot});
     }
     for(auto const& [id, info] : host->management_->state->channels.providers)
       host->management_->state->entries.try_emplace(
@@ -1556,10 +1561,11 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
       if(name != id && !seen.contains(name)) return ToolHostError{ToolHostCode::invalid_manifest, "unrelated plugin control missing"};
     if(prior != registry->controls.end()) update.previous_mount = prior->second.mount;
     if(update.previous_mount || update.binding_generation) {
+      auto review_slot = management_->review_slot(update);
       auto receipt = registry->publish_controls(std::move(update), commit_events);
       if(receipt.code != execution::GateCode::ok && !event_error) return ToolHostError{ToolHostCode::facet_error, "plugin command publication refused"};
       if(!event_error) {
-        if(receipt.mount) registry->controls.emplace(id, Management::State::Grant{receipt.mount, next->generation_});
+        if(receipt.mount) registry->controls.emplace(id, Management::State::Grant{receipt.mount, next->generation_, review_slot});
         else registry->controls.erase(id);
       }
     } else commit_events();
@@ -1628,11 +1634,17 @@ Enqueue NativeToolExecutionHost::submit_deadline(channel::TaskDestinations route
   const auto id = generation();
   auto& state = impl_->shared_facet_;
   ++state->pins[id].count;
+  ++state->pins[id].deadlines;
   auto code = submit_lane<DeadlineWork, int>({id, std::move(routes)}, [port = management_->continuation, id, done = std::move(done)](int delay) mutable {
-    port->state->host->impl_->shared_facet_->release_generation(id);
-    if(port->state->host->generation() == id) done(delay);
+    // A review wake reads the same physical generation on a second FF
+    // job. Retire the original pin only once that job has joined too.
+    if(port->state->host->generation() != id) return port->state->host->impl_->shared_facet_->release_deadline(id);
+    port->review_deadline(id, delay, [port, id, done = std::move(done)](int next) {
+      port->state->host->impl_->shared_facet_->release_deadline(id);
+      if(port->state->host->generation() == id) done(next);
+    });
   });
-  if(code != Enqueue::queued) state->release_generation(id);
+  if(code != Enqueue::queued) state->release_deadline(id);
   return code;
 }
 Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::string text, PluginControlDone done) const noexcept {
@@ -1647,7 +1659,10 @@ Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::s
     return Enqueue::invalid;
   // Human control ingress already owns the idle route. Keep exclusive
   // access from parse through terminal delivery, even for shared handlers.
-  if(registry.current || registry.control_done || std::ranges::any_of(impl_->shared_facet_->pins, [](auto const& row) { return row.second.count != 0; }))
+  // Deadline jobs also pin retirement but share this serial FF lane.
+  // A control queues behind them and takes priority over a pending wake.
+  if(registry.current || registry.control_done ||
+     std::ranges::any_of(impl_->shared_facet_->pins, [](auto const& row) { return row.second.count != row.second.deadlines; }))
     return Enqueue::full;
   registry.control_done = std::move(done);
   if(prepared) {
@@ -1678,7 +1693,7 @@ Enqueue NativeToolExecutionHost::submit_call(ToolCallRequest request, std::funct
   if(!impl_) return Enqueue::closed;
   auto caller = uv_thread_self();
   if(!uv_thread_equal(&caller, &impl_->owner_)) return Enqueue::invalid;
-  if(management_ && management_->state->control_done) return Enqueue::full;
+  if(management_ && management_->state->control_done && !management_->state->timer_control) return Enqueue::full;
   return impl_->submit(std::move(request), std::move(finish), management_ ? std::optional{management_->continuation} : std::nullopt);
 }
 

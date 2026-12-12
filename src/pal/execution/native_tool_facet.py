@@ -35,7 +35,7 @@ from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 if TYPE_CHECKING:
     from pal.control.contracts import ControlCommandSpec, ControlInteractionSpec
     from pal.core.control_action_registry import ControlActionSpec
-    from pal.plugins.native_controls import Callbacks
+    from pal.plugins.native_controls import Callbacks, TextControlAction
     from pal.execution.contracts import CapabilityResult
     from pal.foundation.artifact import StoredArtifact
     from pal.shared.result_snapshot import ResultSnapshotRef
@@ -263,6 +263,7 @@ class FacetToolSession:
     publication: FacetPublication | None = None
     observer: FacetObserver | None = None
     artifact_consumers: Mapping[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] = field(default_factory=dict)
+    review_wake: Callable[[], int | TextControlAction] | None = field(default=None, kw_only=True)
     deadline: FacetDeadline | None = None
     deadline_port: tuple[PortKey[object], object] | None = None
 
@@ -612,12 +613,14 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         raise ValueError("duplicate tool alias across providers")
     consumers = {}
     if isinstance(result, FacetToolSession):
+        if result.review_wake is not None and (entry not in session.service_providers or not result.control_action_handlers or not callable(result.review_wake)):
+            raise ValueError("review deadlines require an installed service action")
         if result.control_commands or result.control_action_handlers or result.control_interactions:
             if entry not in session.control_providers:
                 raise ValueError("human controls require the installed core:control port")
             from pal.plugins.native_controls import Callbacks
             session.controls[entry] = Callbacks(session.generation, tuple(result.control_commands),
-                                                tuple(result.control_action_handlers.items()), tuple(result.control_interactions))
+                                                tuple(result.control_action_handlers.items()), tuple(result.control_interactions), result.review_wake)
         if result.publication is not None or result.observer is not None:
             if entry not in session.service_providers:
                 raise ValueError("publications require an installed service")
@@ -873,7 +876,7 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
     }
     if turn_destinations:
         described["turn_destinations"] = True
-    if session.bound_deadlines:
+    if session.bound_deadlines or any(table.review_wake is not None for table in session.controls.values()):
         described["service_deadline"] = True
         described["deadline_writes"] = sorted(
             alias for task, _ in session.bound_deadlines for alias in task.writes
@@ -1057,6 +1060,8 @@ def invoke_control_generation(root: str, generation: int, wire: str) -> str:
         slot = request["slot"]
         if callbacks.generation != request["binding"] or type(slot) is not int or slot < 1:
             raise ValueError("invalid control callback binding")
+        if request["operation"] == "review_due":
+            return callbacks.review_due(slot)
         if request["operation"] == "interaction":
             return callbacks.interact(slot, request)
         if request["operation"] == "parse":
