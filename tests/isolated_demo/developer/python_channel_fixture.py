@@ -290,6 +290,8 @@ def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str,
 def take_input(ticket: str):
     value = _registry.take_input(ticket)
     mode = os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE")
+    if value is not None and mode == "input-exception":
+        raise RuntimeError("private-fixture-internal-error")
     if value is not None and mode == "bad-input":
         return ("bad",)
     if value is not None and mode == "stale-token" and value[1] == "python-private-1":
@@ -327,3 +329,9 @@ def take_receipt(ticket: str):
 
 def close_queue(ticket: str) -> int:
     return _registry.close_queue(ticket)
+
+# Missing required ports must prevent even a partial provider opening.
+if os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "missing-close":
+    del close_queue
+elif os.environ.get("PAL_NATIVE_CHANNEL_FIXTURE_MODE") == "noncallable-close":
+    close_queue = None

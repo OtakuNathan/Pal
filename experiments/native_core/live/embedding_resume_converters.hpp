@@ -1,4 +1,7 @@
 #pragma once
+namespace portal {
+using EmbeddingBackend = py_backend;
+}
 #include "embedding_facet_converters.hpp"
 namespace portal {
 template <> struct py_backend::converter<migration::Receipt> {

@@ -148,3 +148,32 @@ def test_existing_read_only_manager_preserves_scope_and_ttl(native_module, fixtu
 
 
 
+
+
+def test_partial_row_conversion_releases_unpublished_tuple(native_module, fixture_db):
+    import sqlite3
+
+    repository = ArtifactRepository()
+    for name in ("first", "second"):
+        repository.upsert_record(ArtifactRecord(
+            name, "scope", "turn", "text", "local", "résumé.txt", "/opaque",
+            "text/plain", 12, status="ready", summary="clean",
+        ))
+    owner = native_module.ArtifactReadRepository(1, str(fixture_db.db_path))
+    with sqlite3.connect(fixture_db.db_path) as connection:
+        connection.execute("UPDATE artifact_records SET summary=CAST(x'FF' AS TEXT) WHERE artifact_id='second'")
+    with pytest.raises(RuntimeError, match="portal Python string conversion failed"):
+        owner.query(0, "second", "")
+    assert owner.query(0, "first", "")[2][0][0] == "first"
+    with sqlite3.connect(fixture_db.db_path) as connection:
+        connection.execute("UPDATE artifact_records SET summary='fixed' WHERE artifact_id='second'")
+    assert owner.query(0, "second", "")[2][0][12] == "fixed"
+
+
+def test_invalid_mutation_shape_never_calls_repository(native_module, fixture_db):
+    owner = native_module.ArtifactWriteRepository(native_module.ARTIFACT_WRITE_REPOSITORY_ENABLED, str(fixture_db.db_path))
+    for fields in ((None,), ("name", 2**100), ("bad\ud800",), ("",) * 20, ["not-a-tuple"]):
+        with pytest.raises(TypeError):
+            owner.mutate(0, fields, "")
+    assert owner.status()[0] == 0
+    assert ArtifactRepository().list_records() == ()

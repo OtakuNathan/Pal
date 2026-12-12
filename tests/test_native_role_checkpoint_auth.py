@@ -490,3 +490,24 @@ def test_actual_selected_manager_checkpoint_storage_uses_public_owner(opener, mo
     finally:
         from shutil import rmtree
         rmtree(fixture.runtime_root)
+
+
+def test_guard_conversion_rejection_preserves_proxy_identity(native_module):
+    guard = native_module.RoleCheckpointAuthentication
+    for version in (-1, 2**64, "6", None):
+        with pytest.raises(TypeError):
+            guard(version)
+    with pytest.raises(TypeError):
+        guard(version=6)
+    owner = guard.__new__(guard)
+    with pytest.raises(RuntimeError):
+        owner.admit_public("data")
+    with pytest.raises(TypeError):
+        owner.__init__(-1)
+    owner.__init__(0)
+    with pytest.raises(RuntimeError):
+        owner.__init__(6)
+    for args in ((), ("one", "two"), (None,), ("bad\ud800",)):
+        with pytest.raises(TypeError):
+            owner.admit_public(*args)
+    assert owner.admit_public("a\0b") == (1, "", "")

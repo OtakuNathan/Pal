@@ -1132,6 +1132,7 @@ namespace portal::pal_live {
 #include "role_recall_ledger_converters.hpp"
 #include "artifact_read_converters.hpp"
 #include "artifact_write_converters.hpp"
+#include "mixed_receipt_converters.hpp"
 #include "memory_recall_binding.inc"
 #endif
 

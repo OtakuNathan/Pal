@@ -1,7 +1,7 @@
 #pragma once
-namespace portal {
-template <> struct py_backend::converter<artifact_read_py::Mutation> {
-  static optional<artifact_read_py::Mutation> from(context_t& ctx, PyObject* raw) {
+namespace portal::image {
+template <> struct Codec<artifact_read_py::Mutation> {
+  static optional<artifact_read_py::Mutation> from(PyObject* raw) noexcept {
     if(!PyTuple_CheckExact(raw)) return {};
     artifact_read_py::Mutation value;
     const auto size = PyTuple_GET_SIZE(raw);
@@ -10,7 +10,7 @@ template <> struct py_backend::converter<artifact_read_py::Mutation> {
     for(Py_ssize_t i = 0; i < size; ++i) {
       auto* item = PyTuple_GET_ITEM(raw, i);
       if(PyUnicode_CheckExact(item)) {
-        auto text = converter<std::string>::from(ctx, item);
+        auto text = Codec<std::string>::from(item);
         if(!text) return {};
         value.fields.emplace_back(std::move(*text));
       } else if(PyLong_CheckExact(item)) {
@@ -22,13 +22,12 @@ template <> struct py_backend::converter<artifact_read_py::Mutation> {
     return value;
   }
 };
-template <> struct py_backend::converter<artifact_read_py::WriteReceipt> {
-  static PyObject* to(context_t& ctx, artifact_read_py::WriteReceipt value) {
-    py_backend::object_ref read(history_py_detail::checked(converter<artifact_read_py::Receipt>::to(ctx, {value.code, value.system, std::move(value.rows)})),
-                                py_backend::ref_policy::owned);
-    auto* rows = PyTuple_GET_ITEM(read.get(), 2);
-    return history_py_detail::checked(Py_BuildValue("(iiiiLO)", static_cast<int>(value.code), value.system, value.cleanup, static_cast<int>(value.extent),
-                                                    static_cast<long long>(value.count), rows));
+template <> struct Codec<artifact_read_py::WriteReceipt> {
+  static Object to(artifact_read_py::WriteReceipt value) noexcept {
+    auto rows = artifact_rows({value.code, value.system, std::move(value.rows)});
+    if(!rows) return {};
+    return receipt(static_cast<int>(value.code), value.system, value.cleanup, static_cast<int>(value.extent), static_cast<long long>(value.count),
+                   std::move(rows));
   }
 };
 }

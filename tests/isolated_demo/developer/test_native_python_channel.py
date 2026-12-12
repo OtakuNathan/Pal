@@ -178,7 +178,7 @@ def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, pr
 
 
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image"])
-@pytest.mark.parametrize("mode", ["normal", "bad-input", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
+@pytest.mark.parametrize("mode", ["normal", "bad-input", "input-exception", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
                                   "start-failure", "quiesce-failure", "stop-failure"])
 def test_optional_python_physical_edge(tmp_path, provider, mode, host):
     build = _build()
@@ -252,7 +252,10 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         if mode != "normal":
             assert result.returncode == 1, (messages, result.stderr)
             assert not any(item["event"] == "closed" for item in messages), json.dumps(messages)
-            if mode in {"bad-input", "stale-token"}:
+            if mode == "input-exception":
+                assert "Portal language operation refused" in result.stderr
+                assert "private-fixture-internal-error" not in result.stdout + result.stderr
+            if mode in {"bad-input", "input-exception", "stale-token"}:
                 assert not seen
             else:
                 assert len(seen) == 1
@@ -915,3 +918,19 @@ def native_registration():
         lifecycle = [json.loads(line) for line in (root / "physical-lifecycle.jsonl").read_text().splitlines()]
         assert [e["phase"] for e in lifecycle] == ["start", "render", "render", "render", "quiesce", "stop"]
         assert len({e["ticket"] for e in lifecycle}) == 1
+
+@pytest.mark.parametrize("mode", ["missing-close", "noncallable-close"])
+def test_missing_required_queue_port_refuses_before_open(tmp_path, provider, mode):
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    registry = _language_registry(tmp_path / "language.json")
+    result = subprocess.run(_native_image_args(_build(), root, registry),
+                            env=_edge_environment(mode), timeout=30, text=True, capture_output=True)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "Portal language operation refused" in result.stderr
+    assert not seen and not (root / "physical-lifecycle.jsonl").exists()
+    assert all(json.loads(line)["event"] != "ready" for line in result.stdout.splitlines())

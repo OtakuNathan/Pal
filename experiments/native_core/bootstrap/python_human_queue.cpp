@@ -8,7 +8,10 @@
 #include <thread>
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
 #include "portal/portal.h"
-#include "portal/backends/python.h"
+#include "python_import.hpp"
+namespace portal {
+using EmbeddingBackend = CheckedPython;
+}
 #include "../live/embedding_facet_converters.hpp"
 
 namespace b = pal::native_v1::bootstrap;
@@ -19,10 +22,10 @@ namespace recall = pal::native_v1::memory::recall;
 namespace review = pal::native_v1::memory::review_coordinator;
 namespace portal {
 namespace {
-using Backend = py_backend;
-using Ref = Backend::object_ref;
+using Backend = CheckedPython;
+using Ref = image::Object;
 PyObject* string_tuple(Backend::context_t& ctx, std::vector<std::string> values) {
-  Ref items(PyTuple_New(static_cast<Py_ssize_t>(values.size())), Backend::ref_policy::owned);
+  Ref items(PyTuple_New(static_cast<Py_ssize_t>(values.size())));
   if(!items) return nullptr;
   for(std::size_t i = 0; i < values.size(); ++i) {
     auto* item = Backend::converter<std::string>::to(ctx, std::move(values[i]));
@@ -66,7 +69,7 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       std::move(frame));
 }
 }
-template <> struct py_backend::converter<b::PluginTextRead> {
+template <> struct CheckedPython::converter<b::PluginTextRead> {
   static optional<b::PluginTextRead> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2) return {};
     auto ticket = string_value(ctx, PyTuple_GET_ITEM(row, 0));
@@ -97,7 +100,7 @@ template <> struct py_backend::converter<b::PluginTextRead> {
     return read;
   }
 };
-template <> struct py_backend::converter<b::TextRunResult> {
+template <> struct CheckedPython::converter<b::TextRunResult> {
   static PyObject* to(context_t& ctx, b::TextRunResult value) {
     namespace n = pal::native_v1;
     auto text = [&](std::string part) { return converter<std::string>::to(ctx, std::move(part)); };
@@ -181,14 +184,14 @@ template <> struct py_backend::converter<b::TextRunResult> {
     return Py_BuildValue("(sssN)", "failure", extent, kind, text(std::move(detail)));
   }
 };
-template <> struct py_backend::converter<b::TaskSelection> {
+template <> struct CheckedPython::converter<b::TaskSelection> {
   static PyObject* to(context_t& ctx, b::TaskSelection value) {
     auto text = [&](std::string part) { return converter<std::string>::to(ctx, std::move(part)); };
     return Py_BuildValue("(NNNNNN)", text(std::move(value.id)), text(std::move(value.token)), value.input ? text(std::move(*value.input)) : Py_NewRef(Py_None),
                          text(std::move(value.route.endpoint)), text(std::move(value.route.channel)), text(std::move(value.route.scope)));
   }
 };
-template <> struct py_backend::converter<b::TaskEventBinding> {
+template <> struct CheckedPython::converter<b::TaskEventBinding> {
   static optional<b::TaskEventBinding> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2) return {};
     auto* fd = PyTuple_GET_ITEM(row, 0);
@@ -205,7 +208,7 @@ template <> struct py_backend::converter<b::TaskEventBinding> {
     return b::TaskEventBinding{static_cast<int>(number), std::move(*id)};
   }
 };
-template <> struct py_backend::converter<b::TaskRead> {
+template <> struct CheckedPython::converter<b::TaskRead> {
   static optional<b::TaskRead> from(context_t& ctx, PyObject* row) {
     if(PyLong_CheckExact(row)) {
       auto code = unsigned_value(row);
@@ -260,13 +263,13 @@ template <> struct py_backend::converter<b::TaskRead> {
                                      {std::move(fields[3]), std::move(fields[4]), std::move(fields[5]), std::move(fields[6]), {}}}};
   }
 };
-template <> struct py_backend::converter<mutation::Request> {
+template <> struct CheckedPython::converter<mutation::Request> {
   static PyObject* to(context_t& ctx, mutation::Request request) {
     return Py_BuildValue("(INN)", static_cast<unsigned>(request.action), converter<std::string>::to(ctx, std::move(request.provider)),
                          converter<std::string>::to(ctx, std::move(request.payload)));
   }
 };
-template <> struct py_backend::converter<mutation::Reply> {
+template <> struct CheckedPython::converter<mutation::Reply> {
   static optional<mutation::Reply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
     auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
@@ -283,7 +286,7 @@ template <> struct py_backend::converter<mutation::Reply> {
         static_cast<mutation::Evidence>(*code), std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]), std::move(fields[4])};
   }
 };
-template <> struct py_backend::converter<recall::Query> {
+template <> struct CheckedPython::converter<recall::Query> {
   static PyObject* to(context_t& ctx, recall::Query value) {
     auto text = [&](std::string field) { return converter<std::string>::to(ctx, std::move(field)); };
     auto strings = [&](std::vector<std::string> values) { return string_tuple(ctx, std::move(values)); };
@@ -292,7 +295,7 @@ template <> struct py_backend::converter<recall::Query> {
                          strings(std::move(value.topic_scope)), value.kind ? text(std::move(*value.kind)) : Py_NewRef(Py_None), value.limit);
   }
 };
-template <> struct py_backend::converter<recall::FacetReply> {
+template <> struct CheckedPython::converter<recall::FacetReply> {
   static optional<recall::FacetReply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 5 || !PyBool_Check(PyTuple_GET_ITEM(row, 0))) return {};
     std::array<std::string, 4> fields;
@@ -306,9 +309,9 @@ template <> struct py_backend::converter<recall::FacetReply> {
     return recall::FacetReply{PyTuple_GET_ITEM(row, 0) == Py_True, std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3])};
   }
 };
-template <> struct py_backend::converter<b::ReviewEmbeddingConfiguration> {
+template <> struct CheckedPython::converter<b::ReviewEmbeddingConfiguration> {
   static PyObject* to(context_t& ctx, b::ReviewEmbeddingConfiguration value) {
-    Ref urls(PyTuple_New(static_cast<Py_ssize_t>(value.remote_urls.size())), Backend::ref_policy::owned);
+    Ref urls(PyTuple_New(static_cast<Py_ssize_t>(value.remote_urls.size())));
     if(!urls) return nullptr;
     for(std::size_t i = 0; i < value.remote_urls.size(); ++i) {
       auto* url = Backend::converter<std::string>::to(ctx, std::move(value.remote_urls[i]));
@@ -321,7 +324,7 @@ template <> struct py_backend::converter<b::ReviewEmbeddingConfiguration> {
         Backend::converter<std::string>::to(ctx, std::move(value.local_url)), urls.release(), value.local_timeout, value.remote_timeout, value.cooldown);
   }
 };
-template <> struct py_backend::converter<b::ReviewBindingProof> {
+template <> struct CheckedPython::converter<b::ReviewBindingProof> {
   static optional<b::ReviewBindingProof> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
     auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
@@ -333,7 +336,7 @@ template <> struct py_backend::converter<b::ReviewBindingProof> {
                                  PyTuple_GET_ITEM(row, 4) == Py_True,      std::move(*diagnostic)};
   }
 };
-template <> struct py_backend::converter<b::ReviewSourceReceipt> {
+template <> struct CheckedPython::converter<b::ReviewSourceReceipt> {
   static optional<b::ReviewSourceReceipt> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2) return {};
     auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
@@ -342,9 +345,9 @@ template <> struct py_backend::converter<b::ReviewSourceReceipt> {
     return b::ReviewSourceReceipt{static_cast<review::FacetCode>(*code), std::move(*diagnostic)};
   }
 };
-template <> struct py_backend::converter<review::FacetRequest> {
+template <> struct CheckedPython::converter<review::FacetRequest> {
   static PyObject* to(context_t& ctx, review::FacetRequest value) {
-    Ref refs(PyTuple_New(static_cast<Py_ssize_t>(value.refs.size())), Backend::ref_policy::owned);
+    Ref refs(PyTuple_New(static_cast<Py_ssize_t>(value.refs.size())));
     if(!refs) return nullptr;
     for(std::size_t i = 0; i < value.refs.size(); ++i) {
       auto* ref = Backend::converter<std::string>::to(ctx, std::move(value.refs[i]));
@@ -356,7 +359,7 @@ template <> struct py_backend::converter<review::FacetRequest> {
                          Backend::converter<std::string>::to(ctx, std::move(value.requests)), refs.release());
   }
 };
-template <> struct py_backend::converter<review::FacetReply> {
+template <> struct CheckedPython::converter<review::FacetReply> {
   static optional<review::FacetReply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
     auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
@@ -372,13 +375,13 @@ template <> struct py_backend::converter<review::FacetReply> {
   }
 };
 namespace refresh = ::pal::native_v1::memory::index_refresh;
-template <> struct py_backend::converter<refresh::Request> {
+template <> struct CheckedPython::converter<refresh::Request> {
   static PyObject* to(context_t& ctx, refresh::Request value) {
     auto* name = value.provider ? Backend::converter<std::string>::to(ctx, std::move(*value.provider)) : Py_NewRef(Py_None);
     return Py_BuildValue("(NIO)", name, value.limit, value.retry_failed ? Py_True : Py_False);
   }
 };
-template <> struct py_backend::converter<refresh::Receipt> {
+template <> struct CheckedPython::converter<refresh::Receipt> {
   static optional<refresh::Receipt> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 4) return {};
     auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
@@ -393,13 +396,13 @@ template <> struct py_backend::converter<refresh::Receipt> {
   }
 };
 namespace gf = ::pal::native_v1::memory::swap_facet;
-template <> struct py_backend::converter<gf::Request> {
+template <> struct CheckedPython::converter<gf::Request> {
   static PyObject* to(context_t& ctx, gf::Request value) {
     return Py_BuildValue("(INN)", static_cast<unsigned>(value.kind), Backend::converter<std::string>::to(ctx, std::move(value.candidate)),
                          Backend::converter<std::string>::to(ctx, std::move(value.payload)));
   }
 };
-template <> struct py_backend::converter<gf::Reply> {
+template <> struct CheckedPython::converter<gf::Reply> {
   static optional<gf::Reply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
     auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
@@ -414,17 +417,17 @@ template <> struct py_backend::converter<gf::Reply> {
                      std::move(fields[2]),         std::move(fields[3]), std::move(fields[4])};
   }
 };
-template <> struct py_backend::converter<b::ToolBindingChange> {
+template <> struct CheckedPython::converter<b::ToolBindingChange> {
   static PyObject* to(context_t& ctx, b::ToolBindingChange change) {
     return Py_BuildValue("(KKNOOO)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
                          Backend::converter<std::string>::to(ctx, std::move(change.provider)), change.attach ? Py_True : Py_False,
                          change.enabling ? Py_True : Py_False, change.refresh ? Py_True : Py_False);
   }
 };
-template <> struct py_backend::converter<b::ToolGeneration> {
+template <> struct CheckedPython::converter<b::ToolGeneration> {
   static PyObject* to(context_t&, b::ToolGeneration id) { return PyLong_FromUnsignedLongLong(id.value); }
 };
-template <> struct py_backend::converter<b::ToolFacetInvokeRequest> {
+template <> struct CheckedPython::converter<b::ToolFacetInvokeRequest> {
   static PyObject* to(context_t& ctx, b::ToolFacetInvokeRequest value) {
     if(value.transform)
       return Py_BuildValue("(NNNNNNKKK(ON))", Backend::converter<std::string>::to(ctx, std::move(value.turn_id)),
@@ -442,7 +445,7 @@ template <> struct py_backend::converter<b::ToolFacetInvokeRequest> {
                          static_cast<unsigned long long>(value.call_index), static_cast<unsigned long long>(value.batch_size));
   }
 };
-template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
+template <> struct CheckedPython::converter<b::ToolFacetInvokeReply> {
   static optional<b::ToolFacetInvokeReply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row)) return {};
     auto const size = PyTuple_GET_SIZE(row);
@@ -574,7 +577,7 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
     return out;
   }
 };
-template <> struct py_backend::converter<c::CommandMenu> {
+template <> struct CheckedPython::converter<c::CommandMenu> {
   static PyObject* to(context_t& ctx, c::CommandMenu menu) {
     auto* result = PyTuple_New(static_cast<Py_ssize_t>(menu.entries.size()));
     if(!result) return nullptr;
@@ -591,7 +594,7 @@ template <> struct py_backend::converter<c::CommandMenu> {
     return result;
   }
 };
-template <> struct py_backend::converter<b::QueueOpenReceipt> {
+template <> struct CheckedPython::converter<b::QueueOpenReceipt> {
   static optional<b::QueueOpenReceipt> from(context_t& ctx, PyObject* row) {
     std::optional<b::HumanRouteFacts> destination;
     bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false, cache_hot_result = false, reset_confirmation = false,
@@ -662,7 +665,7 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
                                reset_confirmation,   model_menu,  control_panel, task_notice,        std::move(destination)};
   }
 };
-template <> struct py_backend::converter<b::QueuedHumanIngress> {
+template <> struct CheckedPython::converter<b::QueuedHumanIngress> {
   static optional<b::QueuedHumanIngress> from(context_t& ctx, PyObject* row) {
     if(row == Py_None) return b::QueuedHumanIngress{b::QueueRead::empty};
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 4) return {};
@@ -723,7 +726,7 @@ template <> struct py_backend::converter<b::QueuedHumanIngress> {
     return b::QueuedHumanIngress{b::QueuedHumanInput{std::move(*actor), std::move(*request), *route_token, std::move(input)}};
   }
 };
-template <> struct py_backend::converter<b::QueuedHumanDelivery> {
+template <> struct CheckedPython::converter<b::QueuedHumanDelivery> {
   static optional<b::QueuedHumanDelivery> from(context_t&, PyObject* row) {
     if(row == Py_None) return b::QueuedHumanDelivery{b::QueueRead::empty};
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 3) return {};
@@ -738,7 +741,7 @@ template <> struct py_backend::converter<b::QueuedHumanDelivery> {
                                                         static_cast<std::size_t>(*written)}};
   }
 };
-template <> struct py_backend::converter<b::QueuedTaskNotice> {
+template <> struct CheckedPython::converter<b::QueuedTaskNotice> {
   static PyObject* to(context_t& ctx, b::QueuedTaskNotice value) {
     auto text = [&](std::string part) { return Backend::converter<std::string>::to(ctx, std::move(part)); };
     auto body = std::visit(
@@ -759,13 +762,13 @@ template <> struct py_backend::converter<b::QueuedTaskNotice> {
                          text(std::move(value.delivery_id)), body);
   }
 };
-template <> struct py_backend::converter<b::QueuedSleepNotice> {
+template <> struct CheckedPython::converter<b::QueuedSleepNotice> {
   static PyObject* to(context_t& ctx, b::QueuedSleepNotice value) {
     return Py_BuildValue("(KNN)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, std::move(value.request)),
                          Backend::converter<std::string>::to(ctx, std::move(value.reply_target)));
   }
 };
-template <> struct py_backend::converter<b::QueuedCacheNotice> {
+template <> struct CheckedPython::converter<b::QueuedCacheNotice> {
   static PyObject* to(context_t& ctx, b::QueuedCacheNotice value) {
     auto projection = std::visit(
         [&ctx](auto item) -> PyObject* {
@@ -789,16 +792,16 @@ template <> struct py_backend::converter<b::QueuedCacheNotice> {
                          Backend::converter<std::string>::to(ctx, std::move(value.reply_target)), projection);
   }
 };
-template <> struct py_backend::converter<b::QueueRouteKey> {
+template <> struct CheckedPython::converter<b::QueueRouteKey> {
   static PyObject* to(context_t& ctx, b::QueueRouteKey value) {
     if(value.remember)
       return Py_BuildValue("(NKO)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token), Py_True);
     return Py_BuildValue("(NK)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token));
   }
 };
-template <> struct py_backend::converter<b::ToolServiceProviders> {
+template <> struct CheckedPython::converter<b::ToolServiceProviders> {
   static PyObject* to(context_t& ctx, b::ToolServiceProviders services) {
-    Ref items(PyTuple_New(static_cast<Py_ssize_t>(services.candidates.size())), Backend::ref_policy::owned);
+    Ref items(PyTuple_New(static_cast<Py_ssize_t>(services.candidates.size())));
     if(!items) return nullptr;
     Py_ssize_t index = 0;
     for(auto& candidate : services.candidates) {
@@ -811,7 +814,7 @@ template <> struct py_backend::converter<b::ToolServiceProviders> {
     return items.release();
   }
 };
-template <> struct py_backend::converter<c::TaskDestinations> {
+template <> struct CheckedPython::converter<c::TaskDestinations> {
   static PyObject* to(context_t&, c::TaskDestinations value) {
     auto* rows = PyTuple_New(static_cast<Py_ssize_t>(value.routes.size()));
     if(!rows) return nullptr;
@@ -827,7 +830,7 @@ template <> struct py_backend::converter<c::TaskDestinations> {
     return rows;
   }
 };
-template <> struct py_backend::converter<b::QueueRouteSnapshot> {
+template <> struct CheckedPython::converter<b::QueueRouteSnapshot> {
   static optional<b::QueueRouteSnapshot> from(context_t& ctx, PyObject* value) {
     if(value == Py_None) return b::QueueRouteSnapshot{};
     if(!PyUnicode_CheckExact(value)) return {};
@@ -836,9 +839,9 @@ template <> struct py_backend::converter<b::QueueRouteSnapshot> {
     return b::QueueRouteSnapshot{std::move(*target)};
   }
 };
-template <> struct py_backend::converter<b::QueuedHumanPresentation> {
+template <> struct CheckedPython::converter<b::QueuedHumanPresentation> {
   static PyObject* to(context_t& ctx, b::QueuedHumanPresentation value) {
-    Ref frames(PyTuple_New(static_cast<Py_ssize_t>(value.frames.size())), Backend::ref_policy::owned);
+    Ref frames(PyTuple_New(static_cast<Py_ssize_t>(value.frames.size())));
     if(!frames) return nullptr;
     for(std::size_t i = 0; i < value.frames.size(); ++i) {
       auto* frame = frame_value(ctx, std::move(value.frames[i]));
@@ -853,23 +856,24 @@ template <> struct py_backend::converter<b::QueuedHumanPresentation> {
 }
 namespace pal::native_v1::bootstrap {
 namespace {
-using Backend = portal::py_backend;
+using Backend = portal::CheckedPython;
 class Gil {
   PyGILState_STATE state_ = PyGILState_Ensure();
 
 public:
   ~Gil() { PyGILState_Release(state_); }
 };
-// Portal's Python backend uses exceptions. Translate them at this single
-// third-party edge; no Python exception or object crosses the native graph.
+// The selected lane supplies the typed failure, including unconfirmed
+// extent for calls that may already have reached the Python owner.
 template <class T, class Operation> T checked(T failure, Operation operation) noexcept {
   Gil gil;
-  try {
-    return operation();
-  } catch(Backend::python_error const& e) {
-    e.restore();
-    PyErr_Clear();
-  } catch(...) { PyErr_Clear(); }
+  auto result = operation();
+  if(!PyErr_Occurred()) {
+    if constexpr(std::is_same_v<decltype(result), std::optional<T>>) {
+      if(result) return std::move(*result);
+    } else return result;
+  }
+  PyErr_Clear();
   std::fputs("Native physical queue: Portal language operation refused\n", stderr);
   return failure;
 }
@@ -933,12 +937,15 @@ public:
       submit_ = portal::import_from<portal::import_symbols::submit, Backend::context_t>(module);
       receipt_ = portal::import_from<portal::import_symbols::take_receipt, Backend::context_t>(module);
       close_ = portal::import_from<portal::import_symbols::close_queue, Backend::context_t>(module);
+      if(PyErr_Occurred()) return false;
       attempted_ = true;
-      auto receipt =
+      auto opened =
           installed ? portal::call_open_channel_generation(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
                                                            std::move(value.version), ticket_, std::move(menu_), generation_.first_ticket)
                     : portal::call_open_queue(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
                                               std::move(value.version), ticket_, std::move(menu_));
+      if(!opened) return false;
+      auto receipt = std::move(*opened);
       fd_ = receipt.fd;
       interactive_ = receipt.interactive;
       sleep_notice_ = receipt.sleep_notice;
@@ -987,7 +994,7 @@ public:
     return checked(IngressFence::failed, [&] {
       auto name = module_.c_str();
       auto port = portal::import_from<portal::import_symbols::fence_channel_queue, Backend::context_t>(name);
-      int code = portal::call_fence_channel_queue(port, ticket_, pause ? 1 : 0);
+      auto code = portal::call_fence_channel_queue(port, ticket_, pause ? 1 : 0);
       return code == 0 ? IngressFence::ready : code == 1 ? IngressFence::busy : IngressFence::failed;
     });
   }
@@ -1729,7 +1736,7 @@ class PythonLanguagePorts final : public LanguagePortFactory {
     auto* paths = PySys_GetObject("path"); // local borrowed CPython ABI value
     bool valid = paths && PyList_Check(paths);
     for(auto it = options_->search_paths.rbegin(); valid && it != options_->search_paths.rend(); ++it) {
-      Backend::object_ref value(PyUnicode_DecodeFSDefault(it->c_str()), Backend::ref_policy::owned);
+      portal::image::Object value(PyUnicode_DecodeFSDefault(it->c_str()));
       valid = value && PyList_Insert(paths, 0, value.get()) == 0;
     }
     if(!valid) {
