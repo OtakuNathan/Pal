@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,24 @@ class _FakeWriter:
 
 
 class PalV2SocketClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_terminal_failure_keeps_piped_diagnostic(self) -> None:
+        for interactive, expected in ((True, "Readable failure"), (False, "raw diagnostic")):
+            writer = _FakeWriter()
+            event = {"type": "error", "request_id": "req-1", "error_text": "raw diagnostic",
+                     "error_display": "Readable failure"}
+            stderr = io.StringIO()
+            with (
+                patch.object(stderr, "isatty", return_value=interactive),
+                patch("pal.socket_client.sys.stderr", stderr),
+                patch("pal.socket_client.uuid4", return_value="req-1"),
+                patch("pal.socket_client.asyncio.open_unix_connection", return_value=(object(), writer)),
+                patch("pal.socket_client.read_socket_message", side_effect=[event]),
+            ):
+                transcript = await send_message(Path("/tmp/pal.sock"), "ping")
+            self.assertEqual(stderr.getvalue().strip(), f"[error] {expected}")
+            self.assertEqual(transcript.finish_reason, "error")
+            self.assertTrue(writer.closed)
+
     async def test_llm_done_stop_finishes_streamed_reply(self) -> None:
         writer = _FakeWriter()
         events = iter(

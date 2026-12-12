@@ -480,7 +480,7 @@ class TtyRepl:
                 await renderer.error("llm", chunk)
             return None
         if payload_type == "error":
-            chunk = str(payload.get("error_text") or payload.get("text") or "unknown error")
+            chunk = str(payload.get("error_display") or payload.get("error_text") or payload.get("text") or "unknown error")
             if chunk:
                 await renderer.error("protocol", chunk)
         return None

@@ -421,6 +421,23 @@ class TtyReplTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"hello", writer.written)
         self.assertTrue(writer.closed)
 
+    async def test_terminal_error_uses_native_display_and_preserves_legacy_text(self) -> None:
+        repl, writer, console = _build_repl(
+            [
+                {"type": "error", "request_id": "r1", "error_text": "machine detail",
+                 "error_display": "The model provider reported an error (HTTP 400)."},
+                {"type": "error", "request_id": "r2", "error_text": "legacy failure"},
+            ],
+            ["one", "two", "/exit"],
+            ids=["r1", "r2"],
+        )
+        await repl.run()
+        rendered = console.file.getvalue()
+        self.assertIn("HTTP 400", rendered)
+        self.assertNotIn("machine detail", rendered)
+        self.assertIn("legacy failure", rendered)
+        self.assertTrue(writer.closed)
+
     async def test_reasoning_tools_and_errors_have_separate_rendering(self) -> None:
         repl, writer, console = _build_repl(
             [

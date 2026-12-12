@@ -25,6 +25,8 @@ enum class FailureKind { terminal, generation };
 struct PresentationFailure {
   FailureKind kind;
   std::string diagnostic;
+  // Optional owner-authored display text. Keep the machine diagnostic intact.
+  std::string human{};
 };
 // A nonterminal legacy message boundary in the socket presentation protocol.
 struct MessageEnd {};

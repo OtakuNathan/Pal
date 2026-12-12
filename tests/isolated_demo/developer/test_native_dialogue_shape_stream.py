@@ -210,6 +210,7 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
                             assert "checkpoint" not in fault
                         else:
                             assert fault["checkpoint"] == (5 if common else 2) and fault["failure"]
+                            assert "The request was submitted." in tail[-1]["error_display"], tail[-1]
                         assert not any(frame["type"] == "llm_done" for frame in tail)
                     else:
                         assert tail[-1] == {"type": "llm_done", "request_id": request, "finish_reason": "stop"}

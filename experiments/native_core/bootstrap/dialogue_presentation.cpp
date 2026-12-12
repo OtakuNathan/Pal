@@ -984,6 +984,35 @@ DisplayResult present(EventSink const& output, HumanReply value) {
       },
       std::move(value));
 }
+namespace {
+// Only project a single primary failure. Never obscure a cleanup, checkpoint
+// or accounting fault behind the model failure, or echo provider payloads.
+std::string model_error_display(Json const& events) {
+  if(events.size() != 1) return {};
+  auto const& event = events.front();
+  if(!event.contains("event") || event.at("event") != "turn_failed" || !event.contains("failure") || !event.contains("checkpoint") ||
+     event.at("checkpoint").is_null())
+    return {};
+  for(auto name : {"cleanup", "persistence", "accounting_code"})
+    if(event.contains(name) && !event.at(name).is_null()) return {};
+  auto const& fault = event.at("failure");
+  if(!fault.contains("model_kind") || !fault.contains("model_extent")) return {};
+  auto const& kind = fault.at("model_kind");
+  std::string text;
+  if(kind == static_cast<int>(m::FailureKind::transport)) text = "The connection to the model provider failed.";
+  else if(kind == static_cast<int>(m::FailureKind::protocol)) text = "Pal could not read a complete model response.";
+  else if(kind == static_cast<int>(m::FailureKind::provider)) {
+    text = "The model provider reported an error";
+    if(fault.contains("http_status") && fault.at("http_status").is_number_unsigned()) text += " (HTTP " + fault.at("http_status").dump() + ")";
+    text += ".";
+  } else return {};
+  auto const& extent = fault.at("model_extent");
+  if(extent == static_cast<int>(m::Extent::submitted)) return text + " The request was submitted. Any partial reply is incomplete.";
+  if(extent == static_cast<int>(m::Extent::unknown)) return text + " Submission is unconfirmed. Check before retrying.";
+  if(extent == static_cast<int>(m::Extent::not_submitted)) return text + " The request was not submitted.";
+  return {};
+}
+}
 // Adapt presentation only. Native receipts and admission stay exactly
 // the same for stdin and local TTY; the socket protocol sees no owner metadata.
 channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix) {
@@ -1026,8 +1055,8 @@ channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResul
     diagnostics.push_back({{"event", "presentation_without_terminal"}});
   }
   if(failed)
-    frames.emplace_back(
-        channel::PresentationFailure{channel::FailureKind::terminal, diagnostics.empty() ? "Native human request failed." : diagnostics.dump()});
+    frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, diagnostics.empty() ? "Native human request failed." : diagnostics.dump(),
+                                                     model_error_display(diagnostics)});
   else
     frames.emplace_back(channel::Completed{generated || interrupted ? channel::CompletionKind::generation : channel::CompletionKind::control,
                                            interrupted ? channel::FinishReason::interrupted : channel::FinishReason::stop});

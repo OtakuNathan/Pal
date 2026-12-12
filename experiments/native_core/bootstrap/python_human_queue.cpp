@@ -60,7 +60,7 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
                                value.reason == c::FinishReason::stop ? "stop" : "interrupted");
         else if constexpr(std::is_same_v<T, c::PresentationFailure>)
           return Py_BuildValue("(ssN)", "failure", value.kind == c::FailureKind::terminal ? "terminal" : "generation",
-                               Backend::converter<std::string>::to(ctx, std::move(value.diagnostic)));
+                               Backend::converter<std::string>::to(ctx, value.human.empty() ? std::move(value.diagnostic) : std::move(value.human)));
         else if constexpr(std::is_same_v<T, c::InteractiveCard>) {
           auto mode = value.mode == c::InteractionMode::open ? "open" : value.mode == c::InteractionMode::update ? "update" : "resolve";
           return Py_BuildValue("(ssN)", "interaction", mode, Backend::converter<std::string>::to(ctx, std::move(value.projection)));

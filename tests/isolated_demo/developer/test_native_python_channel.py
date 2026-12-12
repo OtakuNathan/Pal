@@ -79,6 +79,26 @@ def _installed_language_args(build, root, extra_paths=()):
     return command
 
 
+@pytest.mark.parametrize("provider", ["provider_rejected"], indirect=True)
+def test_physical_channel_receives_safe_submitted_failure(tmp_path, provider):
+    url, seen = provider
+    root = tmp_path / "r"
+    db = _seed(root, url)
+    _manifest(root)
+    with sqlite3.connect(db) as connection:
+        _external_row(connection, root)
+    registry = _language_registry(tmp_path / "language.json")
+    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
+                            env=_edge_environment(), timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0 and len(seen) == 1, (records, result.stderr)
+    failure, status, closed = [item["text"] for item in records if item["event"] == "python_reply"]
+    assert "HTTP 400" in failure and "The request was submitted." in failure, failure
+    assert "private fixture refusal" not in failure and "model_extent" not in failure
+    assert "Pal status" in status and closed == "Closing native dialogue."
+    assert records[-1]["delivered"] == 3
+
+
 def test_native_model_choice_requires_exact_scope_and_token(tmp_path, provider):
     from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
 

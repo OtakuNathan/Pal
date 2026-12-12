@@ -75,7 +75,9 @@ async def send_message(socket_path: Path, text: str) -> SocketClientTranscript:
                     print(f"\n[llm-error] {chunk}", file=sys.stderr, flush=True)
                 continue
             if payload_type == "error":
-                chunk = str(payload.get("error_text") or payload.get("text") or "unknown error")
+                # Piped clients retain the original structured error.
+                display = payload.get("error_display") if sys.stderr.isatty() else None
+                chunk = str(display or payload.get("error_text") or payload.get("text") or "unknown error")
                 if chunk:
                     print(f"\n[error] {chunk}", file=sys.stderr, flush=True)
                 transcript.finish_reason = str(payload.get("finish_reason") or "error")

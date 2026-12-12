@@ -75,6 +75,14 @@ def provider(request, compact_gate, tmp_path):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append(body)
+            if mode == "provider_rejected":
+                data = b'{"error":{"message":"private fixture refusal","type":"invalid_request_error"}}'
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if mode in {"cache_hot_compact", "cache_hot_compact_failed", "cache_hot_compact_cancel", "cache_hot_compact_proposal"}:
                 assert self.path.endswith("/responses") and not body.get("tools")
                 heartbeat = body["max_output_tokens"] == 16

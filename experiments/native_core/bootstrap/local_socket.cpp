@@ -985,7 +985,9 @@ std::vector<Json> socket_frames(channel::HumanFrames frames) {
                     {"finish_reason", value.reason == channel::FinishReason::interrupted ? "interrupted" : "stop"}};
           else if constexpr(std::is_same_v<T, channel::PresentationFailure>) {
             if(value.kind == channel::FailureKind::generation) return {{"type", "llm_error"}, {"error_text", std::move(value.diagnostic)}};
-            return {{"type", "error"}, {"finish_reason", "error"}, {"error_text", std::move(value.diagnostic)}};
+            Json error{{"type", "error"}, {"finish_reason", "error"}, {"error_text", std::move(value.diagnostic)}};
+            if(!value.human.empty()) error["error_display"] = std::move(value.human);
+            return error;
           } else if constexpr(std::is_same_v<T, channel::InteractiveCard>) {
             auto parsed = ir::parse_json(std::move(value.projection));
             auto* projection = std::get_if<Json>(&parsed);

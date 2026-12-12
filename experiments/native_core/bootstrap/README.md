@@ -3648,3 +3648,20 @@ cannot be confirmed. Never retry generation from that signal.
 Jacquard relation and runs the two-request safety model with mutations
 for grant bypass, stale settlement and unconfirmed release. Runtime
 payload matching and transport behavior are covered by portal-text.
+
+### Human failure display (physical language ABI 60)
+
+Rebuild the executable and physical language image together. The
+detached failure frame now carries optional human text alongside the
+original diagnostic. A single model failure with a checkpoint can report
+its submission extent and HTTP status without forwarding provider
+payloads. Additional cleanup, accounting or persistence failures keep
+the full diagnostic. The socket keeps error_text and optionally sends
+error_display for interactive clients. Piped CLI stderr retains the
+diagnostic. Physical adapters receive the human text when available.
+
+The loader keeps the already loaded Python runtime mapped for thread
+destructors even when rejecting an incompatible image before interpreter
+startup. Adapter retirement still closes the image after its workers
+join. No language image or Python runtime is loaded by this path when
+no language provider is selected.

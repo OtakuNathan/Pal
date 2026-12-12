@@ -32,8 +32,10 @@ std::optional<std::size_t> extent(channel::HumanFrames const& frames) noexcept {
             // queue. Bound the detached diagnostic independently.
             if(part.diagnostic.size() >= extent_limit) return extent_limit;
             return part.human.size();
-          } else if constexpr(std::is_same_v<T, channel::PresentationFailure>) return part.diagnostic.size();
-          else if constexpr(std::is_same_v<T, channel::InteractiveCard>) return part.projection.size();
+          } else if constexpr(std::is_same_v<T, channel::PresentationFailure>) {
+            if(part.diagnostic.size() >= extent_limit) return extent_limit;
+            return part.human.empty() ? part.diagnostic.size() : part.human.size();
+          } else if constexpr(std::is_same_v<T, channel::InteractiveCard>) return part.projection.size();
           else return 0;
         },
         frame);
