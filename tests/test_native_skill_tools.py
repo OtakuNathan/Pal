@@ -12,7 +12,6 @@ from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolHandler
 from pal.execution.tool_registry import compile_registry_generation
 from pal.foundation import PalV2Database
-from pal.foundation.persistence import database_proxy
 from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
 from pal.plugins_builtin.native_tool_support import NativeToolMountError
 from pal.plugins_builtin.skill import native_tools as skill_native_tools
@@ -102,12 +101,33 @@ def test_skill_read_tools_run_through_the_facet_session(native_module, tmp_path)
     # A tool that declares nothing leaves the position empty, not absent.
     assert _invoke(root, tools["inspect_skill_state"], {})[12] == ()
 
-    # The plugin's connection is read-only: its own writer cannot write through it.
-    with pytest.raises(peewee.OperationalError, match="readonly"):
-        SkillRepository().upsert_skill(replace(FIXTURE_SKILL, skill_id="another"))
-
     assert facet.close_tool_facet(str(root)) == 0
-    assert database_proxy.obj.is_closed()
+
+
+@pytest.mark.parametrize("fail_mount", [False, True])
+def test_mounted_skill_repository_rejects_writes_and_closes(tmp_path, monkeypatch, fail_mount):
+    root = _root(tmp_path, database=True, skill=True)
+    captured = []
+    mount = skill_native_tools.mount_native_tool_provider
+
+    def capture(register, provider, **kwargs):
+        captured.append(provider.service.repository)
+        if fail_mount:
+            raise RuntimeError("mount refused")
+        return mount(register, provider, **kwargs)
+
+    monkeypatch.setattr(skill_native_tools, "mount_native_tool_provider", capture)
+    if fail_mount:
+        with pytest.raises(RuntimeError, match="mount refused"):
+            skill_native_tools.register_native_tools(lambda *_: None, root, lambda _: None)
+    else:
+        session = skill_native_tools.register_native_tools(lambda *_: None, root, lambda _: None)
+        try:
+            with pytest.raises(peewee.OperationalError, match="readonly"):
+                captured[0].upsert_skill(replace(FIXTURE_SKILL, skill_id="another"))
+        finally:
+            session.close()
+    assert captured[0].model._meta.database.is_closed()
 
 
 @pytest.mark.parametrize("database, skill", [(False, False), (True, False)])
@@ -119,3 +139,27 @@ def test_a_root_without_a_readable_skill_table_refuses_the_provider_before_regis
             lambda descriptor, _handler: registered.append(descriptor), root, lambda policy: None,
         )
     assert registered == []
+
+
+def test_skill_reader_retains_its_database_when_another_root_mounts(tmp_path):
+    first = _root(tmp_path / "one", database=True, skill=True)
+    other = _root(tmp_path / "two", database=True, skill=True)
+    writer = PalV2Database(other / "pal.sqlite3")
+    writer.initialize([SkillModel])
+    try:
+        SkillRepository().upsert_skill(replace(FIXTURE_SKILL, manual_text="Only for the second root."))
+    finally:
+        writer.close()
+    active = []
+    try:
+        for root in (first, other):
+            assert facet.open_tool_facet(str(root)) == 0
+            active.append(root)
+        for root, expected in ((first, FIXTURE_SKILL.manual_text), (other, "Only for the second root.")):
+            tools = json.loads(facet.describe_tool_facet(str(root)))["tools"]
+            read = next(tool for tool in tools if tool["alias"] == "read_skill")
+            reply = _invoke(root, read, {"name": FIXTURE_SKILL.skill_id, "include_manual": True})
+            assert reply[1] and expected in reply[4]
+    finally:
+        for root in reversed(active):
+            assert facet.close_tool_facet(str(root)) == 0

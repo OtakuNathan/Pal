@@ -46,28 +46,39 @@ def register_native_tools(
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
 ) -> FacetToolSession:
     """Mount the real builtin skill read tools for one private runtime root."""
-    database = PalV2Database(Path(runtime_root) / "pal.sqlite3", read_only=True)
+    owner = PalV2Database(Path(runtime_root) / "pal.sqlite3", read_only=True)
     try:
-        database.initialize((SkillModel,))
-        repository = SkillRepository()
-        # The table must be readable before anything is published.
+        # A plugin reload or another runtime can rebind the shared model.
+        # This reader must never mutate or consult that process-wide binding.
+        class MountedSkill(SkillModel):
+            class Meta:
+                database = owner.peewee_db
+                table_name = "behavior_skills"
+
+        repository = SkillRepository(model=MountedSkill)
         repository.list_skills()
     except BaseException as error:
-        database.close()
+        owner.close()
         raise NativeToolMountError(f"skill: its table is not readable under {runtime_root}: {error}") from error
-    set_approval_policy(_deny_approval)
-    session = mount_native_tool_provider(
-        register,
-        SkillIntrospectionProvider(service=SkillService(repository=repository, runtime_root=Path(runtime_root))),
-        module_id="skill",
-        lifecycle_scope=MODULE_TIER_DETACHABLE,
-        detachable=True,
-        actions=NATIVE_SKILL_ALIASES,
-    )
+    try:
+        set_approval_policy(_deny_approval)
+        session = mount_native_tool_provider(
+            register,
+            SkillIntrospectionProvider(service=SkillService(repository=repository, runtime_root=Path(runtime_root))),
+            module_id="skill",
+            lifecycle_scope=MODULE_TIER_DETACHABLE,
+            detachable=True,
+            actions=NATIVE_SKILL_ALIASES,
+        )
+    except BaseException:
+        owner.close()
+        raise
 
     def close() -> None:
-        if session.close is not None:
-            session.close()
-        database.close()
+        try:
+            if session.close is not None:
+                session.close()
+        finally:
+            owner.close()
 
     return FacetToolSession(close=close, search_records=session.search_records)
