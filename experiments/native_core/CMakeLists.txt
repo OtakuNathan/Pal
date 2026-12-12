@@ -1839,6 +1839,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 target_link_libraries(pal_native_python_human_queue PUBLIC Python3::Python nlohmann_json::nlohmann_json SQLite::SQLite3)
                 add_library(pal_native_python_channel_image MODULE bootstrap/python_human_queue_image.cpp)
                 target_link_libraries(pal_native_python_channel_image PRIVATE pal_native_python_human_queue)
+                # Only the Portal Python adapter translates exceptions. The
+                # language image factory exports the native noexcept ABI.
+                if(PAL_NATIVE_MODEL_NOEXCEPT)
+                    target_link_libraries(pal_native_python_channel_image PRIVATE pal_native_model_compile_mode)
+                endif()
                 set_target_properties(pal_native_python_channel_image PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
                 if(PAL_NATIVE_BUILD_TESTS)
