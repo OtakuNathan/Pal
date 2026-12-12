@@ -23915,3 +23915,26 @@ channel delivery. These checks cover existing relations. Queue
 eligibility and archive projection are runtime test obligations.
 The 13 strict demo differences and the whole-process memory gate
 remain open. No activation or new full-suite run.
+
+### Stage 6 — inspect every paired observation in the strict demo investigation
+
+The observable comparator used to stop comparing values within a lane
+after its first mismatch. It now visits later records and sibling fields,
+counts repeated paths and reports truncation. The public projection rules
+and the independent raw differential verdict are unchanged. The developer
+test now returns the assertion harness status. Previously it printed FAIL
+and exited zero. After correcting the exit status, two checks failed on
+the old comparator for a repeated stream mismatch followed by a role
+change. The revised comparator passed those and a bounded-report test.
+All eight focused native demo CTests passed (set237.log).
+
+Replayed the 13 existing independent 27874658 evidence pairs through the
+rebuilt observable command. All 13 still exited 1. No reports truncated.
+Across both incarnations of restart and the rest of the matrix, the only
+differing paths were system content and its corresponding prefix. There
+were 48 OpenAI Completion and 35 Anthropic Messages occurrences of each.
+The separate request audit above identifies the two guidance edits. See
+build/cutover-ci-659cf5c3/check-c4c46a5e/observable237. This replay covers
+the saved evidence, not a newly generated production workload. It cannot
+settle raw causal trace differences or the isolated stop_before_accept
+effect reported unresolved on shutdown. No runtime behavior changed.

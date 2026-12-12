@@ -1,4 +1,5 @@
 #include "observable_compare.hpp"
+#include "evidence_compare.hpp"
 #include "test_support.hpp"
 
 #include <stdexcept>
@@ -91,5 +92,31 @@ int main() {
   auto stream_at = b[0].payload.find("true");
   b[0].payload.replace(stream_at, 4, "false");
   demo_test::require(!compare(a, b).matched, "provider route and request semantics remain observable");
-  return 0;
+  auto second = b.front();
+  second.id.ordinal = 2;
+  auto original = a.front();
+  original.id.ordinal = 2;
+  a.push_back(original);
+  b.push_back(second);
+  b.back().payload.replace(b.back().payload.find("system"), 6, "user");
+  auto mismatch = compare(a, b);
+  demo_test::require(!mismatch.matched && mismatch.differences.size() == 2, "repeated route difference must not hide later role drift");
+  demo_test::require(mismatch.differences[0].find("stream (value) x2") != std::string::npos &&
+                         mismatch.differences[1].find("provider #2[2][1].messages[0].role") != std::string::npos,
+                     "bounded diagnostics retain first ordinal and occurrence count");
+  demo_test::require(!mismatch.truncated, "two distinct paths fit in the diagnostic budget");
+  a.resize(1);
+  b = a;
+  auto fields = a[0].payload.find("[]");
+  std::string left = "[0", right = "[1";
+  for(std::size_t i = 0; i < kMaxDifferences; ++i) {
+    left += ",0";
+    right += ",1";
+  }
+  a[0].payload.replace(fields, 2, left + "]");
+  b[0].payload.replace(fields, 2, right + "]");
+  auto bounded = compare(a, b);
+  demo_test::require(!bounded.matched && bounded.truncated && bounded.differences.size() == kMaxDifferences,
+                     "bounded path report exposes truncation without accepting mismatched input");
+  return demo_test::finish();
 }

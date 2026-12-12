@@ -136,6 +136,12 @@ causal trace links. Generated request IDs, a message's own generated response-it
 namespace, and the explicitly generated private archive path have named comparison
 rules; other values are compared. Missing or incompatible evidence fails closed.
 
+The projection compares every paired record in each incarnation and lane.
+A repeated field difference shows the first record number and an occurrence
+count such as `x33`. The report keeps at most 16 diagnostic paths or count
+differences and flags truncation. A recurring prompt mismatch does not stop
+comparison of subsequent fields or rounds.
+
 The original `differential` verdict still checks strict raw evidence equality. An
 `observable projection: MATCH` is **only** a match for the selected projection:
 the legacy reference artifact does not identify the original routing handle, and

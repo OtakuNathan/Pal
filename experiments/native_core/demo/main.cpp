@@ -54,6 +54,7 @@ int main(int argc, char** argv) {
       auto result = demo::compare_observables(*native, *reference, corpus, root / "native-root", root / "reference-root");
       std::printf("observable projection: %s\n", result.matched ? "MATCH" : "DIFFERENCE");
       for(auto const& d : result.differences) std::printf("difference: %s\n", d.c_str());
+      if(result.truncated) std::printf("additional differences omitted from bounded report\n");
       std::printf(
           "scope: L1 message content/state at admission, close and restore; provider requests; tool calls/results; reply acceptance/content; delivery receipts; closure outcomes\n");
       std::printf(

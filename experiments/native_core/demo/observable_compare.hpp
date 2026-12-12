@@ -14,6 +14,7 @@ namespace pal::native_v1::demo {
 struct ObservableComparison {
   bool matched{true};
   std::vector<std::string> differences;
+  bool truncated = false;
 };
 
 ObservableComparison compare_observables(EvidenceReader& native, EvidenceReader& reference, FixtureCorpus const& corpus,
