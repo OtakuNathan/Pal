@@ -35,11 +35,20 @@ class _MemoryDeclaration:
         ),
     )
     def recall(self, call: Any) -> None:
-        raise RuntimeError("Memory recall requires the resident provider binding")
+        raise RuntimeError("Memory tools require a resident provider binding")
 
 
 def _resident_only(args: dict[str, Any], context: dict[str, Any]) -> FacetToolOutcome:
-    raise RuntimeError("Memory recall requires the resident provider binding")
+    raise RuntimeError("Memory tools require a resident provider binding")
+
+
+def _require_resident_root(runtime_root: Path) -> None:
+    try:
+        (runtime_root / "role_pack.json").lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError("resident memory is not a role capability")
 
 
 def register_native_tools(
@@ -47,12 +56,7 @@ def register_native_tools(
     runtime_root: Path,
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
 ) -> FacetToolSession:
-    try:
-        (runtime_root / "role_pack.json").lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        raise ValueError("resident memory is not a role capability")
+    _require_resident_root(runtime_root)
 
     def publish(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
         register(replace(descriptor, resident_recall=True), _resident_only)

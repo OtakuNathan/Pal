@@ -3,11 +3,17 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 from shutil import copyfile
+import re
 import signal
 import sqlite3
 import subprocess
+
+import pytest
+
+from pal.memory.storage import MemoryStorage
 
 from tests.isolated_demo.developer.test_native_active_tools import (
     _message_texts, _read_ready_event, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
@@ -18,12 +24,43 @@ from tests.isolated_demo.developer.test_native_memory_review_control import _leg
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _installed_language_args
 
 
-def test_resident_recall_memory(tmp_path):
+@pytest.mark.parametrize("writes,window", [(False, 32768), (True, 32768), pytest.param(True, 4096, id="small")])
+def test_resident_memory_tools(tmp_path, writes, window):
     root = tmp_path / "runtime"
     requests = []
 
+    refs = []
+
     def handle(req):
         requests.append(req)
+        if writes:
+            if len(requests) == 1:
+                return _tool_calls_reply("mem1", [
+                    ("invalid", "remember_memory", {"kind": "case", "summary": "bad", "search_text": "bad"}),
+                    ("create", "remember_memory", {"kind": "fact", "summary": "fresh private fact", "search_text": "fresh"}),
+                ])
+            if len(requests) in (2, 3):
+                last = _message_texts({"messages": [req["messages"][-1]]})
+                match = re.search(r"mem_ref: (fact:fact_[a-z0-9]+)", last)
+                if not match:
+                    return _text_reply("fail", "Missing mutation receipt: " + last)
+                refs.append(match[1])
+                if len(requests) == 2:
+                    return _tool_calls_reply("mem2", [
+                        ("replace", "update_memory", {"mem_ref": refs[0], "content": "corrected private fact"}),
+                    ])
+                return _tool_calls_reply("mem3", [
+                    ("read", "recall_memory", {"mem_ref": refs[1]}),
+                    ("old", "recall_memory", {"mem_ref": refs[0]}),
+                ])
+            if len(requests) == 4:
+                return _tool_calls_reply("mem4", [("erase", "forget_memory", {"mem_ref": refs[1]})])
+            if len(requests) == 5:
+                return _tool_calls_reply("mem5", [
+                    ("after", "recall_memory", {"mem_ref": refs[1]}),
+                    ("prior", "recall_memory", {"mem_ref": refs[0]}),
+                ])
+            return _text_reply("mem6", "Recall finished.")
         if len(requests) == 1:
             return _tool_calls_reply("mem1", [
                 ("bad", "recall_memory", {"limit": True}),
@@ -37,6 +74,7 @@ def test_resident_recall_memory(tmp_path):
         db = _seed(root, url)
         with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("DELETE FROM channel_endpoints")
+            conn.execute("UPDATE llm_endpoints SET context_window = ?", (window,))
             conn.execute(
                 "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
@@ -48,25 +86,52 @@ def test_resident_recall_memory(tmp_path):
         manifest.parent.mkdir(parents=True, exist_ok=True)
         copyfile(Path(__file__).resolve().parents[3] / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
         (root / "config").mkdir(exist_ok=True)
-        (root / "config/native_tool_providers.json").write_text(json.dumps({
-            "modules": ["pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.checklist.native_tools"],
-        }))
-        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        modules = ["pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.checklist.native_tools"]
+        if writes:
+            modules.append("pal.plugins_builtin.memory.native_mutations")
+        (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
+        env = _edge_environment()
+        if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+            cmd = [str(Path(prefix).resolve() / "bin/pal"), "run", "--runtime-root", str(root)]
+            for key in ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+                env.pop(key, None)
+        else:
+            cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         try:
             _read_ready_event(proc)
             frames = _send_socket_turn(root / "pal.sock", "Find my saved fact")
-            assert "Recall finished." in "".join(str(f.get("text", "")) for f in frames), frames
+            if window == 32768:
+                assert "Recall finished." in "".join(str(f.get("text", "")) for f in frames), frames
         finally:
             proc.send_signal(signal.SIGINT)
             rest, errors = proc.communicate(timeout=20)
         assert proc.returncode == 0, (rest, errors)
-        assert len(requests) == 2
-        assert requests[0]["tools"] == requests[1]["tools"]
+        if window == 4096:
+            assert not requests
+            failure = json.loads(frames[-1]["error_text"])[0]["failure"]
+            assert "No closed history" in failure.get("diagnostic", ""), failure
+            assert _index_rows(root) == before
+            return
+        assert len(requests) == (6 if writes else 2)
+        assert all(requests[0]["tools"] == req["tools"] for req in requests[1:])
         tools = {t["function"]["name"]: t["function"] for t in requests[0]["tools"]}
         assert "mem_ref" in tools["recall_memory"]["parameters"]["properties"]
         assert "remember_memory" not in tools["recall_memory"]["description"]
-        results = {m["tool_call_id"]: _message_texts({"messages": [m]}) for m in requests[1]["messages"] if m.get("role") == "tool"}
+        results = {m["tool_call_id"]: _message_texts({"messages": [m]}) for m in requests[-1]["messages"] if m.get("role") == "tool"}
+        if writes:
+            assert {"remember_memory", "update_memory", "forget_memory"} <= tools.keys()
+            assert "invalid_arguments" in results["invalid"]
+            assert refs[0] != refs[1]
+            assert "corrected private fact" in results["read"]
+            assert "superseded" in results["old"] and refs[1] in results["old"]
+            assert "deleted: True" in results["erase"]
+            assert "lookup_status: deleted" in results["after"] and "lookup_status: deleted" in results["prior"]
+            storage = MemoryStorage(root, read_only=True)
+            assert all(storage.is_deleted(value) for value in refs)
+            assert not storage.is_deleted(ref)
+            return
+        assert not {"remember_memory", "update_memory", "forget_memory"} & tools.keys()
         assert "invalid_arguments" in results["bad"]
         assert "unavailable" in results["foreign"] and ref not in results["foreign"]
         assert ref in results["exact"] and "lookup_status: found" in results["exact"]

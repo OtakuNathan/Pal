@@ -260,6 +260,29 @@ def _facet_handler(
     return handler
 
 
+def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGeneration) -> FacetToolDescriptor:
+    """Project a compiled declaration independently of its execution owner."""
+    search = generation.search_records[record.alias]
+    tags: list[str] = []
+    for key in _SEARCH_TAG_KEYS:
+        value = search[key]
+        tags.extend(str(item) for item in (value if isinstance(value, (list, tuple)) else (value,)))
+    return FacetToolDescriptor(
+        alias=record.alias,
+        canonical=record.canonical_path,
+        description=record.compiled_description,
+        input_schema=dict(record.input_schema),
+        mode=record.execution.invocation_mode.value,
+        domain=str(search["domain"]),
+        namespace=record.namespace,
+        family=record.family,
+        module_id=record.module_id,
+        summary=record.guidance.purpose,
+        tags=tuple(dict.fromkeys(item for item in tags if item)),
+        provider_id=record.source,
+    )
+
+
 def mount_native_tool_provider(
     register: FacetRegister,
     provider: Any,
@@ -317,26 +340,8 @@ def mount_native_tool_provider(
         if record.binding.target_id != SINGLETON_TARGET:
             raise NativeToolMountError(f"{module_id}: targeted capabilities are not mountable: {alias}")
         _refuse_unsettled(record, custody=alias in custody)
-        search = generation.search_records[alias]
-        tags: list[str] = []
-        for key in _SEARCH_TAG_KEYS:
-            value = search[key]
-            tags.extend(str(item) for item in (value if isinstance(value, (list, tuple)) else (value,)))
         specs.append((
-            FacetToolDescriptor(
-                alias=record.alias,
-                canonical=record.canonical_path,
-                description=record.compiled_description,
-                input_schema=dict(record.input_schema),
-                mode=record.execution.invocation_mode.value,
-                domain=str(search["domain"]),
-                namespace=record.namespace,
-                family=record.family,
-                module_id=record.module_id,
-                summary=record.guidance.purpose,
-                tags=tuple(dict.fromkeys(item for item in tags if item)),
-                provider_id=record.source,
-            ),
+            facet_descriptor(record, generation),
             _facet_handler(record, generation, custody.get(alias)),
         ))
     if not specs:

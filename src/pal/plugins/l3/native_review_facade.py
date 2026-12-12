@@ -14,7 +14,7 @@ import stat
 from typing import Any
 import logging
 
-from pal.memory.contracts import L2Entry, L3BatchCommitRequest, L3CommitRequest, L3MutationResult, L3RecallView, MemoryQuery
+from pal.memory.contracts import L2Entry, L3BatchCommitRequest, L3CommitRequest, L3CorrectRequest, L3MutationResult, L3RecallView, MemoryQuery
 from pal.memory.embedding import build_ollama_embedding_provider_from_config
 from pal.memory.native_proposals import encode_json_value
 from pal.memory.review_presentation import _batch_failure_notice
@@ -134,6 +134,83 @@ def recall_facet(root: str, generation: str, request: RecallQuery, embedding_val
     except Exception as error:
         logging.getLogger(__name__).error("Native memory recall refused (%s)", type(error).__name__)
         return False, provider_id, "", "", "Memory recall could not be confirmed"
+
+
+class _MutationWithoutL2(_ProjectionWithoutL2):
+    def remove_projected_entries(self, entry_ids: list[str]) -> None:
+        # Replacement and erasure retire durable entries. No L2 is mounted.
+        _ = entry_ids
+
+
+# The C++ owner prepares the DTO and owns tombstones. Physical erasure is
+# allowed only for already committed tombstones in this exact generation.
+MutationRequest = tuple[int, str, str]
+MutationReply = tuple[int, str, str, str, str, str]
+
+
+def mutation_facet(root: str, generation: str, request: MutationRequest, embedding_values: EmbeddingValues,
+                   *, _expected_provider: str = "sqlite_vec_l3") -> MutationReply:
+    kind, provider_id, body = request
+    refused = (1, provider_id, "", "", "", "")
+    if not generation or provider_id != _expected_provider or type(kind) is not int or kind not in (0, 1, 2, 3):
+        return refused
+    extent = 1  # not started
+    try:
+        observer = MemoryStorage(Path(root), read_only=True)
+        binding = (generation, provider_id)
+        if (not stat.S_ISREG(observer.catalog_path.lstat().st_mode)
+                or observer.committed_binding() != binding or not _published_files(observer, generation)):
+            return refused
+        storage = MemoryStorage(Path(root))
+        values = json.loads(body)
+        if kind in (0, 1):
+            prepared = L3CommitRequest(**values) if kind == 0 else L3CorrectRequest(**values)
+            if not prepared.mutation_id:
+                return refused
+        elif kind == 2:
+            if not isinstance(values, str) or not values:
+                return refused
+        elif (not isinstance(values, list) or not values
+              or any(not isinstance(ref, str) or not ref or not observer.is_deleted(ref) for ref in values)):
+            return refused
+        embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
+        if embedding is None:
+            return refused
+        repository = storage.open(generation)
+        provider = None
+        try:
+            provider = SQLiteVecL3Plugin(
+                service=_MutationWithoutL2(), repository=repository, provider_id=provider_id,
+                embedding_provider=embedding, use_default_embedding=False,
+            )
+            if (provider.read_only or not repository.writable or repository.generation_id != generation
+                    or storage.committed_binding() != binding):
+                return refused
+            if kind == 2:
+                return (0, provider_id, "ready", values, "{}", "{}")
+            extent = 2  # entered provider, outcome unconfirmed
+            if kind == 3:
+                storage.purge_forgotten(repository, set(values))
+                result = L3MutationResult(status="ok", document_id="", metadata={"deleted": True})
+            elif isinstance(prepared, L3CommitRequest):
+                result = provider.commit(prepared)
+            else:
+                result = provider.correct(prepared)
+            if result.status == "ok":
+                extent = 3  # durable success, even if serialization or close fails
+            reply = (0, provider_id, str(result.status), result.document_id,
+                     encode_json_value(result.hit), encode_json_value(result.metadata))
+        finally:
+            if provider is not None:
+                provider.close()
+            else:
+                repository.close()
+        if storage.committed_binding() != binding:
+            return extent, provider_id, "", "", "", ""
+        return reply
+    except Exception as error:
+        logging.getLogger(__name__).error("Native memory mutation receipt unavailable (%s)", type(error).__name__)
+        return extent, provider_id, "", "", "", ""
 
 
 def review_binding_facet(root: str, provider_id: str, generation: str, *, _expected_provider: str = "sqlite_vec_l3") -> tuple[int, str, str, str, bool, str]:

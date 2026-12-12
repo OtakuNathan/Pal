@@ -29,7 +29,11 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
   if(!fault) return nullptr;
   Json result = {{"code", static_cast<int>(fault->code)}};
   if(auto* usage = std::get_if<m::usage::Code>(&fault->evidence)) result["usage_code"] = static_cast<int>(*usage);
-  if(auto* history = std::get_if<history::TableOutcome>(&fault->evidence)) result["history_code"] = static_cast<int>(history->code);
+  if(auto* history = std::get_if<history::TableOutcome>(&fault->evidence)) {
+    result["history_code"] = static_cast<int>(history->code);
+    if(history->diagnostic == "compact requires nonempty closed left")
+      result["diagnostic"] = "No closed history is available to compact. Check context capacity, tool definitions and current input.";
+  }
   const auto model_failure = [&](m::Failure const& failure) {
     result["model_kind"] = static_cast<int>(failure.kind);
     result["model_extent"] = static_cast<int>(failure.extent);

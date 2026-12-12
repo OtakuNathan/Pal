@@ -13,6 +13,7 @@
 namespace b = pal::native_v1::bootstrap;
 namespace c = pal::native_v1::channel;
 namespace h = pal::native_v1::history;
+namespace mutation = pal::native_v1::memory::mutation;
 namespace recall = pal::native_v1::memory::recall;
 namespace review = pal::native_v1::memory::review_coordinator;
 namespace portal {
@@ -54,6 +55,29 @@ PyObject* frame_value(Backend::context_t& ctx, c::HumanFrame frame) {
       std::move(frame));
 }
 }
+template <> struct py_backend::converter<mutation::Request> {
+  static PyObject* to(context_t& ctx, mutation::Request request) {
+    return Py_BuildValue("(INN)", static_cast<unsigned>(request.action), converter<std::string>::to(ctx, std::move(request.provider)),
+                         converter<std::string>::to(ctx, std::move(request.payload)));
+  }
+};
+template <> struct py_backend::converter<mutation::Reply> {
+  static optional<mutation::Reply> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 6) return {};
+    auto code = unsigned_value(PyTuple_GET_ITEM(row, 0));
+    if(!code || *code > static_cast<unsigned>(mutation::Evidence::applied)) return {};
+    std::array<std::string, 5> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto* field = PyTuple_GET_ITEM(row, i + 1);
+      if(!PyUnicode_CheckExact(field)) return {};
+      auto text = string_value(ctx, field);
+      if(!text) return {};
+      fields[i] = std::move(*text);
+    }
+    return mutation::Reply{
+        static_cast<mutation::Evidence>(*code), std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]), std::move(fields[4])};
+  }
+};
 template <> struct py_backend::converter<recall::Query> {
   static PyObject* to(context_t& ctx, recall::Query value) {
     auto text = [&](std::string field) { return converter<std::string>::to(ctx, std::move(field)); };
@@ -660,6 +684,21 @@ public:
     });
   }
 };
+class PythonMutationOperation final : public mutation::Operation {
+  std::string module_;
+  ReviewProviderSelection selection_;
+
+public:
+  PythonMutationOperation(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
+  mutation::Reply invoke(mutation::Request request) noexcept override {
+    if(request.provider != selection_.provider || selection_.generation.empty()) return {mutation::Evidence::not_started, selection_.provider, {}, {}, {}, {}};
+    return checked(mutation::Reply{}, [&] {
+      auto module = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::mutation_facet, Backend::context_t>(module);
+      return portal::call_mutation_facet(port, selection_.root, selection_.generation, std::move(request), selection_.embedding);
+    });
+  }
+};
 class PythonRecallOperation final : public recall::Operation {
   std::string module_;
   ReviewProviderSelection selection_;
@@ -738,11 +777,22 @@ class PythonReviewFactory final : public ReviewProviderFactory {
   std::string module_;
   ReviewProviderSelection selection_;
   const bool refresh_;
-  std::optional<bool> recall_available_;
+  std::optional<bool> recall_available_, mutation_available_;
 
 public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
+  std::unique_ptr<mutation::Operation> make_mutation() noexcept override {
+    if(selection_.generation.empty()) return {};
+    if(!mutation_available_)
+      mutation_available_ = checked(false, [&] {
+        auto name = module_.c_str();
+        auto port = portal::import_from<portal::import_symbols::mutation_facet, Backend::context_t>(name);
+        return true;
+      });
+    if(!*mutation_available_) return {};
+    return std::unique_ptr<mutation::Operation>(new(std::nothrow) PythonMutationOperation(module_, selection_));
+  }
   std::unique_ptr<recall::Operation> make_recall() noexcept override {
     // Optional for review-only providers. Probe once per mounted factory
     // when the resident actually declares the tool.
@@ -961,6 +1011,15 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     auto module_id = item.value("module_id", std::string("python"));
     auto mode = mode_str == "indirect" ? execution::Mode::indirect : execution::Mode::direct;
     const bool provider_visible = (mode == execution::Mode::direct);
+    if(item.contains("resident_mutation")) {
+      if(!item["resident_mutation"].is_boolean()) return std::string("invalid resident mutation flag");
+      if(item["resident_mutation"].get<bool>()) {
+        bool known = (alias == "remember_memory" && canonical == "op_memory_write") || (alias == "update_memory" && canonical == "op_memory_update") ||
+                     (alias == "forget_memory" && canonical == "op_memory_delete");
+        if(!known || !provider_visible || space != "operation" || module_id != "memory") return std::string("invalid resident memory route");
+        manifest.resident_mutations.push_back(alias);
+      }
+    }
     if(item.contains("resident_recall")) {
       if(!item["resident_recall"].is_boolean()) return std::string("invalid resident recall flag");
       if(item["resident_recall"].get<bool>()) {

@@ -27,6 +27,7 @@ struct ToolFacetManifest {
   bool expose_discovery_builtins = false;
   bool inspect_registry = false;
   bool resident_recall = false;
+  std::vector<std::string> resident_mutations{};
 };
 
 struct ToolFacetInvokeRequest {

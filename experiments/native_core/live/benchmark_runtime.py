@@ -110,15 +110,26 @@ def provision(root: Path, provider_url: str) -> None:
 
 
 async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str,
-                  *, memcheck: bool = False, native_execution: bool = False, disabled_plugins: tuple[str, ...] = ()) -> dict:
+                  *, memcheck: bool = False, native_execution: bool = False, memory_tools: bool = False,
+                  disabled_plugins: tuple[str, ...] = ()) -> dict:
     if memcheck and backend != "native":
         raise ValueError("Memcheck requires the standalone resident")
     provision(root, provider_url)
-    if native_execution and backend == "native":
+    modules = ["pal.execution.native_tools"] if native_execution else []
+    if memory_tools:
+        from importlib.resources import files
+        from pal.memory.storage import MemoryStorage
+
+        MemoryStorage(root).create_initial()
+        manifest_path = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_bytes(files("pal").joinpath("plugins_builtin/sqlite_vec_l3/plugin.toml").read_bytes())
+        modules.extend(("pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.memory.native_mutations"))
+    if modules and backend == "native":
         manifest = root / "config/native_tool_providers.json"
         manifest.parent.mkdir(exist_ok=True)
         manifest.write_text(json.dumps({"expose_discovery_builtins": True,
-                                        "modules": ["pal.execution.native_tools"]}), encoding="utf-8")
+                                        "modules": modules}), encoding="utf-8")
     if disabled_plugins:
         from pal.plugins.settings import PluginSettings
         settings = PluginSettings(root)
@@ -331,7 +342,8 @@ def loopback_sse(workload: str = "sse", *, fixture_root: Path | None = None, req
         thread.join(2)
 
 
-async def run(messages: int, workload: str = "stub", *, no_builtins: bool = False, native_execution: bool = False) -> None:
+async def run(messages: int, workload: str = "stub", *, no_builtins: bool = False, native_execution: bool = False,
+              memory_tools: bool = False) -> None:
     root = Path(tempfile.mkdtemp(prefix="p.bench."))
     results = []
     disabled = ()
@@ -341,17 +353,21 @@ async def run(messages: int, workload: str = "stub", *, no_builtins: bool = Fals
         disabled = tuple(tomllib.loads(path.read_text(encoding="utf-8"))["plugin_id"] for path in manifests)
         if not disabled:
             raise RuntimeError("No pinned first-party plugin manifests found")
+    if memory_tools:
+        disabled = tuple(name for name in disabled if name != "sqlite_vec_l3")
     for backend in ("python", "native"):
         requests: list[dict[str, object]] = []
         with loopback_sse(workload, fixture_root=root, requests=requests) as url:
             result = await measure(root / backend, backend, messages, url, workload, disabled_plugins=disabled,
-                                   native_execution=native_execution)
+                                   native_execution=native_execution, memory_tools=memory_tools)
         if len(requests) != (messages + 1) * (2 if workload == "read-file" else 1):
             raise AssertionError(f"{backend} made {len(requests)} requests for {messages + 1} turns")
         if any(row["aliases"] != requests[0]["aliases"] for row in requests):
             raise AssertionError(f"{backend} changed the visible tools during the run")
         if native_execution and not {"read_file", "write_file", "edit_file", "run_shell"} <= set(requests[0]["aliases"]):
             raise AssertionError(f"{backend} is missing execution tools: {requests[0]['aliases']}")
+        if memory_tools and not {"recall_memory", "remember_memory", "update_memory", "forget_memory"} <= set(requests[0]["aliases"]):
+            raise AssertionError(f"{backend} is missing memory tools: {requests[0]['aliases']}")
         results.append({**result, "disabled_plugins": disabled, "provider_requests": requests})
 
     def observable(result):
@@ -374,6 +390,8 @@ if __name__ == "__main__":
     parser.add_argument("--workload", choices=("stub", "sse", "read-file"), default="stub")
     parser.add_argument("--native-execution", action="store_true",
                         help="Mount the execution facet in the private native root and require common file and shell aliases")
+    parser.add_argument("--memory-tools", action="store_true",
+                        help="Keep SQLite L3 enabled in both roots and require all four memory functions")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--no-builtins", action="store_true",
                       help="Disable all pinned legacy first-party plugins via settings in both private roots")
@@ -389,8 +407,8 @@ if __name__ == "__main__":
         print(f"Private resident logs in {root}", file=sys.stderr)
         with loopback_sse(args.workload, fixture_root=root) as url:
             result = asyncio.run(measure(root / "native", "native", args.messages, url, args.workload,
-                                         memcheck=True, native_execution=args.native_execution))
+                                         memcheck=True, native_execution=args.native_execution, memory_tools=args.memory_tools))
             print(json.dumps(result))
     else:
         asyncio.run(run(args.messages, args.workload, no_builtins=args.no_builtins,
-                        native_execution=args.native_execution))
+                        native_execution=args.native_execution, memory_tools=args.memory_tools))

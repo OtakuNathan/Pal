@@ -1,5 +1,6 @@
 #include "native_tool_execution.hpp"
 #include "recall_tool.hpp"
+#include "mutation_tool.hpp"
 #include "../execution/output_geometry.hpp"
 #include <algorithm>
 #include <atomic>
@@ -372,6 +373,8 @@ struct NativeToolExecutionHost::Impl {
   bool discovery_builtins_ = false;
   bool snapshot_reader_builtin_ = false;
   BindRecall bind_recall_;
+  std::function<memory::mutation::Binding()> bind_mutation_;
+  std::vector<std::string> mutation_aliases_;
 
   struct DeferredResult {
     uv_timer_t handle{};
@@ -386,6 +389,7 @@ struct NativeToolExecutionHost::Impl {
     std::shared_ptr<FacetReceiptCustody> custody;
     ToolFacetInvokeRequest invoke_req;
     std::optional<recall_tool::Work> recall;
+    std::optional<mutation_tool::Work> mutation;
     ToolCallRequest original;
     std::size_t max_inline_chars = 65536;
     std::string snapshot_root;
@@ -672,6 +676,7 @@ struct NativeToolExecutionHost::Impl {
       return schedule_deferred(std::move(finish), make_error_result(req, "unavailable", "no tool facet attached for alias: " + alias));
     }
     std::optional<recall_tool::Work> recall;
+    std::optional<mutation_tool::Work> mutation;
     if(bind_recall_ && alias == "recall_memory") {
       auto input = recall_tool::decode(std::move(req.arguments));
       if(!input)
@@ -688,6 +693,17 @@ struct NativeToolExecutionHost::Impl {
                                  make_error_result(req, "invalid_arguments", "Invalid recall_memory query", "correct_input", "builtin:memory"));
       recall.emplace(std::move(binding.operation), std::move(*query));
     }
+    if(bind_mutation_ && std::ranges::find(mutation_aliases_, alias) != mutation_aliases_.end()) {
+      auto prepared = mutation_tool::prepare(alias, std::move(req.arguments), req.turn_id + ":" + req.call_id + ":" + canonical);
+      if(!prepared || req.call_id.empty() || req.turn_id.empty())
+        return schedule_deferred(std::move(finish),
+                                 make_error_result(req, "invalid_arguments", "Invalid " + alias + " arguments", "correct_input", "builtin:memory"));
+      auto binding = bind_mutation_();
+      if(!binding.operation || binding.provider.empty() || binding.generation.empty())
+        return schedule_deferred(std::move(finish),
+                                 make_error_result(req, "unavailable", "Memory provider is not ready for writes", "inspect_storage", "builtin:memory"));
+      mutation.emplace(std::move(binding), std::move(*prepared));
+    }
     auto* job = new(std::nothrow) FacetWorkJob{};
     if(!job) return Enqueue::full;
     job->shared = shared_facet_;
@@ -697,6 +713,7 @@ struct NativeToolExecutionHost::Impl {
     }
     job->custody = std::make_shared<FacetReceiptCustody>(job->shared);
     job->recall = std::move(recall);
+    job->mutation = std::move(mutation);
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
                        std::move(mode), req.round_index, req.position.index, req.position.count};
     job->original = std::move(req);
@@ -787,6 +804,7 @@ struct NativeToolExecutionHost::Impl {
         auto writer = std::move(access);
         writer.write([](FacetWorkJob& value) {
           if(value.recall) value.reply = value.recall->execute();
+          else if(value.mutation) value.reply = value.mutation->execute();
           else if(value.shared && value.shared->facet) value.reply = value.shared->facet->invoke(value.invoke_req);
           (void)uv_async_send(&value.async);
         });
@@ -914,6 +932,12 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(merged.resident_recall) {
     if(!options.bind_recall || !options.bind_recall().operation) return ToolHostError{ToolHostCode::facet_error, "resident memory recall binding unavailable"};
     impl->bind_recall_ = std::move(options.bind_recall);
+  }
+  if(!merged.resident_mutations.empty()) {
+    if(!merged.resident_recall || !options.bind_mutation || !options.bind_mutation().operation)
+      return ToolHostError{ToolHostCode::facet_error, "resident memory mutation binding unavailable"};
+    impl->mutation_aliases_ = std::move(merged.resident_mutations);
+    impl->bind_mutation_ = std::move(options.bind_mutation);
   }
   if(merged.search_rank) {
     // With rank facts on the wire they are the only search authority: every

@@ -72,3 +72,20 @@ before returning the result. It opens read-only, never provisions storage,
 and returns hits and metadata for C++ projection. There is no L2 heat
 publication. This read path does not refresh indexes or increment usage.
 The operation alone does not advertise a tool or authorize mutations.
+
+### Resident memory tools
+
+With physical language ABI 30, declare `pal.plugins_builtin.memory.native_tools`
+in the private root's `config/native_tool_providers.json` modules for read
+access. Add `pal.plugins_builtin.memory.native_mutations` to publish the three
+write functions. Both require a mounted provider and an existing committed
+generation. Neither declaration is accepted on a role root. Declaring writes
+without recall is a startup error. A declaration change takes effect on the
+next resident start. Provider selection is resolved separately per invocation.
+
+C++ prepares the typed action and arguments and owns the result, effect and
+retry decision. SQLite handles durable insert and replacement with mutation
+IDs. For deletion the native revision archive checks the selected generation
+and provider inside the tombstone transaction. Physical cleanup requires the
+committed tombstones. An unconfirmed write requires reconciliation, and a
+known commit with failed cleanup or result delivery keeps its applied effect.

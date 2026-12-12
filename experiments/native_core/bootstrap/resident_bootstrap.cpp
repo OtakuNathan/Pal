@@ -1,5 +1,6 @@
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
+#include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
 #include "installed_language_plan.hpp"
 #include "cache_reminder_owner.hpp"
@@ -1401,6 +1402,23 @@ public:
         tool_options.bind_recall = [this]() -> RecallBinding {
           if(!review_bound() || swap_busy()) return {};
           return {review_selection_->provider, review_provider_->make_recall()};
+        };
+        tool_options.bind_mutation = [this]() -> memory::mutation::Binding {
+          if(!review_bound() || swap_busy() || review_active_) return {};
+          auto forget = [root = root_, provider = review_selection_->provider,
+                         generation = review_selection_->generation](std::string ref) -> memory::mutation::Tombstones {
+            namespace archive = memory::revision_archive;
+            using Evidence = memory::mutation::Evidence;
+            auto now = dialogue_timestamp();
+            if(!now) return {Evidence::not_started, {}};
+            auto r = archive::run(root, static_cast<unsigned>(archive::Operation::forget), generation, std::move(ref), std::move(*now), provider);
+            if(r.stage == archive::Stage::complete && r.extent == archive::Extent::committed) return {Evidence::returned, std::move(r.rows)};
+            return {r.extent == archive::Extent::committed ? Evidence::applied
+                    : r.extent == archive::Extent::unknown ? Evidence::unconfirmed
+                                                           : Evidence::not_started,
+                    {}};
+          };
+          return {root_, review_selection_->provider, review_selection_->generation, review_provider_->make_mutation(), std::move(forget)};
         };
         tool_options.snapshot_root = (std::filesystem::path(root_) / "data/result-snapshots").string();
         tool_retirement_ = std::move(scope.retirement);

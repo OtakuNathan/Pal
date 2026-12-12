@@ -59,6 +59,7 @@ class FacetToolDescriptor:
     module_id: str = "python"
     inspect_registry: bool = False
     resident_recall: bool = False
+    resident_mutation: bool = False
 
 
 @dataclass
@@ -241,6 +242,15 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             or descriptor.alias != "recall_memory" or descriptor.canonical != "op_memory_recall"
         )):
             raise ValueError("invalid resident recall owner")
+        if type(descriptor.resident_mutation) is not bool or (descriptor.resident_mutation and (
+            entry != "pal.plugins_builtin.memory.native_mutations" or descriptor.requires_approval
+            or descriptor.provider_id != "builtin:memory" or descriptor.mode != "direct"
+            or (descriptor.alias, descriptor.canonical) not in {
+                ("remember_memory", "op_memory_write"), ("update_memory", "op_memory_update"),
+                ("forget_memory", "op_memory_delete"),
+            }
+        )):
+            raise ValueError("invalid resident mutation owner")
         if descriptor.alias in pending:
             raise ValueError(f"duplicate tool alias: {descriptor.alias}")
         snapshot = replace(
@@ -317,6 +327,7 @@ def describe_tool_facet(root: str) -> str:
             "input_schema": desc.input_schema,
             "inspect_registry": desc.inspect_registry,
             "resident_recall": desc.resident_recall,
+            "resident_mutation": desc.resident_mutation,
         })
     described: dict[str, Any] = {
         "ok": True,

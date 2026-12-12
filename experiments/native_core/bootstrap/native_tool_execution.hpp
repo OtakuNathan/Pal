@@ -1,4 +1,5 @@
 #pragma once
+#include "../history/memory_mutation_facet.hpp"
 #include "tool_execution_port.hpp"
 #include "tool_facet.hpp"
 #include "../history/memory_recall_facet.hpp"
@@ -33,6 +34,7 @@ struct NativeToolHostOptions {
   std::string snapshot_root;
   bool expose_snapshot_reader = false;
   BindRecall bind_recall{};
+  std::function<memory::mutation::Binding()> bind_mutation{};
 };
 
 class NativeToolExecutionHost final : public ToolExecutionPort {

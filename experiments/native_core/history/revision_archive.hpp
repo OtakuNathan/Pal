@@ -239,7 +239,8 @@ inline bool match_rows(Rows const& expected, Json const& supplied) {
   return true;
 }
 }
-inline Receipt run(std::string root, unsigned kind, std::string generation, std::string payload, std::string stamp) {
+inline Receipt run(std::string root, unsigned kind, std::string generation, std::string payload, std::string stamp,
+                   std::optional<std::string> expected_provider = {}) {
   using namespace detail;
   Receipt result;
   metadata::detail::Connection catalogue;
@@ -289,6 +290,24 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
   auto db = catalogue.db.get();
   auto code = retention::detail::begin(db, write);
   if(code != SQLITE_OK) return finish(Stage::begin, 0, code);
+  // For resident tool deletion, compare the selected generation and
+  // provider inside the same catalogue write transaction as the tombstones.
+  if(expected_provider) {
+    if(op != Operation::forget || expected_provider->empty()) return finish(Stage::input, EINVAL);
+    auto check = [&]() -> int {
+      auto prepared = statement(
+          db,
+          "SELECT COALESCE(b.provider_id,'sqlite_vec_l3') FROM memory_head h LEFT JOIN generation_bindings b ON h.generation_id=b.generation_id WHERE h.singleton=1 AND h.generation_id=?1",
+          generation);
+      if(auto* error = std::get_if<int>(&prepared)) return *error;
+      auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+      auto rc = sqlite3_step(stmt.get());
+      if(rc == SQLITE_DONE) return SQLITE_CONSTRAINT;
+      if(rc != SQLITE_ROW) return rc;
+      return column(stmt.get(), 0) == expected_provider ? SQLITE_OK : SQLITE_CONSTRAINT;
+    };
+    if(auto rc = check(); rc != SQLITE_OK) return finish(rc == SQLITE_CONSTRAINT ? Stage::stale : Stage::read, 0, rc);
+  }
   if(!generation.empty()) {
     if((code = data::detail::registered(db, generation, false)) != SQLITE_OK) return finish(Stage::source, 0, code);
     if(auto error = files.open(std::move(root), generation, false)) return finish(Stage::source, error);
