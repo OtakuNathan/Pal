@@ -1000,3 +1000,76 @@ def test_installed_inspect_llm_tracks_committed_catalogue_and_selection(tmp_path
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_plugin_inspection_tracks_membership_and_retirement(tmp_path):
+    requests = []
+    pending = []
+    declarations = (("base", []), ("leaf", ["base"]), ("unrelated", []))
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if pending:
+            return _tool_calls_reply(f"op-{index}", [(f"inspect-{index}", "call_tool", pending.pop())])
+        return _text_reply(f"done-{index}", "Checked.")
+
+    server, url = _start_model_server(respond)
+    root = tmp_path / "runtime"
+    root.mkdir(mode=0o700)
+
+    def invoke(alias, **arguments):
+        index = len(requests)
+        pending.append({"name": alias, "args": arguments})
+        frames = _send_socket_turn(root / "pal.sock", "Inspect plugin.", f"plugin-{index}")
+        assert "Checked." in str(frames), frames
+        msg, = [msg for msg in requests[-1]["messages"] if msg.get("tool_call_id") == f"inspect-{index}"]
+        return _message_texts({"messages": [msg]})
+
+    def inspect(**args):
+        return json.loads(invoke("inspect_plugin", **args))
+
+    try:
+        with installed_services(root, url, "base", "leaf", "unrelated", management=True,
+                                package_fixture=lambda folder: _install_dependency_fixture(folder, declarations)):
+            listing = json.loads(invoke("list_plugins"))["items"]
+            assert [(r["source"], r["name"]) for r in listing] == sorted({(r["source"], r["plugin_id"]) for r in listing})
+            by_name = {r["plugin_id"]: r for r in listing}
+            assert by_name["leaf"]["attached"] and by_name["leaf"]["version"] == "1.0.0"
+            summary = inspect()
+            assert summary["attached_count"] == sum(r["attached"] for r in listing)
+            assert summary["first_party_count"] + summary["third_party_count"] == len(listing)
+            assert "unknown_plugin" in invoke("inspect_plugin", name="unknown")
+            assert "invalid_arguments" in invoke("inspect_plugin", name="　 ")
+            assert "invalid_arguments" in invoke("list_plugins", name="leaf")
+            assert '"status":"ok"' in invoke("manage_plugin", name="base", operation="detach")
+            suspended = inspect(name=" leaf ")
+            assert suspended["enabled"] and not suspended["attached"]
+            assert suspended["requires_plugins"] == suspended["suspended_by"] == suspended["blocked_by"] == ["base"]
+            assert suspended["generation"] == 0 and suspended["diagnostics"]["partial"]
+            assert '"status":"ok"' in invoke("manage_plugin", name="leaf", operation="attach")
+            assert '"status":"ok"' in invoke("manage_plugin", name="base", operation="reload")
+            restored = inspect(name="leaf")
+            assert restored["generation"] > by_name["leaf"]["generation"] > 0
+            assert restored["attached"] and not restored["blocked_by"] and not restored["suspended_by"]
+            assert inspect(name="unrelated")["generation"] == by_name["unrelated"]["generation"]
+            assert '"status":"ok"' in invoke("manage_plugin", name="unrelated", operation="disable")
+            disabled = inspect(name="unrelated")
+            assert not disabled["enabled"] and not disabled["attached"] and disabled["lifecycle_state"] == "disabled"
+            assert '"status":"ok"' in invoke("manage_plugin", name="unrelated", operation="enable")
+            enabled = inspect(name="unrelated")
+            assert enabled["enabled"] and enabled["attached"] and enabled["generation"] > by_name["unrelated"]["generation"]
+            flag = root / "fail-close-leaf"
+            flag.touch()
+            assert "Blocked by leaf" in invoke("manage_plugin", name="base", operation="detach")
+            flag.unlink()
+            failed = inspect(name="leaf")
+            assert failed["cleanup_pending"] and failed["cleanup_errors"]
+            assert failed["lifecycle_state"] == "cleanup_failed" and not failed["attached"]
+            assert inspect(name="base")["attached"]
+            assert inspect(name=None)["cleanup_pending_count"] == 1
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        assert not {"list_plugins", "inspect_plugin"} & {t["function"]["name"] for t in requests[0]["tools"]}
+    finally:
+        server.shutdown()
+        server.server_close()

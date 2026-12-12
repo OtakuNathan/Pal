@@ -724,3 +724,18 @@ def test_independent_installed_model_discovery(legacy_root):
         assert before["hits"] == after["hits"]
         assert before["applied_filters"] == after["applied_filters"]
         assert before["total_count"] == after["total_count"]
+
+
+def test_independent_installed_plugin_discovery(legacy_root):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    names = ("list_plugins", "inspect_plugin")
+    queries = tuple({"domain": "plugin", "query": name} for name in names)
+    legacy = run_discovery_queries(legacy_root, None, queries)
+    resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
+    for name, before, after in zip(names, legacy, resident, strict=True):
+        assert [item["alias"] for item in before["hits"]] == [name]
+        assert before["hits"] == after["hits"]
+        assert before["applied_filters"] == after["applied_filters"]
+        assert before["total_count"] == after["total_count"]

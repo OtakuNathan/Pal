@@ -388,6 +388,10 @@ ConfigurationReply HumanDialogueHost::finish_text_memory_effect(std::uint64_t ti
     return ConfigurationUnavailable{};
   return impl_->settle_configuration(std::move(reply));
 }
+std::optional<config::plugins::Roster> HumanDialogueHost::plugin_declarations(std::uint64_t ticket) const {
+  if(!impl_->text_admitted(ticket) || !impl_->plugin_inventory) return {};
+  return impl_->plugin_inventory->declarations;
+}
 std::optional<ConfigurationReply> HumanDialogueHost::begin_text_plugin_inspection(std::uint64_t ticket) {
   if(!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease || !impl_->plugin_inventory) return ConfigurationUnavailable{};
   auto route = impl_->configuration_routes->acquire(ConfigurationQuery::plugins_inspect);

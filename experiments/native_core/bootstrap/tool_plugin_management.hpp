@@ -36,6 +36,8 @@ struct NativeToolExecutionHost::Management {
     std::string channel_version{};
     std::uint64_t channel_revision = 1;
     pm::Source source = pm::Source::first_party;
+    // Registry revisions can change while the plugin remains attached.
+    std::uint64_t mount_generation{};
   };
   struct Transaction {
     std::string id, target;
@@ -406,6 +408,7 @@ struct NativeToolExecutionHost::Management {
       for(auto const& dependency : entry.dependencies)
         if(!state->entries.find(dependency)->second.attached) entry.suspended_by.insert(dependency);
       entry.attached = entry.suspended_by.empty();
+      if(entry.attached) entry.mount_generation = state->host->generation();
     }
     return true;
   }
@@ -665,6 +668,7 @@ struct NativeToolExecutionHost::Management {
       return publish(false);
     case pr::Action::mark_detached:
       entry.attached = false;
+      entry.mount_generation = 0;
       break;
     case pr::Action::cleanup:
       return release(step.detail.membership, false, false);
@@ -767,6 +771,7 @@ struct NativeToolExecutionHost::Management {
     }
     auto& entry = state->entries.find(tx.target)->second;
     entry.attached = true;
+    entry.mount_generation = tx.candidate;
     entry.suspended_by.clear();
     release(old, true, false);
   }

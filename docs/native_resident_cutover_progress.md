@@ -24307,3 +24307,33 @@ The 155-test focused group passed, including the private install,
 independent search comparisons, common bundle restore and refresh,
 plugin management, prompt guidance and architecture checks. These
 offline tests do not replace the final live dialogue or release gates.
+
+### Plugin catalogue and per-plugin membership
+
+The installed human service publishes indirect list_plugins and
+inspect_plugin through the native dispatch index. Plugin management
+records the generation of each attached tool plugin at startup and
+publication. Withdrawing membership clears that generation without
+discarding a cleanup failure. The control path still uses the existing
+generated attachment and retirement relations. No new topology or
+language ABI was introduced.
+
+Private socket coverage exercises the sorted inventory, health counts,
+unknown names, invalid parameters, dependency suspension, reattachment,
+reload, independent plugin generations, disabling and enabling, and a
+failed child cleanup that leaves its parent attached. The copied package
+test creates its private runtime with mode 0700 before extracting the
+fixture. The earlier 0775 fixture was refused at socket startup. The
+production permission check is unchanged.
+
+The legacy and installed search probes returned equal hits for both
+aliases. The audit at `build/cutover-ci-659cf5c3/check-c4c46a5e/iso259/owners.json`
+exited 1. The installed process advertises 94 entries across 17 domains
+against 111 across 19. Five plugin/package actions, seven channel actions,
+four memory actions and inspect_failure remain missing. The earlier
+rename and recall purpose delta remain visible. Named plugin inspection
+is partial until the package records owner and configuration projection
+are wired. No application secrets or raw cleanup errors were added.
+The focused group passed 157 cases and the 21 selected CTests passed.
+The extended suspension and preference assertions also passed in an
+isolated rerun. This is offline module evidence only.

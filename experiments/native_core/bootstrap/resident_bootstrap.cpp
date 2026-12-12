@@ -2,6 +2,7 @@
 #include "native_tool_execution.hpp"
 #include "core_observation.hpp"
 #include "model_observation.hpp"
+#include "plugin_observation.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
@@ -88,6 +89,25 @@ class CommonTextService final : public LoopService {
     void finish(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) const {
       owner->review_finished(std::move(run), std::move(done), std::move(result));
     }
+    std::optional<plugin_observation::Snapshot> plugins() const {
+      if(!owner->ticket_ || !owner->host_ || !owner->memberships_) return {};
+      auto declarations = owner->host_->plugin_declarations(*owner->ticket_);
+      if(!declarations) return {};
+      auto live = owner->memberships_();
+      if(owner->cache_owner_) live.try_emplace("cache_reminder", PluginMembership{true, true, false, false, 0, {}, {}, false});
+      auto append = [&](std::string provider, memory::ModuleReceipt mount) {
+        if(!owner->exact_review_mount(provider, mount)) return;
+        auto lineage = std::ranges::find(owner->review_lineages_, provider, &ReviewProviderRegistration::provider);
+        if(lineage == owner->review_lineages_.end()) return;
+        auto decl = std::ranges::find_if(declarations->rows,
+                                         [&](auto const& row) { return row.manifest.id == lineage->plugin && row.manifest.version == lineage->version; });
+        if(decl != declarations->rows.end())
+          live.try_emplace(lineage->plugin, PluginMembership{decl->enabled, true, false, false, mount.ticket, {}, {}, false});
+      };
+      if(owner->review_bound()) append(owner->review_selection_->provider, *owner->review_mount_);
+      for(auto const& mount : owner->detached_review_mounts_) append(mount.provider, mount.membership);
+      return plugin_observation::Snapshot{std::move(*declarations), std::move(live)};
+    }
     std::variant<ModelObservation, DialogueFault> inspect_model() const { return owner->effects_.inspect_model(); }
     std::optional<core_observation::Snapshot> observe() const {
       if(!owner->resident_view_) return {};
@@ -160,6 +180,7 @@ class CommonTextService final : public LoopService {
   std::function<View()> resident_view_;
   NativeToolExecutionHost::DeadlinePort deadline_port_;
   NativeToolExecutionHost::DetachedModules detached_modules_;
+  NativeToolExecutionHost::MembershipView memberships_;
   cache_notice::Owner::TimerPort schedule_service_;
   cache_notice::Owner::CancelPort cancel_service_;
   std::function<channel::TaskDestinations()> service_routes_;
@@ -1666,6 +1687,8 @@ public:
         if(installed) {
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
           tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->inspect_model(); }));
+          for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})
+            tool_options.native_tools.push_back(plugin_observation::declaration(query, [port = callback_] { return port->plugins(); }));
         }
         // Resolve on the owner loop for each invocation. The FF worker
         // receives an owning operation, never this or the mutable directory.
@@ -1701,6 +1724,7 @@ public:
       auto tool_host = std::get<std::unique_ptr<NativeToolExecutionHost>>(std::move(created_tools));
       if(tool_host->has_tools()) {
         detached_modules_ = tool_host->detached_modules();
+        memberships_ = tool_host->memberships();
         socket->bind_plugin_control(tool_host->control_port());
         deadline_port_ = tool_host->bind_deadline([this](bool enabled) {
           service_requested_ = enabled;
@@ -1952,6 +1976,7 @@ public:
   void shutdown() noexcept override {
     arm_service(0);
     detached_modules_ = {};
+    memberships_ = {};
     deadline_port_ = {};
     service_routes_ = {};
     if(swap_background_) swap_background_->stop();

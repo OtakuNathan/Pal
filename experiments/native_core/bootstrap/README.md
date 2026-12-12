@@ -3263,6 +3263,25 @@ compares advertised aliases and purposes, including deliberate renames.
 Use the installed plugin management tests to check actual dispatch,
 schema equality and detach/attach behavior.
 
+### Installed plugin inspection
+
+The installed human service exposes `list_plugins` and `inspect_plugin`
+as indirect tools. The host lends a copy of the admitted manifest roster
+under the active dialogue ticket. The service joins it with live plugin
+management receipts, channel provider revisions, the cache owner and
+exact Memory review mounts on the resident loop. This read does not
+rescan the filesystem, import plugin code or modify preferences.
+
+An attached tool plugin retains its own publication generation until its
+membership is withdrawn. A different plugin can change the registry
+revision without affecting that generation. Dependencies can suspend an
+enabled plugin. A committed withdrawal can still owe cleanup. The named
+view reports those facts separately and keeps raw callback diagnostics
+out of the model response. An unconfirmed preference is returned as null.
+The startup scan and package job records have different owners. Until the
+package reader is bound, named inspection explicitly marks installation
+and private configuration keys unavailable.
+
 ### Plugin lifecycle boundary
 
 The independent executable creates the tool facet and dispatch index

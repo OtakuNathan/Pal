@@ -1,5 +1,6 @@
 #pragma once
 #include "plugin_change.hpp"
+#include "plugin_membership.hpp"
 #include <pal_native/replay_policy_values.hpp>
 #include "../history/memory_mutation_facet.hpp"
 #include "tool_execution_port.hpp"
@@ -118,6 +119,8 @@ public:
   ~NativeToolExecutionHost() override;
   using DetachedModules = std::function<std::vector<std::string>()>;
   [[nodiscard]] DetachedModules detached_modules() const;
+  using MembershipView = std::function<PluginMemberships()>;
+  [[nodiscard]] MembershipView memberships() const;
   using DeadlinePort = std::function<Enqueue(channel::TaskDestinations, std::function<void(int)>)>;
   [[nodiscard]] DeadlinePort bind_deadline(std::function<void(bool)> changed);
   [[nodiscard]] std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> control_port() const;

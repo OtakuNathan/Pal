@@ -1811,6 +1811,24 @@ std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> Nativ
     return port->state->host->submit_control(std::move(call), std::move(text), std::move(done));
   };
 }
+NativeToolExecutionHost::MembershipView NativeToolExecutionHost::memberships() const {
+  if(!management_) return {};
+  return [port = management_->continuation] {
+    PluginMemberships result;
+    for(auto const& [id, entry] : port->state->entries) {
+      auto revision = entry.channel_version.empty() ? entry.mount_generation : entry.channel_revision;
+      result.emplace(id, PluginMembership{entry.enabled,
+                                          entry.attached,
+                                          port->state->unconfirmed.contains(id),
+                                          !entry.cleanup_error.empty(),
+                                          entry.attached ? revision : 0,
+                                          {entry.suspended_by.begin(), entry.suspended_by.end()},
+                                          entry.channel_version,
+                                          entry.source == pm::Source::third_party});
+    }
+    return result;
+  };
+}
 NativeToolExecutionHost::DetachedModules NativeToolExecutionHost::detached_modules() const {
   if(!management_) return {};
   return [port = management_->continuation] {
