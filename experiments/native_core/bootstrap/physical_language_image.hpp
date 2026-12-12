@@ -18,13 +18,16 @@ struct EmbeddingScope {
   std::unique_ptr<memory::embedding_resume::Facet> facet;
   std::unique_ptr<EmbeddingRetirement> retirement;
 };
+struct ToolFacetMount {
+  std::string owned_provider;
+};
 class LanguagePortFactory {
 public:
   virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu = {}) noexcept = 0;
   virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection, bool index_refresh) noexcept = 0;
   virtual std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept = 0;
   virtual EmbeddingScope create_embedding(std::string root) noexcept = 0;
-  virtual ToolFacetScope create_tool_facet(std::string root) noexcept = 0;
+  virtual ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount = {}) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
   virtual ~LanguagePortFactory() = default;
 };
@@ -32,7 +35,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 30;
+inline constexpr std::uint32_t physical_language_abi = 31;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

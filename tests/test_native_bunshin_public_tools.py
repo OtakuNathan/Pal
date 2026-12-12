@@ -147,3 +147,119 @@ def test_installed_resident_borrows_bunshin_queries_without_replacing_manager():
         assert title in text, text[-900:]
     assert '"title":"Quartz"' in _message_texts(requests[2])
     assert '"state":"ACTIVE"' in _message_texts(requests[3])
+
+
+def test_exclusive_manager_registration_preserves_foreign_owner(tmp_path, monkeypatch):
+    from pal.bunshin.capabilities import BunshinManagerProvider
+    from pal.bunshin.ipc import BunshinManagerClient
+
+    monkeypatch.setattr(BunshinManagerClient, "health_sync", lambda self: {
+        "ok": True, "health_source": "bunshin_manager", "lifecycle_protocol": "plugin_raii.v1",
+        "native_memory_checks": True, "llm_model_service": "native_role_v1", "manager_pid": 9001,
+    })
+    monkeypatch.setattr(BunshinManagerClient, "shutdown_sync", lambda *a, **kw: pytest.fail("foreign shutdown"))
+    provider = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    with pytest.raises(RuntimeError, match="already owned"):
+        provider.attach_manager()
+    provider.detach_manager()
+    assert provider.process is None
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_installed_resident_owns_declared_manager(rollback):
+    from pal.bunshin.ipc import BunshinManagerClient
+
+    location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not location:
+        pytest.skip("requires an isolated installation")
+    prefix = Path(location).absolute()
+    python = prefix / "bin/python"
+    site = Path(subprocess.check_output(
+        [python, "-I", "-c", "import pal, pathlib; print(pathlib.Path(pal.__file__).parents[1])"], text=True,
+    ).strip())
+    assert site.is_relative_to(prefix)
+    env = dict(os.environ, PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
+    for name in ("PYTHONPATH", "PYTHONHOME", "PAL_NATIVE_LIVE_DIR", "PAL_NATIVE_MODEL_BUILD"):
+        env.pop(name, None)
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("first", [("catalog", "call_tool", {"alias": "read_bunshin_catalog", "arguments": {}})])
+        return _text_reply("final", "Catalog complete.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            db = _seed(root, url)
+            with sqlite3.connect(db) as conn:
+                conn.execute("DELETE FROM channel_endpoints")
+                conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
+                              "{}", "{}", "created", "original", None))
+            _declare(root)
+            manifest = root / "plugins/_builtin/bunshin/plugin.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_bytes((site / "pal/plugins_builtin/bunshin/plugin.toml").read_bytes())
+            cmd = [prefix / "bin/pal-native", "run", "--runtime-root", root,
+                   "--installed-language-python", python, "--installed-language-path", site]
+            if rollback:
+                (root / "config/native_tool_providers.json").write_text(json.dumps({
+                    "modules": ["pal.plugins_builtin.bunshin.native_tools", "missing_after_bunshin"],
+                }))
+                failed = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=root, timeout=30)
+                assert failed.returncode == 1, (failed.stdout, failed.stderr)
+                assert "native_tool_facet_open" in failed.stdout, (failed.stdout, failed.stderr)
+                assert (root / "data/bunshin/bunshin.sqlite3").is_file()
+                assert not (root / "data/bunshin/manager.sock").exists()
+                assert not (root / "data/bunshin-role/role.sock").exists()
+                assert "Native tool rollback failed" not in failed.stderr
+                assert not requests
+                return
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
+            try:
+                _read_ready_event(proc)
+                client = BunshinManagerClient(root, request_timeout_seconds=5)
+                health = client.health_sync()
+                assert health["native_memory_checks"] is True and health["manager_pid"] != proc.pid
+                frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
+                assert "Catalog complete." in "".join(f.get("text") or "" for f in frames), frames
+                assert client.health_sync()["manager_pid"] == health["manager_pid"]
+            finally:
+                proc.send_signal(signal.SIGINT)
+                out, err = proc.communicate(timeout=25)
+            assert proc.returncode == 0, (out, err)
+            assert not (root / "data/bunshin/manager.sock").exists()
+            assert not (root / "data/bunshin-role/role.sock").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(requests) == 2 and "Bunshin catalog:" in _message_texts(requests[-1])
+
+
+def test_exclusive_detach_reports_failed_child(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from pal.bunshin.capabilities import BunshinManagerProvider
+
+    provider = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    child = Mock(pid=2001, returncode=7)
+    child.poll.return_value = 7
+    provider.process = child
+    provider._attached = True
+    monkeypatch.setattr(provider, "_request_graceful_shutdown", lambda: pytest.fail("foreign shutdown"))
+    with pytest.raises(RuntimeError, match="status 7"):
+        provider.detach_manager()
+    child.terminate.assert_not_called()
+    assert provider.process is None
+
+
+def test_tool_session_cannot_change_lifecycle_owner_in_place(tmp_path):
+    root = str(tmp_path)
+    assert facet.open_tool_facet(root) == 0
+    try:
+        assert facet.open_tool_facet(root, "pal.plugins_builtin.bunshin.native_tools") == 1
+        assert facet.open_tool_facet(root) == 0
+    finally:
+        assert facet.close_tool_facet(root) == 0

@@ -200,9 +200,9 @@ public:
     if(!initialize()) return {};
     return ports_->create_embedding(std::move(root));
   }
-  ToolFacetScope create_tool_facet(std::string root) noexcept override {
+  ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
     if(!initialize()) return {};
-    return ports_->create_tool_facet(std::move(root));
+    return ports_->create_tool_facet(std::move(root), std::move(mount));
   }
   bool retire(bool all_joined) noexcept override {
     if(!ports_) return all_joined && !failed_;

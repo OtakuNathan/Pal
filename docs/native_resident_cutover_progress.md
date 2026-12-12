@@ -21376,3 +21376,25 @@ Remaining integration includes lifecycle composition in the resident,
 immutable turn delivery bindings, non-idempotent effects, event delivery
 and control. The query fixture uses an external owner and does not prove
 the resident can submit or complete a workflow.
+
+### 2026-12-12 — Resident-owned Bunshin lifecycle
+
+Physical language ABI 31 passes the exact owned provider name through
+Portal. Both the first-party declaration and explicit query module are
+required to start a Manager. Evaluation has no ownership grant. Exclusive
+registration refuses a live incumbent and uses the installed interpreter
+in isolated mode. The owner addresses shutdown to the child handle, whose
+SIGTERM handler performs normal graceful drain. Failed child exit and
+unfinished event subscription teardown are errors. Legacy replacement
+behavior remains unchanged. The registration hook uses static attributes
+and removes the previous getattr exception from the architecture baseline.
+
+Release Linux bundle f4415f096cea25ff0f36d5cb7d114cd1e68729b0de18a173f9f809758b11b915
+passed 258 focused cases with two CPython Portal type deprecation warnings.
+This includes the installed public run command, loopback model catalog
+turn, same Manager PID, shutdown of both sockets and rollback when a
+later module is missing. Also covered borrowed queries, failed child exit,
+scope conflicts, role protocol, human review, active tools, ownership and
+import boundaries. No default configuration or active runtime changes.
+The resident still needs the turn-specific reply binding, workflow effect
+receipts and control/event delivery before publishing workflow mutations.

@@ -154,6 +154,7 @@ class FacetToolSession:
 @dataclass
 class _RootToolSession:
     root: Path
+    owned_provider: str = ""
     generation: int = 1
     expose_discovery_builtins: bool = False
     tools: dict[str, _RegisteredTool] = field(default_factory=dict)
@@ -207,9 +208,11 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if not isinstance(entry, str) or not entry.strip():
             raise ValueError("invalid provider module name in native_tool_providers.json")
         mod = importlib.import_module(entry.strip())
-        fn = getattr(mod, "register_native_tools", None)
+        # Only the exact installed provider selected by bootstrap can own
+        # its runtime. Evaluation and ordinary discovery borrow existing ports.
+        fn = mod.register_owned_native_tools if entry.strip() == session.owned_provider else mod.register_native_tools
         if not callable(fn):
-            raise ValueError(f"tool provider module {entry!r} missing register_native_tools")
+            raise ValueError(f"tool provider module {entry!r} has an invalid registration function")
         _mount_provider(session, entry.strip(), fn)
 
 
@@ -284,12 +287,12 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         session.tools[alias] = _RegisteredTool(descriptor, handler, policy)
 
 
-def open_tool_facet(root: str) -> int:
+def open_tool_facet(root: str, owned_provider: str = "") -> int:
     key = _canonical_root(root)
     with _LOCK:
         if key in _SESSIONS:
-            return 0
-        session = _RootToolSession(root=Path(key))
+            return 0 if _SESSIONS[key].owned_provider == owned_provider else 1
+        session = _RootToolSession(root=Path(key), owned_provider=owned_provider)
         try:
             _load_declared_providers(session)
         except Exception as exc:

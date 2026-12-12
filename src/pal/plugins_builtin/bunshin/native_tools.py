@@ -1,7 +1,7 @@
 """Public Bunshin queries for the resident's indirect tool registry.
 
-Only the plugin lifecycle owner may attach, wake or retire the Manager.
-The facet borrows its RPC endpoint. Role roots have their own provider.
+Only the explicitly admitted resident mount owns a Manager. Evaluation
+borrows its RPC endpoint. Role roots have their own provider.
 """
 from __future__ import annotations
 
@@ -51,6 +51,10 @@ def register_native_tools(
     _check_root(runtime_root)
     client = BunshinManagerClient(runtime_root, request_timeout_seconds=5.0)
     BunshinManagerProvider.validate_manager_health(client.health_sync(), native=True)
+    return _mount_queries(register, runtime_root, client)
+
+
+def _mount_queries(register: FacetRegister, runtime_root: Path, client: BunshinManagerClient) -> FacetToolSession:
     return mount_native_tool_provider(
         register,
         BunshinPublicProvider(runtime_root, manager_request=client.request_sync),
@@ -60,3 +64,31 @@ def register_native_tools(
         actions=QUERY_ALIASES,
         run_coroutines=True,
     )
+
+
+def register_owned_native_tools(
+    register: FacetRegister,
+    runtime_root: Path,
+    set_approval_policy: Callable[[FacetApprovalPolicy], None],
+) -> FacetToolSession:
+    """Called only for the installed first-party declaration selected by bootstrap."""
+    _check_root(runtime_root)
+    owner = BunshinManagerProvider(
+        runtime_root, runtime_db_path=runtime_root / "pal.sqlite3",
+        native_model_service=True, exclusive_attachment=True,
+    )
+    owner.attach_manager()
+    try:
+        session = _mount_queries(register, runtime_root, owner.client)
+    except BaseException:
+        owner.detach_manager()
+        raise
+
+    def close() -> None:
+        try:
+            if session.close is not None:
+                session.close()
+        finally:
+            owner.detach_manager()
+
+    return FacetToolSession(close=close, search_records=session.search_records)

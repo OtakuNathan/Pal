@@ -77,6 +77,7 @@ class BunshinManagerProvider:
     _lifecycle_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     _attached: bool = field(default=False, init=False, repr=False)
     prompt_log_enabled: bool = field(default=False, init=False)
+    exclusive_attachment: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         self.runtime_root = Path(self.runtime_root)
@@ -148,7 +149,7 @@ class BunshinManagerProvider:
             try:
                 self._stop_manager_locked()
             except Exception:
-                self._attached = self._manager_is_responding()
+                self._attached = (self.process is not None if self.exclusive_attachment else self._manager_is_responding())
                 raise
 
     def wake_workflows(self) -> None:
@@ -562,6 +563,8 @@ class BunshinManagerProvider:
                     return health
                 except Exception:
                     self._stop_process_only(kill_process_group=True)
+                    if self.exclusive_attachment:
+                        raise
                     self._retire_existing_manager(owned_health)
         elif status is not None:
             self._stop_process_only()
@@ -570,6 +573,8 @@ class BunshinManagerProvider:
         except Exception:
             existing_health = None
         if existing_health is not None:
+            if self.exclusive_attachment:
+                raise RuntimeError("bunshin manager already owned by another attachment")
             # A manager not represented by the local process reference is not owned by
             # this plugin attachment. Retire it instead of silently adopting it.
             self._retire_existing_manager(existing_health)
@@ -577,6 +582,7 @@ class BunshinManagerProvider:
         self.runtime_root.mkdir(parents=True, exist_ok=True)
         argv = [
             sys.executable,
+            *(["-I"] if self.exclusive_attachment else []),
             "-m",
             "pal.bunshin.manager_main",
             "--runtime-root",
@@ -616,21 +622,39 @@ class BunshinManagerProvider:
 
     def _stop_manager_locked(self) -> None:
         self._event_stop.set()
-        graceful_requested = self._request_graceful_shutdown()
-        process_status = self._process_status()
-        if process_status is not None and process_status[1] is None and graceful_requested:
-            with contextlib.suppress(Exception):
-                self._wait_local_process(
-                    timeout=_MANAGER_GRACEFUL_DRAIN_TIMEOUT_SECONDS + 1.0
-                )
+        process = self.process
+        if self.exclusive_attachment:
+            # The Manager's SIGTERM handler requests its normal graceful drain.
+            # Address only the child handle, never the well-known RPC socket:
+            # a failed attachment or a replacement may have a different owner.
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=_MANAGER_GRACEFUL_DRAIN_TIMEOUT_SECONDS + 1.0)
+                except subprocess.TimeoutExpired:
+                    self._stop_process_only(kill_process_group=True)
+        else:
+            graceful_requested = self._request_graceful_shutdown()
+            process_status = self._process_status()
+            if process_status is not None and process_status[1] is None and graceful_requested:
+                with contextlib.suppress(Exception):
+                    self._wait_local_process(
+                        timeout=_MANAGER_GRACEFUL_DRAIN_TIMEOUT_SECONDS + 1.0
+                    )
         self._stop_process_only(kill_process_group=True)
         thread = self._event_thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
+            if thread.is_alive() and self.exclusive_attachment:
+                raise RuntimeError("bunshin event subscription did not stop")
         self._event_thread = None
-        if self._manager_is_responding():
-            raise RuntimeError("bunshin manager did not stop during detach")
-        self._cleanup_stale_endpoint()
+        if self.exclusive_attachment:
+            if process is not None and process.returncode != 0:
+                raise RuntimeError(f"bunshin manager exited with status {process.returncode}")
+        else:
+            if self._manager_is_responding():
+                raise RuntimeError("bunshin manager did not stop during detach")
+            self._cleanup_stale_endpoint()
         self.last_health = {}
         # A manager/process boundary ends the local delivery attempt, not the
         # durable event.  Let a reattached provider retry buffered events.

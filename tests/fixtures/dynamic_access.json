@@ -683,10 +683,6 @@
     "count": 1,
     "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
   },
-  "src/pal/execution/native_tool_facet.py:_load_declared_providers:getattr(mod, 'register_native_tools', None)": {
-    "count": 1,
-    "reason": "Declared provider module contract lookup (register_native_tools); a module without it is refused at open."
-  },
   "src/pal/execution/runtime.py:ExecutionRuntime._budget_invocation_result:getattr(result, 'context_delivery', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

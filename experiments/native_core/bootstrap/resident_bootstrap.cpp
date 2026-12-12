@@ -114,7 +114,7 @@ class CommonTextService final : public LoopService {
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
   bool review_active_ = false;
-  bool bunshin_review_source_ = false;
+  bool bunshin_declared_ = false;
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
   std::function<View()> resident_view_;
@@ -1199,7 +1199,7 @@ public:
       owners.emplace(std::move(ready.owners));
       // Exact installed first-party producer declaration, not a claim of
       // a live Manager. The read-only RPC independently proves its ABI.
-      bunshin_review_source_ = std::ranges::any_of(owners->declarations.rows, [](auto const& row) {
+      bunshin_declared_ = std::ranges::any_of(owners->declarations.rows, [](auto const& row) {
         auto const& m = row.manifest;
         return row.enabled && !row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "bunshin" && m.module == "bunshin" &&
                m.version == "0.1.0" && m.requires_plugins.empty() && m.requires_ports == std::vector<std::string>{"core:control"} && m.channel_types.empty() &&
@@ -1391,7 +1391,7 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});
           return false;
         }
-        auto scope = ports->create_tool_facet(root_);
+        auto scope = ports->create_tool_facet(root_, ToolFacetMount{bunshin_declared_ ? "pal.plugins_builtin.bunshin.native_tools" : ""});
         if(!scope.facet || !scope.retirement) {
           report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
           return false;
@@ -1558,10 +1558,9 @@ public:
     if(review_provider_ && !review_bound()) return Enqueue::closed;
     auto provider = !request.stage && review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
     if(!request.stage && review_provider_ && !provider) return Enqueue::full;
-    auto source =
-        provider && bunshin_review_source_ && language_ && request.action && (request.action->decision == "submit" || request.action->decision == "retry")
-            ? language_->ports->create_bunshin_review_source(root_)
-            : nullptr;
+    auto source = provider && bunshin_declared_ && language_ && request.action && (request.action->decision == "submit" || request.action->decision == "retry")
+                      ? language_->ports->create_bunshin_review_source(root_)
+                      : nullptr;
     review_active_ = true;
     auto accepted = run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), std::move(provider), std::move(source),
                                       [this, done = std::move(done)](ReviewResponse response) mutable {

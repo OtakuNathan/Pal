@@ -83,7 +83,7 @@ END_CALLABLE_GROUP
 // Scoped active tool execution facet (language callbacks & delivery custody only;
 // NativeToolExecutionHost owns frozen surface, dispatch, catalog, and Resident loop).
 BEGIN_CALLABLE_GROUP(open_tool_facet)
-    DECL_CALLABLE(int, std::string)
+    DECL_CALLABLE(int, std::string, std::string)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(describe_tool_facet)
     DECL_CALLABLE(std::string, std::string)

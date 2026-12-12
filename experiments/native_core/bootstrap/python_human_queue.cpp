@@ -1214,7 +1214,7 @@ public:
     }
     return {std::move(facet), std::move(retirement)};
   }
-  ToolFacetScope create_tool_facet(std::string root) noexcept override {
+  ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
     if(!initialize()) return {};
     auto facet = std::unique_ptr<ToolFacet>(new(std::nothrow) PythonToolFacet(root));
     auto retirement = std::unique_ptr<ToolFacetRetirement>(new(std::nothrow) PythonToolRetirement(root));
@@ -1232,7 +1232,7 @@ public:
       (void)lifecycle;
       (void)settle;
       (void)close;
-      return portal::call_open_tool_facet(open, std::move(root)) == 0;
+      return portal::call_open_tool_facet(open, std::move(root), std::move(mount.owned_provider)) == 0;
     });
     if(!opened) {
       cleanup_ok_ = false;

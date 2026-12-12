@@ -825,12 +825,18 @@ strictly and joins pending workers before closing the browser and database.
 
 ### Native resident queries
 
-The public provider is `pal.plugins_builtin.bunshin.native_tools`. Declare it
-in the main root's `config/native_tool_providers.json` only after the plugin
-owner has attached a native Manager. The provider checks the plugin setting,
-removal record and Manager health at mount. A disabled plugin, a role root,
-or a missing or incompatible Manager rejects the explicit declaration.
-It never attaches, retires, wakes or acknowledges events for the Manager.
+To enable the public queries, list `pal.plugins_builtin.bunshin.native_tools`
+in the main root's `config/native_tool_providers.json`. With a matching
+enabled first-party Bunshin declaration the installed C++ bootstrap selects
+the owning entry point. The plugin starts one isolated Manager, verifies
+its PID and native contracts, and joins the child on rollback or shutdown.
+A live incumbent refuses this attachment. The child handles SIGTERM by
+draining workers before closing the Manager and role sockets.
+
+Tool evaluation and mounts without an admitted owner borrow an existing
+native Manager via RPC. They cannot attach, replace or shut it down. A
+disabled plugin, pending removal, role root or missing required service
+rejects the explicit mount. A root cannot change ownership in place.
 
 The four indirect aliases are `read_bunshin_catalog`, `search_bunshin_tasks`,
 `read_bunshin_task_status` and `read_bunshin_task_result`. The existing
