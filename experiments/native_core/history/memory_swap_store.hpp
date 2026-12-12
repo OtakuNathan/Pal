@@ -607,7 +607,7 @@ inline std::variant<std::uint64_t, int> source_cursor(std::string root, std::str
   if((code = done(stmt.get())) != SQLITE_OK) return code;
   return static_cast<std::uint64_t>(value);
 }
-inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::string profile, std::string stamp, Facts facts) {
+inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::string profile, std::string stamp, Facts facts, std::string reviewed_report = {}) {
   if(!can_publish(job.phase, facts) || job.candidate.empty() || job.verified.empty() || job.source_digest.empty()) return SQLITE_CONSTRAINT;
   auto profile_object = Json::parse(profile, nullptr, false);
   if(profile_object != job.value["profile"]) return SQLITE_MISUSE;
@@ -620,7 +620,12 @@ inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::strin
   auto cursor = source_cursor(std::move(root), job.source);
   if(auto* error = std::get_if<int>(&cursor)) return *error;
   if(std::get<std::uint64_t>(cursor) != job.cursor) return SQLITE_CONSTRAINT;
-  if(!job.dreaming.empty()) {
+  if(!reviewed_report.empty()) {
+    code = execute(
+        db, "UPDATE dreaming_runs SET status='completed',updated_at=?1 WHERE run_id=?2 AND status='publishing' AND source_generation=?3 AND report_json=?4",
+        {stamp, job.dreaming, job.source, reviewed_report});
+    if(code != SQLITE_OK) return code;
+  } else if(!job.dreaming.empty()) {
     auto report = job.value["report"].dump();
     if((code = execute(db, "UPDATE dreaming_runs SET status='completed',report_json=?1,updated_at=?2 WHERE run_id=?3 AND status='publishing'",
                        {report, stamp, job.dreaming})) != SQLITE_OK)
@@ -642,8 +647,8 @@ inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::strin
   if(!next) return SQLITE_CONSTRAINT;
   job.phase = *next;
   job.value["phase"] = spelling(*next);
-  if(!job.original.empty() && job.dreaming.empty()) {
-    // The exact-row ordinary publisher changes only its owned fields;
+  if(!job.original.empty() && (job.dreaming.empty() || !reviewed_report.empty())) {
+    // The exact-row publisher changes only its owned fields;
     // never round a wide opaque report through a JSON number.
     code = execute(db,
                    "UPDATE memory_swap_jobs SET phase=?1,state_json=json_set(state_json,'$.phase',?1,'$.indexes_ready',json(?2)),updated_at=?3 WHERE job_id=?4",

@@ -22925,3 +22925,23 @@ CTests, tool declarations, targeted mypy, 148-file contract mypy and six
 Jacquard relation and TLC checks passed (handoff-tlc-X9JBTT).
 Native SHA-256 c1d645e413461b6d7ad6c8290359745e28f4322fe059fdfe8ddfd14cc6a212e8.
 Source gate no_known_blockers, release_ready=false. No activation.
+
+### Reviewed Memory publication boundary (iso179)
+
+Added a separate native entry for reviewed candidates. Ordinary swaps
+retain digest equality. The reviewed path verifies each digest, source
+cursor, private candidate, run and raw report, rejects conflicting
+journal owners before seal, and repeats admission in the settlement
+transaction. A forced head update failure rolled back the journal,
+archive and completion receipt. Retrying after committed seal preserved
+the wide report number and published once.
+
+102 focused tests passed with 12 warnings. The direct reviewed driver
+test passed under Valgrind with definite, indirect and possible leaks
+treated as errors. Memory swap Jacquard comparison covered 2,816 exact
+observations and the TLC suite passed (review-tlc-8RLwPe). Iso179 native
+SHA-256 02e31b3397fe22e716eeb6133a932b03145e96d20acd1dd941f9327d4aaae949.
+Source gate no_known_blockers, release_ready=false. No activation.
+The standalone driver supplies the review receipt. The installed
+Dreaming plugin, native maintenance worker and model service have yet
+to exercise this path together.

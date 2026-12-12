@@ -141,3 +141,89 @@ def test_native_precommit_owns_snapshot_replay_and_exact_fence_verification(tmp_
             candidate.close()
         target.close()
         provider.close()
+
+
+def test_native_reviewed_publication_binds_approval_and_rolls_back_catalogue(tmp_path):
+    from pal.memory import change_capture
+
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build or not (driver := Path(build) / "native_memory_swap_precommit_driver").is_file():
+        pytest.skip("native precommit driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    store = SwapStore(storage)
+    source = storage.open()
+    provider = SQLiteVecL3Plugin(MemoryService(), repository=source, embedder=HashingEmbedder())
+    try:
+        first = provider.commit(L3CommitRequest(kind="fact", title="before", summary="before", search_text="before"))
+        assert first.status == "ok"
+        assert storage.claim_generation_profile("initial", provider.provider_id, provider.migration_identity) == provider.migration_identity
+        cursor = change_capture.cursor(source.database.connection())
+        original = change_capture.content_digest(source.database.connection())
+        candidate = storage.candidate(source)
+        candidate_id = candidate.generation_id
+        target = SQLiteVecL3Plugin(MemoryService(), repository=candidate, embedder=HashingEmbedder())
+        try:
+            assert target.correct(L3CorrectRequest(first.document_id, summary="reviewed change")).status == "ok"
+            approved = change_capture.content_digest(candidate.database.connection())
+            rows = [list(row) + ["fixture tokens"] for row in candidate.database.execute_sql(
+                "SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()]
+            assert original != approved and rows
+        finally:
+            target.close()
+    finally:
+        provider.close()
+
+    report = {"generation_id": candidate_id, "outcome": "merged", "wide": 2**100}
+    raw = json.dumps(report)
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO dreaming_runs(run_id,status,source_generation,report_json,created_at,updated_at) "
+                   "VALUES ('review','publishing','initial',?,'x','x')", (raw,))
+
+    def invoke(*, run="review", receipt=raw, before=original, after=approved, position=cursor, lexical=rows):
+        command = [str(driver), str(tmp_path), "5", "reviewed", "initial", candidate_id, "fixture-native",
+                   json.dumps(lexical), run, receipt, before, after, str(position)]
+        if os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=60)
+        assert result.returncode in (0, 1), result.stderr or result.stdout
+        return json.loads(result.stdout)
+
+    assert invoke(after="z" * 64)["stage"] == 1
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO memory_swap_jobs VALUES ('other','copying','initial',?,'{}','x')", (candidate_id,))
+    collision = invoke()
+    assert collision["stage"] == 3 and collision["seal"] is None
+    with storage.connection(write=True) as db:
+        db.execute("DELETE FROM memory_swap_jobs WHERE job_id='other'")
+        wrong = json.dumps(dict(report, generation_id="different"))
+        db.execute("UPDATE dreaming_runs SET report_json=?", (wrong,))
+    assert invoke(receipt=wrong)["stage"] == 3
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE dreaming_runs SET report_json=?", (raw,))
+    assert invoke(run="other")["stage"] == 3
+    assert invoke(receipt=json.dumps(dict(report, wide=2**100 + 1)))["stage"] == 3
+    assert invoke(position=cursor + 1)["stage"] == 6
+    assert invoke(before=approved)["stage"] == 6
+    assert invoke(after=original)["stage"] == 7
+    assert invoke(lexical=[])["stage"] == 8
+    with storage.connection(write=True) as db:
+        db.execute("CREATE TRIGGER refuse_publish BEFORE UPDATE ON memory_head BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    refused = invoke()
+    assert refused["stage"] == 11 and refused["seal"] == 1 and refused["settlement"] == 0, refused
+    assert storage.current() == "initial"
+    with storage.connection(write=True) as db:
+        assert db.execute("SELECT count(*) FROM memory_swap_jobs").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM archive_records").fetchone()[0] == 0
+        assert db.execute("SELECT status FROM dreaming_runs").fetchone()[0] == "publishing"
+        db.execute("DROP TRIGGER refuse_publish")
+    published = invoke()
+    assert published["stage"] == 0 and published["seal"] == published["settlement"] == 1 and published["fence_joined"], published
+    assert storage.current() == candidate_id and storage.active_provider_id() == provider.provider_id
+    job = store.load("reviewed")
+    assert job.phase is SwapPhase.COMMITTED and job.report == report and job.dreaming_run_id == "review"
+    assert job.source_digest == original and job.verified_digest == approved
+    with storage.connection() as db:
+        assert tuple(db.execute("SELECT status,report_json FROM dreaming_runs").fetchone()) == ("completed", raw)
+        assert db.execute("SELECT count(*) FROM archive_records").fetchone()[0] == len(rows)

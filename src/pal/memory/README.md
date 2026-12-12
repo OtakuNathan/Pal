@@ -1100,3 +1100,23 @@ migrate to an authorized target. The admitted raw job/head and route
 are rechecked before actual copy and freeze by the existing execution
 path. A committed target is recovered as the current provider and
 only its indexing continuation is resumed, not publication.
+
+### Reviewed candidate publication
+
+A semantic merge intentionally changes the content digest. The ordinary
+generation publisher still requires identical content. The native
+`publication::publish_reviewed` entry accepts a separate review receipt
+from the semantic reviewer, including the exact persisted publishing
+report, source cursor and two content digests. The reviewer owns semantic
+correctness. Memory verifies the physical generations and binds the run
+to the source head, private candidate and existing provider profile.
+No ordinary snapshot or replay can replace the reviewed content.
+
+The caller holds the source fence through completion. Memory takes the
+exclusive candidate lease, checks revision contributions, and reports
+seal and catalogue settlement separately. A failed catalogue transaction
+leaves the publishing run and old head intact even when seal committed.
+The final transaction repeats admission, advances the generated swap
+relation, and commits journal, archive, run status and head together.
+The direct driver covers this entry. Resident plugin composition still
+needs to supply the reviewer and its receipt.

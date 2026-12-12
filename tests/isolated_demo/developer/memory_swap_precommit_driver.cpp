@@ -7,24 +7,30 @@ int main(int argc, char** argv) {
   namespace p = pal::native_v1::memory::precommit;
   namespace f = pal::native_v1::memory::active_fence;
   using Json = pal::native_v1::memory::swap::Json;
-  if(argc != 7 && argc != 8) return 2;
+  if(argc != 7 && argc != 8 && argc != 13) return 2;
   unsigned opcode;
   if(std::sscanf(argv[2], "%u", &opcode) != 1) return 2;
   auto action = static_cast<p::Action>(opcode);
   p::Receipt value;
   f::Owner fence(1);
   bool joined = true;
-  if(opcode == 4 || opcode == 98) {
-    if(argc != 8) return 2;
+  if(opcode == 4 || opcode == 98 || opcode == 5) {
+    if(argc != (opcode == 5 ? 13 : 8)) return 2;
     namespace pub = pal::native_v1::memory::publication;
     std::optional<lease::access::shared_access<f::Owner const>> access;
-    if(opcode == 4) {
+    if(opcode != 98) {
       auto held = fence.acquire(argv[1], argv[4]);
       if(!held.held) return 3;
       access.emplace(lease::access::make_ro(std::as_const(fence)));
     }
-    auto receipt = pub::run(argv[1], argv[3], argv[4], argv[5], argv[7], argv[6], std::move(access));
-    if(opcode == 4) joined = fence.release().stage == f::Stage::complete;
+    pub::Receipt receipt;
+    if(opcode == 5) {
+      unsigned long long cursor;
+      if(std::sscanf(argv[12], "%llu", &cursor) != 1) return 2;
+      receipt = pub::publish_reviewed(argv[1], argv[3], argv[4], argv[5], argv[7], argv[6], std::move(*access), {argv[8], argv[9], argv[10], argv[11], cursor});
+      access.reset();
+    } else receipt = pub::run(argv[1], argv[3], argv[4], argv[5], argv[7], argv[6], std::move(access));
+    if(opcode != 98) joined = fence.release().stage == f::Stage::complete;
     std::puts(Json{{"stage", static_cast<int>(receipt.stage)},
                    {"sqlite", receipt.sqlite},
                    {"system", receipt.system},

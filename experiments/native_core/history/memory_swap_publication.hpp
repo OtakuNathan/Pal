@@ -1,5 +1,5 @@
 #pragma once
-#include "memory_swap_precommit.hpp"
+#include "memory_reviewed_candidate.hpp"
 
 namespace pal::native_v1::memory::publication {
 enum class Stage { complete, input, fence, admission, candidate, profile, source_proof, candidate_proof, archive, inventory, seal, settlement, cleanup };
@@ -36,9 +36,10 @@ inline bool valid_rows(Json const& rows) {
 }
 // One exclusive candidate lease spans the final proof, seal and catalogue
 // commit. The lexical adapter contributes text, never readiness or proof.
-inline Receipt run(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
-                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}, std::string expected = {}) {
-  using namespace detail;
+namespace detail {
+inline Receipt publish_verified(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
+                                std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access, std::string expected,
+                                std::optional<ReviewedCandidate> review) {
   Receipt result;
   generation::detail::Candidate target;
   sqlite::Database db;
@@ -57,10 +58,19 @@ inline Receipt run(std::string root, std::string id, std::string source, std::st
   if(!valid_rows(rows)) return finish(Stage::input);
   if(!fence_access || !(*fence_access)->owns(root, source)) return finish(Stage::fence);
   constexpr auto action = precommit::Action::publish;
-  result.admission = transaction(root, false, [&](sqlite3* catalog) { return admit(catalog, action, id, source, candidate, expected); });
+  auto projection = [&](sqlite3* catalog, std::string previous) -> Result {
+    if(!review) return admit(catalog, action, id, source, candidate, std::move(previous));
+    auto projected = reviewed_projection(catalog, id, source, candidate, lease::access::make_ro(std::as_const(*review)));
+    if(auto* row = std::get_if<Job>(&projected); row && !previous.empty() && row->original != previous) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
+    return projected;
+  };
+  auto digest = [](std::string_view value) { return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string_view::npos; };
+  if(review && (!identifier(review->run) || !digest(review->source_digest) || !digest(review->candidate_digest) || !text(review->report)))
+    return finish(Stage::input);
+  result.admission = transaction(root, false, [&](sqlite3* catalog) { return projection(catalog, expected); });
   if(!ok(result.admission, false)) return finish(Stage::admission);
   auto job = observed(result.admission);
-  if(!job || job->verified.empty() || job->verified != job->source_digest) return finish(Stage::admission);
+  if(!job || job->verified.empty() || (!review && job->verified != job->source_digest)) return finish(Stage::admission);
   if(auto error = target.open(root, candidate)) return finish(Stage::candidate, error);
   if(auto error = target.lock()) return finish(Stage::candidate, error);
   auto opened = generation::detail::open(target.path, true);
@@ -91,14 +101,16 @@ inline Receipt run(std::string root, std::string id, std::string source, std::st
      result.seal->candidate != generation::Extent::committed || result.seal->catalogue != generation::Extent::not_applied)
     return finish(Stage::seal);
   result.settlement = transaction(root, true, [&](sqlite3* catalog) -> Result {
-    auto value = admit(catalog, action, id, source, candidate, job->original);
+    auto value = projection(catalog, job->original);
+    if(review && std::holds_alternative<Job>(value)) value = adopt_reviewed(catalog, std::get<Job>(std::move(value)), stamp);
     if(auto* error = std::get_if<RecoveryFault>(&value)) return *error;
     auto exact = std::get<Job>(std::move(value));
     exact.value["indexes_ready"] = std::get<bool>(ready);
     auto declared = exact.value["profile"].dump();
     // The durable owner checks the current frozen marker/guard and exact
     // source cursor again inside the same publication transaction.
-    code = swap::detail::publish(catalog, root, exact, std::move(rows), std::move(declared), stamp, {true, true, true, false, false});
+    code = swap::detail::publish(catalog, root, std::move(exact), std::move(rows), std::move(declared), stamp, {true, true, true, false, false},
+                                 review ? std::move(review->report) : std::string{});
     if(code != SQLITE_OK) return fault(swap::Stage::write, code);
     auto loaded = read_job(catalog, id, true);
     if(auto* error = std::get_if<int>(&loaded)) return fault(swap::Stage::read, *error);
@@ -109,5 +121,16 @@ inline Receipt run(std::string root, std::string id, std::string source, std::st
   if(!ok(result.settlement, true)) return finish(Stage::settlement);
   result.job = result.settlement.jobs.front();
   return finish(Stage::complete);
+}
+}
+inline Receipt run(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
+                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}, std::string expected = {}) {
+  return detail::publish_verified(std::move(root), std::move(id), std::move(source), std::move(candidate), std::move(lexical_rows), std::move(stamp),
+                                  std::move(fence_access), std::move(expected), {});
+}
+inline Receipt publish_reviewed(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
+                                lease::access::shared_access<active_fence::Owner const> fence_access, ReviewedCandidate approval) {
+  return detail::publish_verified(std::move(root), std::move(id), std::move(source), std::move(candidate), std::move(lexical_rows), std::move(stamp),
+                                  std::move(fence_access), {}, std::move(approval));
 }
 }
