@@ -32,6 +32,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 class OperatorProvider:
     def __init__(self, *, first_tool: str | None = None, second_fault: str | None = None,
+                 discovery_queries: tuple[dict, ...] = (),
                  first_gate: tuple[threading.Event, threading.Event] | None = None):
         assert second_fault in {None, "reject", "disconnect"}
         self.requests: list[tuple[str, dict]] = []
@@ -76,7 +77,13 @@ class OperatorProvider:
                     response = {"id": f"resp_{number}", "object": "response", "model": model, "status": "completed",
                         "output": [*reasoning, {"type": "message", "id": f"msg_{number}", "role": "assistant", "status": "completed",
                                     "content": [{"type": "output_text", "text": text, "annotations": []}]}], "usage": usage}
-                    if first_tool and number == 1:
+                    if discovery_queries and number == 1:
+                        response["output"] = [*reasoning, *(
+                            {"type": "function_call", "id": f"fc_search_{i}", "call_id": f"call_search_{i}",
+                             "name": "search_tools", "arguments": json.dumps(query), "status": "completed"}
+                            for i, query in enumerate(discovery_queries)
+                        )]
+                    elif first_tool and number == 1:
                         response["output"][-1] = {
                             "type": "function_call", "id": "fc_inventory", "call_id": "call_inventory",
                             "name": first_tool, "arguments": "{}", "status": "completed",

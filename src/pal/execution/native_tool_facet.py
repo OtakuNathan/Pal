@@ -27,6 +27,7 @@ import tomllib
 import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
+from pal.execution.discovery_terms import DOMAIN_ALIASES, search_domain_catalog
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.plugins.native_imports import registration_imports
 from pal.shared.ports import PortKey
@@ -903,6 +904,12 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
             "resident_mutation": desc.resident_mutation,
             "resident_management": desc.resident_management,
         })
+        if record := session.search_records.get(alias):
+            tools_list[-1]["search_contract"] = {
+                key: record[key] for key in (
+                    "input_contract", "use_when", "do_not_use_when", "execution", "tags",
+                ) if key in record
+            }
         if desc.output_schema is not None:
             tools_list[-1]["output_schema"] = desc.output_schema
         if desc.mode == "direct" and desc.provider_schema is not None:
@@ -938,6 +945,11 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
     if session.search_records:
         # Same (generation, policy, records) tuple the native rank binding
         # receives from the legacy runtime, as JSON arrays.
+        domains = search_domain_catalog(session.search_records)
+        described["domain_aliases"] = {
+            **{key: owner for key, owner in DOMAIN_ALIASES.items() if key != owner and owner in domains},
+            **{key: owner for owner, row in domains.items() for key in row["aliases"]},
+        }
         described["search_rank"] = build_rank_manifest(session.generation, session.search_records)
     return json.dumps(described)
 

@@ -430,7 +430,8 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
             # Count both matches before the weaker hit is omitted.
             assert '"modules":[{"module_id":"checklist","count":2}]' in text, text
             # The legacy semantic rank resolves a two-word intent that no alias contains.
-            state["search"] = '"count":1,' in text and '"alias":"read_checklist"' in text and '"omitted_weaker_count":1' in text and '"mode":"indirect"' in text
+            state["search"] = ('"returned_count":1,' in text and '"alias":"read_checklist"' in text
+                               and '"omitted_weaker_count":1' in text and '"invocation_mode":"indirect"' in text)
             return _tool_calls_reply("b3", [("b-man", "man_tool", {"alias": "read_checklist"})])
         if round_index == 4:
             state["man"] = "op_checklist_show" in text and "active checklist" in text

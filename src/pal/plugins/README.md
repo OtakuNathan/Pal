@@ -428,4 +428,4 @@ The facet checks module ownership and stages guides with the tool bindings.
 The native manifest accepts at most 64 entries in total. Each has a section,
 title and text of at most 16384 UTF-8 bytes each and an integer priority from
 0 through 100. Only developer sections other than persona are eligible.
-The resident owns system instructions. The language image ABI is 61.
+The resident owns system instructions. The language image ABI is 62.

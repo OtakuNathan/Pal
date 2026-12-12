@@ -1511,16 +1511,17 @@ void test_facet_search_rank() {
       return take<ir::Json>(ir::parse_json(result.result.value.content));
     };
     auto directory = scoped({{"domain", " Math "}});
-    check(directory["count"] == 0 && directory["directory"]["total_count"] == 1 && directory["directory"]["tools"][0]["alias"] == "facet_math");
+    check(directory["returned_count"] == 0 && directory["directory"]["total_count"] == 1 && directory["directory"]["tools"][0]["alias"] == "facet_math");
     auto exact = scoped({{"domain", "math"}, {"query", "facet_math"}, {"facets", true}});
-    check(exact["count"] == 1 && exact["tools"][0]["score"] == 1 && exact["facets"]["modules"][0]["module_id"] == "python");
+    check(exact["returned_count"] == 1 && exact["hits"][0]["alias"] == "facet_math" && !exact["hits"][0].contains("score") &&
+          exact["facets"]["modules"][0]["module_id"] == "python");
     auto excluded = scoped({{"domain", "math"}, {"query", "facet_weather"}});
-    check(excluded["count"] == 0 && excluded["directory"]["total_count"] == 1);
+    check(excluded["returned_count"] == 0 && excluded["directory"]["total_count"] == 1);
     auto empty = scoped({{"domain", "math"}, {"namespace", "inspect"}});
-    check(empty["count"] == 0 && !empty.contains("directory"));
+    check(empty["returned_count"] == 0 && !empty.contains("directory"));
     reject("search_tools", {{"module_name", "python"}, {"module_id", "python"}});
     auto filtered = take<b::ToolCallResult>(invoke("search_tools", {{"query", "multiply numbers"}, {"module_id", "absent"}}));
-    check(filtered.result.value.ok && take<ir::Json>(ir::parse_json(filtered.result.value.content))["count"] == 0);
+    check(filtered.result.value.ok && take<ir::Json>(ir::parse_json(filtered.result.value.content))["returned_count"] == 0);
     reject("search_tools", {{"tags", {"math", 1}}});
     reject("search_tools", {{"limit", std::numeric_limits<std::uint64_t>::max()}});
     reject("man_tool", {{"name", "facet_math"}, {"alias", "facet_weather"}});
@@ -1531,7 +1532,7 @@ void test_facet_search_rank() {
       auto result =
           take<b::ToolCallResult>(invoke("search_tools", {{"namespace", ns}, {"query", "multiply numbers"}, {"family", "example"}, {"module_name", "python"}}));
       auto parsed = take<ir::Json>(ir::parse_json(result.result.value.content));
-      check(result.result.value.ok && parsed["count"] == (std::string_view(ns).starts_with("i") ? 0 : 1));
+      check(result.result.value.ok && parsed["returned_count"] == (std::string_view(ns).starts_with("i") ? 0 : 1));
     }
     unsigned index = 0;
     auto search = [&](char const* query, ir::Json& out) {
@@ -1550,13 +1551,13 @@ void test_facet_search_rank() {
     ir::Json hit, other, miss;
     // A two-word intent finds the tool although neither word is in its alias.
     search("multiply numbers", hit);
-    check(hit["count"] == 1 && hit["tools"][0]["alias"] == "facet_math" && hit["tools"][0]["score"].is_number_unsigned());
+    check(hit["returned_count"] == 1 && hit["hits"][0]["alias"] == "facet_math" && !hit["hits"][0].contains("score"));
     check(hit["total_count"] == 1 && hit["omitted_weaker_count"] == 0);
     search("weather forecast", other);
-    check(other["count"] == 1 && other["tools"][0]["alias"] == "facet_weather");
+    check(other["returned_count"] == 1 && other["hits"][0]["alias"] == "facet_weather");
     search("zebra unrelated", miss);
-    check(miss["count"] == 0 && miss["tools"].empty());
-    check(miss["guidance"] == "No tools matched. Search in English with the tool vocabulary: its purpose, objects or search terms; or pass a domain.");
+    check(miss["returned_count"] == 0 && miss["hits"].empty());
+    check(miss["usage_hint"].get<std::string>().starts_with("No tools matched."));
     bool joined = false;
     host->quiesce([&] { joined = true; });
     check(joined);

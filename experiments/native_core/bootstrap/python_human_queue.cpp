@@ -1562,6 +1562,24 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     manifest.dispatch.aliases.push_back({alias, canonical, mode, provider_visible, alias_token++});
     ir::Json search_doc = {{"alias", alias},     {"domain", domain}, {"summary", summary},    {"mode", mode_str},
                            {"namespace", space}, {"family", family}, {"module_id", module_id}};
+    if(auto details = item.find("search_contract"); details != item.end()) {
+      if(!details->is_object()) return std::string("invalid discovery contract");
+      for(auto const& [key, value] : details->items()) {
+        if(key == "execution" || key == "input_contract") {
+          if(!value.is_object()) return std::string("invalid discovery schema");
+        } else if(key == "tags") {
+          if(!value.is_array() || !std::ranges::all_of(value, [](auto const& tag) { return tag.is_string(); })) return std::string("invalid discovery tags");
+        } else if((key != "use_when" && key != "do_not_use_when") || !value.is_string()) return std::string("invalid discovery guidance");
+      }
+      search_doc = *details;
+      search_doc["alias"] = alias;
+      search_doc["domain"] = domain;
+      search_doc["purpose"] = summary;
+      search_doc["invocation_mode"] = mode_str;
+      search_doc["namespace"] = space;
+      search_doc["family"] = family;
+      search_doc["module_id"] = module_id;
+    }
     ir::Json contract_doc = {{"alias", alias}, {"canonical", canonical}, {"description", desc}, {"input_schema", schema}};
     if(auto output = item.find("output_schema"); output != item.end()) {
       if(!output->is_object()) return std::string("invalid tool output schema");
@@ -1569,6 +1587,13 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     }
     manifest.catalog.rows.push_back({alias, tool_lower_ascii(alias), domain, std::move(space), std::move(family), std::move(module_id), std::move(tags),
                                      search_doc.dump(), provider_visible ? signature : std::string{}, contract_doc.dump()});
+  }
+  if(auto aliases = doc.find("domain_aliases"); aliases != doc.end()) {
+    if(!aliases->is_object()) return std::string("invalid discovery domain aliases");
+    for(auto const& [key, owner] : aliases->items()) {
+      if(key.empty() || !owner.is_string() || owner.empty()) return std::string("invalid discovery domain alias");
+      manifest.catalog.domain_aliases.emplace(key, owner.get<std::string>());
+    }
   }
   if(doc.contains("search_rank")) {
     auto rank = parse_search_rank(doc["search_rank"]);

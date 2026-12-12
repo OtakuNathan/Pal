@@ -802,12 +802,16 @@ def test_installed_search_keeps_domain_browsing_separate_from_hits(tmp_path):
             assert "Searched." in str(frames), frames
         results = {msg["tool_call_id"]: _message_texts({"messages": [msg]})
                    for msg in requests[1]["messages"] if msg["role"] == "tool"}
-        assert '"directory"' in results["browse"] and '"tools":[]' in results["browse"]
-        assert "read_checklist" in results["browse"] and "close_checklist" in results["browse"]
-        assert '"tools":[]' in results["filtered"] and '"directory"' not in results["filtered"]
-        assert '"score":1,' in results["exact"] and '"facets"' in results["exact"]
-        assert '"tools":[]' in results["excluded"] and '"alias":"manage_plugin"' not in results["excluded"]
-        assert '"tools":[]' in results["unknown"] and '"directory"' not in results["unknown"]
+        payload = {name: json.loads(text) for name, text in results.items()}
+        assert payload["browse"]["hits"] == []
+        directory = {item["alias"] for item in payload["browse"]["directory"]["tools"]}
+        assert {"read_checklist", "close_checklist"} <= directory
+        assert payload["filtered"]["hits"] == [] and "directory" not in payload["filtered"]
+        assert [item["alias"] for item in payload["exact"]["hits"]] == ["read_checklist"]
+        assert payload["exact"]["facets"]["modules"] == [{"module_id": "checklist", "count": 1}]
+        assert payload["excluded"]["hits"] == [] and '"alias":"manage_plugin"' not in results["excluded"]
+        assert payload["unknown"]["hits"] == [] and "directory" not in payload["unknown"]
+        assert "checklist" in payload["unknown"]["available_domains"]
     finally:
         server.shutdown()
         server.server_close()

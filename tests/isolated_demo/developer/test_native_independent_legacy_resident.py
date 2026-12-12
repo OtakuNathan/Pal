@@ -656,3 +656,49 @@ def test_independent_installed_plugin_schemas(legacy_root):
     assert {"remember_memory", "update_memory", "run_shell", "show_emotion"} <= plugins
     for alias in sorted(plugins):
         assert resident[alias]["parameters"] == legacy[alias]["parameters"], alias
+
+
+def test_independent_installed_discovery_results(legacy_root):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    queries = (
+        {"domain": "avatar"},
+        {"domain": "checklist"},
+        {"domain": "checklist", "query": "read_checklist", "facets": True},
+        {"domain": "checklist", "query": "progres"},
+        {"domain": "skills", "query": "read_skill"},
+    )
+    runs = []
+    for cli in (None, Path(prefix).resolve() / "bin/pal"):
+        fixture = OperatorProvider(discovery_queries=queries)
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-discovery-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, cli, fixture, root)
+                if cli:
+                    prepare_native_plugins(cli, root, env, with_local_tools=True)
+                replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(cli), tag="discovery")
+                assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
+                rows = [row for row in fixture.requests[1][1]["input"] if row.get("type") == "function_call_output"]
+                assert len(rows) == len(queries)
+                results = {row["call_id"]: json.loads(row["output"][0]["text"]) for row in rows}
+                runs.append([results[f"call_search_{i}"] for i in range(len(queries))])
+        finally:
+            fixture.close()
+    legacy, resident = runs
+    assert legacy[0]["directory"]["domain"] == "emotion"
+    assert legacy[2]["hits"][0]["alias"] == "read_checklist"
+    assert legacy[3]["suggestions"][0]["contract"]["alias"] == "read_checklist"
+    assert legacy[4]["hits"][0]["alias"] == "read_skill"
+    for query, before, after in zip(queries, legacy, resident, strict=True):
+        assert before.keys() == after.keys(), query
+        for key in before:
+            if key == "usage_hint":
+                # Human wording changed with man_tool. Check that navigation
+                # still identifies the actual entry point.
+                assert after[key] and "read_tool" not in after[key]
+                if "read_tool" in before[key]:
+                    assert "man_tool" in after[key]
+            else:
+                assert before[key] == after[key], (query, key)
