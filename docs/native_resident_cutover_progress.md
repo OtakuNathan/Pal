@@ -23818,3 +23818,60 @@ zero. formal-232/summary.json records 367 unique configurations, 348
 safety reports including ResidentPhase, 1040 expected mutants, 23
 verified file cases and 18 expected file counterexamples. No release
 or production activation was performed.
+
+### Stage 6 — provider recovery and rejected physical images
+
+The independent installed CLI harness at 429e2ed0 now injects HTTP 400
+and a short Responses stream after the second message item but before
+response.completed. Both legacy 27874658 and the installed Native CLI
+made exactly one request for that turn. They preserved the failed user
+message, excluded the uncommitted assistant preview, reasoning and error
+from subsequent requests, and answered the next turn and a further turn
+after restart. The streamed preview was visible before the disconnect.
+Legacy displays a failure on stdout. The Native client receives a failed
+terminal and sends diagnostics to stderr. Both CLI invocations exited
+zero, so the harness checks the terminal and the actual wire separately.
+
+The physical language ABI 60 change at a895c34f exposed a shutdown fault
+when the relocated executable loaded the real iso228 ABI 59 image. The
+loader refused the mismatch before make, then exited by SIGSEGV. GDB
+showed __nptl_deallocate_tsd calling an unmapped address previously in
+libpython3.13. Linking the wrong-ABI fixture to Python reproduced the
+same return code -11. f73c5fab pins the loaded Python runtime code
+through thread exit and leaves adapter retirement independent. The
+old image now produces an explicit refusal with exit 1. Memcheck with
+default suppressions disabled on this refusal path reported zero errors,
+zero definite, indirect or possible loss and only the standard descriptors
+(abi59-unsuppressed.log). Linux only. No state topology changed.
+
+iso235 pairs the checked Release build with a wheel from a895c34f and
+the iso228 Python dependencies in a private venv. Bundle verification,
+pip check and the installed entry source probe passed. The physical
+channel and shape selection passed 74 cases and the TTY and client
+selection passed 31. A pseudo-terminal on the installed CLI displayed
+HTTP 400 or connection failure and submitted status without reflecting
+the private server message (iso235/pty.log). The physical provider test
+checked the delivered message and the next status and shutdown replies.
+Piped clients retained the structured error.
+
+A clean Pydantic-only version sweep on Python 3.13 reproduced 160
+definite bytes in two blocks for 2.10.6, 2.11.10, 2.12.5 and 2.13.5
+(deps-*/default.log). No dependency was downgraded. The fresh wizard
+plugin graph on iso235 still delivered its reply and closed under
+Memcheck with 240 definite bytes, no indirect loss and 1,104 possible
+bytes in pydantic_core 2.50.5. Only standard descriptors remained.
+The log also includes child close_range descriptor diagnostics. This
+whole-process check remains red. Evidence under
+build/cutover-ci-659cf5c3/check-c4c46a5e. No service activation.
+
+The iso235 installed selection passed 53 cases including the five
+independent installed comparisons, management, reload, restart and
+physical channel lifecycle cases. Rebuilt dependent drivers passed
+20 focused graph admission, core-only and Portal text cases, plus
+native_local_hub_test. See iso235/regression.log, drivers.log and
+ctest.log. The executable SHA-256 was
+a5cb76bfe593a2571e112e3c2f396beec0d7bba51099e3e4f9ea05ab8ce2cc96
+and the physical language image SHA-256 was
+fa7ada4fe1d509d15c7fa2eb1c85d96493713dac25dec61e9ef94d81c0894e90.
+The scoped runs do not supersede the open strict differential or
+whole-process memory gates.
