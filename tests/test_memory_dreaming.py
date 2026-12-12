@@ -20,6 +20,7 @@ from pal.memory.contracts import L3CommitRequest, L3CorrectRequest
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.contracts import ClusterResult
 from pal.memory.dreaming.clustering import Cluster, discover_clusters
+from pal.llm.portable_text import PortableTextModel
 from pal.memory.dreaming.pipeline import DreamingPipeline, validate_result
 from pal.memory.dreaming.service import DreamingService
 from pal.memory.embedding import HashingEmbedder
@@ -368,7 +369,7 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
                 llm = ReviewingLLM()
                 llm.thinking_levels_snapshot = lambda: {"test": "max"}
                 llm._endpoint_facts = lambda **kw: {"endpoint_id": "test", "thinking_levels": levels}
-                pipeline = DreamingPipeline(llm=llm, config=DreamingConfig(), storage=self.storage)
+                pipeline = DreamingPipeline(model=PortableTextModel(llm), config=DreamingConfig(), storage=self.storage)
                 for review in (False, True):
                     request = pipeline._request({}, kind="fact", review=review)
                     self.assertEqual(request.policy.thinking_level, expected)
@@ -376,7 +377,7 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
     async def test_request_budget_is_half_effective_output_including_prompt_and_review(self):
         llm = ReviewingLLM()
         llm._endpoint_facts = lambda **kw: {"endpoint_id": "test", "max_output_tokens": 8000}
-        pipeline = DreamingPipeline(llm=llm, config=DreamingConfig(output_tokens=16000), storage=self.storage)
+        pipeline = DreamingPipeline(model=PortableTextModel(llm), config=DreamingConfig(output_tokens=16000), storage=self.storage)
         for review in (False, True):
             with self.subTest(review=review):
                 async def _preflight_response(request):
@@ -401,7 +402,7 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
         clusters = [Cluster(f"group-{i}", "fact", tuple(
             dict(doc, document_id=f"{doc['document_id']}-{i}") for doc in docs)) for i in range(4)]
         llm = LimitedLLM()
-        pipeline = DreamingPipeline(llm=llm, config=DreamingConfig(), storage=self.storage)
+        pipeline = DreamingPipeline(model=PortableTextModel(llm), config=DreamingConfig(), storage=self.storage)
         progress = Mock()
         results = await pipeline.process(clusters, progress=progress)
         payloads = [json.loads(request.messages[-1].text) for request in llm.calls]
@@ -427,7 +428,7 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
         clusters = [Cluster(name, "fact", tuple(dict(doc, document_id=f"{name}-{i}")
                     for i, doc in enumerate(docs))) for name in ("limited", "healthy")]
         llm = LimitedLLM()
-        pipeline = DreamingPipeline(llm=llm, config=DreamingConfig(), storage=self.storage)
+        pipeline = DreamingPipeline(model=PortableTextModel(llm), config=DreamingConfig(), storage=self.storage)
         results = await pipeline.process(clusters)
         self.assertEqual(set(results[0].keep_refs), {d["document_id"] for d in clusters[0].members})
         self.assertFalse(results[0].merges)
@@ -494,7 +495,7 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
         docs = tuple(self.provider.repository.get_document(ref) for ref in refs)
         cluster = Cluster("same-text", "case", docs)
         llm = ReviewingLLM()
-        pipeline = DreamingPipeline(llm=llm, config=DreamingConfig(), storage=self.storage)
+        pipeline = DreamingPipeline(model=PortableTextModel(llm), config=DreamingConfig(), storage=self.storage)
         result = (await pipeline.process([cluster]))[0]
         self.assertEqual(set(result.keep_refs), set(refs))
         self.assertFalse(llm.calls)
@@ -516,7 +517,7 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
         self.provider.commit(L3CommitRequest(kind="fact", title="API spelling", summary="Explicit APIs",
             search_text="Nathan explicit APIs interfaces", topics=["API"]))
         config = DreamingConfig(max_group_members=2)
-        pipeline = DreamingPipeline(llm=ReviewingLLM(merge=False), config=config, storage=self.storage)
+        pipeline = DreamingPipeline(model=PortableTextModel(ReviewingLLM(merge=False)), config=config, storage=self.storage)
         repo = self.provider.repository
         first = discover_clusters(repo, config, storage=self.storage, review_scope=pipeline.config_fingerprint)
         first_pairs = {frozenset(doc["document_id"] for doc in cluster.members) for cluster in first if len(cluster.members) == 2}
@@ -732,7 +733,7 @@ class DreamingTests(unittest.IsolatedAsyncioTestCase):
         llm = ReviewingLLM(merge=False)
         facts = {"endpoint_id": "test", "model_id": "original-model"}
         llm._endpoint_facts = lambda **kwargs: dict(facts)
-        pipeline = DreamingPipeline(llm=llm, config=DreamingConfig(), storage=self.storage)
+        pipeline = DreamingPipeline(model=PortableTextModel(llm), config=DreamingConfig(), storage=self.storage)
         clusters = discover_clusters(self.provider.repository, DreamingConfig())
         await pipeline.process(clusters)
         facts["model_id"] = "changed-model"

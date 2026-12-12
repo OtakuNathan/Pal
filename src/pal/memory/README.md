@@ -1137,3 +1137,14 @@ Dreaming test hands off a closed candidate and releases the legacy
 fence before the native worker acquires its own. A late source write
 in that window rejects the receipt. This test does not establish
 continuous maintenance ownership for an installed Dreaming plugin.
+
+### Dreaming model boundary
+
+The semantic pipeline consumes `IsolatedTextModel`. It owns merge and
+review prompts, schema validation, conservative splitting and the cache
+fingerprint. Both purposes capture their endpoints independently. The
+same immutable request passed to the final budget check goes to generation.
+The portable service explicitly constructs `PortableTextModel` for its
+Python LLM service. The standalone plugin must receive its model port
+from composition. There is no runtime implementation choice in the
+pipeline and importing it does not initialize Python LLM or Core modules.

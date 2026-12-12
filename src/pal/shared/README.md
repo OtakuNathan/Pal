@@ -59,3 +59,11 @@ and callback-binding transaction at the language boundary; the
 independent C++ roster is thread-affine and has no lock. This does not
 change the underlying services or grant new permissions.
 Temporary/legacy context composition is separate migration work.
+
+`isolated_text.py` defines the plugin-facing contract for strictly routed
+text generation. The captured endpoint identifies the configuration for
+measurement and generation. The model owner supplies stable non-secret
+configuration facts for cache keys. A caller supplies a system instruction,
+a user text, an isolated scope, purpose and limits. The contract carries
+no conversation state, tool surface or channel data. A transport failure
+must propagate separately from an input budget refusal.

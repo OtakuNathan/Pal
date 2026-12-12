@@ -22970,3 +22970,22 @@ after adding the side-by-side comparison and profile refusal. Generation
 fence relation and TLC checks passed (review-fence-tlc-301oT6).
 Iso180 SHA-256 54a032fe44cc87a652a730af734f3d5945d2137057264942226228eaa13d6cc7.
 Source gate no_known_blockers, release_ready=false. No activation.
+
+### Isolated Dreaming text contract (iso181)
+
+Extracted capture, measurement and text completion from the semantic
+pipeline. The portable service explicitly supplies the Python adapter.
+Moving annotation-only history types out of runtime Memory imports also
+removed the indirect import of portable compaction and LLM IR.
+
+An isolated wheel process forbade pal.llm, pal.core and
+_pal_native_resident imports. It consumed the recorded model responses
+from pinned 27874658. The proposal and independent review matched the
+oracle's system/user payloads, scope, selected endpoints, budgets,
+efforts, fingerprint and validated result. Cached reuse avoided both
+requests and changed endpoint facts refused reuse. The peer is a replay
+fixture. Native ModelHost dispatch and installed maintenance ownership
+remain outstanding.
+
+138 focused tests passed with 21 warnings, including the architecture
+checks. Contract mypy passed on 150 files. No activation.

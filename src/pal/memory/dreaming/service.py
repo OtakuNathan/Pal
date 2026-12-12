@@ -24,6 +24,7 @@ from pal.memory.dreaming.clustering import MergeTree, discover_clusters, semanti
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
 from pal.memory.persistence.checkpoint import atomic_json
+from pal.llm.portable_text import PortableTextModel
 from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
 
 
@@ -277,7 +278,7 @@ class DreamingService:
         try:
             self._resolve_main_provider()
             source = self.provider.repository
-            pipeline = DreamingPipeline(llm=self.llm, config=config, storage=self.storage)
+            pipeline = DreamingPipeline(model=PortableTextModel(self.llm), config=config, storage=self.storage)
             with self.storage.connection(write=True) as connection:
                 connection.execute("UPDATE dreaming_runs SET config_json=?,source_generation=? WHERE run_id=?",
                     (json.dumps(asdict(config)), source.generation_id, run_id))

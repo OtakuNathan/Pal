@@ -4,12 +4,10 @@ from pal.foundation.diagnostics import diagnostic_text, exception_reason
 
 import asyncio
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 from pal.foundation import utc_now
-from pal.llm.contracts import LLMPreflightRequest
-from pal.llm.conversions import request_ir_from_prompt
-from pal.llm.ir import TextPartIR, ThinkingLevel
+from pal.shared.isolated_text import IsolatedTextModel, IsolatedTextRequest, TextPolicy
 from pal.memory.contracts import L3CommitRequest
 from pal.memory.mutations import _insert, content_hash, retire_document
 from pal.memory.dreaming.clustering import Cluster, event_identity, identity, pair_fingerprint
@@ -60,22 +58,21 @@ class DreamingOutputLimitError(DreamingCapacityError):
 
 
 class DreamingPipeline:
-    def __init__(self, *, llm, config, storage):
-        self.llm, self.config, self.storage = llm, config, storage
-        endpoint = config.endpoint_id or llm.metadata().endpoint_id or ""
+    def __init__(self, *, model: IsolatedTextModel, config, storage):
+        self.model, self.config, self.storage = model, config, storage
+        endpoint = config.endpoint_id or model.capture().endpoint_id
         self.endpoints = {"merge": endpoint, "review": config.review_endpoint_id or endpoint}
         self.models = {}
         self.thinking = {}
         for purpose, endpoint_id in self.endpoints.items():
-            facts = llm.metadata(preferred_endpoint_id=endpoint_id).to_payload()
-            self.models[purpose] = dict(facts)
-            self.endpoints[purpose] = str(facts.get("endpoint_id") or endpoint_id)
-            levels = facts.get("thinking_levels", [])
-            # Dreaming owns its reasoning policy instead of inheriting an
-            # interactive conversation's potentially high reasoning setting.
-            self.thinking[purpose] = (ThinkingLevel.LOW if "low" in levels else
-                next((level for level in ThinkingLevel if level.value in levels), None))
-        self.config_fingerprint = content_hash({"config": asdict(config), "algorithm_version": "merge_tree_v3", "models": self.models,
+            facts = model.capture(endpoint_id)
+            self.models[purpose] = facts
+            self.endpoints[purpose] = facts.endpoint_id
+            # Prefer low reasoning independently of interactive settings.
+            order = ("low", "off", "minimal", "medium", "high", "xhigh", "max")
+            self.thinking[purpose] = next((level for level in order if level in facts.thinking_levels), None)
+        identities = {key: json.loads(value.configuration_json) for key, value in self.models.items()}
+        self.config_fingerprint = content_hash({"config": asdict(config), "algorithm_version": "merge_tree_v3", "models": identities,
             "endpoints": self.endpoints, "thinking": self.thinking, "prompts": [COMMON_PROMPT, FACT_PROMPT, CASE_PROMPT, REVIEW_PROMPT],
             "schemas": [BatchResult.model_json_schema(), ReviewResult.model_json_schema()]})
         self.phase_callback = None
@@ -87,7 +84,7 @@ class DreamingPipeline:
 
     def assert_configuration(self):
         for purpose, endpoint in self.endpoints.items():
-            if self.llm.metadata(preferred_endpoint_id=endpoint).to_payload() != self.models[purpose]:
+            if self.model.capture(endpoint) != self.models[purpose]:
                 raise RuntimeError("dreaming endpoint configuration changed during the run")
 
     def _cached(self, cluster):
@@ -129,40 +126,34 @@ class DreamingPipeline:
         if correction:
             prompt += "\nPrevious output was invalid. Correct this structural error: " + correction
         facts = self.models[purpose]
-        output = min(self.config.output_tokens, int(facts.get("max_output_tokens") or self.config.output_tokens))
-        request = request_ir_from_prompt(messages=[{"role": "system", "content": prompt},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-            max_output_tokens=output, temperature=0.0, tools=[], metadata={
-                "purpose": "memory_dreaming_" + purpose,
-                "preferred_endpoint_id": self.endpoints[purpose],
-                "endpoint_fallback_policy": "strict_preferred",
-                "timeout_seconds": self.config.request_timeout_seconds,
-                "stream_wall_timeout_seconds": self.config.request_timeout_seconds,
-                "max_output_recovery_enabled": False,
-            })
-        return replace(request, policy=replace(request.policy, thinking_level=self.thinking[purpose]),
-                       logical_scope_id="memory:dreaming:" + self.config_fingerprint)
+        output = min(self.config.output_tokens, facts.max_output_tokens or self.config.output_tokens)
+        return IsolatedTextRequest(facts, "memory:dreaming:" + self.config_fingerprint, "memory_dreaming_" + purpose,
+                                   prompt, json.dumps(payload, ensure_ascii=False),
+                                   TextPolicy(output, self.thinking[purpose], self.config.request_timeout_seconds))
 
     async def _fits(self, payload, *, kind, review=False, correction=""):
         request = self._request(payload, kind=kind, review=review, correction=correction)
-        total_tokens = sum(len(message.text) for message in request.messages) / 2
-        material_tokens = len(json.dumps(payload, ensure_ascii=False)) / 2
-        output_budget = min(self.config.output_tokens, int(self.models["review" if review else "merge"].get("max_output_tokens") or self.config.output_tokens))
-        advice = await self.llm.preflight(LLMPreflightRequest(request))
-        if str(advice.status) != "ready":
+        return await self._fits_request(request, kind=kind, review=review)
+
+    async def _fits_request(self, request: IsolatedTextRequest, *, kind, review):
+        total_tokens = (len(request.system) + len(request.user)) / 2
+        material_tokens = len(request.user) / 2
+        output_budget = request.policy.max_output_tokens
+        advice = await self.model.measure(request)
+        if not advice.ready:
             return False
-        estimated = advice.breakdown.get("estimated_input_tokens")
+        estimated = advice.estimated_input_tokens
         if estimated is not None:
             total_tokens = int(estimated)
             key = (kind, review)
             if key not in self._input_overhead:
-                empty = await self.llm.preflight(LLMPreflightRequest(self._request({}, kind=kind, review=review)))
-                self._input_overhead[key] = int(empty.breakdown.get("estimated_input_tokens", 0))
+                empty = await self.model.measure(self._request({}, kind=kind, review=review))
+                self._input_overhead[key] = empty.estimated_input_tokens or 0
             material_tokens = max(0, int(estimated) - self._input_overhead[key]) + 32
         if material_tokens > self.config.input_tokens:
             return False
-    # Include instructions/schema and, for review, both originals and the
-    # candidate. Reserve room for reasoning and faithful output expansion.
+        # Include instructions/schema and, for review, both originals and the
+        # candidate. Reserve room for reasoning and faithful output expansion.
         if total_tokens > output_budget * 0.5:
             return False
         return True
@@ -171,24 +162,23 @@ class DreamingPipeline:
         self.assert_configuration()
         if self.phase_callback is not None:
             self.phase_callback("reviewing" if review else "refining")
-        if not await self._fits(payload, kind=kind, review=review, correction=correction):
-            raise DreamingCapacityError("Complete request exceeds input budget")
         request = self._request(payload, kind=kind, review=review, correction=correction)
+        if not await self._fits_request(request, kind=kind, review=review):
+            raise DreamingCapacityError("Complete request exceeds input budget")
         async with asyncio.timeout(self.config.request_timeout_seconds):
-            from pal.llm.contracts import collect_generation
-            response = (await collect_generation(self.llm.generate(request))).response
+            response = await self.model.generate(request)
         self.usage["calls"] += 1
-        self.usage["input_tokens"] += response.usage.input_tokens
-        self.usage["output_tokens"] += response.usage.output_tokens
-        self.usage["cost"] += response.usage.cost
+        self.usage["input_tokens"] += response.input_tokens
+        self.usage["output_tokens"] += response.output_tokens
+        self.usage["cost"] += response.cost
         if str(response.finish_reason) == "length":
             raise DreamingOutputLimitError("dreaming LLM output truncated: length; response: "
                 + diagnostic_text(response.text, limit=None))
         if str(response.finish_reason) not in {"stop", "end_turn"}:
             raise RuntimeError(diagnostic_text(
                 f"dreaming LLM failed: {response.finish_reason}\n{response.text}\n"
-                + json.dumps(dict(response.message.metadata), ensure_ascii=False, default=str), limit=None))
-        return "".join(part.text for part in response.message.parts if isinstance(part, TextPartIR))
+                + response.diagnostic, limit=None))
+        return response.text
 
     async def _merge_batch(self, batch):
         payload = {"clusters": [item.payload() for item in batch]}

@@ -3,7 +3,6 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR, ToolSuccessHint
 from pal.shared import IntrospectionCall, IntrospectionResult
 from pal.shared.ports import PortKey
-from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, OpeningEffortPolicy
 from pal.memory.backend_contracts import SqliteGenerationPort
 
 from abc import ABC, abstractmethod
@@ -18,7 +17,7 @@ if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.memory.native_selection import NativeSettledHistory
     from pal.foundation.native_ir_pin import NativeIRPin
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
-    from pal.memory.history_contracts import LeftSnapshot
+    from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, OpeningEffortPolicy, LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
     from pal.memory.compaction_candidate import CompactionCandidate
     from pal.memory.native_selection import NativeActiveTurn
