@@ -8,7 +8,7 @@ from pal.shared.tool_protocol import ToolCallIR
 
 from uuid import uuid4
 
-from pal.execution.generated_tool_models import (
+from pal.execution.io_tool_models import (
     ExecutionFileCapabilitiesFileCapabilityMixinDeleteInput,
     ExecutionFileCapabilitiesFileCapabilityMixinDeleteOutput,
     ExecutionFileCapabilitiesFileCapabilityMixinEditInput,

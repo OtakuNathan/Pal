@@ -23,7 +23,7 @@ from typing import Any, Protocol, TypeVar, cast
 from uuid import uuid4
 
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION
-from pal.execution.capabilities import ExecutionIntrospectionProvider
+from pal.execution.inspection_contract import execution_inspection
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_capabilities import FileCapabilityMixin
 from pal.execution.native_tool_facet import (
@@ -231,7 +231,7 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
     def _with_runtime(self, call: IntrospectionCall) -> IntrospectionCall:
         return replace(call, meta={**dict(call.meta), "execution_runtime": self.runtime})
 
-    @_inherit_action(ExecutionIntrospectionProvider.show)
+    @execution_inspection
     def show(self, call: IntrospectionCall) -> IntrospectionResult:
         # Only the native owner sees the final merged, frozen registry.
         raise ToolRejectedError("Execution inspection requires the native registry owner.",

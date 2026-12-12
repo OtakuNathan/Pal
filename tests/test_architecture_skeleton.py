@@ -603,6 +603,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             self.assertNotIn(old_migration_hook, content)
         for relative_path in (
             "src/pal/execution/generated_tool_models.py",
+            "src/pal/execution/io_tool_models.py",
             "src/pal/bunshin/profiles.py",
         ):
             content = (ROOT / relative_path).read_text(encoding="utf-8")
@@ -1157,8 +1158,11 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                 if isinstance(input_model, ast.Name):
                     input_models.add(input_model.id)
 
-        generated_path = source_root / "execution" / "generated_tool_models.py"
-        generated = ast.parse(generated_path.read_text(encoding="utf-8"))
+        generated = [
+            statement
+            for name in ("generated_tool_models.py", "io_tool_models.py")
+            for statement in ast.parse((source_root / "execution" / name).read_text(encoding="utf-8")).body
+        ]
         failures: list[str] = []
         provenance_terms = (
             "returned by ",
@@ -1168,7 +1172,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             "from a prior memory result",
             "pal memory providers cli",
         )
-        for statement in generated.body:
+        for statement in generated:
             if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
                 continue
             target = statement.targets[0]

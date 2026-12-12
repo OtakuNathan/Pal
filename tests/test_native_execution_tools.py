@@ -65,6 +65,25 @@ def _aliases(root: Path) -> list[str]:
     return sorted(item["alias"] for item in described["tools"])
 
 
+def test_standalone_execution_registration_does_not_load_other_tool_models(tmp_path: Path):
+    _write_provider_manifest(tmp_path, ["pal.execution.native_tools"])
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from pal.execution.native_tool_facet import open_tool_facet, close_tool_facet
+assert open_tool_facet(sys.argv[2]) == 0
+try:
+    assert "pal.execution.io_tool_models" in sys.modules
+    assert "pal.execution.generated_tool_models" not in sys.modules
+    assert "pal.skill.tool_models" not in sys.modules
+    assert "pal.execution.runtime" not in sys.modules
+finally:
+    assert close_tool_facet(sys.argv[2]) == 0
+"""
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src"),
+                    str(tmp_path)], check=True, timeout=30)
+
+
 def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path):
     """read_file grants edit authority only after delivery commit; aborted reads grant nothing; write_file and run_shell work."""
     root = tmp_path / "root"
