@@ -21735,3 +21735,19 @@ as did 296 SDK, independent shape and Portal fixture checks. A rerun
 of the role suites, artifact import and alternate-recovery passed 56
 before the mixed fixture refused an unrelated tracked checkout edit.
 A separate clean source export is used for that comparison.
+
+### 2026-12-12 — Private installation at 1a586fc3
+
+Bundle SHA-256 84ea2214ba7aaf0833885dffffe90b88d7ad5d7c7cf7e5ffa8b2cae57a4564fa.
+The installed binary completed four SSE turns under Valgrind with zero
+errors and zero suppressions. The installed read-file workload with
+execution and memory tools settled all four turns but failed Memcheck.
+All four loss records start in _pydantic_core, with 240 bytes definite
+and 1,104 bytes possible. The independent reproduction above still
+applies. This gate is open.
+
+The earlier core-b run saw 11 physical ABI mismatches while a build
+was being replaced and 10 socket length refusals under a long TMPDIR.
+The Manager fixtures now allocate short private directories explicitly
+and retain the separate excessive-path rejection case. 26 tests passed
+with a deliberately long TMPDIR. No production path limit changed.

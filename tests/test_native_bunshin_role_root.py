@@ -183,7 +183,7 @@ def test_an_issued_model_readdresses_into_a_role_root_without_the_providers_addr
 
 def test_a_roles_root_is_per_session_under_the_runtime_spool():
     # A short base, as an installed runtime root is: a socket address holds 107 bytes.
-    manager = Path(tempfile.mkdtemp(prefix="pal-rr-"))
+    manager = Path(tempfile.mkdtemp(prefix="pal-rr-", dir="/tmp"))
     try:
         root = role_runtime_root(manager, "inv_228d70bb62b0abcd")
         assert root == manager / "data" / "bunshin" / "runtime" / "role-roots" / "run_228d70bb62b0abcd"
@@ -214,7 +214,7 @@ SKILL_PROVIDER = "pal.plugins_builtin.skill.native_tools"
 @pytest.fixture
 def manager_root():
     """The Manager's own runtime root, short enough to hold a role's resident: its storage, its skills table."""
-    root = Path(tempfile.mkdtemp(prefix="pal-mgr-"))
+    root = Path(tempfile.mkdtemp(prefix="pal-mgr-", dir="/tmp"))
     database = PalV2Database(root / "pal.sqlite3")
     database.initialize((LLMEndpointModel, PalRuntimeSettingModel, SkillModel))
     try:
@@ -281,7 +281,7 @@ def test_a_built_root_is_the_residents_own_storage_with_the_issued_model_and_the
 
 def test_a_table_the_manager_does_not_have_is_not_lent(monkeypatch):
     # A Manager whose storage has no skills table lends none: the role's root has none either, and the build passes.
-    manager = Path(tempfile.mkdtemp(prefix="pal-mgr-"))
+    manager = Path(tempfile.mkdtemp(prefix="pal-mgr-", dir="/tmp"))
     database = PalV2Database(manager / "pal.sqlite3")
     database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
     try:

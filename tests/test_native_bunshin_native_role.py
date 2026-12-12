@@ -283,7 +283,7 @@ def test_a_cancel_that_outruns_its_turn_is_asked_again_until_the_resident_has_it
 
 def _manager_root() -> tuple[Path, PalV2Database]:
     """The Manager's own runtime root, short enough to hold a role's resident: its tables on its storage."""
-    root = Path(tempfile.mkdtemp(prefix="pal-mgr-"))
+    root = Path(tempfile.mkdtemp(prefix="pal-mgr-", dir="/tmp"))
     database = PalV2Database(root / "pal.sqlite3")
     database.initialize((LLMEndpointModel, PalRuntimeSettingModel, SkillModel))
     return root, database
