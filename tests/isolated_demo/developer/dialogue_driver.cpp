@@ -808,6 +808,61 @@ void human_session(std::string directory, m::MountInput config) {
   check(setting(db, "active_llm_endpoint_id") == "endpoint-b" && setting(db, "think_level:endpoint-b") == "low");
   check(owner.close().closed);
 }
+void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_t generation) {
+  namespace n = pal::native_v1;
+  struct PrivateSink final : b::DialogueTextSink {
+    n::Reply::Result enqueue(b::DialogueTextDelivery) noexcept override {
+      check(false);
+      return n::DeliveryRejected{"unexpected private delivery"};
+    }
+    void preview(b::DialogueTextDelivery) noexcept override { check(false); }
+    void diagnose(b::DialogueTextDiagnostic) noexcept override { check(false); }
+    void settled(b::DialogueTextSettlement) noexcept override { check(false); }
+  };
+  uv_loop_t loop{};
+  check(uv_loop_init(&loop) == 0);
+  b::DialogueTextEffects port;
+  check(port.attach(loop, std::move(owner), generation, {}, std::make_unique<PrivateSink>()));
+  unsigned calls = 0;
+  check(port.capture_text_endpoint({}, {}) == n::Enqueue::invalid);
+  auto accepted = port.capture_text_endpoint({}, [&](b::TextCaptureResult value) {
+    auto receipt = take<m::HostTextEndpointReceipt>(std::move(value));
+    check(receipt.code == m::HostCatalogCode::ok && receipt.endpoint && receipt.endpoint->binding.endpoint == "endpoint-c");
+    ++calls;
+    b::IsolatedText request{
+        "review", "memory:dreaming:fixture", "Private instructions", "Only this", std::move(receipt.endpoint->binding), 32, ir::Thinking::off, 3000};
+    auto measured = port.isolated_text(request, b::TextOperation::measure, [&, request](b::TextRunResult result) {
+      auto report = take<b::DialogueTurn>(std::move(result));
+      check(report.measured_input && !report.response && report.extent == m::Extent::not_submitted && !report.failure);
+      ++calls;
+      auto submitted = port.isolated_text(request, b::TextOperation::generate, [&](b::TextRunResult answer) {
+        auto turn = take<b::DialogueTurn>(std::move(answer));
+        check(turn.transient && turn.joined && !turn.failure && !turn.history_opened && !turn.checkpoint && turn.response);
+        check(std::get<ir::Text>(turn.response->message.parts.front()).text == "private plugin result");
+        ++calls;
+      });
+      check(submitted == n::Enqueue::queued);
+      check(!port.stop_side({}, {}));
+    });
+    check(measured == n::Enqueue::queued);
+    check(port.capture_text_endpoint({}, [](b::TextCaptureResult) { check(false); }) == n::Enqueue::full);
+  });
+  check(accepted == n::Enqueue::queued && calls == 0);
+  check(!port.detach().closed);
+  check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && calls == 3);
+  bool joined = false;
+  check(port.capture_text_endpoint({"missing"}, [&](b::TextCaptureResult value) {
+    check(!joined && take<m::HostTextEndpointReceipt>(std::move(value)).code == m::HostCatalogCode::invalid);
+    ++calls;
+  }) == n::Enqueue::queued);
+  port.quiesce([&] {
+    check(calls == 4);
+    joined = true;
+  });
+  check(!joined && uv_run(&loop, UV_RUN_DEFAULT) == 0 && joined);
+  check(port.detach().closed);
+  check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && uv_loop_close(&loop) == 0);
+}
 void controls(std::string directory, m::MountInput config, bool isolated) {
   Consumer consumer;
   config.headers.push_back({"X-Fixture-Binding", "first"});
@@ -960,7 +1015,8 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
   {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
     check(key.failure.ok() && key.key);
-    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    auto restored = std::make_unique<b::DialogueOwner>(directory, std::move(*key.key), descriptors(), 4);
+    auto& owner = *restored;
     auto startup = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
     check(startup.restored && startup.sequence == 3);
     auto generation = configure_controls(owner, config);
@@ -970,7 +1026,8 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
           captured.setting.view->effort == "low");
     successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'c', "third", "third question")))), 4,
                "private third answer");
-    check(owner.close().closed);
+    if(isolated) check_private_effects(std::move(restored), generation);
+    else check(owner.close().closed);
   }
   check(setting(db, "active_llm_endpoint_id") == "endpoint-c" && setting(db, "think_level:endpoint-c") == "low");
   auto final = b::read_cold_restore(directory, descriptors());

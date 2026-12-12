@@ -23049,3 +23049,27 @@ The first test started before the new driver linked and missed the fixture
 line. After linking, all 18 focused tests and 22 boundary tests passed.
 Contract mypy passed for 151 files. Plugin transport, run lifetime,
 maintenance and scheduling still need integration. No activation.
+
+### Owner-loop isolated text effects (iso185)
+
+DialogueTextEffects routes capture through the existing catalogue watch
+and dispatches private measurement and generation on the side watch.
+The resident retains typed transport and model failures. Human side
+interrupts cannot target private work. No new phase or relation was
+introduced.
+
+After checkpoint restore the native driver chained capture, measure and
+generate from libuv continuations without a human recipe. The local HTTP
+fixture saw exactly one extra generation containing only the plugin's
+two messages. A rejecting channel sink saw no previews or delivery.
+A concurrent capture was refused, premature detach failed, and shutdown
+joined a missing-endpoint receipt before closure. The same durable
+sequence, history size and human settings survived. 10 focused dialogue
+tests passed. Valgrind on isolated-text reported zero errors, zero lost
+bytes and 656 bytes still reachable. The dialogue TLC suite ran at iso183,
+not again for these callback bindings. Native SHA-256
+1141d8152b3c262eb41399b845b5d764bdb835bbdd1399ded794139a9ba04a51.
+Source gate no_known_blockers, release_ready=false. No activation.
+
+These are resident callbacks. The plugin still needs a run-bound Portal
+exchange, detached result conversion and installed maintenance wiring.

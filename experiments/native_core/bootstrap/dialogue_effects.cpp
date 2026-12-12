@@ -1070,6 +1070,49 @@ public:
   bool retire_reset_offer() noexcept {
     return on_owner() && !active_ && !pending_ && !waiting_ && !identity_wait_ && !catalogue_done_ && !side_ && !owner_->cancel_reset_offer();
   }
+  Enqueue capture_text_endpoint(model::HostTextEndpointQuery query, TextCaptureDone done) noexcept {
+    if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
+    if(!done) return Enqueue::invalid;
+    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
+    // Use the control watch and shutdown reservation. Release it before the
+    // client starts measurement from the capture callback.
+    catalogue_done_ = [done = std::move(done)](CatalogueControlResult value, DialogueEpochResult) mutable -> CatalogueControlProgress {
+      TextCaptureResult result = DialogueFault{DialogueCode::invariant};
+      if(auto* fault = std::get_if<Fault>(&value)) result = std::move(*fault);
+      else if(auto* step = std::get_if<DialogueStep>(&value)) {
+        if(auto* error = std::get_if<DialogueFault>(step)) result = std::move(*error);
+        else if(auto* receipt = std::get_if<DialogueControlReceipt>(step)) {
+          if(auto* captured = std::get_if<model::HostTextEndpointReceipt>(&receipt->value)) result = std::move(*captured);
+        }
+      }
+      return DialogueControlPublication{
+          KeepDialogueRecipe{}, {}, [done = std::move(done), result = std::move(result)](std::optional<DialogueCode> error) mutable {
+            if(error) return done(DialogueFault{*error});
+            done(std::move(result));
+          }};
+    };
+    consume(owner_->capture_text_endpoint(std::move(query)));
+    return Enqueue::queued;
+  }
+  Enqueue isolated_text(IsolatedText input, TextOperation operation, TextRunDone done) noexcept {
+    if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
+    if(!done) return Enqueue::invalid;
+    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
+    side_.emplace(Side{{},
+                       {},
+                       [done = std::move(done)](DialogueSideReceipt receipt) {
+                         if(auto* fault = std::get_if<Fault>(&receipt)) return done(std::move(*fault));
+                         if(auto* step = std::get_if<DialogueStep>(&receipt)) {
+                           if(auto* error = std::get_if<DialogueFault>(step)) return done(std::move(*error));
+                           if(auto* turn = std::get_if<DialogueTurn>(step)) return done(std::move(*turn));
+                         }
+                         done(DialogueFault{DialogueCode::invariant});
+                       },
+                       {},
+                       true});
+    consume_side(owner_->isolated_text(std::move(input), operation));
+    return Enqueue::queued;
+  }
   Enqueue begin_side(DialogueTextDelivery input, DialogueSideDone done) noexcept {
     if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
     if(catalogue_done_ || identity_wait_ || side_) return Enqueue::full;
@@ -1102,7 +1145,8 @@ public:
     return Enqueue::queued;
   }
   bool stop_side(std::string binding, std::string message) noexcept {
-    return on_owner() && side_ && side_wait_ && side_->binding == binding && side_->message == message && !owner_->stop(side_wait_->ticket);
+    return on_owner() && side_ && !side_->private_output && side_wait_ && side_->binding == binding && side_->message == message &&
+           !owner_->stop(side_wait_->ticket);
   }
   bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
     return on_owner() && sink_ && !active_ && !pending_ && !side_ && !catalogue_done_ && sink_->maintenance_notice(std::move(route), std::move(done));
@@ -1342,6 +1386,12 @@ DialogueHotCancel DialogueTextEffects::cancel_hot_compact(model::budget::PaidHot
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
 std::optional<bool> DialogueTextEffects::prompt_log(std::optional<bool> setting) noexcept { return impl_->prompt_log(setting); }
 bool DialogueTextEffects::retire_reset_offer() noexcept { return impl_->retire_reset_offer(); }
+Enqueue DialogueTextEffects::capture_text_endpoint(model::HostTextEndpointQuery query, TextCaptureDone done) noexcept {
+  return impl_->capture_text_endpoint(std::move(query), std::move(done));
+}
+Enqueue DialogueTextEffects::isolated_text(IsolatedText input, TextOperation operation, TextRunDone done) noexcept {
+  return impl_->isolated_text(std::move(input), operation, std::move(done));
+}
 Enqueue DialogueTextEffects::begin_side(DialogueTextDelivery input, DialogueSideDone done) noexcept {
   return impl_->begin_side(std::move(input), std::move(done));
 }

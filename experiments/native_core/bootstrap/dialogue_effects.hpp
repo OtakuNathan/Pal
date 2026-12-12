@@ -82,6 +82,11 @@ public:
 // Its actual terminal value is consumed synchronously on the owner lane.
 struct DialogueSideNoModel {};
 using DialogueSideReceipt = std::variant<DialogueStep, Fault, DialogueSideNoModel>;
+// Resident-only receipts. The binding and model-owned response never cross the plugin boundary.
+using TextCaptureResult = std::variant<model::HostTextEndpointReceipt, DialogueFault, Fault>;
+using TextCaptureDone = std::function<void(TextCaptureResult)>;
+using TextRunResult = std::variant<DialogueTurn, DialogueFault, Fault>;
+using TextRunDone = std::function<void(TextRunResult)>;
 using DialogueSideDone = std::function<void(DialogueSideReceipt)>;
 // The common Resident drives each effect on its actual FF/libuv owner.
 // An already restored/configured owner is transferred on that same loop.
@@ -166,6 +171,8 @@ public:
   [[nodiscard]] DialogueHotCancel cancel_hot_compact(model::budget::PaidHotCompact) noexcept;
   [[nodiscard]] bool retire_reset_offer() noexcept;
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>) noexcept;
+  [[nodiscard]] Enqueue capture_text_endpoint(model::HostTextEndpointQuery, TextCaptureDone) noexcept;
+  [[nodiscard]] Enqueue isolated_text(IsolatedText, TextOperation, TextRunDone) noexcept;
   [[nodiscard]] Enqueue begin_side(DialogueTextDelivery, DialogueSideDone) noexcept;
   [[nodiscard]] bool stop_side(std::string binding, std::string message) noexcept;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;

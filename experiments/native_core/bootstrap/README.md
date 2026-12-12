@@ -3583,3 +3583,12 @@ endpoint or an exact named endpoint in its committed catalogue. Keep the
 returned binding on the resident side and expose only public presentation
 facts to the plugin. A stale generation or foreign owner cannot authorize
 measurement or generation. An unavailable declaration fails the capture.
+
+DialogueTextEffects exposes these operations to resident services on the
+owner loop. Capture holds the catalogue reservation until the control
+receipt settles, then releases it before calling the continuation. Measure
+and generate use the private side watch. Neither publishes human previews
+or accepts a human side-question interrupt. A queued operation owns its
+callback through completion. During shutdown, quiesce joins the active
+watch before detach. The callback consumes the native receipt on that loop.
+Do not export a DialogueTurn, response pin or binding to a language facet.
