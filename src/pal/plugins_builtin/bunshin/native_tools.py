@@ -10,7 +10,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 import sqlite3
 
 from pal.bunshin.capabilities import BunshinManagerProvider
@@ -171,11 +171,16 @@ def _manager_custody(result: CapabilityResult) -> None:
         raise NativeToolMountError("unconfirmed Manager operation")
 
 
+class _DeliveryReader(Protocol):
+    def __call__(self, turn_id: str, requested: str = "", /) -> dict[str, Any]: ...
+
+
 def _mount_tools(
     register: FacetRegister, runtime_root: Path, client: BunshinManagerClient,
-    capture_delivery: Callable[[str], dict[str, Any]] | None = None,
+    capture_delivery: _DeliveryReader | None = None,
 ) -> FacetToolSession:
-    provider = BunshinPublicProvider(runtime_root, manager_request=client.request_sync, capture_delivery=capture_delivery)
+    provider = BunshinPublicProvider(runtime_root, manager_request=client.request_sync, capture_delivery=capture_delivery,
+                                     capture_destination=capture_delivery)
     actions: tuple[str, ...] = QUERY_ALIASES
     custody = {}
     if capture_delivery is not None:
@@ -199,7 +204,7 @@ def register_owned_native_tools(
     register: FacetRegister,
     runtime_root: Path,
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
-    capture_delivery: Callable[[str], dict[str, Any]],
+    capture_delivery: _DeliveryReader,
 ) -> FacetToolSession:
     """Called only for the installed first-party declaration selected by bootstrap."""
     _check_root(runtime_root)

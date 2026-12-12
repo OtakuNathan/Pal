@@ -55,6 +55,7 @@ struct DialogueTextSettlement {
 struct OpeningContext {
   std::optional<channel::UserRoute> route;
   std::vector<background::Item> handoffs;
+  channel::TaskDestinations destinations{};
 };
 class DialogueTextSink {
 public:

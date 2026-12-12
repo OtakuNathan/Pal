@@ -752,7 +752,7 @@ class DialogueTextEffects::Impl {
       surface.policy.tool_choice = tool_port_->tool_choice();
     }
     auto opening = sink_->take_opening_context(user.binding, user.message_id);
-    if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route)))
+    if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route), std::move(opening.destinations)))
       return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
     auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
     active_->boundary = std::monostate{};

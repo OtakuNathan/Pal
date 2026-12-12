@@ -399,7 +399,7 @@ def _check_task_memory(root, store, *, stale, invalid=False):
         ]
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_rebind", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -416,6 +416,7 @@ def test_installed_resident_owns_declared_manager(scenario):
     for name in ("PYTHONPATH", "PYTHONHOME", "PAL_NATIVE_LIVE_DIR", "PAL_NATIVE_MODEL_BUILD"):
         env.pop(name, None)
     requests = []
+    rebind = scenario == "telegram_rebind"
     telegram = scenario.startswith("telegram")
     memory = scenario.startswith("telegram_memory")
     stale = scenario.endswith("_stale")
@@ -432,6 +433,11 @@ def test_installed_resident_owns_declared_manager(scenario):
                     "title": "research", "profile": "general.generic", "workspace": {"kind": "managed_git"},
                     "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel" if scenario not in {"submit", "control", "product"} else "resident",
                     "role_overrides": {"implementation": None}, "task_spec": {"objective": "Write a note"},
+                })])
+            if rebind and len(requests) == 2:
+                return _tool_calls_reply("rebind", [("change", "call_tool", {
+                    "alias": "rebind_bunshin_task_delivery",
+                    "arguments": {"task": "research", "channel_name": "telegram-fixture"},
                 })])
             if scenario == "product" and len(requests) == 2:
                 service, workflow_id, product = _prepare_product(root)
@@ -472,7 +478,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                    "--installed-language-python", python, "--installed-language-path", site]
             if telegram:
                 from tests.isolated_demo.developer.test_native_telegram_physical import _endpoint_row
-                _endpoint_row(db)
+                _endpoint_row(db, retain=rebind)
                 checkout = Path(__file__).resolve().parents[1]
                 shutil.copytree(checkout / "providers/telegram", root / "channel/providers/telegram",
                                 ignore=shutil.ignore_patterns("__pycache__"))
@@ -485,6 +491,8 @@ def test_installed_resident_owns_declared_manager(scenario):
                 cmd[-1:] = [sdk.parent, "--installed-language-path", site]
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = ("task-card" if scenario == "telegram_card" else
                                                            "task-notice-lost" if lost else "task-notice")
+            if rebind:
+                env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-rebind"
             if memory:
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-memory-invalid" if invalid else "task-memory"
                 store = _pending_task_memory(root, site, stale=stale, invalid=invalid)
@@ -510,6 +518,13 @@ def test_installed_resident_owns_declared_manager(scenario):
                 if memory:
                     _check_task_memory(root, store, stale=stale, invalid=invalid)
                     assert not requests
+                elif rebind:
+                    frames = _send_socket_turn(root / "pal.sock", "Create research and change its destination.")
+                    assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
+                    assert len(requests) == 3 and requests[2]["tools"] == requests[0]["tools"]
+                    assert all(key not in json.dumps(requests) for key in ("100:root:200", "chat_id", "req-1", "fixture-socket"))
+                    service, workflow_id = _submit_product(root, client)
+                    _verify_primary(service, workflow_id)
                 elif telegram:
                     deadline = time.monotonic() + 15
                     while len(requests) < 2:
@@ -560,7 +575,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                     binding = service.repository.delivery_bindings.read_task_delivery(task_id)["current"]
                     if telegram:
                         assert binding["channel_id"] == "telegram-fixture"
-                        assert binding["control_scope_key"] == "telegram-fixture:100:7:200"
+                        assert binding["control_scope_key"] == ("telegram-fixture:100:root:200" if rebind else "telegram-fixture:100:7:200")
                     else:
                         assert binding["channel_id"] == "fixture-socket"
                         assert binding["reply_target"]["request_id"] == ("req-rebound" if scenario == "notify_card" else "req-1")
@@ -585,7 +600,9 @@ def test_installed_resident_owns_declared_manager(scenario):
                     assert [m["text"] for m in messages if m["event"] == "telegram_task_callback"] == ["Selection received."], messages
                     assert len([m for m in messages if m["event"] == "telegram_keyboard_revoked"]) == 1, messages
                 else:
-                    assert len(sent) == 1 and sent[0]["message_thread_id"] == 7, messages
+                    assert len(sent) == 1 and sent[0].get("message_thread_id") == (None if rebind else 7), messages
+                    if rebind:
+                        assert not sent[0].get("reply_to_message_id")
                 documents = [m for m in messages if m["event"] == "telegram_document"]
                 assert len(documents) == int(file), messages
                 if file:
@@ -657,7 +674,12 @@ def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
         assert facet.open_tool_facet(root, owner.__name__) == 0
         try:
             capture = readers[-1]
-            assert facet.lifecycle_tool_facet(root, 1, "turn", *first) == 0
+            default = ("tg", "telegram", '{"chat_id":"private"}', "scope-tg")
+            assert facet.lifecycle_tool_facet(root, 1, "turn", *first, (default, default)) == 1
+            assert facet.lifecycle_tool_facet(root, 1, "turn", destinations=(default,)) == 1
+            assert facet.lifecycle_tool_facet(root, 1, "turn", *first, (default,)) == 0
+            assert capture("turn", "tg")["reply_target"] == {"chat_id": "private"}
+            assert capture("turn", "a") == capture("turn")
             assert facet.lifecycle_tool_facet(root, 1, "turn", *second) == 1
             assert facet.lifecycle_tool_facet(root, 2, "turn", *second) == 1
             assert facet.lifecycle_tool_facet(root, 1, "another", *second) == 0
@@ -666,6 +688,8 @@ def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
             assert capture("turn") == {"channel_id": "a", "channel_kind": "socket", "control_scope_key": "scope-a",
                                        "reply_target": {"session_id": "A", "request_id": "one"}}
             assert capture("another")["reply_target"]["session_id"] == "B"
+            with pytest.raises(ValueError, match="no admitted"):
+                capture("another", "tg")
             if generation:
                 with pytest.raises(RuntimeError, match="unavailable"):
                     readers[0]("turn")
@@ -673,6 +697,8 @@ def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
                 assert facet.lifecycle_tool_facet(root, kind, turn) == 0
                 with pytest.raises(RuntimeError, match="unavailable"):
                     capture(turn)
+                with pytest.raises(RuntimeError, match="unavailable"):
+                    capture(turn, "tg")
             assert facet.lifecycle_tool_facet(root, 1, "reused", *first) == 0
         finally:
             assert facet.close_tool_facet(root) == 0

@@ -55,7 +55,7 @@ public:
   [[nodiscard]] std::size_t direct_tool_count() const noexcept;
   [[nodiscard]] std::size_t indirect_tool_count() const noexcept;
   [[nodiscard]] ir::ToolBatch frozen_tools() const noexcept override;
-  [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute> = {}) noexcept override;
+  [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept override;
   void seal_batch(std::string const& turn_id) noexcept override;
   void interrupt_turn(std::string const& turn_id) noexcept override;
   void end_turn(std::string const& turn_id) noexcept override;

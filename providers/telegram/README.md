@@ -259,3 +259,16 @@ topic. Follow-up actions use the ordinary Memory review interaction path.
 A successful channel receipt only confirms presentation. Long-term writes
 require the separate human submission and producer validation. If no
 candidate survives normalization, the channel receives only the diagnostic.
+
+### Default task destination (0.3.19)
+
+An explicit task rebind can select this endpoint by name. A paired
+`chat_user` binding supplies the chat and actor. A `user` binding uses the
+direct chat for that user. A chat-only binding has no unique actor and
+publishes no default. The provider snapshots the default at mount time
+and checks the binding again before presentation. The default has no
+original message ID or topic. A reply to the originating endpoint keeps
+its exact message and topic instead.
+
+The resident passes the private route through physical ABI 39 to the
+owned task facade for that turn. The tool accepts no chat or user IDs.

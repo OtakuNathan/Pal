@@ -654,3 +654,46 @@ def test_physical_provider_command_menu_is_exact_detached_mount_data(tmp_path):
     assert registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", "physical-5", menu) >= 0
     assert observed == [menu]
     assert registry.close_queue("physical-5") == 0
+
+
+def test_default_task_destination_is_detached_on_provider_lane(tmp_path):
+    trace = []
+
+    class Provider:
+        def __init__(self, binding, offer):
+            self.ticket = binding.ticket
+
+        async def start(self):
+            trace.append(("start", threading.get_ident()))
+
+        async def quiesce(self):
+            trace.append(("quiesce", threading.get_ident()))
+
+        async def stop(self):
+            trace.append(("stop", threading.get_ident()))
+
+    def destination(provider):
+        trace.append(("snapshot", threading.get_ident()))
+        return targets[provider.ticket]
+
+    targets = {"physical-1": ("scope", '{"key":"private"}'), "physical-2": None,
+               "physical-3": ("bad\0scope", "{}"), "physical-4": ("scope", "界" * 22000)}
+    with pytest.raises(ValueError):
+        PhysicalProviderRegistry((PhysicalRegistration("fixture", "1", ("fixture",), Provider, task_destination=destination),))
+    registry = PhysicalProviderRegistry((PhysicalRegistration(
+        "fixture", "1", ("fixture",), Provider, task_notice=True, task_destination=destination,
+    ),))
+    for ticket, expected in targets.items():
+        trace.clear()
+        opened = registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", ticket)
+        try:
+            if ticket == "physical-1":
+                assert len(opened) == 11 and opened[-1] == expected
+            elif ticket == "physical-2":
+                assert len(opened) == 10 and opened[-1] is True
+            else:
+                assert opened == -1
+        finally:
+            assert registry.close_queue(ticket) == 0
+        assert [event for event, _ in trace] == ["start", "snapshot", "quiesce", "stop"]
+        assert len({owner for _, owner in trace}) == 1 and trace[0][1] != threading.get_ident()

@@ -411,12 +411,13 @@ template <> struct py_backend::converter<c::CommandMenu> {
   }
 };
 template <> struct py_backend::converter<b::QueueOpenReceipt> {
-  static optional<b::QueueOpenReceipt> from(context_t&, PyObject* row) {
+  static optional<b::QueueOpenReceipt> from(context_t& ctx, PyObject* row) {
+    std::optional<b::HumanRouteFacts> destination;
     bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false, cache_hot_result = false, reset_confirmation = false,
          model_menu = false, control_panel = false, task_notice = false;
     if(PyTuple_CheckExact(row)) {
       auto n = PyTuple_GET_SIZE(row);
-      if((n < 2 || n > 10) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+      if((n < 2 || n > 11) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
       if(n >= 3) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 2))) return {};
         sleep_notice = PyTuple_GET_ITEM(row, 2) == Py_True;
@@ -452,9 +453,19 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
         control_panel = PyTuple_GET_ITEM(row, 8) == Py_True;
         if(control_panel && !interactive) return {};
       }
-      if(n == 10) {
+      if(n >= 10) {
         if(!PyBool_Check(PyTuple_GET_ITEM(row, 9))) return {};
         task_notice = PyTuple_GET_ITEM(row, 9) == Py_True;
+      }
+      if(n == 11) {
+        auto* pair = PyTuple_GET_ITEM(row, 10);
+        if(!task_notice || !PyTuple_CheckExact(pair) || PyTuple_GET_SIZE(pair) != 2) return {};
+        auto scope = string_value(ctx, PyTuple_GET_ITEM(pair, 0));
+        auto target = string_value(ctx, PyTuple_GET_ITEM(pair, 1));
+        if(!scope || !target || scope->empty() || target->empty() || scope->size() > 65536 || target->size() > 65536 || scope->find('\0') != scope->npos ||
+           target->find('\0') != target->npos)
+          return {};
+        destination.emplace(b::HumanRouteFacts{std::move(*target), std::move(*scope)});
       }
       row = PyTuple_GET_ITEM(row, 0);
     }
@@ -466,8 +477,8 @@ template <> struct py_backend::converter<b::QueueOpenReceipt> {
     }
     if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice || reset_confirmation || model_menu || control_panel || task_notice))
       return {};
-    return b::QueueOpenReceipt{static_cast<int>(fd), interactive,        sleep_notice, model_confirmation, cache_notice,
-                               cache_hot_result,     reset_confirmation, model_menu,   control_panel,      task_notice};
+    return b::QueueOpenReceipt{static_cast<int>(fd), interactive, sleep_notice,  model_confirmation, cache_notice,          cache_hot_result,
+                               reset_confirmation,   model_menu,  control_panel, task_notice,        std::move(destination)};
   }
 };
 template <> struct py_backend::converter<b::QueuedHumanIngress> {
@@ -604,6 +615,22 @@ template <> struct py_backend::converter<b::QueueRouteKey> {
     return Py_BuildValue("(NK)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token));
   }
 };
+template <> struct py_backend::converter<c::TaskDestinations> {
+  static PyObject* to(context_t&, c::TaskDestinations value) {
+    auto* rows = PyTuple_New(static_cast<Py_ssize_t>(value.routes.size()));
+    if(!rows) return nullptr;
+    Py_ssize_t i = 0;
+    for(auto const& route : value.routes) {
+      auto* item = Py_BuildValue("(ssss)", route.endpoint.c_str(), route.channel.c_str(), route.reply_target.c_str(), route.scope.c_str());
+      if(!item) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(rows, i++, item);
+    }
+    return rows;
+  }
+};
 template <> struct py_backend::converter<b::QueueRouteSnapshot> {
   static optional<b::QueueRouteSnapshot> from(context_t& ctx, PyObject* value) {
     if(value == Py_None) return b::QueueRouteSnapshot{};
@@ -657,6 +684,7 @@ class PythonPort final : public HumanQueuePort {
   int fd_ = -1;
   bool attempted_ = false, contexts_live_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false, cache_notice_ = false,
        cache_hot_result_ = false, reset_confirmation_ = false, model_menu_ = false, control_panel_ = false, task_notice_ = false;
+  std::optional<HumanRouteFacts> task_default_;
   void clear() noexcept {
     open_ = {};
     input_ = {};
@@ -700,6 +728,7 @@ public:
       control_panel_ = receipt.control_panel;
       if(cache_notice_) cache_ = portal::import_from<portal::import_symbols::submit_cache_notice, Backend::context_t>(module);
       task_notice_ = receipt.task_notice;
+      task_default_ = std::move(receipt.task_default);
       if(task_notice_) task_ = portal::import_from<portal::import_symbols::submit_task_notice, Backend::context_t>(module);
       if(sleep_notice_) notice_ = portal::import_from<portal::import_symbols::submit_sleep_notice, Backend::context_t>(module);
       return fd_ >= 0;
@@ -735,6 +764,10 @@ public:
   QueuedHumanIngress take_input() noexcept override {
     return checked(QueuedHumanIngress{QueueRead::failed}, [&] { return portal::call_take_input(input_, ticket_); });
   }
+  std::optional<HumanRouteFacts> task_default() const noexcept override {
+    if(fd_ < 0 || !task_notice_) return {};
+    return task_default_;
+  }
   QueueRouteSnapshot route_snapshot(QueueRouteKey key) noexcept override {
     return checked(QueueRouteSnapshot{}, [&] { return portal::call_route_snapshot(snapshot_, ticket_, std::move(key)); });
   }
@@ -749,6 +782,7 @@ public:
     interactive_ = false;
     sleep_notice_ = false;
     task_notice_ = false;
+    task_default_.reset();
     model_confirmation_ = false;
     cache_notice_ = false;
     cache_hot_result_ = false;
@@ -1240,15 +1274,19 @@ public:
       return portal::call_invoke_tool_facet(port, root_, std::move(request));
     });
   }
-  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id, std::optional<channel::UserRoute> origin) noexcept override {
+  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id, std::optional<channel::UserRoute> origin,
+                 channel::TaskDestinations destinations) noexcept override {
     return checked(false, [&] {
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       channel::UserRoute route{};
       if(deliver_ && origin) route = std::move(*origin);
-      else route.reply_target.clear();
+      else {
+        route.reply_target.clear();
+        destinations.routes.clear();
+      }
       return portal::call_lifecycle_tool_facet(port, root_, static_cast<unsigned>(kind), std::move(turn_id), std::move(route.endpoint),
-                                               std::move(route.channel), std::move(route.reply_target), std::move(route.scope)) == 0;
+                                               std::move(route.channel), std::move(route.reply_target), std::move(route.scope), std::move(destinations)) == 0;
     });
   }
   bool settle_delivery(std::string token, ToolFacetDeliveryAction action) noexcept override {

@@ -69,7 +69,7 @@ class ToolFacet {
 public:
   virtual std::variant<ToolFacetManifest, std::string> describe() noexcept = 0;
   virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept = 0;
-  virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id, std::optional<channel::UserRoute> = {}) noexcept = 0;
+  virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept = 0;
   virtual bool settle_delivery(std::string token, ToolFacetDeliveryAction) noexcept = 0;
   virtual ~ToolFacet() = default;
 };

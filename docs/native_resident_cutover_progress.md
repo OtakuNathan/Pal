@@ -21669,3 +21669,46 @@ was clean. The read-file workload with the Python facade still failed
 with 240 bytes definite, zero indirect and 1104 possible in pydantic_core.
 Isolated Pydantic 2.12.5 and 2.10.6 probes each also lost 160 definite
 bytes. No project dependencies or Memcheck criteria were changed.
+
+### 2026-12-12 — Independent plugin data roots and package checks
+
+Skill and Web Search read the mounted runtime's own databases. A
+two-root Web Search test reproduced provider selection from the wrong
+root before the change. The installed artifact facade opens a dedicated
+`_pal_artifact_metadata` Portal image with the same read and write contracts
+as the developer binding. Import and retirement were checked against two
+roots. Missing or mismatched installed components fail closed. The
+focused runs passed 37 packaging and artifact tests and 112 mount and
+architecture tests. Both artifact retirement TLC models passed and both
+mutants produced the expected counterexamples.
+
+The release test launches the installed CLI in a child so exec cannot
+replace pytest. The architecture ID-source and bundle component tests
+failed in the earlier core-a run and passed together against the new
+installation. The other batches span multiple revisions and cannot
+certify the new bundle.
+
+### 2026-12-12 — Cross-endpoint task rebinding
+
+Physical ABI 39 carries an optional provider-owned default destination.
+Only admitted physical endpoints contribute to the native turn snapshot.
+The owned facade accepts an endpoint name and keeps exact ingress routes
+for same-endpoint changes. No default is fabricated for socket or
+chat-only Telegram. Seal preserves the reader. Interrupt, end and mount
+retirement revoke it. Delivery still has to pass the physical route check.
+
+The Linux installation from bundle
+71e33e2ed499455b05a8ea5f6cd268cc4fefbc767e0e41b7a6183dad3268c8b5
+started a real Manager, created a task on socket, rebound it through
+call_tool and submitted a local product. Telegram 0.3.19 with an offline
+SDK recorded one root-chat send without a fabricated topic or message.
+The Manager recorded the primary ACK. The model tool list stayed fixed
+and requests contained no private route fields. A separate check changed
+the binding to chat-only and verified refusal before SDK send.
+
+The focused native suite passed 11 cases. The delivery TLC suite passed
+five models and reproduced 22 expected counterexamples. Contract mypy
+passed 148 files. The source inventory reported no known blockers.
+
+The broader focused run passed 287 tests. It deselected 16 paid or cache
+scenarios. This run makes no claim about live provider behavior.

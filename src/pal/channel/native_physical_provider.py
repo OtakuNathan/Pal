@@ -51,7 +51,8 @@ class PhysicalProvider(Protocol):
 
 ProviderFactory = Callable[[PhysicalBinding, IngressOffer], PhysicalProvider]
 # Ordered exact capability receipt shared by the installed edge and registry.
-QueueOpening = int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool, bool, bool]
+TaskDestination = tuple[str, str]  # private scope, opaque reply target JSON
+QueueOpening = tuple[int, bool, bool, bool, bool, bool, bool, bool, bool, bool, TaskDestination] | int | tuple[int, bool] | tuple[int, bool, bool] | tuple[int, bool, bool, bool] | tuple[int, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool, bool] | tuple[int, bool, bool, bool, bool, bool, bool, bool, bool, bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +73,7 @@ class PhysicalRegistration:
     task_notice: bool = False
     task_attachment: bool = False
     task_card: bool = False
+    task_destination: Callable[[PhysicalProvider], TaskDestination | None] | None = None
 
 
 class PhysicalProviderRuntime:
@@ -79,7 +81,10 @@ class PhysicalProviderRuntime:
 
     def __init__(self, binding: PhysicalBinding, factory: ProviderFactory, timeout: float, *, interactive: bool = False, sleep_notice: bool = False,
                  model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
-                 task_notice: bool = False, task_attachment: bool = False, task_card: bool = False) -> None:
+                 task_notice: bool = False, task_attachment: bool = False, task_card: bool = False,
+                 task_destination: Callable[[PhysicalProvider], TaskDestination | None] | None = None) -> None:
+        self._task_destination = task_destination
+        self.destination: TaskDestination | None = None
         self.binding = binding
         self._factory = factory
         self._timeout = timeout
@@ -154,6 +159,13 @@ class PhysicalProviderRuntime:
                 await self._provider.start()
             if self._stop.is_set():
                 return
+            if self._task_destination is not None:
+                pair = self._task_destination(self._provider)
+                if pair is not None and (type(pair) is not tuple or len(pair) != 2 or any(
+                    type(value) is not str or not value or "\x00" in value or len(value.encode()) > 65536 for value in pair
+                )):
+                    raise ValueError("invalid task destination")
+                self.destination = pair
             self._startup_ok = True
             self._ready.set()
             while not self._stop.is_set():
@@ -209,6 +221,8 @@ class PhysicalProviderRegistry:
         for registration in registrations:
             if (
                 not registration.provider or not registration.version or not registration.kinds
+                or (registration.task_destination is not None and
+                    (not registration.task_notice or not callable(registration.task_destination)))
                 or type(registration.task_notice) is not bool
                 or type(registration.task_card) is not bool or (registration.task_card and not registration.task_notice)
                 or type(registration.task_attachment) is not bool or (registration.task_attachment and not registration.task_notice)
@@ -265,13 +279,14 @@ class PhysicalProviderRegistry:
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
                                         cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu, control_panel=registration.control_panel, task_notice=registration.task_notice,
-                                        task_attachment=registration.task_attachment, task_card=registration.task_card)
+                                        task_attachment=registration.task_attachment, task_card=registration.task_card, task_destination=registration.task_destination)
         self._instances[ticket] = owner
         fd = owner.open()
         if fd >= 0 and registration.task_notice:
-            return (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation,
-                    registration.cache_notice, registration.cache_hot_result, registration.reset_confirmation,
-                    registration.model_menu, registration.control_panel, True)
+            opening = (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation,
+                       registration.cache_notice, registration.cache_hot_result, registration.reset_confirmation,
+                       registration.model_menu, registration.control_panel, True)
+            return opening if owner.destination is None else (*opening, owner.destination)
         if fd >= 0 and registration.control_panel:
             return (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation, registration.cache_notice, registration.cache_hot_result, registration.reset_confirmation, registration.model_menu, True)
         if fd >= 0 and registration.model_menu:

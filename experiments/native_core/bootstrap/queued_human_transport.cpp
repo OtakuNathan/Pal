@@ -362,6 +362,10 @@ public:
     }
     return HumanRouteFacts{std::move(*snapshot.reply_target), std::move(scope)};
   }
+  std::optional<HumanRouteFacts> task_default() const noexcept override {
+    if(!opened_ || closing_ || failure_) return {};
+    return port_->task_default();
+  }
   LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept override {
     if(!opened_ || closing_ || failure_ || route.endpoint != declaration_.endpoint || route.channel != declaration_.kind || !field(route.scope) ||
        !field(route.reply_target) || !field(id))

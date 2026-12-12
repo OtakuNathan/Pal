@@ -327,6 +327,7 @@ class BunshinPublicProvider:
     wake_manager: Callable[[], None] | None = None
     manager_request: Callable[[str, dict[str, Any] | None], dict[str, Any]] | None = None
     capture_delivery: Callable[[str], dict[str, Any]] | None = None
+    capture_destination: Callable[[str, str], dict[str, Any]] | None = None
     submit_workflow: Callable[[dict[str, Any]], CapabilityResult] | None = None
     submit_operation: Callable[[str, dict[str, Any], str], CapabilityResult] | None = None
 
@@ -1020,6 +1021,8 @@ class BunshinPublicProvider:
         current = self._capture_delivery_binding(call)
         if requested == str(current.get("channel_id") or ""):
             return current
+        if self.capture_destination is not None:
+            return self.capture_destination(str(call.meta.get("turn_id") or ""), requested)
         if self.context is None:
             raise ValueError("channel runtime is unavailable")
         runtime = self.context.port_registry.get("channel:channel")

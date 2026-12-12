@@ -22,12 +22,13 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.18"
+VERSION = "0.3.19"
 
 
-def _endpoint_row(db):
+def _endpoint_row(db, *, retain=False):
     with sqlite3.connect(db) as connection:
-        connection.execute("DELETE FROM channel_endpoints")
+        if not retain:
+            connection.execute("DELETE FROM channel_endpoints")
         connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ("telegram-fixture", "telegram", "chat_user:100:200", 1, 4096, "MarkdownV2",
                             1, 1, 0, 1, 0, json.dumps({"bot_token": "offline-fixture-bot-token"}),
@@ -362,6 +363,20 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
             assert await queue.render_one(physical.render)
             assert queue.take_receipt() == (5, 1, 0)
         assert sent.await_count == count
+        destination = module.native_registration().task_destination
+        default_scope, default_target = destination(physical)
+        assert default_scope == "telegram-fixture:100:root:200"
+        assert json.loads(default_target)["message_id"] == ""
+        binding = endpoint.binding
+        endpoint.binding = type(binding).parse("chat:100")
+        assert destination(physical) is None
+        assert queue.submit_task_notice(55, default_scope, default_target, "stale", "must not escape") == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (55, 1, 0)
+        assert sent.await_count == count
+        endpoint.binding = type(binding).parse("user:200")
+        assert destination(physical)[0] == "telegram-fixture:200:root:200"
+        endpoint.binding = binding
         sent.side_effect = TimeoutError("offline unknown")
         assert queue.submit_task_notice(6, scope, target, "task-3", "Observation complete") == 0
         assert await queue.render_one(physical.render)

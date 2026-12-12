@@ -156,7 +156,7 @@ class App:
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
-        if mode == "task-memory-invalid":
+        if mode in ("task-memory-invalid", "task-rebind"):
             return
         if mode == "task-memory":
             for serial, label in enumerate(("Accept", "Submit accepted items")):

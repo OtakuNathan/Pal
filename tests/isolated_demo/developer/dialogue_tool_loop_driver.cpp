@@ -296,7 +296,7 @@ public:
   }
 
   ir::ToolBatch frozen_tools() const noexcept override { return tools_; }
-  bool begin_turn(std::string turn_id, std::optional<n::channel::UserRoute>) noexcept override {
+  bool begin_turn(std::string turn_id, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override {
     began.push_back(std::move(turn_id));
     return true;
   }

@@ -1473,6 +1473,17 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
   return admitted;
 }
 std::optional<LocalDeliveryReceipt> LocalHumanSocket::take_delivery() { return impl_->take_delivery(); }
+channel::TaskDestinations LocalHumanSocket::task_destinations() const noexcept {
+  channel::TaskDestinations result;
+  if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return result;
+  for(auto const& slot : impl_->slots_) {
+    if(!slot->admitted(impl_->directory_)) continue;
+    auto endpoint = slot->hub.endpoint();
+    auto facts = slot->transport->task_default();
+    if(endpoint && facts) result.routes.push_back({std::move(*endpoint), slot->kind, std::move(facts->reply_target), std::move(facts->scope), {}});
+  }
+  return result;
+}
 LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept {
   if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return {LocalDeliveryCode::wrong_route, {}};
   if(id.empty() || id.size() > 256 || id.find('\0') != id.npos || !utf8::valid_utf8(id)) return {LocalDeliveryCode::invalid_frame, {}};

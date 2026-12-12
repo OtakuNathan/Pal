@@ -181,6 +181,7 @@ class _RootToolSession:
     deliveries: dict[str, FacetDeliveryHandle] = field(default_factory=dict)
     # The turns this facet has begun and not ended, and the scope it files a turn's data under.
     active_turns: dict[str, tuple[str, str, str, str] | None] = field(default_factory=dict)
+    task_destinations: dict[str, dict[str, tuple[str, str, str, str]]] = field(default_factory=dict)
     delivery_reader: bool = False
     events: FacetTaskEvents | None = None
     scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
@@ -292,7 +293,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
 
     root_key, scope = str(session.root), session.scope
 
-    def capture_delivery(turn_id: str) -> dict[str, Any]:
+    def capture_delivery(turn_id: str, requested: str = "") -> dict[str, Any]:
         # Bind the permission to this exact attachment. A retained facade
         # must never read a later session that reused the same root and ID.
         if active:
@@ -300,6 +301,10 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         with _LOCK:
             current = _SESSIONS.get(root_key)
             route = current.active_turns.get(turn_id) if current is not None and current.scope == scope else None
+            if route is not None and requested and requested != route[0] and current is not None:
+                route = current.task_destinations.get(turn_id, {}).get(requested)
+                if route is None:
+                    raise ValueError("channel has no admitted default task destination")
         if route is None:
             raise RuntimeError("turn delivery binding is unavailable")
         endpoint, channel, target, control_scope = route
@@ -514,6 +519,7 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
 def lifecycle_tool_facet(
     root: str, kind: int, turn_id: str, endpoint: str = "", channel: str = "",
     reply_target: str = "", control_scope: str = "",
+    destinations: tuple[tuple[str, str, str, str], ...] = (),
 ) -> int:
     key = _canonical_root(root)
     with _LOCK:
@@ -523,12 +529,23 @@ def lifecycle_tool_facet(
         route = (endpoint, channel, reply_target, control_scope)
         if any(route) and (kind != 1 or not session.owned_provider or not all(route)):
             return 1
+        if type(destinations) is not tuple or (destinations and (kind != 1 or not endpoint or not session.delivery_reader)):
+            return 1
         if kind == 1:
             if not turn_id or turn_id in session.active_turns:
                 return 1
+            defaults = {}
+            for row in destinations:
+                if (type(row) is not tuple or len(row) != 4 or any(type(s) is not str or not s or "\x00" in s for s in row)
+                        or row[0] in defaults):
+                    return 1
+                defaults[row[0]] = row
+            if defaults:
+                session.task_destinations[turn_id] = defaults
             session.active_turns[turn_id] = route if endpoint and session.delivery_reader else None
         elif kind in (3, 4):
             session.active_turns.pop(turn_id, None)
+            session.task_destinations.pop(turn_id, None)
         elif kind != 2:
             return 1
         session.lifecycle_events.append((kind, turn_id))
