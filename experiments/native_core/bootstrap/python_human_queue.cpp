@@ -72,6 +72,23 @@ template <> struct py_backend::converter<b::TaskSelection> {
                          text(std::move(value.route.endpoint)), text(std::move(value.route.channel)), text(std::move(value.route.scope)));
   }
 };
+template <> struct py_backend::converter<b::TaskEventBinding> {
+  static optional<b::TaskEventBinding> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2) return {};
+    auto* fd = PyTuple_GET_ITEM(row, 0);
+    auto* token = PyTuple_GET_ITEM(row, 1);
+    if(!PyLong_CheckExact(fd) || !PyUnicode_CheckExact(token)) return {};
+    auto number = PyLong_AsLong(fd);
+    if(PyErr_Occurred()) {
+      PyErr_Clear();
+      return {};
+    }
+    auto id = string_value(ctx, token);
+    if(!id || number < -1 || number > std::numeric_limits<int>::max()) return {};
+    if(number == -1 ? !id->empty() : (id->size() != 32 || id->find_first_not_of("0123456789abcdef") != std::string::npos)) return {};
+    return b::TaskEventBinding{static_cast<int>(number), std::move(*id)};
+  }
+};
 template <> struct py_backend::converter<b::TaskRead> {
   static optional<b::TaskRead> from(context_t& ctx, PyObject* row) {
     if(PyLong_CheckExact(row)) {
@@ -1321,16 +1338,16 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
 }
 class PythonTaskEvents final : public TaskEventSource {
   std::string root_;
-  int descriptor_;
+  const TaskEventBinding binding_;
 
 public:
-  PythonTaskEvents(std::string root, int fd) : root_(std::move(root)), descriptor_(fd) {}
-  int descriptor() const noexcept override { return descriptor_; }
+  PythonTaskEvents(std::string root, TaskEventBinding binding) : root_(std::move(root)), binding_(std::move(binding)) {}
+  int descriptor() const noexcept override { return binding_.descriptor; }
   TaskDecision select(TaskSelection selection) noexcept override {
     auto code = checked(-1, [&] {
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::select_task_action, Backend::context_t>(module);
-      return portal::call_select_task_action(port, root_, std::move(selection));
+      return portal::call_select_task_action(port, root_, binding_.registration, std::move(selection));
     });
     return code == 1 ? TaskDecision::accepted : code == 2 ? TaskDecision::refused : TaskDecision::uncertain;
   }
@@ -1338,14 +1355,14 @@ public:
     return checked(TaskRead{TaskPoll::failed}, [&] {
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::take_task_event, Backend::context_t>(module);
-      return portal::call_take_task_event(port, root_);
+      return portal::call_take_task_event(port, root_, binding_.registration);
     });
   }
   TaskRead settle(std::string claim, TaskDisposition code) noexcept override {
     return checked(TaskRead{TaskPoll::failed}, [&] {
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::settle_task_event, Backend::context_t>(module);
-      return portal::call_settle_task_event(port, root_, std::move(claim), static_cast<unsigned>(code));
+      return portal::call_settle_task_event(port, root_, binding_.registration, std::move(claim), static_cast<unsigned>(code));
     });
   }
 };
@@ -1552,15 +1569,17 @@ public:
     }
     std::unique_ptr<TaskEventSource> events;
     if(!mount.owned_provider.empty()) {
-      int fd = checked(-2, [&] {
+      auto binding = checked(TaskEventBinding{}, [&] {
         const char* module = tool_facet_module;
-        auto port = portal::import_from<portal::import_symbols::task_event_descriptor, Backend::context_t>(module);
-        return portal::call_task_event_descriptor(port, root);
+        auto port = portal::import_from<portal::import_symbols::task_event_binding, Backend::context_t>(module);
+        return portal::call_task_event_binding(port, root, ToolGeneration{1});
       });
-      if(fd >= 0) events.reset(new(std::nothrow) PythonTaskEvents(std::move(root), fd));
-      if(fd != -1 && !events) {
-        if(!retirement->close()) cleanup_ok_ = false;
-        return {};
+      if(binding.descriptor != -1) {
+        if(binding.descriptor >= 0) events.reset(new(std::nothrow) PythonTaskEvents(std::move(root), std::move(binding)));
+        if(!events) {
+          if(!retirement->close()) cleanup_ok_ = false;
+          return {};
+        }
       }
     }
     return {std::move(facet), std::move(retirement), std::move(events)};

@@ -22128,3 +22128,25 @@ retirement.
   independent comparison, local four batches and skip review, native
   and formal suites, type checks, decorated-path Memcheck and comparable
   latency and memory measurements. No release derivation or activation.
+
+### 2026-12-12 — Registration identity for task event callbacks
+
+ABI 48 resolves a typed event binding through Portal. Retiring an
+unrelated tool table preserves the task registration. A stale take,
+settlement or card selection cannot reach a reopened producer with
+the same root, initial generation and descriptor. The test also
+discards a staged candidate before publishing another table.
+
+Linux iso113 pal-native SHA-256
+5946fb4807e47f5b88c4a20e664048e15366891ddb27fd936e9845f216548325.
+72 focused tests passed with three warnings, including installed
+Manager notification and plugin management scenarios. 12 selected
+CTests and adapter mypy passed. Subsequent source tests for receipt
+handling and import boundaries passed 24 cases. The installed bundle
+predates the additional close error for an unresolved uncertainty ACK.
+No state topology change. No runtime activation.
+
+The binding protects against misdelivery after replacement. It cannot
+by itself coordinate a libuv poll or an in-flight Manager loan.
+Keep public task-owner withdrawal disabled until the resident coordinates
+poll shutdown, outstanding receipts, open selections and replacement.

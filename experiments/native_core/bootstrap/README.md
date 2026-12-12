@@ -3306,3 +3306,12 @@ the instance attached and a failed disable write may leave it detached.
 An unconfirmed commit retains its exact pending attempt and excludes
 further management of that plugin pending reconciliation. The lifecycle
 receipt reports a committed logical withdrawal even if persistence fails.
+
+The ABI 48 task event binding resolves the descriptor and private
+registration ID together from the requested tool generation. The ID
+travels through Portal for take, settlement and card selection. Route
+generations retaining the same provider share that binding. A new
+registration at the same root gets another ID even if the OS reuses
+its descriptor. The ID stays outside the prompt and delivery payload.
+Only the resident may retire a source after its poll and loans drain.
+The public management route still excludes the task owner.

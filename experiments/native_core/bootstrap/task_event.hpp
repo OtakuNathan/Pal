@@ -34,6 +34,12 @@ struct TaskNotice {
 enum class TaskPoll : unsigned { empty, advanced, retry, failed };
 enum class TaskDisposition : unsigned { accepted = 1, refused, uncertain };
 using TaskRead = std::variant<TaskPoll, TaskNotice>;
+// A descriptor can be reused immediately after retirement. Bind every
+// callback to the producer registration, independent of route changes.
+struct TaskEventBinding {
+  int descriptor = -2;
+  std::string registration;
+};
 class TaskEventSource {
 public:
   virtual ~TaskEventSource() = default;

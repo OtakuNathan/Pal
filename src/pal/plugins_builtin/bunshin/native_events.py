@@ -111,6 +111,8 @@ class NativeTaskEvents:
         self.reader.close()
         if self.pending_ack:
             raise RuntimeError("unconfirmed Manager part ACK during detach")
+        if self.uncertain:
+            raise RuntimeError("unconfirmed Manager uncertainty receipt during detach")
         if self.claim is not None:
             raise RuntimeError("unsettled Manager event during detach")
 

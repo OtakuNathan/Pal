@@ -221,6 +221,12 @@ class _InstalledService:
 
 
 @dataclass(frozen=True)
+class _EventRegistration:
+    port: FacetTaskEvents
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+
+@dataclass(frozen=True)
 class _ToolBindings:
     generation: int
     tools: dict[str, _RegisteredTool]
@@ -230,6 +236,7 @@ class _ToolBindings:
     manageable: tuple[str, ...]
     dormant: tuple[dict[str, Any], ...]
     artifacts: FacetArtifactPort | None
+    events: _EventRegistration | None
 
 
 @dataclass
@@ -250,7 +257,7 @@ class _RootToolSession:
     active_turns: dict[str, tuple[str, str, str, str] | None] = field(default_factory=dict)
     task_destinations: dict[str, dict[str, tuple[str, str, str, str]]] = field(default_factory=dict)
     delivery_reader: bool = False
-    events: FacetTaskEvents | None = None
+    events: _EventRegistration | None = None
     artifacts: FacetArtifactPort | None = None
     scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
@@ -501,9 +508,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
                 raise ValueError("invalid artifact owner attachment")
             session.artifacts = result.artifacts
         if result.events is not None:
-            if entry != session.owned_provider or session.events is not None or result.events.descriptor < 0:
+            if entry != session.owned_provider or session.events is not None or (
+                type(result.events.descriptor) is not int or not 0 <= result.events.descriptor < 2**31
+            ):
                 raise ValueError("invalid event producer attachment")
-            session.events = result.events
+            session.events = _EventRegistration(result.events)
         for alias, record in result.search_records.items():
             if alias not in pending:
                 raise ValueError(f"search record outside provider: {alias}")
@@ -584,6 +593,7 @@ def open_installed_tool_facet(
             entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
         })
         session.artifacts = None  # The generation owns the producer.
+        session.events = None
         _SESSIONS[key] = session
         return 0
 
@@ -597,7 +607,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
-                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts)
+                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events)
 
 
 def _refusal(reason: str) -> str:
@@ -691,6 +701,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         owner.issued = generation
     staged = _RootToolSession(
         root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
+        events=previous.events, scope=owner.scope, owned_provider=owner.owned_provider,
         aliases=dict(previous.aliases), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
@@ -995,28 +1006,39 @@ def run_on_facet_loop(root: str, awaitable: Awaitable[Any]) -> Any:
     return asyncio.run_coroutine_threadsafe(awaitable, _facet_loop(session)).result()
 
 
-def _task_events(root: str) -> FacetTaskEvents | None:
+def task_event_binding(root: str, generation: int) -> tuple[int, str]:
+    """Resolve once per attachment. A missing generation is a broken binding."""
+    if type(generation) is not int:
+        raise ValueError("invalid event generation")
     with _LOCK:
-        return _SESSIONS[_canonical_root(root)].events
+        registration = _SESSIONS[_canonical_root(root)].bindings[generation].events
+        return (registration.port.descriptor, registration.token) if registration else (-1, "")
 
 
-def task_event_descriptor(root: str) -> int:
-    events = _task_events(root)
-    return events.descriptor if events else -1
+def _task_events(root: str, token: str) -> FacetTaskEvents | None:
+    # The same registration survives unrelated route publications. Never
+    # resolve a retired callback against a later attachment at this root.
+    with _LOCK:
+        owner = _SESSIONS.get(_canonical_root(root))
+        if owner is not None and type(token) is str:
+            for table in owner.bindings.values():
+                if table.events and table.events.token == token:
+                    return table.events.port
+    return None
 
 
-def take_task_event(root: str) -> int | TaskEventPacket:
-    events = _task_events(root)
+def take_task_event(root: str, token: str) -> int | TaskEventPacket:
+    events = _task_events(root, token)
     return events.take() if events else 3
 
 
-def select_task_action(root: str, selection: TaskSelection) -> int:
-    events = _task_events(root)
+def select_task_action(root: str, token: str, selection: TaskSelection) -> int:
+    events = _task_events(root, token)
     return events.select(selection) if events and events.select else 2
 
 
-def settle_task_event(root: str, claim: str, disposition: int) -> int | TaskEventPacket:
-    events = _task_events(root)
+def settle_task_event(root: str, token: str, claim: str, disposition: int) -> int | TaskEventPacket:
+    events = _task_events(root, token)
     return events.settle(claim, disposition) if events else 3
 
 

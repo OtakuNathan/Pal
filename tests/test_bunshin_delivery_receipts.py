@@ -108,6 +108,32 @@ def test_lost_uncertain_receipt_does_not_authorize_a_second_send(tmp_path, deliv
     assert inbox.pending()[0]["delivery_status"] == "unknown"
 
 
+@pytest.mark.parametrize("disposition,reason", [(1, "part ACK"), (3, "uncertainty receipt")])
+def test_shutdown_reports_unconfirmed_notice_receipt(tmp_path, delivery, monkeypatch, disposition, reason):
+    from pal.plugins_builtin.bunshin.native_events import RETRY, NativeTaskEvents
+
+    _, event, _ = delivery
+    owner = BunshinManagerProvider(tmp_path, native_model_service=True, exclusive_attachment=True)
+    monkeypatch.setattr(owner, "_prepare_delivery_event", lambda item: item)
+
+    def request(method, params):
+        if method == "list_task_delivery_parts":
+            return {"parts": []}
+        raise TimeoutError("receipt unavailable")
+
+    monkeypatch.setattr(owner.client, "request_sync", request)
+    events = NativeTaskEvents(owner)
+    owner._buffer_event({**event, "payload": {"summary": "done", "route": {
+        "endpoint_id": "local", "channel_kind": "socket", "control_scope_key": "opaque", "reply_target": {"session_id": "one"},
+    }}})
+    claim, *_ = events.take()
+    assert events.settle(claim, disposition) == RETRY
+    with pytest.raises(RuntimeError, match=reason):
+        events.close()
+    assert owner.event_notify is None
+    assert events.reader.fileno() == events.writer.fileno() == -1
+
+
 @pytest.mark.parametrize("disposition", [1, 3])
 def test_native_notice_claim_replays_only_the_receipt(tmp_path, delivery, monkeypatch, disposition):
     from pal.plugins_builtin.bunshin.native_events import ADVANCED, EMPTY, FAILED, RETRY, NativeTaskEvents

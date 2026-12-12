@@ -646,6 +646,65 @@ def test_tool_session_cannot_change_lifecycle_owner_in_place(tmp_path):
         assert facet.close_tool_facet(root) == 0
 
 
+def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+
+    calls = []
+    owner = ModuleType("fixture_events")
+    ordinary = ModuleType("fixture_other")
+
+    def register_owner(*_):
+        def record(*args):
+            calls.append(args)
+            return 1
+
+        return facet.FacetToolSession(events=facet.FacetTaskEvents(42, record, record, record))
+
+    def register_other(add, *_):
+        add(facet.FacetToolDescriptor("other", "op_other", "other", {}, mode="indirect"), lambda *_: None)
+
+    owner.register_owned_native_tools = register_owner
+    ordinary.register_native_tools = register_other
+    for module in (owner, ordinary):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(
+        json.dumps({"modules": [owner.__name__, ordinary.__name__]})
+    )
+    root = str(tmp_path)
+    selection = ("card", "choice", None, "socket", "endpoint", "scope")
+    assert facet.open_tool_facet(root, owner.__name__) == 0
+    try:
+        fd, token = facet.task_event_binding(root, 1)
+        assert fd == 42 and token
+        assert facet.take_task_event(root, token) == 1
+        facet.stage_tool_generation(root, 1, 2, ordinary.__name__, False)
+        assert facet.task_event_binding(root, 2) == (fd, token)
+        assert facet.release_tool_generation(root, 2) == 0  # discarded candidate
+        facet.stage_tool_generation(root, 1, 3, ordinary.__name__, False)
+        assert facet.release_tool_generation(root, 1) == 0
+        with pytest.raises(KeyError):
+            facet.task_event_binding(root, 1)
+        assert facet.task_event_binding(root, 3) == (fd, token)
+        assert facet.settle_task_event(root, token, "claim", 1) == 1
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+    assert facet.take_task_event(root, token) == 3
+    assert facet.open_tool_facet(root, owner.__name__) == 0
+    try:
+        reused, current = facet.task_event_binding(root, 1)
+        assert reused == fd and current != token
+        assert facet.take_task_event(root, token) == 3
+        assert facet.settle_task_event(root, token, "claim", 1) == 3
+        assert facet.select_task_action(root, token, selection) == 2
+        assert facet.select_task_action(root, current, selection) == 1
+        assert calls == [(), ("claim", 1), (selection,)]
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
 def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
     import sys
     from types import ModuleType
