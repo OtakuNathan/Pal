@@ -1852,6 +1852,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 if(PAL_NATIVE_BUILD_TESTS)
                     add_library(native_physical_language_bad_abi MODULE
                         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/physical_language_bad_abi.cpp)
+                    target_link_libraries(native_physical_language_bad_abi PRIVATE Python3::Python)
                     add_executable(native_python_channel_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/python_channel_driver.cpp)
                     target_link_libraries(native_python_channel_driver PRIVATE pal_native_python_human_queue pal_native_resident_bootstrap Python3::Python)
                     target_compile_definitions(native_python_channel_driver PRIVATE JSON_NOEXCEPTION PAL_NATIVE_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}")

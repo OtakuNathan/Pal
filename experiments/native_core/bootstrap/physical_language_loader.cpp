@@ -162,6 +162,21 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
     // process namespace; only this fixed bundle image is promoted.
     library_ = ::dlopen(image_.c_str(), RTLD_NOW | RTLD_GLOBAL);
     if(!library_) return refuse("image load refused");
+    // libpython may register thread-specific destructors at dlopen, even
+    // before make or interpreter initialization. Keep only the runtime code
+    // mapped through thread exit. The adapter still follows ordinary dlclose.
+    // Resolve the actual dependency, never a guessed Python path or version.
+    if(auto* symbol = ::dlsym(library_, "Py_IsInitialized")) {
+      Dl_info python{};
+      void* runtime = nullptr;
+      if(::dladdr(symbol, &python) && python.dli_fname) runtime = ::dlopen(python.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+      if(!runtime || ::dlclose(runtime)) {
+        // Unloading now could invalidate a destructor. Refuse startup and
+        // retain this handle until process exit just as for an unjoined port.
+        std::fputs("Native physical language: runtime lifetime unconfirmed, retaining image at shutdown\n", stderr);
+        return false;
+      }
+    }
     auto entry = reinterpret_cast<PhysicalLanguageEntry>(::dlsym(library_, physical_language_symbol));
     if(!entry) return refuse("entry symbol absent");
     Dl_info loaded{};
