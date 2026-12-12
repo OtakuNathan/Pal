@@ -17,6 +17,7 @@ public:
   Slot() = default;
   Slot(Slot const&) = delete;
   Slot& operator=(Slot const&) = delete;
+  bool busy() const noexcept { return bool(done_); }
   bool reserve(std::function<void(Reply)> done) const {
     if(done_) return false;
     done_ = std::move(done);

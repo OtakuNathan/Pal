@@ -3284,14 +3284,18 @@ keys remain unavailable. Native tool preparation runs on the resident
 thread. It snapshots membership before passing owned work to the FF
 facet lane. Only the completion goes back through the loop.
 
-`inspect_package_status` reads persisted jobs and records in that lane.
+`inspect_package_status` enters the resident package service. The service
+submits owned reads on the FF inventory lane and joins them on the loop.
 An exact ID bypasses the newest-20 listing limit. A running job left
 behind by a previous runtime is reported as interrupted without changing
 the file. A malformed job fails the query. A bad installation record
 appears in the errors list alongside readable records. Reads require
 regular files no larger than 1 MiB and reject symlink traversal.
-The reader has no active package producer yet. Waiting for a live job
-and notifying its requester require that producer's completion receipt.
+The reader projects running status only for the active job ID supplied by
+the resident. A bounded wait applies only to an exact active job. Each
+reader has a separate timer. Expiry submits a fresh read without starting
+another operation. Completion releases the other readers. Cancelled timer
+receipts still have to drain before releasing the runtime lease.
 
 ### Package operation receipts
 
@@ -3304,6 +3308,14 @@ opens a second write against the same predecessor. A scheduled notice
 requires a committed terminal result. Its own receipt updates only the
 notification fields. An unconfirmed publication carries an explicit
 storage failure. The owner rejects stale IDs and revisions.
+
+`package_runtime::Service` admits a single mutation. The executor
+receives a typed launch and returns one completion on the loop. Its stop
+callback requests cancellation and does not stand in for a worker join.
+The optional notification callback returns acceptance or an explicit
+failure. The standalone lifecycle driver supplies controlled backends.
+The public mutation routes await real package executors and the resident
+event source.
 
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the

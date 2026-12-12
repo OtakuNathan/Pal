@@ -1,4 +1,4 @@
-#include "package_job_work.hpp"
+#include "package_runtime.hpp"
 #include <uv.h>
 #include <cassert>
 #include <filesystem>
@@ -80,11 +80,108 @@ static void check(std::string root, std::string id, bool failure, bool bound, bo
   assert(disk["jobs"][0] == terminal);
   std::cout << terminal.dump() << '\n';
 }
+namespace rt = pal::native_v1::bootstrap::package_runtime;
+using namespace pal::native_v1;
+struct Harness {
+  std::string root;
+  mutable uv_loop_t loop{};
+  mutable std::map<std::uint64_t, ReceiptSink<TimerReceipt>> timers;
+  mutable std::uint64_t next{};
+  mutable std::vector<pkg::Outcome> replies;
+  mutable std::vector<pkg::Failure> failures;
+  mutable std::vector<Json> notices;
+  mutable rt::Done complete;
+  mutable std::string id;
+  mutable int starts{}, stops{};
+  void fire(std::uint64_t timer, TimerDisposition reason = TimerDisposition::due) {
+    auto handle = timers.extract(timer);
+    assert(!handle.empty() && handle.mapped()({timer, reason}) == ReceiptDelivery::delivered);
+  }
+  void drain() { assert(uv_run(&loop, UV_RUN_DEFAULT) == 0); }
+};
+static void runtime_test(std::string root) {
+  Harness h{};
+  h.root = std::move(root);
+  assert(uv_loop_init(&h.loop) == 0);
+  auto env = lease::access::make_ro(std::as_const(h));
+  rt::Service service(
+      {[env](auto port, auto query, auto active, auto done) {
+         return lane::submit_read(env->loop, std::move(port), env->root, std::move(query), std::move(active), std::move(done));
+       },
+       [env](auto port, auto write, auto done) { return lane::submit_write(env->loop, std::move(port), env->root, std::move(write), std::move(done)); },
+       [env](std::uint64_t ms, ReceiptSink<TimerReceipt> callback) {
+         assert(ms > 0 && ms <= 5000);
+         auto timer = ++env->next;
+         env->timers.emplace(timer, std::move(callback));
+         return CacheTimerAdmission{Enqueue::queued, timer};
+       },
+       [env](std::uint64_t timer) { return env->timers.contains(timer); },
+       [env](pkg::Failure failure) { env->failures.push_back(std::move(failure)); },
+       {}});
+  rt::Request request{Prepare{"sample", pkg::Kind::builtin}, 100,
+                      [env](Launch launch, rt::Done done) {
+                        ++env->starts;
+                        env->id = launch.id;
+                        env->complete = std::move(done);
+                        return Enqueue::queued;
+                      },
+                      [env](Notify notice) -> std::optional<pkg::Failure> {
+                        env->notices.push_back(std::move(notice.record));
+                        return {};
+                      },
+                      [env] { ++env->stops; }};
+  auto receive = [env](pkg::Outcome value) { env->replies.push_back(std::move(value)); };
+  assert(service.start(request, receive) == Enqueue::queued);
+  assert(service.start(request, receive) == Enqueue::full);
+  h.drain();
+  assert(h.starts == 1 && h.timers.size() == 1 && h.replies.empty());
+  h.fire(1);
+  h.drain();
+  assert(std::get<Json>(h.replies.at(0))["notification"] == "scheduled");
+  service.inspect({h.id}, 10, receive);
+  service.inspect({h.id}, 5000, receive);
+  service.inspect({h.id}, 5000, receive);
+  h.fire(2);
+  h.drain();
+  assert(std::get<Json>(h.replies.at(1))["jobs"][0]["status"] == "running");
+  h.complete(Json{{"ok", true}});
+  h.drain();
+  assert(h.replies.size() == 4 && service.busy() && h.notices.size() == 1);
+  assert(h.notices.front()["notification"] == "pending");
+  for(int n : {2, 3}) assert(std::get<Json>(h.replies[n])["jobs"][0]["notification"] == "queued");
+  auto stale = h.complete;
+  assert(service.start(request, receive) == Enqueue::queued);
+  h.drain();
+  h.fire(3, TimerDisposition::cancelled);
+  h.fire(4, TimerDisposition::cancelled);
+  stale(Json::object());
+  assert(service.busy() && h.failures.size() == 1);
+  h.complete(pkg::Failure{"dependency missing"});
+  h.drain();
+  assert(std::get<Json>(h.replies.at(4))["status"] == "failed" && h.notices.size() == 1);
+  assert(service.busy());
+  h.fire(5, TimerDisposition::cancelled);
+  assert(!service.busy());
+  request.wait_ms = 0;
+  request.notify = {};
+  assert(service.start(request, receive) == Enqueue::queued);
+  h.drain();
+  assert(std::get<Json>(h.replies.at(5))["notification"] == "unavailable");
+  service.stop();
+  service.stop();
+  assert(service.busy() && h.stops == 1 && service.start(request, receive) == Enqueue::closed);
+  h.complete(pkg::Failure{"stopped"});
+  h.drain();
+  assert(!service.busy() && h.notices.size() == 1 && h.replies.size() == 6 && h.starts == 3);
+  h.complete = {};
+  assert(uv_loop_close(&h.loop) == 0);
+}
 int main() {
   char path[] = "/tmp/pal-pkg-XXXXXX";
   auto* directory = mkdtemp(path);
   assert(directory);
   std::string root = directory;
+  runtime_test(root);
   unsigned serial = 0;
   for(int timing : {0, 1, 2})
     for(bool fail : {false, true})

@@ -119,6 +119,7 @@ public:
   Owner() = default;
   Owner(Owner const&) = delete;
   Owner& operator=(Owner const&) = delete;
+  [[nodiscard]] bool executing() const noexcept { return phase_ == S::Executing; }
   [[nodiscard]] bool active() const noexcept { return phase_ != S::Start && phase_ != S::Done; }
   [[nodiscard]] Step begin(Begin request) {
     if(!job_id(request.id) || !std::isfinite(request.started) || request.started < 0 || request.wait_ms > 5000) return {Rejected::invalid};

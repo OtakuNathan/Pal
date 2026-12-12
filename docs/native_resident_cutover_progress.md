@@ -24438,3 +24438,24 @@ Both resident inventory variants passed under Memcheck after the FF
 change (iso271/vginspect272.log and inspect-{0,1}.memcheck). Neither
 reported lost bytes or memory access errors. These runs exercised
 inventory and shutdown, without a live package mutation.
+
+### Resident package job admission and status waits
+
+The resident now coordinates one active package operation. Exact-ID
+status waits share its receipts and have independent deadlines. Inventory
+reads use the FF lane. Shutdown drains cancelled timers as well as worker
+receipts before releasing the service. The existing generated package
+job relation is unchanged.
+
+The native package job CTest passed with a controlled operation port,
+three concurrent queries (one timeout and two completions), duplicate
+admission, stale callbacks and shutdown. The installed focused run
+(iso276/check.log) passed 31 tests covering status, inventory, rescan,
+job schedules and legacy comparisons. Unsuppressed driver Memcheck
+(job-vg276.log) reported zero errors and zero lost bytes, with 200
+reachable bytes in checked Lease.
+
+Only package_status is wired to this service in the installed tool path.
+The execution backend, delivery of completion events and public install,
+prepare and uninstall bindings remain outstanding. The driver results
+do not establish end-to-end mutation parity.

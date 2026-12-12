@@ -3,7 +3,12 @@
 #include "../config/package_inventory.hpp"
 
 namespace pal::native_v1::bootstrap::package_observation {
-inline ObservationPayload status(std::string root, ir::Json arguments) {
+struct Query {
+  config::packages::Jobs jobs;
+  unsigned wait{};
+};
+using Inspect = std::function<void(Query, std::function<void(config::packages::Outcome)>)>;
+inline std::variant<Query, ObservationRejected> parse(ir::Json arguments) {
   namespace pkg = config::packages;
   if(!arguments.is_object()) return ObservationRejected{"invalid_arguments", "Expected package status arguments."};
   for(auto const& [key, value] : arguments.items())
@@ -18,13 +23,9 @@ inline ObservationPayload status(std::string root, ir::Json arguments) {
       return ObservationRejected{"invalid_arguments", "wait_ms must be an integer between 0 and 5000"};
     if(*wait != 0 && !jobs.id) return ObservationRejected{"invalid_arguments", "wait_ms requires job_id"};
   }
-  // No job can survive the runtime lease handover as an active task.
-  // Only the process that owns an in-flight job can wait on its completion.
-  auto value = pkg::inspect(std::move(root), std::move(jobs));
-  if(auto* failure = std::get_if<pkg::Failure>(&value)) return ObservationFailure{"package_operation_failed", std::move(failure->diagnostic), failure->system};
-  return std::get<ir::Json>(std::move(value));
+  return Query{std::move(jobs), arguments.contains("wait_ms") ? arguments["wait_ms"].get<unsigned>() : 0u};
 }
-inline NativeToolSpec declaration(std::string root) {
+inline NativeToolSpec declaration(Inspect inspect) {
   NativeToolSpec tool;
   tool.definition.name = "inspect_package_status";
   tool.canonical = "intro_plugin_package_status";
@@ -71,11 +72,18 @@ inline NativeToolSpec declaration(std::string root) {
          {"retry_policy", "automatic"}}},
        {"use_when", "Inspecting progress or diagnosing dependencies; use job_id and bounded wait_ms when no completion notification is available."},
        {"do_not_use_when", "Repeated polling when a completion notice is scheduled. Reading a plugin's application data."}}};
-  tool.handler = NativeToolPreparation{[root = std::move(root)](ToolCallRequest request) -> NativeToolWork {
-    return [root, request = std::move(request)] {
-      auto run = inspection_handler("plugins", [root](ir::Json args, std::string) { return status(root, std::move(args)); });
-      return run(request);
+  tool.handler = NativeToolStart{[inspect = std::move(inspect)](ToolCallRequest req, NativeToolDone done) {
+    auto parsed = parse(std::move(req.arguments));
+    auto reply = [req = std::move(req), done = std::move(done)](ObservationPayload payload) {
+      auto run = inspection_handler("plugins", [payload = std::move(payload)](ir::Json, std::string) mutable { return std::move(payload); });
+      done(run(req));
     };
+    if(auto* rejected = std::get_if<ObservationRejected>(&parsed)) return reply(std::move(*rejected));
+    inspect(std::get<Query>(std::move(parsed)), [reply = std::move(reply)](config::packages::Outcome result) {
+      if(auto* failure = std::get_if<config::packages::Failure>(&result))
+        return reply(ObservationFailure{"package_operation_failed", std::move(failure->diagnostic), failure->system});
+      reply(std::get<ir::Json>(std::move(result)));
+    });
   }};
   return tool;
 }

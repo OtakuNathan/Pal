@@ -28,6 +28,13 @@ struct Inventory {
   std::string root;
   Result apply() { return observe_installed_plugin_registry(std::move(root)); }
 };
+struct ReadJobs {
+  using Result = config::packages::Outcome;
+  std::string root;
+  config::packages::Jobs query;
+  std::optional<std::string> active;
+  Result apply() { return config::packages::inspect(std::move(root), std::move(query), std::move(active)); }
+};
 struct Persist {
   using Result = config::packages::job::Stored;
   std::string root;
@@ -99,6 +106,15 @@ Enqueue submit(uv_loop_s& loop, Port<InstalledRegistryObservation> port, std::st
                           if(auto* error = std::get_if<int>(&result)) done(InstalledLanguageFailure{InstalledLanguageStage::work, 0, *error});
                           else done(std::get<InstalledRegistryObservation>(std::move(result)));
                         });
+}
+Enqueue submit_read(uv_loop_s& loop, Port<packages::Outcome> port, std::string root, packages::Jobs query, std::optional<std::string> active,
+                    ReadDone done) noexcept {
+  if(!done || root.empty()) return Enqueue::invalid;
+  return run<ReadJobs>({lease::access::make_rw(loop), {std::move(root), std::move(query), std::move(active)}}, std::move(port),
+                       [done = std::move(done)](std::variant<packages::Outcome, int> result) {
+                         if(auto* error = std::get_if<int>(&result)) done(packages::Failure{"package observation submission failed", *error});
+                         else done(std::get<packages::Outcome>(std::move(result)));
+                       });
 }
 Enqueue submit_write(uv_loop_s& loop, Port<config::packages::job::Stored> port, std::string root, config::packages::job::Write request,
                      WriteDone done) noexcept {

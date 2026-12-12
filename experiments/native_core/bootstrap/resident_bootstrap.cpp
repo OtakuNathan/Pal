@@ -5,6 +5,7 @@
 #include "plugin_observation.hpp"
 #include "plugin_rescan.hpp"
 #include "package_observation.hpp"
+#include "package_runtime.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
@@ -90,6 +91,27 @@ class CommonTextService final : public LoopService {
     }
     void finish(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) const {
       owner->review_finished(std::move(run), std::move(done), std::move(result));
+    }
+    void package_status(package_observation::Query query, package_runtime::Done done) const {
+      if(!owner->package_jobs_) return done(config::packages::Failure{"package service unavailable"});
+      owner->package_jobs_->inspect(std::move(query.jobs), query.wait, std::move(done));
+    }
+    Enqueue read_packages(plugin_inventory_work::Port<config::packages::Outcome> slot, config::packages::Jobs jobs, std::optional<std::string> active,
+                          package_runtime::Done done) const {
+      auto root = owner->root_;
+      if(!owner->configuration_loop_) return Enqueue::closed;
+      return plugin_inventory_work::submit_read(*owner->configuration_loop_, std::move(slot), std::move(root), std::move(jobs), std::move(active),
+                                                std::move(done));
+    }
+    Enqueue write_job(plugin_inventory_work::Port<config::packages::job::Stored> slot, config::packages::job::Write write,
+                      plugin_inventory_work::WriteDone done) const {
+      auto root = owner->root_;
+      if(!owner->configuration_loop_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
+      return plugin_inventory_work::submit_write(*owner->configuration_loop_, std::move(slot), std::move(root), std::move(write), std::move(done));
+    }
+    void package_idle() const { owner->finish_deferred_close(); }
+    void package_failure(config::packages::Failure failure) const {
+      owner->report({{"event", "package_runtime_failed"}, {"reason", std::move(failure.diagnostic)}, {"system", failure.system}});
     }
     void scan(ToolCallRequest req, NativeToolDone done) const { owner->scan(std::move(req), std::move(done)); }
     void inspected(InstalledRegistryObservation value) const {
@@ -198,6 +220,7 @@ class CommonTextService final : public LoopService {
   NativeToolExecutionHost::AttachPlugin attach_plugin_;
   plugin_inventory_work::InventorySlot inventory_slot_;
   plugin_inventory_work::Port<InstalledRegistryObservation> inventory_port_ = lease::access::make_ro(std::as_const(inventory_slot_));
+  std::optional<package_runtime::Service> package_jobs_;
   plugin_rescan::Catalogue scan_catalogue_;
   std::optional<plugin_rescan::Attempt> scan_attempt_;
   void scan(ToolCallRequest req, NativeToolDone done) {
@@ -1744,7 +1767,15 @@ public:
           tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->inspect_model(); }));
           for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})
             tool_options.native_tools.push_back(plugin_observation::declaration(query, [port = callback_] { return port->plugins(); }, root_));
-          tool_options.native_tools.push_back(package_observation::declaration(root_));
+          package_jobs_.emplace(package_runtime::Ports{
+              [port = callback_](auto slot, auto jobs, auto active, auto done) {
+                return port->read_packages(std::move(slot), std::move(jobs), std::move(active), std::move(done));
+              },
+              [port = callback_](auto slot, auto write, auto done) { return port->write_job(std::move(slot), std::move(write), std::move(done)); },
+              ingress.cache_timer, ingress.cancel_cache_timer, [port = callback_](auto failure) { port->package_failure(std::move(failure)); },
+              [port = callback_] { port->package_idle(); }});
+          tool_options.native_tools.push_back(
+              package_observation::declaration([port = callback_](auto query, auto done) { port->package_status(std::move(query), std::move(done)); }));
           tool_options.native_tools.push_back(
               plugin_rescan::declaration([port = callback_](ToolCallRequest req, NativeToolDone done) { port->scan(std::move(req), std::move(done)); }));
         }
@@ -1954,7 +1985,7 @@ public:
     // The scoped provider and configuration effects may still own the
     // root (and the physical language image) after a lost reply route.
     // Do not release either until the exact FF/owner receipt.
-    if(review_active_ || configuration_done_ || configuration_wait_ || swap_busy()) {
+    if(review_active_ || configuration_done_ || configuration_wait_ || swap_busy() || (package_jobs_ && package_jobs_->busy())) {
       effect_close_deferred_ = std::move(receipt);
       if(swap_background_) swap_background_->stop();
       if(generation_background_) generation_background_->stop();
@@ -2034,6 +2065,7 @@ public:
     joined = true;
   }
   void shutdown() noexcept override {
+    if(package_jobs_) package_jobs_->stop();
     arm_service(0);
     detached_modules_ = {};
     memberships_ = {};
