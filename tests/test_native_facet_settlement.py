@@ -218,3 +218,42 @@ def test_unpublishable_reply_releases_delivery_once(tmp_path, monkeypatch, issue
     finally:
         assert facet.close_tool_facet(root) == 0
     assert calls == ["abort"]
+
+
+@pytest.mark.parametrize("effect,retry", [
+    ("not_started", "safe"), ("unknown", "reconcile_first"), ("applied", "do_not_retry"),
+])
+def test_handler_error_keeps_owner_effect_retry_and_public_reason(effect, retry):
+    from pal.execution.tool_facade import RetryDirective, ToolExecutionError
+
+    @capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module", source="test:native", target_kind="module")
+    class Provider:
+        module_id = "fixture"
+
+        @capability_action(
+            namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="probe", guidance=_guidance(),
+            InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("probe_fixture",), execution=DIRECT_EXTERNAL_READ,
+        )
+        def probe(self, call):
+            raise ToolExecutionError(
+                "Probe unavailable", error_code="probe_failed", recovery_hint="Inspect its state.",
+                effect_receipt=EffectReceipt(outcome=EffectOutcome(effect)), retry=RetryDirective(retry),
+                details={"error": {"reason": "offline"}},
+            ) from RuntimeError("private exception chain")
+
+    handlers = {}
+    session = mount_native_tool_provider(
+        lambda descriptor, handler: handlers.__setitem__(descriptor.alias, handler), Provider(), module_id="fixture",
+        lifecycle_scope="runtime", detachable=False, actions=("probe_fixture",),
+    )
+    try:
+        outcome = handlers["probe_fixture"]({}, {"turn_id": "turn", "call_id": "call"})
+        assert not outcome.ok and outcome.status == "error"
+        assert outcome.receipt.as_tuple(False) == ("failed", effect, retry)
+        assert outcome.structured["error"] == {"code": "probe_failed", "effect": effect, "retry": retry}
+        assert outcome.structured["details"]["error"]["reason"] == "offline"
+        assert "Probe unavailable" in outcome.content and "Inspect its state." in outcome.content
+        assert "private exception chain" not in str(outcome)
+    finally:
+        if session.close:
+            session.close()
