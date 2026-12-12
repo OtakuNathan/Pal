@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -109,6 +110,65 @@ def provision(root: Path, provider_url: str) -> None:
             "'{}', '{}', datetime('now'), datetime('now'))", (str(default_socket_path(root)),))
 
 
+def check_requests(requests: list[dict], backend: str, messages: int, workload: str,
+                   native_execution: bool, memory_tools: bool) -> None:
+    if len(requests) != (messages + 1) * (2 if workload == "read-file" else 1):
+        raise AssertionError(f"{backend} made {len(requests)} requests for {messages + 1} turns")
+    if any(row["aliases"] != requests[0]["aliases"] for row in requests):
+        raise AssertionError(f"{backend} changed the visible tools during the run")
+    if native_execution and not {"read_file", "write_file", "edit_file", "run_shell"} <= set(requests[0]["aliases"]):
+        raise AssertionError(f"{backend} is missing execution tools: {requests[0]['aliases']}")
+    if memory_tools and not {"recall_memory", "remember_memory", "update_memory", "forget_memory"} <= set(requests[0]["aliases"]):
+        raise AssertionError(f"{backend} is missing memory tools: {requests[0]['aliases']}")
+
+
+def mapped_images(pid: int) -> dict[str, str]:
+    """Identify the actual resident and native dependencies after the last turn."""
+    images = {}
+    for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6 or "x" not in fields[1] or not fields[5].startswith("/"):
+            continue
+        path = Path(fields[5])
+        name = path.name
+        if not (name == "pal-native" or name.startswith(
+            ("libpal_native_", "pal_model_", "_pal_", "libpython", "_pydantic_core.")
+        )):
+            continue
+        if str(path) in images:
+            continue
+        device = tuple(int(part, 16) for part in fields[3].split(":"))
+        with path.open("rb") as stream:
+            actual = os.fstat(stream.fileno())
+            if (actual.st_ino != int(fields[4]) or device != (os.major(actual.st_dev), os.minor(actual.st_dev))):
+                raise RuntimeError(f"Mapped image was replaced: {path}")
+            images[str(path)] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return images
+
+
+def verify_images(images: dict[str, str], binary: Path, tools: bool) -> None:
+    binary = binary.resolve()
+    names = {Path(path).name for path in images}
+    if str(binary) not in images:
+        raise AssertionError("Expected resident executable is not mapped")
+    if any(name.startswith("_pal_native_resident.") for name in names):
+        raise AssertionError("Transitional extension loaded in independent resident")
+    if not tools and any(name.startswith(("libpython", "_pydantic_core.", "libpal_native_python_channel_image.")) for name in names):
+        raise AssertionError("Unexpected Python image in standalone text workload")
+    library = binary.parent.parent / "lib/pal-native" if binary.parent.name == "bin" else binary.parent
+    for path in map(Path, images):
+        if path.name.startswith(("libpal_native_", "pal_model_")) and path.parent != library:
+            raise AssertionError(f"Resident mapped a foreign library: {path}")
+    expected = {"pal_model_openai_completion.so", "pal_model_default_assembly.so", "pal_model_common_strategies.so"}
+    if tools:
+        expected.add("libpal_native_python_channel_image.so")
+    if missing := expected - names:
+        raise AssertionError(f"Missing loopback images: {sorted(missing)}")
+    for prefix in ("libpal_native_model_host.so", "libpal_native_ir.so"):
+        if sum(name == prefix or name.startswith(prefix + ".") for name in names) != 1:
+            raise AssertionError(f"Expected exactly one mapped {prefix}")
+
+
 async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str,
                   *, memcheck: bool = False, native_execution: bool = False, memory_tools: bool = False,
                   disabled_plugins: tuple[str, ...] = ()) -> dict:
@@ -145,6 +205,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
         environment.update(PAL_BENCHMARK_LOCAL_KEY="local-only-benchmark", NO_PROXY="127.0.0.1,localhost",
                            no_proxy="127.0.0.1,localhost")
         command = resident_command(root, backend)
+        executable = Path(command[0])
         if memcheck:
             command = [
                 "valgrind", "--tool=memcheck", "--leak-check=full", "--show-leak-kinds=all",
@@ -209,6 +270,12 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
                 sampler.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await sampler
+            if backend == "native":
+                images = mapped_images(child.pid)
+                (root / "loaded-images.json").write_text(json.dumps(images, indent=2))
+                verify_images(images, executable, bool(modules))
+            else:
+                images = {}
         finally:
             # Only the independently launched private child belongs to us.
             if child.poll() is None:
@@ -245,13 +312,12 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
     if memcheck:
         # Instrumented process metrics are meaningless as benchmark data.
         report = root / "memcheck.log"
-        if child.returncode != 0 or "ERROR SUMMARY: 0 errors" not in report.read_text():
-            raise AssertionError(f"Memcheck failed after {len(turns)} settled turns, see {report}")
-        return dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report))
+        return dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report),
+                    loaded_images=images, memcheck_passed=child.returncode == 0 and "ERROR SUMMARY: 0 errors" in report.read_text())
     ordered = sorted(latencies)
     p95 = ordered[(95 * len(ordered) + 99) // 100 - 1]
     p99 = ordered[(99 * len(ordered) + 99) // 100 - 1]
-    return dict(backend=backend, messages=messages, root=str(root), workload=workload,
+    return dict(backend=backend, messages=messages, root=str(root), workload=workload, loaded_images=images,
                 response_ms=latencies, median_response_ms=statistics.median(latencies), p95_response_ms=p95, p99_response_ms=p99,
                 resident_cpu_seconds=cpu_end-cpu_start, idle_pss_kib=pss_start,
                 settled_pss_kib=pss_end, sampled_peak_pss_kib=max(pss_samples),
@@ -360,14 +426,7 @@ async def run(messages: int, workload: str = "stub", *, no_builtins: bool = Fals
         with loopback_sse(workload, fixture_root=root, requests=requests) as url:
             result = await measure(root / backend, backend, messages, url, workload, disabled_plugins=disabled,
                                    native_execution=native_execution, memory_tools=memory_tools)
-        if len(requests) != (messages + 1) * (2 if workload == "read-file" else 1):
-            raise AssertionError(f"{backend} made {len(requests)} requests for {messages + 1} turns")
-        if any(row["aliases"] != requests[0]["aliases"] for row in requests):
-            raise AssertionError(f"{backend} changed the visible tools during the run")
-        if native_execution and not {"read_file", "write_file", "edit_file", "run_shell"} <= set(requests[0]["aliases"]):
-            raise AssertionError(f"{backend} is missing execution tools: {requests[0]['aliases']}")
-        if memory_tools and not {"recall_memory", "remember_memory", "update_memory", "forget_memory"} <= set(requests[0]["aliases"]):
-            raise AssertionError(f"{backend} is missing memory tools: {requests[0]['aliases']}")
+        check_requests(requests, backend, messages, workload, native_execution, memory_tools)
         results.append({**result, "disabled_plugins": disabled, "provider_requests": requests})
 
     def observable(result):
@@ -405,10 +464,15 @@ if __name__ == "__main__":
     if args.memcheck:
         root = Path(tempfile.mkdtemp(prefix="p.mem."))
         print(f"Private resident logs in {root}", file=sys.stderr)
-        with loopback_sse(args.workload, fixture_root=root) as url:
+        captured = []
+        with loopback_sse(args.workload, fixture_root=root, requests=captured) as url:
             result = asyncio.run(measure(root / "native", "native", args.messages, url, args.workload,
                                          memcheck=True, native_execution=args.native_execution, memory_tools=args.memory_tools))
-            print(json.dumps(result))
+        check_requests(captured, "native", args.messages, args.workload, args.native_execution, args.memory_tools)
+        result["provider_requests"] = captured
+        print(json.dumps(result), flush=True)
+        if not result["memcheck_passed"]:
+            raise SystemExit(91)
     else:
         asyncio.run(run(args.messages, args.workload, no_builtins=args.no_builtins,
                         native_execution=args.native_execution, memory_tools=args.memory_tools))

@@ -611,6 +611,21 @@ prefix. Run these scripts with the development interpreter.
   `--workload sse` without `--native-execution` to measure the independent
   text path. Inspect the printed directory's `native/memcheck.log`. A
   failing Memcheck status remains a failure even after a clean checkpoint.
+  A completed workload emits a JSON report including `memcheck_passed` and
+  provider request counts, sizes and tool aliases. A failed memory check
+  exits with status 91. Timing and Memcheck runs both check the declared
+  aliases and request count, including warmup and each tool follow-up.
+
+  On Linux the harness samples executable mappings at the end of the
+  native workload, after timing and before terminating the private child.
+  It writes `native/loaded-images.json` with SHA-256 digests, checking the
+  mapped device and inode against each open file. The loopback fixture
+  requires its actual model assembly, strategy, codec, host and IR.
+  The standalone text path refuses a mapped Python runtime. The tool
+  path requires the language image. Neither accepts the transitional
+  resident extension. A snapshot cannot prove what was loaded and
+  unloaded earlier in the run.
+
   To compare against the same interpreter and dependencies without Pal,
   run the following from the same virtual environment.
 
