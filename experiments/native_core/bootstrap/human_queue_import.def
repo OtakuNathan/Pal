@@ -2,6 +2,12 @@
 BEGIN_CALLABLE_GROUP(open_queue)
     DECL_CALLABLE(::pal::native_v1::bootstrap::QueueOpenReceipt, std::string, std::string, std::string, std::string, std::string, std::string, ::pal::native_v1::channel::CommandMenu)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(open_channel_generation)
+    DECL_CALLABLE(::pal::native_v1::bootstrap::QueueOpenReceipt, std::string, std::string, std::string, std::string, std::string, std::string, ::pal::native_v1::channel::CommandMenu, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(release_channel_generation)
+    DECL_CALLABLE(int, std::string)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(take_input)
     DECL_CALLABLE(::pal::native_v1::bootstrap::QueuedHumanIngress, std::string)
 END_CALLABLE_GROUP

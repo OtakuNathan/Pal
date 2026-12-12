@@ -2,6 +2,7 @@
 #include "../history/l3_provider_id.hpp"
 #include <atomic>
 #include <limits>
+#include <map>
 #include <set>
 
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
@@ -24,6 +25,10 @@ class RegisteredFactory final : public ExternalChannelFactoryPort {
   std::vector<PythonProviderRegistration> registrations_;
   std::optional<LanguageHostAccess> ports_;
   channel::CommandMenu menu_;
+  // Provider code outlives individual endpoint connections. A replacement
+  // factory starts a new namespace even at the same manifest version.
+  std::map<std::string, ChannelGeneration> generations_;
+  bool clean_ = true;
 
 public:
   RegisteredFactory(std::vector<PythonProviderRegistration> value, LanguageHostAccess ports, channel::CommandMenu menu)
@@ -37,12 +42,36 @@ public:
     auto ticket = allocate_ticket();
     if(!ticket) return {};
     if(!ports_) return {};
-    auto port = (*ports_)->create(found->module, std::move(*ticket), menu_);
+    auto generation = generations_.try_emplace(found->provider, ChannelGeneration{*ticket}).first->second;
+    auto port = (*ports_)->create(found->module, std::move(*ticket), menu_, std::move(generation));
     return make_queued_human_transport(loop, std::move(declaration), prefix, std::move(port));
   }
+  std::optional<ChannelGeneration> generation(std::string provider) const noexcept override {
+    auto it = generations_.find(provider);
+    if(!ports_ || it == generations_.end()) return {};
+    return it->second;
+  }
+  ChannelRelease release(std::string provider, ChannelGeneration expected) noexcept override {
+    auto it = generations_.find(provider);
+    if(!ports_ || it == generations_.end() || it->second != expected) return ChannelRelease::stale;
+    auto record = std::ranges::find(registrations_, provider, &PythonProviderRegistration::provider);
+    if(record == registrations_.end()) return ChannelRelease::failed;
+    auto result = (*ports_)->release_channel(record->module, std::move(expected));
+    if(result == ChannelRelease::released) generations_.erase(it);
+    return result;
+  }
   bool retire(bool all_joined) noexcept override {
+    clean_ = clean_ && all_joined;
+    if(ports_ && clean_) {
+      for(auto const& registration : registrations_) {
+        auto token = generation(registration.provider);
+        if(!token) continue;
+        auto result = release(registration.provider, std::move(*token));
+        if(result != ChannelRelease::released && result != ChannelRelease::unsupported) clean_ = false;
+      }
+    }
     ports_.reset();
-    return all_joined;
+    return clean_;
   }
 };
 bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= 4096 && value.find('\0') == value.npos; }

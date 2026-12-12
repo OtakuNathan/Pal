@@ -130,7 +130,7 @@ def main() -> int:
         for name, old, new, invariant in (
             ("physical_reused_ticket", r"ticket'=nextTicket /\ nextTicket'=nextTicket+1",
              r"ticket'=1 /\ nextTicket'=nextTicket+1", "NoReusedTicket"),
-            ("physical_stale_close", "closing'=(closing \/ request'=ticket)", "closing'=TRUE", "NoStaleClose"),
+            ("physical_stale_close", r"closing'=(closing \/ request'=ticket)", "closing'=TRUE", "NoStaleClose"),
             ("physical_register_early", r"attempted /\ startOK /\ ~registered", r"attempted /\ ~registered", "StartupBeforeRegister"),
             ("physical_stop_early", r"closing /\ quiesced /\ ~stopped", r"closing /\ ~stopped", "QuiesceBeforeStop"),
             ("physical_join_failed", r"stopped /\ clean /\ ~joined", r"stopped /\ ~joined", "CleanJoin"),
@@ -143,6 +143,25 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION TicketSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, support, invariant)
+
+        generation = SPEC / "PhysicalProviderGenerationSafety.tla"
+        dependencies = [*support, physical] if isinstance(support, (list, tuple)) else [support, physical]
+        check(generation, "physical_generation", dependencies)
+        source = generation.read_text()
+        for name, old, new, invariant in (
+            ("release_wrong_generation", "expected'=code", "TRUE", "NoStaleRelease"),
+            ("release_active_mount", r"ticket=0 /\ ~peer", "~peer", "PinnedWhileMounted"),
+            ("release_active_peer", r"ticket=0 /\ ~peer", "ticket=0", "PinnedWhileMounted"),
+            ("reuse_provider_code", "THEN ticket' ELSE code", "THEN 1 ELSE code", "NoRetiredCode"),
+        ):
+            assert source.count(old) == 1, (name, old)
+            path = work / name
+            path.mkdir()
+            module = path / generation.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION GenerationSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, dependencies, invariant)
     return 0
 
 

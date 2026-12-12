@@ -834,3 +834,84 @@ def test_checklist_routes_withdraw_and_rebind_through_portal(tmp_path):
     )
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
     assert json.loads(completed.stdout) == {"generation": 7, "fresh": True}
+
+
+def test_native_channel_provider_reconnect_and_code_replacement(tmp_path):
+    root = tmp_path / "runtime"
+    folder = _runtime_provider_manifest(root, module="pal.channel.native_installed_provider").parent
+    (folder / "revision.py").write_text('revision = "old"\n')
+    (folder / "native_physical.py").write_text('''from pathlib import Path
+from pal.channel.native_physical_provider import PhysicalRegistration
+from .revision import revision
+
+class Provider:
+    def __init__(self, binding, offer):
+        self.binding = binding
+
+    async def start(self):
+        with (self.binding.runtime_root / "order").open("a") as log:
+            print(self.binding.endpoint, revision, file=log)
+
+    async def render(self, handle, frames, kind):
+        raise AssertionError("unexpected delivery")
+
+    async def quiesce(self):
+        pass
+
+    async def stop(self):
+        Path(__file__).with_name("revision.py").write_text('revision = "new"\\n')
+
+def native_registration():
+    return PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider)
+''')
+    result = subprocess.run(
+        [str(_build() / "native_python_channel_driver"), "--channel-generations", str(root)],
+        capture_output=True, text=True, env=_edge_environment("normal"), timeout=30,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert json.loads(result.stdout) == {"changed": True}
+    assert (root / "order").read_text().splitlines() == ["first old", "second old", "first old", "first new"]
+
+
+def test_installed_run_channel_generation_and_human_control(tmp_path, provider):
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("requires an isolated installation")
+    prefix = Path(prefix).resolve()
+    python = prefix / "bin/python"
+    site = Path(subprocess.check_output(
+        [python, "-I", "-c", "import pal; print(pal.__path__[0])"], cwd=tmp_path, text=True,
+    ).strip()).resolve().parent
+    assert site.is_relative_to(prefix)
+    url, seen = provider
+    with TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        with sqlite3.connect(_seed(root, url)) as connection:
+            _external_row(connection, root, socket=True)
+        folder = _runtime_provider_manifest(root, module="pal.channel.native_installed_provider").parent
+        shutil.copyfile(Path(__file__).with_name("python_channel_fixture.py"), folder / "physical_impl.py")
+        (folder / "native_physical.py").write_text('''from .physical_impl import Provider, PhysicalRegistration
+def native_registration():
+    return PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider)
+''')
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("PAL_NATIVE_") and k not in {"PYTHONHOME", "PYTHONPATH"}}
+        env.update(PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
+        result = subprocess.run(
+            [prefix / "bin/pal-native", "run", "--runtime-root", root, "--installed-language-python",
+             python, "--installed-language-path", site], cwd=root, capture_output=True, text=True, env=env, timeout=30,
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        replies = [e for e in events if e["event"] == "python_reply"]
+        assert [r["request"] for r in replies] == [f"python-private-{i}" for i in range(3)]
+        assert "Usage" in replies[1]["text"] and "Closing native dialogue" in replies[2]["text"], replies
+        assert len(seen) == 1 and "external fixture question" in json.dumps(seen[0])
+        assert "private-fixture-peer" not in json.dumps(seen[0])
+        assert events[-1]["event"] == "closed" and events[-1]["delivered"] == 3
+        lifecycle = [json.loads(line) for line in (root / "physical-lifecycle.jsonl").read_text().splitlines()]
+        assert [e["phase"] for e in lifecycle] == ["start", "render", "render", "render", "quiesce", "stop"]
+        assert len({e["ticket"] for e in lifecycle}) == 1

@@ -184,9 +184,12 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
 
 public:
   DynamicLanguagePorts(std::string image, LanguageRuntimeOptions options) : image_(std::move(image)), options_(std::move(options)) {}
-  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu) noexcept override {
+  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
     if(!initialize()) return {};
-    return ports_->create(std::move(module), std::move(ticket), std::move(menu));
+    return ports_->create(std::move(module), std::move(ticket), std::move(menu), std::move(generation));
+  }
+  ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept override {
+    return ports_ ? ports_->release_channel(std::move(module), std::move(generation)) : ChannelRelease::failed;
   }
   std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
     if(!initialize()) return {};

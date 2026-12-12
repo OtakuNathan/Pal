@@ -22083,7 +22083,7 @@ release gates remain open.
 
 <a id="cutover-status-20261212"></a>
 
-### 2026-12-12 — Stage reconciliation through physical language ABI 50
+### 2026-12-12 — Stage reconciliation through physical language ABI 51
 
 The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
 still apply. This updates the earlier registration checkpoint. The
@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Verify control and channel replacement with in-flight replies and remaining non-tool lifecycles |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Physical channel package generations have driver coverage. Connect live hub replacement and control publication, then verify in-flight replies through public management and remaining non-tool lifecycles |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22253,3 +22253,45 @@ Next verify channel and control generation replacement during a live
 reply on the installed entry, including stale callbacks and failed
 replacement. The remaining stage and release gates above still apply.
 No production activation.
+
+### 2026-12-12 — Stage 5, installed channel package generations
+
+Physical language ABI 51 gives the registered native channel factory
+an exact per-provider generation. Physical mounts keep individual
+tickets. The adapter releases its private namespace only after every
+attempt has joined. An endpoint reconnect keeps the old registration.
+Explicit generation release permits fresh same-version code. The C++
+driver exercises two endpoints, refusal while busy, reconnect, release,
+fresh registration and stale release in one interpreter. A separate
+adapter test holds a delayed render open across a rejected candidate and
+a successful second generation with the same external request ID.
+It checks old receipt custody, stale bytecode and namespace retirement.
+
+Linux iso122 executable SHA-256
+ccedc4367edcfe643ef383ab95f00414b2eb1c7ca94dd9285171e9f5af06696b.
+Physical image SHA-256
+63a2c2865b6c526f5d72bbe4c0eb9d41eab877d16ade6dac125e25a1318bf40a.
+181 focused tests passed with three jieba warnings and no skips on the
+fixed build. One additional private installed pal-native run test passed
+with a package-local provider, a real socket, ordinary text, /status and
+/quit. It verified one offline model submission, three deliveries and
+quiesce/stop under the same ticket. 11 focused CTests passed. Scoped
+mypy with skipped imports passed on both adapter files. Source probe
+found no known blockers and release_ready=false.
+
+Earlier diagnostic run during a rebuild had 149 passes and a stage 6
+physical cleanup refusal in cache_hot_compact_failed. One isolated
+repeat, four parallel repeats and the fixed-build run passed. Cause
+unconfirmed. Keep this sequence in the final installed regression.
+
+Channel hub generation conformance and all 28 reports passed in
+channel-tlc-QHENAD. PhysicalProviderGenerationSafety extends the existing
+generated lifecycle with bounded package effects over two consecutive
+mounts and an independent peer pin. TLC found 1,795 distinct states.
+Mutants covered stale release, releasing a live mount or peer and
+reusing retired code. The peer pin is an observation. The model does
+not prove arbitrary Python callback or libuv behavior.
+
+The public resident currently releases provider code at group retirement.
+Live manage_plugin withdrawal/replacement of hub slots and publication
+of plugin controls still need integration. No deployment.

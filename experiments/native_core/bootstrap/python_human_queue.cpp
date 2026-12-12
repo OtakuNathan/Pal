@@ -753,7 +753,9 @@ template <class T, class Operation> T checked(T failure, Operation operation) no
   std::fputs("Native physical queue: Portal language operation refused\n", stderr);
   return failure;
 }
+inline constexpr std::string_view installed_channel_adapter = "pal.channel.native_installed_provider";
 class PythonPort final : public HumanQueuePort {
+  ChannelGeneration generation_;
   channel::CommandMenu menu_;
   std::string module_, ticket_;
   Backend::context_t open_, input_, snapshot_, submit_, notice_, task_, cache_, receipt_, close_;
@@ -775,8 +777,8 @@ class PythonPort final : public HumanQueuePort {
   }
 
 public:
-  explicit PythonPort(std::string module, std::string ticket, channel::CommandMenu menu)
-      : menu_(std::move(menu)), module_(std::move(module)), ticket_(std::move(ticket)) {}
+  explicit PythonPort(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation)
+      : generation_(std::move(generation)), menu_(std::move(menu)), module_(std::move(module)), ticket_(std::move(ticket)) {}
   ~PythonPort() override {
     if(attempted_ || contexts_live_) (void)close();
   }
@@ -784,15 +786,21 @@ public:
     return checked(false, [&] {
       contexts_live_ = true;
       auto module = module_.c_str();
-      open_ = portal::import_from<portal::import_symbols::open_queue, Backend::context_t>(module);
+      bool installed = module_ == installed_channel_adapter;
+      if(installed && generation_.first_ticket.empty()) return false;
+      if(installed) open_ = portal::import_from<portal::import_symbols::open_channel_generation, Backend::context_t>(module);
+      else open_ = portal::import_from<portal::import_symbols::open_queue, Backend::context_t>(module);
       input_ = portal::import_from<portal::import_symbols::take_input, Backend::context_t>(module);
       snapshot_ = portal::import_from<portal::import_symbols::route_snapshot, Backend::context_t>(module);
       submit_ = portal::import_from<portal::import_symbols::submit, Backend::context_t>(module);
       receipt_ = portal::import_from<portal::import_symbols::take_receipt, Backend::context_t>(module);
       close_ = portal::import_from<portal::import_symbols::close_queue, Backend::context_t>(module);
       attempted_ = true;
-      auto receipt = portal::call_open_queue(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
-                                             std::move(value.version), ticket_, std::move(menu_));
+      auto receipt =
+          installed ? portal::call_open_channel_generation(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
+                                                           std::move(value.version), ticket_, std::move(menu_), generation_.first_ticket)
+                    : portal::call_open_queue(open_, std::move(root), std::move(value.endpoint), std::move(value.kind), std::move(value.provider),
+                                              std::move(value.version), ticket_, std::move(menu_));
       fd_ = receipt.fd;
       interactive_ = receipt.interactive;
       sleep_notice_ = receipt.sleep_notice;
@@ -1518,9 +1526,19 @@ class PythonLanguagePorts final : public LanguagePortFactory {
 
 public:
   explicit PythonLanguagePorts(std::optional<LanguageRuntimeOptions> options) : options_(std::move(options)) {}
-  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu) noexcept override {
+  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
     if(!initialize()) return {};
-    return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket), std::move(menu)));
+    return std::unique_ptr<HumanQueuePort>(new(std::nothrow) PythonPort(std::move(module), std::move(ticket), std::move(menu), std::move(generation)));
+  }
+  ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept override {
+    if(module != installed_channel_adapter) return ChannelRelease::unsupported;
+    if(generation.first_ticket.empty() || !Py_IsInitialized()) return ChannelRelease::failed;
+    return checked(ChannelRelease::failed, [&] {
+      auto name = module.c_str();
+      auto port = portal::import_from<portal::import_symbols::release_channel_generation, Backend::context_t>(name);
+      auto code = portal::call_release_channel_generation(port, std::move(generation.first_ticket));
+      return code == 0 ? ChannelRelease::released : code == 1 ? ChannelRelease::busy : ChannelRelease::failed;
+    });
   }
   std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
     if(!initialize()) return {};

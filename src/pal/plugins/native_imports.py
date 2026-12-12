@@ -1,9 +1,9 @@
-"""Refresh drained first-party tool modules without changing shared DTOs."""
+"""Load fresh plugin sources without changing shared DTOs."""
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from importlib import invalidate_caches
+from importlib import invalidate_caches, util
 from importlib.machinery import ModuleSpec, PathFinder, SourceFileLoader
 import sys
 from threading import get_ident
@@ -20,14 +20,14 @@ class _FreshSource(SourceFileLoader):
 class _RegistrationImports:
     def __init__(self, prefixes: tuple[str, ...]) -> None:
         self.prefixes = prefixes
-        self.thread = get_ident()
+        self.thread: int | None = get_ident()
 
     def owns(self, name: str) -> bool:
         return any(name == prefix or name.startswith(prefix + ".") for prefix in self.prefixes)
 
     def find_spec(self, fullname: str, path: Sequence[str] | None = None,
                   target: ModuleType | None = None) -> ModuleSpec | None:
-        if get_ident() != self.thread or not self.owns(fullname):
+        if (self.thread is not None and get_ident() != self.thread) or not self.owns(fullname):
             return None
         spec = PathFinder.find_spec(fullname, path, target)
         if spec and isinstance(spec.loader, SourceFileLoader):
@@ -65,3 +65,31 @@ def registration_imports(entry: str, prefixes: tuple[str, ...]) -> Iterator[None
         raise
     finally:
         sys.meta_path.remove(scope)
+
+
+class ChannelPackageImports(_RegistrationImports):
+    """Fresh source for one private namespace, including provider lane imports."""
+
+    def __init__(self, package: str) -> None:
+        if not package.startswith("_pal_native_channel_package_") or not package.isidentifier():
+            raise ValueError("invalid channel facade import scope")
+        super().__init__((package,))
+        self.thread = None
+        if any(self.owns(name) for name in tuple(sys.modules)):
+            raise RuntimeError("channel package namespace already owned")
+        invalidate_caches()
+        sys.meta_path.insert(sys.meta_path.index(PathFinder), self)
+
+    def load_contribution(self, source: str) -> ModuleType:
+        name = self.prefixes[0] + ".native_physical"
+        spec = util.spec_from_file_location(name, source, loader=_FreshSource(name, source))
+        if spec is None or spec.loader is None:
+            raise ImportError("physical package contribution cannot be loaded")
+        module = util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    def release(self) -> None:
+        sys.meta_path.remove(self)
+        self.evict()

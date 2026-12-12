@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
-import importlib.util
+from importlib import util
 import logging
 from pathlib import Path
 import re
@@ -17,6 +17,7 @@ import sys
 import tomllib
 from types import ModuleType
 
+from pal.plugins.native_imports import ChannelPackageImports
 from pal.channel.native_physical_provider import CommandMenu, PhysicalProviderRegistry, PhysicalRegistration, QueueOpening
 from pal.channel.native_physical_queue import NativeCacheNotice, NativeInput, NativePresentation, NativeReceipt, NativeTaskNotice
 
@@ -27,11 +28,13 @@ _MAX_MANIFEST = 1024 * 1024
 
 @dataclass(slots=True)
 class _Package:
+    directory: Path
+    imports: ChannelPackageImports
     registration: PhysicalRegistration
     registry: PhysicalProviderRegistry
 
 
-_packages: dict[tuple[Path, str, str], _Package] = {}
+_packages: dict[str, _Package] = {}
 _attempts: dict[str, _Package] = {}
 _last_ticket = 0
 
@@ -74,45 +77,49 @@ def _manifest(directory: Path, provider: str, version: str) -> tuple[str, ...]:
     return tuple(kinds)
 
 
-def _load_package(directory: Path, provider: str, version: str, kinds: tuple[str, ...]) -> _Package:
+def _load_package(directory: Path, provider: str, version: str, kinds: tuple[str, ...], generation: str) -> _Package:
     source = directory / "native_physical.py"
     if source.is_symlink() or not source.is_file():
         raise ValueError("physical package contribution absent")
     # Provider modules have an isolated package namespace: in particular,
     # the installed Telegram package must not shadow python-telegram-bot.
-    key = hashlib.sha256(f"{directory}\0{version}".encode()).hexdigest()
+    key = hashlib.sha256(f"{directory}\0{version}\0{generation}".encode()).hexdigest()
     package_name = f"_pal_native_channel_package_{key}"
-    name = f"{package_name}.native_physical"
-    if package_name in sys.modules or name in sys.modules:
-        raise RuntimeError("physical package namespace already owned")
     package = ModuleType(package_name)
     package.__package__ = package_name
     package.__path__ = [str(directory)]
-    package.__spec__ = importlib.util.spec_from_loader(package_name, loader=None, is_package=True)
-    spec = importlib.util.spec_from_file_location(name, source)
-    if spec is None or spec.loader is None:
-        raise ImportError("physical package contribution cannot be loaded")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[package_name] = package
-    sys.modules[name] = module
+    package.__spec__ = util.spec_from_loader(package_name, loader=None, is_package=True)
+    scope = ChannelPackageImports(package_name)
     try:
-        spec.loader.exec_module(module)
+        sys.modules[package_name] = package
+        module = scope.load_contribution(str(source))
         registration = module.native_registration()
         if (not isinstance(registration, PhysicalRegistration)
                 or registration.provider != provider or registration.version != version
                 or registration.kinds != kinds):
             raise ValueError("physical package registration differs from declaration")
-        return _Package(registration, PhysicalProviderRegistry((registration,)))
+        return _Package(directory, scope, registration, PhysicalProviderRegistry((registration,)))
     except BaseException:
-        # Only this not-yet-published package's isolated namespace may be
-        # withdrawn. Registration itself must be a side-effect-free declaration.
-        for imported in tuple(sys.modules):
-            if imported == package_name or imported.startswith(package_name + "."):
-                del sys.modules[imported]
+        scope.release()
         raise
 
 
-def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu: CommandMenu = ()) -> QueueOpening:
+def release_channel_generation(generation: str) -> int:
+    """Only the native factory retires code after joining its exact mounts."""
+    package = _packages.get(generation)
+    if package is None:
+        return 0
+    if any(attempt is package for attempt in _attempts.values()):
+        return 1
+    package.imports.release()
+    del _packages[generation]
+    return 0
+
+
+def open_channel_generation(
+    root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str,
+    command_menu: CommandMenu, generation: str,
+) -> QueueOpening:
     global _last_ticket
     digits = ticket.removeprefix("physical-")
     if digits == ticket or not 1 <= len(digits) <= 20 or not digits.isascii() or not digits.isdecimal():
@@ -127,12 +134,14 @@ def open_queue(root: str, endpoint: str, kind: str, provider: str, version: str,
         kinds = _manifest(directory, provider, version)
         if kind not in kinds:
             return -1
-        key = (base, provider, version)
-        package = _packages.get(key)
+        package = _packages.get(generation)
         if package is None:
-            package = _load_package(directory, provider, version, kinds)
-            _packages[key] = package
-        elif package.registration.kinds != kinds:
+            if generation != ticket:
+                return -1
+            package = _load_package(directory, provider, version, kinds, generation)
+            _packages[generation] = package
+        elif (package.directory != directory or package.registration.provider != provider
+              or package.registration.version != version or package.registration.kinds != kinds):
             return -1
         # Keep even a failed attempted mount until its exact physical
         # cleanup receipt. The physical registry owns all actual instances.

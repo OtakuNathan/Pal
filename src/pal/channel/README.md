@@ -345,10 +345,21 @@ the legacy manager entrypoint is not invoked. Registration is
 declarative, and the factory's physical startup/render/cleanup remain
 on the provider lane through the same registry, queue and receipt
 contract. An attempted mount is retained until exact cleanup joins.
-The language image retains the loaded package declarations until
-retirement; online new-generation publication is a separate contract.
-This implements the installed package loading path, not an assertion
-that each shipped provider already supplies that contribution.
+Physical language ABI 51 separates the provider code generation from
+each endpoint ticket. The native factory uses its first mount ticket as
+an opaque generation key. Endpoint reconnection reuses that generation.
+The adapter binds the key to the exact directory, provider, version and
+declared kinds. Each generation has a private import namespace. The
+contribution and its Python source dependencies bypass timestamp-based
+bytecode caches. Release removes only that namespace and its import hook.
+
+The factory checks the expected generation on release. A stale request
+cannot evict a successor. An attempted queue, including one still awaiting
+cleanup after startup failure, prevents release. The next mount after
+successful release loads fresh code at the same installed version. This
+provides the physical operation for replacement. Publishing a replacement
+through live plugin management also requires the resident to drain and
+rebind hub slots, reply routes and control contributions.
 
 The actual Telegram 0.3.6 provider implements the installed Native
 human text/image contribution. Physical settings are read only for

@@ -102,9 +102,16 @@ public:
   virtual bool close() noexcept = 0; // only standalone synchronous join
   virtual ~HumanPhysicalTransport() = default;
 };
+struct ChannelGeneration {
+  std::string first_ticket;
+  bool operator==(ChannelGeneration const&) const = default;
+};
+enum class ChannelRelease { released, busy, stale, unsupported, failed };
 class ExternalChannelFactoryPort {
 public:
   virtual std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s&, channel::ExternalChannelDeclaration, std::uint64_t scope_prefix) noexcept = 0;
+  virtual std::optional<ChannelGeneration> generation(std::string) const noexcept { return {}; }
+  virtual ChannelRelease release(std::string, ChannelGeneration) noexcept { return ChannelRelease::unsupported; }
   // Called once on the owner lane after every physical slot has joined.
   // A language owner may only finalize if exact physical cleanup succeeded.
   virtual bool retire(bool all_joined) noexcept { return all_joined; }

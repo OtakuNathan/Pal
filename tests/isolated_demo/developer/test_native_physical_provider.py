@@ -697,3 +697,116 @@ def test_default_task_destination_is_detached_on_provider_lane(tmp_path):
             assert registry.close_queue(ticket) == 0
         assert [event for event, _ in trace] == ["start", "snapshot", "quiesce", "stop"]
         assert len({owner for _, owner in trace}) == 1 and trace[0][1] != threading.get_ident()
+
+
+def test_installed_channel_generation_retains_inflight_reply(tmp_path, monkeypatch):
+    import py_compile
+    import sys
+    from types import SimpleNamespace
+
+    from pal.channel import native_installed_provider as adapter
+
+    monkeypatch.setattr(adapter, "_last_ticket", 0)
+    folder = tmp_path / "channel/providers/fixture"
+    folder.mkdir(parents=True)
+    (folder / "provider.toml").write_text('''provider_id = "fixture"
+version = "1"
+[native_physical]
+module = "pal.channel.native_installed_provider"
+endpoint_types = ["fixture"]
+''')
+    trace = []
+    started, release = threading.Event(), threading.Event()
+    monkeypatch.setitem(sys.modules, "_channel_trace", SimpleNamespace(
+        trace=trace, started=started, release=release, envelope=_envelope,
+    ))
+    contribution = folder / "native_physical.py"
+    helper = folder / "helper.py"
+    contribution.write_text('''import asyncio
+import _channel_trace as log
+from pal.channel.native_physical_provider import PhysicalRegistration
+from .helper import revision
+
+class Provider:
+    def __init__(self, binding, offer):
+        self.binding, self.offer = binding, offer
+
+    async def start(self):
+        log.trace.append(("start", revision, self.binding.ticket))
+        assert self.offer(log.envelope(self.binding.endpoint, "same"), "actor", "hello")
+
+    async def render(self, handle, frames, kind):
+        log.started.set()
+        while not log.release.is_set():
+            await asyncio.sleep(0.001)
+        log.trace.append(("render", revision, self.binding.ticket))
+
+    async def quiesce(self):
+        pass
+
+    async def stop(self):
+        log.trace.append(("stop", revision, self.binding.ticket))
+
+def native_registration():
+    if revision == "bad":
+        raise ValueError("invalid candidate")
+    return PhysicalRegistration("fixture", "1", ("fixture",), Provider)
+''')
+    helper.write_text('revision = "old"\n')
+    stamp = helper.stat().st_mtime_ns
+    py_compile.compile(str(helper), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+
+    def edit(tag):
+        helper.write_text(f'revision = "{tag}"\n')
+        os.utime(helper, ns=(stamp, stamp))
+
+    def mount(number, generation, endpoint="one"):
+        return adapter.open_channel_generation(str(tmp_path), endpoint, "fixture", "fixture", "1",
+                                               f"physical-{number}", (), f"physical-{generation}")
+
+    def namespaces():
+        return {name for name in sys.modules if name.startswith("_pal_native_channel_package_")}
+
+    original, original_hooks = namespaces(), list(sys.meta_path)
+    first, successor = "physical-1", "physical-4"
+    try:
+        fd = mount(1, 1)
+        assert fd >= 0
+        old = namespaces() - original
+        assert old
+        _, request, token, _ = adapter.take_input(first)
+        assert os.read(fd, 1) == b"\x01"
+        frame = (1, request, token, (("text", "answer"), ("complete", "generation", "stop")), 8, "terminal")
+        assert adapter.submit(first, frame) == 0 and started.wait(2)
+        assert adapter.release_channel_generation(first) == 1
+        edit("bad")
+        assert mount(2, 2, "other") == -1
+        assert adapter.close_queue("physical-2") == adapter.release_channel_generation("physical-2") == 0
+        assert namespaces() == original | old
+        edit("new")
+        assert mount(3, 1, "other") >= 0
+        assert trace[-1] == ("start", "old", "physical-3")
+        assert adapter.take_input("physical-3")[1] == "same"
+        assert adapter.close_queue("physical-3") == 0
+        assert mount(4, 4, "other") >= 0
+        assert trace[-1] == ("start", "new", successor)
+        assert adapter.release_channel_generation(first) == 1
+        release.set()
+        assert select.select([fd], [], [], 2)[0] == [fd]
+        assert adapter.take_receipt(first) == (1, 0, 8)
+        assert trace[-1] == ("render", "old", first)
+        assert adapter.take_receipt(successor) is None
+        assert adapter.close_queue(first) == adapter.release_channel_generation(first) == 0
+        assert not old.intersection(namespaces())
+        assert adapter.submit(first, frame) == -1
+        assert adapter.close_queue(first) == adapter.release_channel_generation(first) == 0
+        assert mount(5, 1) == -1
+        assert adapter.take_input(successor)[1] == "same"
+        assert adapter.close_queue(successor) == adapter.release_channel_generation(successor) == 0
+        assert namespaces() == original and sys.meta_path == original_hooks
+    finally:
+        release.set()
+        for i in range(1, 6):
+            adapter.close_queue(f"physical-{i}")
+        for i in range(1, 6):
+            adapter.release_channel_generation(f"physical-{i}")

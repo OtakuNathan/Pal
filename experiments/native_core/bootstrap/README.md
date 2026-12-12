@@ -3355,3 +3355,23 @@ registration has its own turn reader, revoked on final release even
 within one conversation. The old Manager closes on the FF lane after
 the poll is withdrawn and its routes drain. libuv close callbacks own
 only their handle storage and never access the next attachment.
+
+
+### Installed channel code lifetime
+
+The registered factory holds one ChannelGeneration per provider. The
+first physical ticket identifies the code generation. Later tickets are
+individual endpoint attempts. The physical language ABI 51 adapter calls
+the installed package's Portal open and release operations. Standalone
+queue modules retain their fixed open_queue contract and report unsupported
+for package release. The resident checks the expected generation before
+invoking release. On a busy or failed receipt the factory retains the
+binding. Normal group shutdown releases code after all physical slots join
+and before the language image retires.
+
+The native_python_channel_driver --channel-generations check mounts two
+endpoints, reconnects after editing a package, releases the old code,
+mounts fresh code and rejects stale release in one interpreter. The
+installed run test covers real dialogue, human control and clean shutdown.
+Neither test exercises live management of a provider through the public
+resident. That path needs the hub and control publication transaction.

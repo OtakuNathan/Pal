@@ -259,6 +259,47 @@ int tool_bindings(std::string root) {
   PyEval_RestoreThread(thread);
   return output({{"generation", 7}, {"fresh", true}}) ? 0 : 1;
 }
+int channel_generations(std::string root) {
+  using Result = b::ChannelRelease;
+  auto ports = b::make_python_language_ports({});
+  require(bool(ports));
+  auto factory = b::make_registered_channel_factory({{"fixture-provider", "1.0.0", "pal.channel.native_installed_provider", {"fixture_provider"}}},
+                                                    lease::access::make_rw(*ports), {});
+  require(bool(factory));
+  uv_loop_t loop{};
+  require(uv_loop_init(&loop) == 0);
+  auto* thread = PyEval_SaveThread();
+  auto mount = [&](std::string endpoint, std::uint64_t slot) {
+    auto transport = factory->create(loop, {std::move(endpoint), "fixture_provider", "fixture-provider", "1.0.0"}, slot << b::human_scope_bits);
+    require(transport && transport->start(root, {}));
+    return transport;
+  };
+  std::string id = "fixture-provider";
+  auto first = mount("first", 1);
+  auto old = factory->generation(id);
+  require(old.has_value());
+  auto second = mount("second", 2);
+  require(first->close());
+  first.reset();
+  require(factory->release(id, *old) == Result::busy);
+  require(second->close());
+  second.reset();
+  auto reconnect = mount("first", 1);
+  require(factory->generation(id) == old && reconnect->close());
+  reconnect.reset();
+  require(factory->release(id, *old) == Result::released);
+  auto next = mount("first", 3);
+  auto current = factory->generation(id);
+  require(current && current != old && factory->release(id, *old) == Result::stale);
+  require(factory->generation(id) == current && next->close());
+  next.reset();
+  require(factory->retire(true));
+  factory.reset();
+  require(uv_loop_close(&loop) == 0 && ports->retire(true));
+  ports.reset();
+  PyEval_RestoreThread(thread);
+  return output({{"changed", true}}) ? 0 : 1;
+}
 int cache_notice_port(std::string root, std::string module) {
   auto ports = b::make_python_language_ports({});
   require(bool(ports));
@@ -340,6 +381,11 @@ int main(int argc, char** argv) {
   if(!PyStatus_Exception(status)) status = Py_InitializeFromConfig(&config);
   PyConfig_Clear(&config);
   if(PyStatus_Exception(status)) return 2;
+  if(argc == 3 && std::string_view(argv[1]) == "--channel-generations") {
+    auto code = channel_generations(argv[2]);
+    auto final = Py_FinalizeEx();
+    return code || final ? 1 : 0;
+  }
   if(argc == 3 && std::string_view(argv[1]) == "--tool-bindings") {
     auto code = tool_bindings(argv[2]);
     auto final = Py_FinalizeEx();
