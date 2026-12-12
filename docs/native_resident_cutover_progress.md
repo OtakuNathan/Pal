@@ -20855,3 +20855,11 @@ mypy-contracts.ini` (144 sources clean), `mypy --strict` on
 `pal.execution.native_tools` and `pal.plugins_builtin.native_tool_support`
 clean, plus architecture boundaries (14 passed) and sandbox regression (51
 passed).
+
+Portal regression pass 10, after the shared facet adapter learned to settle a
+handler's `ToolRejectedError` (the change every provider goes through), on the
+same binary and relinked extension as pass 9: 190 files, every one rc=0,
+4001 passed and 9 skipped (the same nine opt-in skips), 1214 seconds. It was
+run on a clean tree at commit `357703ad`; no source was edited while it ran.
+Evidence: `build/native-resident-cutover-direct/portal-fixture-regression-evidence/
+pass10/`.
