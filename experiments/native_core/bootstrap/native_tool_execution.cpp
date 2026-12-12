@@ -125,13 +125,13 @@ ir::ToolDefinition builtin_man_tool_def() {
   def.description = "Inspect the full parameter schema and contract for a discovered tool alias.";
   def.input_schema = {{"type", "object"},
                       {"properties",
-                       {{"alias", {{"type", "string"}, {"description", "Tool alias to inspect"}}},
+                       {{"name", {{"type", "string"}}},
                         {"view",
                          {{"type", "string"},
                           {"enum", ir::Json::array({"input", "output", "full"})},
                           {"default", "input"},
                           {"description", "Input contract by default; output/full includes the output schema for provider contract diagnosis."}}}}},
-                      {"required", ir::Json::array({"alias"})},
+                      {"required", ir::Json::array({"name"})},
                       {"additionalProperties", false}};
   return def;
 }
@@ -140,12 +140,20 @@ ir::ToolDefinition builtin_call_tool_def() {
   ir::ToolDefinition def;
   def.name = "call_tool";
   def.description = "Invoke an indirect tool by its discovered alias with JSON object arguments.";
-  def.input_schema = {{"type", "object"},
-                      {"properties",
-                       {{"alias", {{"type", "string"}, {"description", "Discovered indirect tool alias"}}},
-                        {"arguments", {{"type", "object"}, {"description", "Arguments object for the tool"}}}}},
-                      {"required", ir::Json::array({"alias"})},
-                      {"additionalProperties", false}};
+  def.input_schema = {
+      {"type", "object"},
+      {"properties",
+       {{"name",
+         {{"type", "string"},
+          {"minLength", 1},
+          {"pattern", "\\S"},
+          {"description", "Exact nonempty indirect alias. If no suitable tool exists, report the capability gap instead of calling an empty name."}}},
+        {"args",
+         {{"type", "object"},
+          {"additionalProperties", true},
+          {"description", "Arguments for the capability. Arguments must match the selected alias's input schema."}}}}},
+      {"required", ir::Json::array({"name"})},
+      {"additionalProperties", false}};
   return def;
 }
 

@@ -11,8 +11,8 @@ inline constexpr std::string_view policy = "Verify changes after activation. Use
 inline constexpr std::string_view operating = "Answer directly when possible. Use tools for necessary action and verification. "
                                               "Carry implementation through checks and delivery. Report blockers and omitted checks. "
                                               "Analysis alone does not authorize edits.";
-inline constexpr std::string_view routing = "Call exposed functions directly. For indirect tools use call_tool(alias=..., arguments=...). "
-                                            "Search with a short English task and optional owner domain. Check contracts with man_tool(alias=...). "
+inline constexpr std::string_view routing = "Call exposed functions directly. For indirect tools use call_tool(name=..., args=...). "
+                                            "Search with a short English task and optional owner domain. Check contracts with man_tool(name=...). "
                                             "If correcting the query and filters yields no match, report the gap.";
 inline constexpr std::string_view efficiency = "Batch independent calls. Sequence dependent changes. Reuse evidence while state holds. "
                                                "Inspect rendered output for visual claims.";

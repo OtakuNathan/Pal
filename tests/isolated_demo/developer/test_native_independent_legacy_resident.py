@@ -629,8 +629,8 @@ def test_independent_installed_plugin_schemas(legacy_root):
                 ])
                 if artifact:
                     assert developer.count("Repository work (") == 1
-                    assert "man_tool(alias=...)" in developer
-                    assert "call_tool(alias=..., arguments=...)" in developer
+                    assert "man_tool(name=...)" in developer
+                    assert "call_tool(name=..., args=...)" in developer
                     assert str(root / "data/conversation-history") in developer
                 tools = fixture.requests[0][1]["tools"]
                 assert fixture.requests[1][1]["tools"] == tools
@@ -645,9 +645,8 @@ def test_independent_installed_plugin_schemas(legacy_root):
     legacy, resident = surfaces
     assert legacy.keys() - resident.keys() == {"read_tool"}
     assert resident.keys() - legacy.keys() == {"man_tool", "read_result_snapshot"}
-    assert resident["man_tool"]["parameters"]["properties"]["view"] == (
-        legacy["read_tool"]["parameters"]["properties"]["view"]
-    )
+    assert resident["man_tool"]["parameters"] == legacy["read_tool"]["parameters"]
+    assert resident["call_tool"]["parameters"] == legacy["call_tool"]["parameters"]
     assert resident["search_tools"]["parameters"]["properties"]["facets"] == (
         legacy["search_tools"]["parameters"]["properties"]["facets"]
     )
