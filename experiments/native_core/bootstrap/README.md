@@ -3617,6 +3617,23 @@ socket notification, actual Portal calls, dialogue owner, HTTP completion
 shape and the callback back into Python. Run the portal-text case in
 test_native_dialogue.py with PAL_NATIVE_MODEL_BUILD and the installed
 PAL_NATIVE_RELEASE_TEST_PREFIX. The separate isolated-text case still
-uses the independent driver with Python disabled. The embedding fixture
-drives the handoff directly. Production scheduling and the generation
-pin for the installed service must be supplied by the resident.
+uses the independent driver with Python disabled. The embedding fixture supplies
+the run registration and owner grant. Production scheduling and the
+generation pin for the installed service must be supplied by the resident.
+
+`attach_text_exchange` transfers a unique language port to the loop.
+A zero return accepts the join callback, including asynchronous watch
+failure. Keep the image, generation and dialogue owner alive until the
+callback. Each FF work item moves the port to a worker and back. The
+owner loop alone dispatches model operations. A single Lease lineage
+serves all continuations, including a refusal settled inside the read
+completion. The duplicate read descriptor remains reserved until the
+watch closes. The facet closes its writer after the last operation.
+A failed exchange shuts down the socket and reports any outstanding
+ticket. The frontend wakes with unknown submission extent if settlement
+cannot be confirmed. Never retry generation from that signal.
+
+`spec/check_dialogue.py --text-exchange-only` checks the generated
+Jacquard relation and runs the two-request safety model with mutations
+for grant bypass, stale settlement and unconfirmed release. Runtime
+payload matching and transport behavior are covered by portal-text.

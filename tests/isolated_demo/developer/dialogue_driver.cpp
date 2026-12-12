@@ -840,6 +840,13 @@ async def client():
         assert error.submission == "not_submitted" and error.kind == "revoked"
     else:
         raise AssertionError("unauthorized purpose")
+    from dataclasses import replace
+    try:
+        await model.measure(replace(request(), policy=TextPolicy(32, "unknown_level", 3)))
+    except TextInvocationError as error:
+        assert error.submission == "not_submitted" and error.kind == "schema"
+    else:
+        raise AssertionError("invalid thinking level")
     assert (await model.measure(request())).ready
     assert not (await model.measure(request("x"*64000))).ready
     partial = await model.generate(request())
@@ -856,42 +863,55 @@ async def client():
     mailbox.close()
     assert not {"pal.llm", "pal.core", "_pal_native_resident"}.intersection(sys.modules)
     finished.append(True)
-worker = threading.Thread(target=asyncio.run, args=(client(),))
+async def refused_settlement():
+    import pal.plugins.native_text_mailbox as transport
+    def refuse(*args):
+        assert threading.current_thread() is not threading.main_thread()
+        return 0
+    transport.settle_text_request = refuse
+    mailbox = NativeTextMailbox("endpoint-c", (("endpoint-c", payload),))
+    ready.put((mailbox.token, mailbox.descriptor))
+    request = IsolatedTextRequest(mailbox.model.capture(), "memory:dreaming:fixture", "review", "Private instructions", "Only this", TextPolicy(32, "off", 3))
+    try:
+        await mailbox.model.measure(request)
+    except TextInvocationError as error:
+        assert error.submission == "unknown" and error.kind == "transport"
+    else:
+        raise AssertionError("unconfirmed settlement reported success")
+    mailbox.close()
+    finished.append(False)
+async def exercise():
+    await client()
+    await refused_settlement()
+worker = threading.Thread(target=asyncio.run, args=(exercise(),))
 worker.start()
 token, descriptor = ready.get(timeout=5)
 )PY") == 0);
-  auto* token = PyUnicode_AsUTF8(PyDict_GetItemString(globals, "token"));
-  int fd = int(PyLong_AsLong(PyDict_GetItemString(globals, "descriptor")));
-  check(token && fd >= 0);
   auto factory = b::make_python_language_ports({});
   check(factory && !factory->create_text("invalid"));
-  auto port = factory->create_text(token);
-  check(bool(port));
-  auto* state = PyEval_SaveThread();
-  for(int i = 0; i < 6; ++i) {
-    check(wait_identity_fixture(fd) == 0);
-    auto read = port->take();
-    auto ticket = read.ticket;
-    check(read.request && !ticket.empty());
-    auto work = b::bind_plugin_text(std::move(read), {"memory:dreaming:fixture", "review", binding});
-    if(i == 0) {
-      check(!work && port->settle(ticket, pal::native_v1::Fault{pal::native_v1::FaultKind::revoked, pal::native_v1::Extent::not_applied, "wrong purpose"}));
-    } else {
-      check(bool(work));
-      bool settled = false;
-      check(effects.isolated_text(std::move(work->first), work->second, [&](b::TextRunResult result) {
-        check(!settled && port->settle(ticket, std::move(result)));
-        settled = true;
-      }) == pal::native_v1::Enqueue::queued);
-      check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && settled);
-    }
-    check(!port->settle(ticket, b::TextMeasurement{true, 1}));
+  for(bool refused : {false, true}) {
+    if(refused) check(PyRun_SimpleString("token, descriptor = ready.get(timeout=5)") == 0);
+    auto* token = PyUnicode_AsUTF8(PyDict_GetItemString(globals, "token"));
+    int fd = int(PyLong_AsLong(PyDict_GetItemString(globals, "descriptor")));
+    check(token && fd >= 0);
+    auto port = factory->create_text(token);
+    check(bool(port));
+    auto* state = PyEval_SaveThread();
+    std::optional<b::TextExchangeJoin> joined;
+    check(b::attach_text_exchange(loop, fd, std::move(port), lease::access::make_rw(effects), {{"memory:dreaming:fixture", "review", binding}},
+                                  [&](b::TextExchangeJoin result) {
+                                    check(!joined);
+                                    joined.emplace(std::move(result));
+                                  }) == 0);
+    check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && joined);
+    check(!joined->system && !joined->cleanup && !joined->disconnect);
+    if(refused) check(joined->code == b::TextExchangeCode::settle && !joined->settled && !joined->outstanding.empty());
+    else check(joined->code == b::TextExchangeCode::joined && joined->settled == 7 && joined->outstanding.empty());
+    PyEval_RestoreThread(state);
   }
-  port.reset();
+  check(PyRun_SimpleString("worker.join(5); assert finished == [True,False]") == 0);
   check(factory->retire(true));
   factory.reset();
-  PyEval_RestoreThread(state);
-  check(PyRun_SimpleString("worker.join(5); assert finished == [True]") == 0);
   check(Py_FinalizeEx() == 0);
 }
 #endif

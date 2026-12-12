@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--compact-proposal-only", action="store_true", help="Check actual compact proposal publication and retry guards")
     parser.add_argument("--reference-retirement-only", action="store_true", help="Check Compact reference admission and retirement guards")
     parser.add_argument("--tool-batch-only", action="store_true", help="Check multi-round tool batch acceptance, sequential recording, sealing and finalization guards")
+    parser.add_argument("--text-exchange-only", action="store_true", help="Check only the isolated plugin text exchange")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -508,8 +509,36 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, phase, invariant)
 
+    def check_text_exchange(work):
+        emitter = work / "text-exchange"
+        relation = SPEC / "TextExchangePhase.tla"
+        model = SPEC / "TextExchangeSafety.tla"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="text_exchange_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check", "--terminals", '{"Closed"}')
+        check(relation, "text_exchange_phase")
+        check(model, "text_exchange_safety", relation)
+        for name, old, new, invariant in (
+            ("unbound_text", " = \"Admit\" /\\ granted", " = \"Admit\"", "GrantRequired"),
+            ("stale_text_ack", "ack' = reads", "TRUE", "ExactReceipt"),
+            ("unsettled_text_close", "failed' = (event' = \"Fail\")", "failed' = FALSE", "JoinAfterSettlement"),
+        ):
+            source = model.read_text()
+            if source.count(old) != 1:
+                raise ValueError(f"expected exact mutation target: {old!r}")
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / model.name
+            module.write_text(source.replace(old, new, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, relation, invariant)
+
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)
+        if args.text_exchange_only:
+            check_text_exchange(work)
+            return 0
         if args.auto_compact_only:
             emitter = work / "auto-phase"
             run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
@@ -559,6 +588,7 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, [phase, program_phase], invariant)
+        check_text_exchange(work)
         side_phase = SPEC / "SideQuestionPhase.tla"
         side_emitter = work / "side-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

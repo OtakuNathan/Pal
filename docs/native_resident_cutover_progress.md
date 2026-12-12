@@ -23136,3 +23136,26 @@ zero lost bytes, with 482,400 bytes reachable in 121 blocks and no
 suppressions. No native phase relation changed. No new TLC run.
 Native SHA-256 918b969e9e68cccff068b20ad0bbf12444d43eb278899b5f45295edabec2cff1.
 Source gate no_known_blockers, release_ready=false. No activation.
+
+### FF text exchange and physical join (iso190)
+
+The embedding fixture now attaches a descriptor once and runs libuv.
+The dialogue library owns the watcher, invokes Portal take and settle
+through the FF worker blueprint, and returns a detached join receipt.
+The first version created a second Lease lineage when a refusal nested
+another transfer inside a read receipt. One continuation lease now lives
+through uv_close. The installed wheel completed seven exchanges including
+wrong purpose and invalid thinking level. A separate injected settlement
+failure woke the Python waiter with unknown extent and returned the
+unconfirmed ticket to the native caller without replay.
+
+The generated TextExchangePhase and TextExchangeSafety TLC checks passed.
+All three mutants produced their expected counterexamples. Repository
+inventory and 153-file contract mypy passed. 14 focused cases passed
+with three dependency warnings. Portal Memcheck reported zero errors
+and zero lost bytes, with 482,400 bytes reachable in 121 blocks.
+The executable SHA-256 remains
+918b969e9e68cccff068b20ad0bbf12444d43eb278899b5f45295edabec2cff1.
+The attachment symbol is in native_text_portal_driver only. The installed
+resident does not yet create the run, pin the plugin generation or schedule
+maintenance. Source gate no_known_blockers, release_ready=false. No activation.

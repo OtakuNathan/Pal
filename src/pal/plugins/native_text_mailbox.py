@@ -23,9 +23,26 @@ class NativeTextMailbox:
         self._active: asyncio.Future[TextResultWire] | None = None
         self._claims: dict[str, asyncio.Future[TextResultWire]] = {}
         self._reader, self._writer = socket.socketpair()
-        self._reader.setblocking(False)
-        self._writer.setblocking(False)
+        try:
+            self._reader.setblocking(False)
+            self._writer.setblocking(False)
+            self._loop.add_reader(self._writer.fileno(), self._transport_lost)
+        except BaseException:
+            self._reader.close()
+            self._writer.close()
+            raise
         _runs[self.token] = self
+
+    def _transport_lost(self) -> None:
+        # The native watcher never sends data. A reverse wake means the
+        # exchange failed and no further Portal settlement can be promised.
+        self._loop.remove_reader(self._writer.fileno())
+        self.model.retire()
+        _runs.pop(self.token, None)
+        self._pending = None
+        self._claims.clear()
+        if self._active is not None and not self._active.done():
+            self._active.set_result(("failure", "unknown", "transport", "text exchange disconnected"))
 
     @property
     def descriptor(self) -> int:
@@ -63,6 +80,8 @@ class NativeTextMailbox:
         if self._active is not None:
             raise RuntimeError("text operation outstanding")
         _runs.pop(self.token, None)
+        if self._writer.fileno() >= 0:
+            self._loop.remove_reader(self._writer.fileno())
         self._reader.close()
         self._writer.close()
 
@@ -84,7 +103,12 @@ def settle_text_request(token: str, ticket: str, result: TextResultWire) -> int:
     if run is None or run._pending is not None:
         return 0
     reply = run._claims.pop(ticket, None)
-    if reply is None or reply.done():
+    if reply is None:
         return 0
-    run._loop.call_soon_threadsafe(reply.set_result, result)
+
+    def deliver() -> None:
+        if not reply.done():
+            reply.set_result(result)
+
+    run._loop.call_soon_threadsafe(deliver)
     return 1

@@ -34,4 +34,19 @@ inline std::optional<PluginTextWork> bind_plugin_text(PluginTextRead read, Plugi
                                      input.output, input.effort, input.timeout_ms},
                         input.operation};
 }
+// The caller holds the facet generation and dialogue owner through Done.
+// The facet closes its writer after its last settled operation. The duplicate
+// read descriptor prevents reuse of an fd still being watched by libuv.
+enum class TextExchangeCode { joined, watch, take, settle, worker };
+struct TextExchangeJoin {
+  TextExchangeCode code;
+  int system{};
+  int cleanup{}, disconnect{};
+  std::uint64_t settled{};
+  std::string outstanding{};
+};
+using TextExchangeDone = std::function<void(TextExchangeJoin)>;
+[[nodiscard]] int attach_text_exchange(uv_loop_s& loop, int descriptor, std::unique_ptr<PluginTextPort> port,
+                                       lease::access::exclusive_access<DialogueTextEffects> effects, std::vector<PluginTextGrant> grants,
+                                       TextExchangeDone done) noexcept;
 }
