@@ -8,6 +8,7 @@ from typing import Any
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
     FacetApprovalPolicy,
+    FacetObserver,
     FacetToolDescriptor,
     FacetToolHandler,
     FacetToolSession,
@@ -19,6 +20,7 @@ from pal.plugins_builtin.skill.delivery import ResidentSkills, SkillDelivery
 from pal.skill import SkillService
 from pal.skill.capabilities import SkillIntrospectionProvider
 from pal.skill.models import SkillModel
+from pal.skill.native_publication import TOPIC, publish_declarations
 from pal.skill.repository import SkillRepository
 
 
@@ -76,9 +78,11 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
 
         service = (ResidentSkills(repository=delivery, pending_candidates=delivery.pending)
                    if delivery else SkillService(repository=repository))
+        provider = SkillIntrospectionProvider(service=service)
+        publication = publish_declarations(provider.declared_skills()) if delivery else None
         session = mount_native_tool_provider(
             publish,
-            SkillIntrospectionProvider(service=service),
+            provider,
             run_coroutines=writable,
             module_id="skill",
             lifecycle_scope=MODULE_TIER_DETACHABLE,
@@ -97,4 +101,5 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
         finally:
             owner.close()
 
-    return FacetToolSession(close=close, search_records=session.search_records)
+    return FacetToolSession(close=close, search_records=session.search_records, publication=publication,
+                            observer=FacetObserver(TOPIC, delivery.declarations.bind) if delivery else None)

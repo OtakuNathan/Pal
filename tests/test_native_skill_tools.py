@@ -32,7 +32,11 @@ FIXTURE_SKILL = SkillDescriptor(
 )
 
 
-def _root(path: Path, *, database: bool, skill: bool) -> Path:
+# Installed residents rebuild declarations and retain user-authored rows.
+USER_SKILL = replace(FIXTURE_SKILL, source_kind="instructed")
+
+
+def _root(path: Path, *, database: bool, skill: bool, initial: SkillDescriptor = FIXTURE_SKILL) -> Path:
     """A runtime root; its database, when present, is closed by its writer."""
     path.mkdir(parents=True, exist_ok=True)
     if database:
@@ -40,7 +44,7 @@ def _root(path: Path, *, database: bool, skill: bool) -> Path:
         db.initialize([SkillModel] if skill else [LLMEndpointModel, PalRuntimeSettingModel])
         try:
             if skill:
-                SkillRepository().upsert_skill(FIXTURE_SKILL)
+                SkillRepository().upsert_skill(initial)
         finally:
             db.close()
     (path / "config").mkdir()
@@ -167,7 +171,7 @@ def test_skill_reader_retains_its_database_when_another_root_mounts(tmp_path):
 
 @pytest.fixture
 def resident_skills(tmp_path):
-    root = _root(tmp_path, database=True, skill=True)
+    root = _root(tmp_path, database=True, skill=True, initial=USER_SKILL)
     owner = PalV2Database(root / "pal.sqlite3")
     owner.initialize([PalRuntimeSettingModel])
     owner.close()
@@ -522,7 +526,7 @@ finally:
     legacy.mkdir()
     messages, expected = json.loads(subprocess.check_output(
         [sys.executable, "-I", "-c", script, str(Path(checkout).resolve())],
-        input=json.dumps([args, raw, {k: v for k, v in FIXTURE_SKILL.to_dict().items() if k != "applicability_star"}]), text=True, cwd=legacy,
+        input=json.dumps([args, raw, {k: v for k, v in USER_SKILL.to_dict().items() if k != "applicability_star"}]), text=True, cwd=legacy,
     ))
     monkeypatch.setattr("pal.skill.service.utc_now", lambda: "fixed")
     prepare = tools["prepare_skill_candidate"]

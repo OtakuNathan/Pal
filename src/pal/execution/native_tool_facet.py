@@ -8,6 +8,7 @@ boundary checks, and delivery settlement tokens per opened runtime root.
 from __future__ import annotations
 
 from collections import deque
+from contextlib import AbstractContextManager
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from copy import deepcopy
@@ -210,6 +211,22 @@ class FacetProjection:
     refresh: Callable[[Callable[[FacetToolDescriptor, FacetToolHandler], None]], FacetToolSession]
 
 
+@dataclass(frozen=True, eq=False)
+class FacetPublication:
+    """A reload-independent value owned by one service registration."""
+    topic: str
+    payload: str
+
+
+FacetCallScope = Callable[[], AbstractContextManager[None]]
+
+
+@dataclass(frozen=True)
+class FacetObserver:
+    topic: str
+    bind: Callable[[Mapping[str, FacetPublication]], FacetCallScope]
+
+
 @dataclass(frozen=True)
 class FacetToolSession:
     """Optional provider return value: teardown plus compiled discovery facts.
@@ -228,6 +245,8 @@ class FacetToolSession:
     control_action_handlers: Mapping[str, ControlActionSpec] = field(default_factory=dict)
     control_interactions: tuple[ControlInteractionSpec, ...] = ()
     projection: FacetProjection | None = None
+    publication: FacetPublication | None = None
+    observer: FacetObserver | None = None
     artifact_consumers: Mapping[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] = field(default_factory=dict)
 
 
@@ -257,10 +276,15 @@ class _ToolBindings:
     reader: str
     controls: dict[str, Callbacks]
     projections: dict[str, FacetProjection]
+    publications: dict[str, FacetPublication]
+    observers: dict[str, FacetObserver]
+    scopes: dict[str, FacetCallScope]
 
 
 @dataclass
 class _RootToolSession:
+    publications: dict[str, FacetPublication] = field(default_factory=dict, kw_only=True)
+    observers: dict[str, FacetObserver] = field(default_factory=dict, kw_only=True)
     projections: dict[str, FacetProjection] = field(default_factory=dict, kw_only=True)
     controls: dict[str, Callbacks] = field(default_factory=dict, kw_only=True)
     root: Path
@@ -545,7 +569,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
     if refreshing and (
         not isinstance(result, FacetToolSession) or result.close is not None or result.projection is None
         or result.projection.aliases != pending.keys() or result.events is not None or result.artifacts is not None
-        or result.control_commands or result.control_action_handlers or result.control_interactions
+        or result.observer is not None or result.control_commands or result.control_action_handlers or result.control_interactions
     ):
         raise ValueError("projection may only replace tool handlers")
     if pending.keys() & session.tools.keys():
@@ -558,6 +582,21 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             from pal.plugins.native_controls import Callbacks
             session.controls[entry] = Callbacks(session.generation, tuple(result.control_commands),
                                                 tuple(result.control_action_handlers.items()), tuple(result.control_interactions))
+        if result.publication is not None or result.observer is not None:
+            if entry not in session.service_providers:
+                raise ValueError("publications require an installed service")
+        if result.publication is not None:
+            value = result.publication
+            if (not isinstance(value, FacetPublication) or type(value.topic) is not str
+                    or not value.topic or type(value.payload) is not str):
+                raise ValueError("invalid service publication")
+            session.publications[entry] = value
+        if result.observer is not None:
+            observer = result.observer
+            if (not isinstance(observer, FacetObserver) or type(observer.topic) is not str
+                    or not observer.topic or not callable(observer.bind)):
+                raise ValueError("invalid service observer")
+            session.observers[entry] = observer
         projection = result.projection
         if projection is not None:
             if (entry not in session.service_providers or entry in {session.owned_provider, _ARTIFACT_PROVIDER}
@@ -653,6 +692,13 @@ def open_installed_tool_facet(
         session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=declarations, disabled_modules=disabled)
         try:
             _load_declared_providers(session)
+            session.detachable = frozenset(
+                entry for entry, aliases in session.aliases.items()
+                if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None))
+                and (aliases or entry in session.controls)
+                and all(_detachable_tool(session.tools[alias]) for alias in aliases)
+            ) | frozenset(session.dormant)
+            session.bindings[1] = _bindings(session)
         except Exception as exc:
             logging.getLogger(__name__).error("Native tool registration failed (%s)", type(exc).__name__)
             for closer in reversed(session.close_callbacks.values()):
@@ -661,13 +707,6 @@ def open_installed_tool_facet(
                 except Exception as cleanup:
                     logging.getLogger(__name__).error("Native tool rollback failed (%s)", type(cleanup).__name__)
             return 1
-        session.detachable = frozenset(
-            entry for entry, aliases in session.aliases.items()
-            if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None))
-            and (aliases or entry in session.controls)
-            and all(_detachable_tool(session.tools[alias]) for alias in aliases)
-        ) | frozenset(session.dormant)
-        session.bindings[1] = _bindings(session)
         session.original_direct = {
             entry: frozenset(alias for alias in aliases if session.tools[alias].descriptor.mode == "direct")
             for entry, aliases in session.aliases.items()
@@ -675,6 +714,8 @@ def open_installed_tool_facet(
         session.original_direct.update({
             entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
         })
+        session.publications = {}
+        session.observers = {}
         session.projections = {}
         session.controls = {}
         session.artifacts = None  # The generation owns the producer.
@@ -690,10 +731,20 @@ def _detachable_tool(tool: _RegisteredTool) -> bool:
 
 
 def _bindings(session: _RootToolSession) -> _ToolBindings:
+    # Observe the complete candidate, independent of provider mount order.
+    # Only callbacks from this table can enter its resulting invocation scopes.
+    scopes = {}
+    for entry, observer in session.observers.items():
+        scope = observer.bind({producer.split(".")[2]: value for producer, value in session.publications.items()
+                               if value.topic == observer.topic})
+        if not callable(scope):
+            raise ValueError("invalid service observer binding")
+        scopes.update(dict.fromkeys(session.aliases[entry], scope))
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
-                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls, session.projections)
+                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls,
+                         session.projections, session.publications, session.observers, scopes)
 
 
 def _refusal(reason: str) -> str:
@@ -794,6 +845,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
     staged = _RootToolSession(
         root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
         events=previous.events, reader=previous.reader, scope=owner.scope, owned_provider=owner.owned_provider,
+        publications=dict(previous.publications), observers=dict(previous.observers),
         aliases=dict(previous.aliases), projections=dict(previous.projections), controls=dict(previous.controls), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
@@ -802,6 +854,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
     try:
         if attach:
             if refresh:
+                staged.publications.pop(entry, None)
                 projection = previous.projections[entry]
                 retained = previous.aliases[entry] - projection.aliases
                 for alias in projection.aliases:
@@ -836,6 +889,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 staged.reader = ""
             if entry == _ARTIFACT_PROVIDER:
                 staged.artifacts = None
+            staged.publications.pop(entry, None)
+            staged.observers.pop(entry, None)
             staged.projections.pop(entry, None)
             staged.controls.pop(entry, None)
             for alias in staged.aliases.pop(entry):
@@ -977,7 +1032,12 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
             return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "do_not_retry"))
 
     try:
-        outcome = registered.handler(parsed_args, context)
+        scope = table.scopes.get(alias)
+        if scope is None:
+            outcome = registered.handler(parsed_args, context)
+        else:
+            with scope():
+                outcome = registered.handler(parsed_args, context)
     except Exception as exc:
         err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
         return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("failed", "unknown", "reconcile_first"))

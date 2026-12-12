@@ -10,6 +10,7 @@ from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from pal.skill.native_publication import publish_declarations
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.native_tool_facet import (
@@ -26,6 +27,7 @@ from pal.plugins_builtin.native_tool_support import (
     FacetRegister, NativeToolMountError, _settle, facet_descriptor, mount_native_tool_provider,
 )
 from pal.shared import RuntimeStatus
+from pal.shared.introspection import IntrospectionCall, IntrospectionResult
 from pal.shared.tool_protocol import EffectOutcome, RetryDirective
 
 
@@ -72,9 +74,12 @@ class _ResidentMcp(McpManagerPluginProvider):
         if process.wait(timeout=10) != 0:
             raise NativeToolMountError("mcp: Manager failed to shut down")
 
-    def detach_server(self, call: CapabilityCall) -> CapabilityResult:
+    def detach_server(self, call: IntrospectionCall) -> IntrospectionResult:
         self._ensure_manager_started()
-        return super().detach_server(call)
+        result = super().detach_server(call)
+        if not isinstance(result, IntrospectionResult):
+            raise NativeToolMountError("mcp: invalid detach result")
+        return result
 
     def _refresh_projection(self) -> None:
         # Management actions invalidate the view. Compile only on the
@@ -138,7 +143,9 @@ def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
     tool = record.binding.descriptor.metadata["mcp"]["kind"] == "tool"
     default_output = record.output_schema == McpToolOutput.model_json_schema(mode="validation")
 
-    def project_output(candidate: dict[str, Any]) -> Any:
+    def project_output(candidate: dict[str, Any] | None) -> Any:
+        if candidate is None:
+            return None  # The output schema settles a missing response.
         if tool:
             raw = candidate["raw_result"]
             candidate = ({
@@ -249,6 +256,7 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
             register(facet_descriptor(record, generation), _handler(record, generation))
             search[alias] = generation.search_records[alias]
         return FacetToolSession(search_records=search, artifact_consumers=consumers,
+                                publication=publish_declarations(projection.skills),
                                 projection=FacetProjection(frozenset(records), project))
 
     try:

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from uuid import uuid4
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, ClassVar
 
-from pal.skill.decorators import skill
+from pal.skill.decorators import SkillBlueprint, skill
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from pal.web_fetch.tool_models import (
     BrowserActionOutput,
@@ -160,6 +160,7 @@ class WebFetchModuleSnapshot:
 )
 @dataclass
 class WebFetchIntrospectionProvider:
+    __skill_blueprints__: ClassVar[list[SkillBlueprint]]
     service: WebFetchService
     read_delegate: Callable[[dict[str, object]], IntrospectionResult] | None = None
     module_id: str = "web_fetch"

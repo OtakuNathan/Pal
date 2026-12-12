@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 from typing import Any
 
+from pal.skill.native_publication import publish_declarations
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.contracts import CapabilityResult
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolSession
 from pal.lsp.plugin import LspManagerPluginProvider
+from pal.lsp.skills import lsp_declared_skills
 from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, mount_native_tool_provider
 from pal.shared import RuntimeStatus
@@ -80,7 +82,7 @@ def _mount(register: FacetRegister, root: Path, *, owner: bool, enabling: bool =
         provider.start_manager()
         if owner:
             provider.check_rescan(provider.last_health, startup=True)
-        return replace(session, close=close)
+        return replace(session, close=close, publication=publish_declarations(lsp_declared_skills()) if owner else None)
     except BaseException:
         close()
         raise

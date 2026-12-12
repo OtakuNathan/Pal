@@ -30,7 +30,7 @@ from pal.skill.contracts import (
     SkillDescriptor,
 )
 from pal.skill.repository import SkillRepository
-from pal.skill.decorators import SkillBlueprint
+from pal.skill.decorators import SkillBlueprint, descriptor_from_skill_blueprint
 
 
 if TYPE_CHECKING:
@@ -168,7 +168,7 @@ class SkillService:
             return
         self.repository.delete_declared_skills_for_module(module_id)
         for blueprint in _collect_skill_blueprints(provider):
-            self.repository.upsert_skill(_descriptor_from_skill_blueprint(blueprint, module_id=module_id))
+            self.repository.upsert_skill(descriptor_from_skill_blueprint(blueprint, module_id=module_id))
         declared_skills = getattr(provider, "declared_skills", None)
         if callable(declared_skills):
             for descriptor in declared_skills():
@@ -467,27 +467,6 @@ def _copy_skill(skill: SkillDescriptor, **overrides: Any) -> SkillDescriptor:
     payload.update(overrides)
     payload["applicability_star"] = SkillApplicabilitySTAR.from_value(payload.get("applicability_star"))
     return SkillDescriptor(**payload)
-
-
-def _descriptor_from_skill_blueprint(blueprint: SkillBlueprint, *, module_id: str) -> SkillDescriptor:
-    now = utc_now()
-    return SkillDescriptor(
-        skill_id=blueprint.skill_id,
-        module_id=module_id,
-        title=blueprint.title,
-        summary=blueprint.summary,
-        manual_text=blueprint.manual_text,
-        source_kind=SKILL_SOURCE_DECLARED,
-        activation_terms=blueprint.activation_terms,
-        capability_refs=blueprint.capability_refs,
-        enabled=blueprint.enabled,
-        status=SKILL_STATUS_ACTIVE if blueprint.enabled else "disabled",
-        use_when=blueprint.summary,
-        source_format="decorator",
-        metadata=blueprint.metadata,
-        created_at=now,
-        updated_at=now,
-    )
 
 
 def _collect_skill_blueprints(provider: Any) -> tuple[SkillBlueprint, ...]:

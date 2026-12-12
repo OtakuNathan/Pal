@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers and scoped plugin confirmations are wired. Memory Review inputs, MCP snapshot reload, scoped artifacts and live projection have installed coverage. Verify generic input policies, declared skills, non-tool lifecycles and general dependency retirement |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers and scoped plugin confirmations are wired. Memory Review inputs, MCP snapshot reload, scoped artifacts and live projection have installed coverage. Declared skills follow the tool table. Verify generic input policies, non-tool lifecycles and general dependency retirement |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22595,3 +22595,30 @@ release_ready=false for installed binary SHA-256
 0e295f6fc44d0c1fda725ec78099812b65c1fb408ef47be341b7ee255c34d35d.
 Declared skills, remaining service lifecycles and final composition and
 release evidence remain open. No production activation.
+
+### 2026-12-12 — Stage 5 declared skills follow the tool generation
+
+Installed services publish a value on a named topic. An observer binds
+against the complete candidate table. Its invocation scope belongs to that
+generation, including after rollback or withdrawal. The native registry
+still owns publication. No new resident service, Skill-specific facet,
+ABI change or state machine. Skill retains its own connection and delivery
+custody. Instructed and learned rows take precedence on ID collisions.
+A stale persisted declaration is invisible without its live producer.
+
+The iso156 public socket fixture searched an MCP prompt, reloaded Skill,
+injected the manual and followed MCP server detach and reattachment.
+The peer never rendered a prompt implicitly. Direct declarations stayed
+fixed. Facet tests exercised both mount orders, concurrent generation
+visibility, rollback, stale rows, edit conflicts and Manager cleanup on
+foreign declaration rejection. Independent Python 27874658 projected all
+seven manuals from Skill, Web Fetch, LSP and MCP in a separate process.
+Read payloads matched after removing updated_at and translating the two
+legacy read_tool manual references to man_tool.
+
+425 focused tests passed with 19 warnings and no skips. The additional
+seven-manual comparison passed separately. Domain mypy passed 148 files
+and targeted mypy passed nine adapter and contract files. Installed binary
+hash unchanged from iso154, source probe no_known_blockers with
+release_ready=false. Other service lifecycles, final composition and
+release gates remain open. No production activation.

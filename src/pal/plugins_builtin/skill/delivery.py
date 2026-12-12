@@ -14,7 +14,8 @@ from pal.execution.contracts import CapabilityResult
 from pal.execution.generated_tool_models import SkillCapabilitiesSkillIntrospectionProviderAssimilateInput as PrepareInput
 from pal.execution.native_tool_facet import FacetDeliveryHandle, FacetToolHandler, FacetToolOutcome
 from pal.foundation import PalV2Database
-from pal.skill.contracts import SKILL_SOURCE_INSTRUCTED, SKILL_SOURCE_LEARNED, SKILL_STATUSES, SkillAssimilationCandidate, SkillDescriptor
+from pal.skill.contracts import SKILL_SOURCE_DECLARED, SKILL_SOURCE_INSTRUCTED, SKILL_SOURCE_LEARNED, SKILL_STATUSES, SkillAssimilationCandidate, SkillDescriptor
+from pal.plugins_builtin.skill.declarations import Declaration, Declarations
 from pal.skill.repository import SkillRepository
 from pal.skill.service import (
     SkillInputError, SkillService, _SANITIZER_SYSTEM_PROMPT, _safe_skill_id, _strip_json_fence, sanitizer_material,
@@ -27,6 +28,8 @@ class _Proposal:
     replace: bool
     key: str | None = None
     observed: SkillDescriptor | None = None
+    stored: SkillDescriptor | None = None
+    declaration: Declaration | None = None
     projected: SkillDescriptor | None = None
     response: tuple[bool, str] | None = None
     candidate: SkillAssimilationCandidate | None = None
@@ -69,6 +72,7 @@ class SkillDelivery(SkillRepository):
     def __init__(self, repository: SkillRepository, owner: PalV2Database, root: Path):
         super().__init__(model=repository.model)
         self.store = repository
+        self.declarations = Declarations(repository)
         self.pending: dict[str, SkillAssimilationCandidate] = {}
         self.owner = owner
         self.root = root
@@ -96,16 +100,27 @@ class SkillDelivery(SkillRepository):
                 self.current.reset(token)
         return invoke
 
+    def list_skills(self, *, enabled_only: bool = False, active_only: bool = False) -> tuple[SkillDescriptor, ...]:
+        return self.declarations.list_skills(enabled_only=enabled_only, active_only=active_only)
+
     def get_skill(self, skill_id: str) -> SkillDescriptor | None:
         proposal = self.current.get()
-        if proposal is None:
-            return self.store.get_skill(skill_id)
-        if proposal.key is None:
-            proposal.observed = self.store.get_skill(skill_id)
+        if proposal is not None and proposal.key is not None:
+            if proposal.key != skill_id:
+                raise SkillInputError("skill identity changed during delivery")
+            return proposal.observed
+        stored = self.store.get_skill(skill_id)
+        current = stored
+        declaration = None
+        if stored is None or stored.source_kind == SKILL_SOURCE_DECLARED:
+            declaration = self.declarations.get(skill_id)
+            current = declaration.value if declaration else None
+        if proposal is not None:
             proposal.key = skill_id
-        elif proposal.key != skill_id:
-            raise SkillInputError("skill identity changed during delivery")
-        return proposal.observed
+            proposal.observed = current
+            proposal.stored = stored
+            proposal.declaration = declaration
+        return current
 
     def mark_deprecated(self, skill_id: str) -> SkillDescriptor | None:
         # Replacement publishes one final row, never an intermediate deprecation.
@@ -146,8 +161,13 @@ class SkillDelivery(SkillRepository):
         def commit() -> bool:
             if candidate is not None and self.pending.get(candidate.candidate_id) is not candidate:
                 return False
-            if not self._commit(previous, skill):
+            declaration = proposal.declaration
+            if declaration is not None and declaration.value != previous:
                 return False
+            if not self._commit(proposal.stored, skill):
+                return False
+            if declaration is not None and skill.source_kind == SKILL_SOURCE_DECLARED:
+                declaration.value = skill
             if candidate is not None:
                 del self.pending[candidate.candidate_id]
             return True

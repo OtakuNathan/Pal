@@ -6,6 +6,8 @@ from copy import copy
 from dataclasses import replace
 from pathlib import Path
 
+from pal.skill.native_publication import publish_declarations
+from pal.skill.decorators import descriptor_from_skill_blueprint
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution import native_tool_facet as facet
 from pal.execution.contracts import CapabilityResult
@@ -114,6 +116,8 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
                                   set_approval_policy: Callable[[facet.FacetApprovalPolicy], None], *, enabling: bool = False) -> facet.FacetToolSession:
     check_service_root(runtime_root, "web_fetch", enabling=enabling)
     provider = _Browser(runtime_root)
+    publication = publish_declarations(descriptor_from_skill_blueprint(item, module_id="web_fetch")
+                                       for item in provider.__skill_blueprints__)
     custody = dict.fromkeys(_ACTIONS, provider.custody)
     custody["capture_browser_screenshot"] = provider.screenshot_custody
     session = mount_native_tool_provider(
@@ -131,4 +135,4 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
             finally:
                 provider.captures.discard(tuple(provider.captures.pending))
 
-    return replace(session, close=close, artifact_consumer=("capture_browser_screenshot", provider.bind_artifacts))
+    return replace(session, close=close, publication=publication, artifact_consumer=("capture_browser_screenshot", provider.bind_artifacts))

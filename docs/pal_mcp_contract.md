@@ -317,5 +317,9 @@ bound RPCs. The Manager checks the ID under the server lock before stdio
 dispatch. A stale request is rejected with a not-started effect. Attachment
 IDs are internal to the Manager and its plugin.
 
-Rendering a prompt is available. Registering it as a declared skill still
-requires the plugin skill publication path.
+The MCP plugin publishes each prompt manual with the corresponding
+render tool. Skill observes the same generation for search, read and
+explicit injection. A prompt manual identifies the external source and
+the render action. Discovering or injecting the manual never calls the
+external prompt service. Detaching or quarantining a server withdraws
+both the render tool and its declaration.
