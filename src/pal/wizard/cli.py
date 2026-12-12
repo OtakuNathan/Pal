@@ -504,7 +504,7 @@ def run_setup_wizard(*, runtime_root: Path | None = None) -> int:
     # ------------------------------------------------------------------
     # Provision
     # ------------------------------------------------------------------
-    service.initialize_new_resident(runtime_root)
+    service.initialize_new_resident(runtime_root, tools=collected.resident_tools)
     registration = service.provision_runtime(
         display_name=collected.identity.display_name,
         runtime_root=runtime_root,

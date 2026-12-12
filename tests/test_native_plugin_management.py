@@ -491,7 +491,8 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
         server.server_close()
 
 
-def test_installed_composition_from_fresh_wizard():
+@pytest.mark.parametrize("enabled", [False, True])
+def test_installed_composition_from_fresh_wizard(enabled):
     import subprocess
     from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
 
@@ -515,6 +516,7 @@ from pathlib import Path
 import json, sys
 from unittest.mock import patch
 from pal.wizard import cli
+from pal.wizard.resident_tools import ResidentTools
 from pal.wizard.prompts import WizardChannel, WizardCollectedData, WizardIdentity, WizardLLMEndpoint
 
 root = Path(sys.argv[1])
@@ -529,9 +531,11 @@ data = WizardCollectedData(
     WizardIdentity("Fixture", "en", None, None, [], "UTC"), [endpoint],
     WizardChannel("socket_default", "socket", str(root / "pal.sock")), endpoint.endpoint_id,
 )
+if sys.argv[3] == "yes":
+    data.resident_tools = ResidentTools(local_execution=True, memory_writes=True)
 with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), patch.object(cli, "_prompt_service_setup", return_value=None):
     sys.exit(cli.run_setup_wizard(runtime_root=root))
-""", root, url], cwd=root, check=True, text=True, input=json.dumps(DECLARATION))
+""", root, url, "yes" if enabled else "no"], cwd=root, check=True, text=True, input=json.dumps(DECLARATION))
             with installed_services(root, url, restart=True, public_cli=True):
                 frames = _send_socket_turn(root / "pal.sock", "Check fresh setup.", "first")
                 assert "Ready." in str(frames), frames
@@ -539,6 +543,10 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
                 assert '"items":[]' in _message_texts(requests[1])
                 names = {tool["function"]["name"] for tool in requests[0].get("tools", [])}
                 assert {"recall_memory", "list_proactive_tasks", "upsert_checklist"} <= names
+                optional = {"read_file", "write_file", "edit_file", "run_shell",
+                            "remember_memory", "update_memory", "forget_memory"}
+                assert names & optional == (optional if enabled else set())
+                assert requests[0]["tools"] == requests[1]["tools"]
     finally:
         server.shutdown()
         server.server_close()

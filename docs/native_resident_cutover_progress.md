@@ -24037,3 +24037,27 @@ The independent release CLI comparisons for effort, restart, Compact
 and switches through Responses, Messages, Chat Completions and
 Interactions passed (iso240/compare.log). The default wizard test
 is recorded separately in iso240/accept.log.
+
+### First-run resident tool selection and paired local measurements
+
+The setup wizard now offers two independent opt-ins for the existing
+execution and memory mutation providers. Neither is selected by default.
+An existing config or plugin directory, prior runtime, or role assignment
+prevents first-run provider selection. The resident still owns invocation
+and delivery. No new control branch, authorization policy or ABI.
+
+146 focused cases passed on Linux, including the private CLI setup with
+both groups on and off, fixed tools through the inventory round, all four
+wizard choices, plugin lifecycle, execution, ownership and import checks.
+The candidate used the iso240 private installation with the wizard sources
+updated in its isolated copy. No live runtime or service was changed.
+
+The paired benchmark with `--with-local-tools --pairs 4 --turns 25`
+used the independent 27874658 checkout and a loopback SSE fixture. Warm
+socket reply p50/p95/p99 in ms was 96.89/150.26/153.46 for Python and
+4.86/5.78/8.06 for Native. Median socket peer RSS was 238.6 vs 161.6 MiB.
+The benchmark overlapped focused tests. It excludes sidecars and real
+inference. Both lists had 19 aliases. Native renames read_tool to man_tool,
+adds read_result_snapshot and still lacks show_emotion. Median re-encoded
+request sizes differed (66551 vs 52673 bytes). This measures the candidate
+configurations and cannot isolate language speedup or prove full parity.

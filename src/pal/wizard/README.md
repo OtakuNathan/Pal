@@ -113,3 +113,13 @@ provider selection, including an intentionally absent provider file.
 Narrow LLM setup and upgrades do not enable providers. Existing runtimes
 missing their committed Memory binding still need offline repair before
 native startup. Setup never synthesizes a replacement for that binding.
+
+## First-run resident tools
+
+On a new root the setup wizard offers two independent choices, both off
+by default. Local execution enables file reads, edits, writes and local
+commands with the service user's permissions. Memory writes enable
+remember, update and forget. The wizard records accepted providers in
+`config/native_tool_providers.json` before creating the runtime database.
+Re-running setup preserves the existing provider selection, including an
+intentionally absent manifest. Role roots keep their own capability lists.

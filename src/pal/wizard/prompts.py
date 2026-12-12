@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from pal.wizard.resident_tools import ResidentTools, can_select_tools
 from pal.wizard.config_file import DEFAULT_MEMORY_EMBEDDING_MODEL
 
 
@@ -233,6 +234,7 @@ class WizardCollectedData:
     channel: WizardChannel
     active_endpoint_id: str
     memory_embedding: WizardMemoryEmbedding = field(default_factory=WizardMemoryEmbedding)
+    resident_tools: ResidentTools | None = None
 
 
 @dataclass(frozen=True)
@@ -963,6 +965,9 @@ def prompt_review(data: WizardCollectedData, runtime_root: Path) -> bool:
         print(f"  Recovery:    socket ({recovery_socket_path})")
 
     print()
+    if data.resident_tools is not None:
+        print(f"  Local file and shell tools enabled = {data.resident_tools.local_execution}")
+        print(f"  Memory write tools enabled = {data.resident_tools.memory_writes}")
     mem = data.memory_embedding
     if mem.remote_ollama_base_urls:
         print(f"  Embedding:   remote Ollama -> local fallback ({mem.model_name})")
@@ -1010,6 +1015,14 @@ def run_interactive_wizard(
         active_endpoint_id=active_endpoint_id,
         memory_embedding=memory_embedding,
     )
+
+    if current is None and can_select_tools(runtime_root):
+        data.resident_tools = ResidentTools(
+            local_execution=ask_yes_no(
+                "  Allow Pal to read and edit files and run local commands as the service user?", False),
+            memory_writes=ask_yes_no(
+                "  Allow Pal to remember, update and forget memory entries?", False),
+        )
 
     if not prompt_review(data, runtime_root):
         print("\n  Setup cancelled.")

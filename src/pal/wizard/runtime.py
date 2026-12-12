@@ -21,6 +21,7 @@ from pal.skill import SkillModel
 from pal.web_search import WebSearchProviderModel, WebSearchProviderRepository
 from pal.channel.models import ChannelEndpointModel
 from pal.core.runtime_config import RuntimeConfig
+from pal.wizard.resident_tools import ResidentTools, can_select_tools, new_resident_root
 from pal.wizard.contracts import PalRegistration, ProvisionedRuntime, RuntimeLaunchSpec, WizardServicePort
 
 
@@ -147,7 +148,7 @@ class WizardService(WizardServicePort):
     def register(self, registration: PalRegistration) -> None:
         self.registrations.append(registration)
 
-    def initialize_new_resident(self, runtime_root: Path) -> None:
+    def initialize_new_resident(self, runtime_root: Path, *, tools: ResidentTools | None = None) -> None:
         """Prepare first-run storage and explicit first-party imports before DB creation."""
         import json
         import os
@@ -155,18 +156,15 @@ class WizardService(WizardServicePort):
         from pal.memory.storage import MemoryStorage
 
         runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        entries = {entry.name for entry in runtime_root.iterdir()}
-        if ("role_pack.json" in entries or "memory" in entries
-                or any(name.endswith(".sqlite3") for name in entries)
-                or "PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN" in os.environ):
+        if not new_resident_root(runtime_root):
             return
-        # An operator-managed tree can intentionally have no providers.
-        if not entries.intersection({"plugins", "config"}):
+        if can_select_tools(runtime_root):
+            modules = DEFAULT_RESIDENT_TOOL_PROVIDERS + (tools.modules() if tools else ())
             with TemporaryDirectory(dir=runtime_root) as stage:
                 staged = Path(stage) / "config"
                 staged.mkdir(mode=0o700)
                 with (staged / "native_tool_providers.json").open("x", encoding="utf-8") as stream:
-                    json.dump({"modules": DEFAULT_RESIDENT_TOOL_PROVIDERS}, stream, indent=2)
+                    json.dump({"modules": modules}, stream, indent=2)
                     stream.flush()
                     os.fsync(stream.fileno())
                 staged.rename(runtime_root / "config")
