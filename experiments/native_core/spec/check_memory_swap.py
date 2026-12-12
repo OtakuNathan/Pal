@@ -232,6 +232,8 @@ def main() -> int:
         check(custody, "generation_background_custody", support=generation_background)
         source = custody.read_text()
         for name, action, guard, substitute, invariant in (
+            ("generation_review_unheld", "StartReview", "hold'=TRUE", "hold'=FALSE", "ReviewCustody"),
+            ("generation_review_after_stop", "SubmitReview", r"/\ ~stop", "", "NoFinalizeAfterStop"),
             ("generation_bg_unheld", "Inspect", "hold'=TRUE", "hold'=FALSE", "FinalCustody"),
             ("generation_bg_copy_before_notice", "Notice", "notified'=TRUE", "notified'=FALSE", "CopyCustody"),
             ("generation_bg_copy_pause_unjoined", "CopyPause", "copyInFlight'=FALSE", "copyInFlight'=TRUE", "PauseCustody"),

@@ -403,10 +403,23 @@ def test_plugin_candidate_native_publication(reviewed_root, mode):
     driver = _build() / "native_python_channel_driver"
     if not driver.is_file():
         pytest.skip("actual native language worker build not supplied")
-    result = subprocess.run([str(driver), "--swap-worker", str(root), json.dumps(receipt), "generation-reviewed"],
-                            env=_edge_environment(), text=True, capture_output=True, timeout=90)
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    final = json.loads(result.stdout)
+
+    def background(scenario):
+        result = subprocess.run([str(driver), "--swap-worker", str(root), json.dumps(receipt), "generation-bg-" + scenario],
+                                env=_edge_environment(), text=True, capture_output=True, timeout=90)
+        assert result.returncode == 0, (scenario, result.stdout, result.stderr)
+        return json.loads(result.stdout)
+
+    for scenario, diagnostic in (("stop-wait", "Review interrupted before admission"),
+                                 ("refuse", "Review submission refused"),
+                                 ("wrong", "Reviewed generation identity mismatch"),
+                                 ("stop", "Review interrupted before publication"),
+                                 ("keep", "")):
+        held = scenario != "stop-wait"
+        assert background(scenario) == {"claimed": held, "released": held, "error": diagnostic}
+        assert storage.current() == "initial" and not storage.is_frozen("initial")
+        assert catalog.inspect("status", run)["status"] == "publishing"
+    final = background("publish")
     assert final["released"] and final["stage"] == 1 and final["publication"] == 1, final
     assert storage.current() == candidate.candidate and storage.is_retired("initial")
     assert catalog.inspect("status", run)["status"] == "completed"

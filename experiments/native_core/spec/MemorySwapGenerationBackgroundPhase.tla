@@ -4,14 +4,18 @@
 
 VARIABLES state, event
 
-States == {"Idle", "Admitting", "Copying", "Notice", "Waiting", "Claiming", "InspectingNotice", "DeliveringNotice", "Finalizing", "Releasing", "Pausing", "Aborting"}
-Events == {"Begin", "Admitted", "Copied", "Notified", "Claim", "Retry", "Claimed", "DeliverNotice", "NoticeJoined", "Join", "Pause", "Abort", "Done"}
+States == {"Idle", "Admitting", "Copying", "Notice", "Waiting", "Claiming", "Reviewing", "InspectingNotice", "DeliveringNotice", "Finalizing", "Releasing", "Pausing", "Aborting"}
+Events == {"Begin", "ScheduleReview", "Review", "Reviewed", "Admitted", "Copied", "Notified", "Claim", "Retry", "Claimed", "DeliverNotice", "NoticeJoined", "Join", "Pause", "Abort", "Done"}
 AllowedTerminals == {}
 
 Init == state = "Idle" /\ event = "NONE"
 
 Next ==
   \/ /\ state = "Idle" /\ state' = "Admitting" /\ event' = "Begin"
+  \/ /\ state = "Idle" /\ state' = "Waiting" /\ event' = "ScheduleReview"
+  \/ /\ state = "Claiming" /\ state' = "Reviewing" /\ event' = "Review"
+  \/ /\ state = "Reviewing" /\ state' = "Finalizing" /\ event' = "Reviewed"
+  \/ /\ state = "Reviewing" /\ state' = "Releasing" /\ event' = "Join"
   \/ /\ state = "Admitting" /\ state' = "Notice" /\ event' = "Admitted"
   \/ /\ state = "Admitting" /\ state' = "Aborting" /\ event' = "Abort"
   \/ /\ state = "Admitting" /\ state' = "Idle" /\ event' = "Done"

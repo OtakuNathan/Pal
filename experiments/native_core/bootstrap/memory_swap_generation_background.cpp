@@ -48,6 +48,9 @@ struct GenerationBackground::Impl {
   Idle idle;
   Fatal fatal;
   AdmissionDone admission_reply;
+  std::optional<Review> review;
+  ReviewResult review_result{ReviewFailure{"Review interrupted before admission"}};
+
   Done pause_reply;
   std::optional<g::Admitted> admitted;
   std::optional<g::Prepared> prepared;
@@ -93,7 +96,14 @@ struct GenerationBackground::Impl {
     auto joined = std::exchange(released, false);
     auto lost = std::exchange(final_work_lost, false);
     auto skip = std::exchange(pausing, false) || stopping;
-    if(notify && final) final(std::move(key), std::move(result), bound && !lost, joined && !lost, skip);
+    if(review) {
+      auto done = std::move(review->done);
+      review.reset();
+      if(result) review_result.outcome = std::move(*result);
+      review_result.mounted = bound && !lost;
+      review_result.released = joined;
+      done(std::move(review_result));
+    } else if(notify && final) final(std::move(key), std::move(result), bound && !lost, joined && !lost, skip);
     if(stopping) close_timer();
     if(idle) idle();
   }
@@ -124,14 +134,40 @@ struct GenerationBackground::Impl {
     move<E::Notified>();
     dispatch(CopyGeneration{std::move(work)});
   }
+  Enqueue reviewed(std::uint64_t ticket, ReviewReply reply) noexcept {
+    if(!review || phase.state() != S::Reviewing || ticket != notice_sequence) return Enqueue::invalid;
+    if(auto* candidate = std::get_if<Candidate>(&reply)) {
+      if(stopping || closing()) review_result.outcome = ReviewFailure{"Review interrupted before publication"};
+      else if(candidate->evidence.run != review->run || candidate->generation.empty() || candidate->generation == review->source)
+        review_result.outcome = ReviewFailure{"Reviewed generation identity mismatch"};
+      else {
+        move<E::Reviewed>();
+        dispatch(g::Reviewed{root, review->source, std::move(candidate->generation), std::move(candidate->evidence), std::move(review->facet)});
+        return Enqueue::queued;
+      }
+    } else if(auto* failure = std::get_if<ReviewFailure>(&reply)) review_result.outcome = std::move(*failure);
+    else review_result.outcome = Unchanged{};
+    move<E::Join>();
+    release_hold();
+    return Enqueue::queued;
+  }
   void claim_done(ControlClaimReceipt receipt) noexcept {
     if(phase.state() != S::Claiming) std::terminate();
     if(auto* value = std::get_if<ControlClaimed>(&receipt)) {
       hold = value->owner;
+      if(review) review_result.claimed = true;
       if(closing()) stopping = true;
       if(stopping || pause_reply) {
         move<E::Join>();
         return release_hold();
+      }
+      if(review) {
+        move<E::Review>();
+        auto start = std::move(review->start);
+        const auto ticket = notice_sequence;
+        const auto result = start(ticket);
+        if(result != Enqueue::queued) reviewed(ticket, ReviewFailure{"Review submission refused", static_cast<int>(result)});
+        return;
       }
       move<E::Claimed>();
       return dispatch(InspectNoticeRoute{root});
@@ -139,6 +175,7 @@ struct GenerationBackground::Impl {
     move<E::Retry>();
     if(pause_reply) return pause_work();
     if(stopping || std::get<ControlRefused>(receipt).reason == ControlUnavailable::closing) {
+      if(review) return terminal();
       auto work = std::move(*prepared);
       return abort(std::move(work), "Migration interrupted; resume this job");
     }
@@ -205,6 +242,7 @@ struct GenerationBackground::Impl {
   void tick() noexcept {
     if(phase.state() == S::Releasing) return release_hold();
     if(phase.state() != S::Waiting) return;
+    if(review && (stopping || closing())) return terminal();
     if(stopping) {
       if(pause_reply) return pause_work();
       auto work = std::move(*prepared);
@@ -216,6 +254,10 @@ struct GenerationBackground::Impl {
     auto accepted = claim(ReceiptSink<ControlClaimReceipt>([this](ControlClaimReceipt value) noexcept { claim_done(std::move(value)); }));
     if(accepted != Enqueue::queued) {
       move<E::Retry>();
+      if(review && accepted != Enqueue::full) {
+        review_result.outcome = ReviewFailure{"Maintenance admission refused", static_cast<int>(accepted)};
+        return terminal();
+      }
       arm();
     }
   }
@@ -276,6 +318,7 @@ struct GenerationBackground::Impl {
     case S::InspectingNotice:
       return inspect_notice(std::move(receipt));
     case S::Finalizing: {
+      if(review) review_result.work_error = receipt.work_error;
       if(receipt.generation) completed = std::move(receipt.generation);
       if(receipt.work_error || !completed) {
         final_work_lost = true;
@@ -339,8 +382,22 @@ Enqueue GenerationBackground::start(Command command, std::string id, AdmissionDo
   impl_->dispatch(std::move(command));
   return Enqueue::queued;
 }
+Enqueue GenerationBackground::schedule_review(Review request) noexcept {
+  if(!valid() || impl_->stopping || impl_->closing()) return Enqueue::closed;
+  if(impl_->busy()) return Enqueue::full;
+  if(request.run.empty() || request.source.empty() || !request.facet || !request.start || !request.done ||
+     impl_->notice_sequence == std::numeric_limits<std::uint64_t>::max())
+    return Enqueue::invalid;
+  ++impl_->notice_sequence;
+  impl_->review.emplace(std::move(request));
+  impl_->review_result = ReviewResult{ReviewFailure{"Review interrupted before admission"}};
+  impl_->move<Impl::E::ScheduleReview>();
+  impl_->arm();
+  return Enqueue::queued;
+}
+Enqueue GenerationBackground::reviewed(std::uint64_t ticket, ReviewReply reply) noexcept { return impl_->reviewed(ticket, std::move(reply)); }
 Enqueue GenerationBackground::pause(std::string id, Done done) noexcept {
-  if(impl_->stopping || !impl_->busy() || id != impl_->id || impl_->pause_reply || !done) return Enqueue::full;
+  if(impl_->review || impl_->stopping || !impl_->busy() || id != impl_->id || impl_->pause_reply || !done) return Enqueue::full;
   auto phase = impl_->phase.state();
   if(phase == Impl::S::Admitting || phase == Impl::S::Aborting || phase == Impl::S::Pausing) return Enqueue::full;
   impl_->pause_reply = std::move(done);
@@ -356,6 +413,7 @@ void GenerationBackground::stop() noexcept {
     auto work = std::move(impl_->admitted->work);
     impl_->abort(std::move(work), "Migration interrupted; resume this job");
   } else if(phase == Impl::S::Waiting) {
+    if(impl_->review) return impl_->terminal();
     auto work = std::move(*impl_->prepared);
     impl_->abort(std::move(work), "Migration interrupted; resume this job");
   }

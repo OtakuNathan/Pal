@@ -2,7 +2,7 @@
 #include "native_tool_execution.hpp"
 #include "../history/memory_recall.hpp"
 #include "python_human_queue.hpp"
-#include "memory_swap_work.hpp"
+#include "memory_swap_generation_background.hpp"
 #include "runtime_root_lease.hpp"
 #include <uv.h>
 #include <Python.h>
@@ -74,15 +74,84 @@ int swap_worker(std::string root, std::string id, std::string mode) {
       if(!receipt.is_object() || !receipt.contains("cursor") || !receipt["cursor"].is_number_unsigned()) return false;
       for(auto key : {"candidate", "run", "report", "before", "after"})
         if(!receipt.contains(key) || !receipt[key].is_string()) return false;
-      return step(
-          n::memory::swap_generation::Reviewed{root,
-                                               selected->generation,
-                                               receipt["candidate"].get<std::string>(),
-                                               {receipt["run"].get<std::string>(), receipt["report"].get<std::string>(), receipt["before"].get<std::string>(),
-                                                receipt["after"].get<std::string>(), receipt["cursor"].get<std::uint64_t>()},
-                                               factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})});
+      using Owner = w::GenerationBackground;
+      Owner::Candidate candidate{receipt["candidate"].get<std::string>(),
+                                 {receipt["run"].get<std::string>(), receipt["report"].get<std::string>(), receipt["before"].get<std::string>(),
+                                  receipt["after"].get<std::string>(), receipt["cursor"].get<std::uint64_t>()}};
+      auto facet = factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation});
+      if(mode == "generation-reviewed")
+        return step(
+            n::memory::swap_generation::Reviewed{root, selected->generation, std::move(candidate.generation), std::move(candidate.evidence), std::move(facet)});
+      unsigned claims = 0, releases = 0, mounts = 0, terminal = 0;
+      bool held = false, broken = false;
+      std::uint64_t ticket = 0;
+      std::optional<Owner::ReviewResult> result;
+      Owner owner(
+          loop, root,
+          [&](n::ReceiptSink<n::ControlClaimReceipt> sink) {
+            if(++claims == 1) return n::Enqueue::full;
+            held = true;
+            if(sink(n::ControlClaimed{{71, n::ControlWorkKind::memory_maintenance}}) != n::ReceiptDelivery::delivered) broken = true;
+            return n::Enqueue::queued;
+          },
+          [&](n::ControlLease hold, n::ReceiptSink<n::ControlReleaseDisposition> sink) {
+            if(!held || hold.reference != 71) broken = true;
+            if(++releases == 1) return n::Enqueue::full;
+            held = false;
+            if(sink(n::ControlReleaseDisposition::released) != n::ReceiptDelivery::delivered) broken = true;
+            return n::Enqueue::queued;
+          },
+          [] { return true; }, [] { return false; },
+          [&](auto, auto) {
+            broken = true;
+            return false;
+          },
+          [&](auto const&) {
+            ++mounts;
+            return held;
+          },
+          [&](auto...) { broken = true; }, [] {}, [&] { broken = true; });
+      auto run = candidate.evidence.run;
+      if(owner.schedule_review({run, selected->generation, std::move(facet),
+                                [&](std::uint64_t key) {
+                                  if(!held || ticket) broken = true;
+                                  ticket = key;
+                                  return mode == "generation-bg-refuse" ? n::Enqueue::full : n::Enqueue::queued;
+                                },
+                                [&](Owner::ReviewResult receipt) {
+                                  ++terminal;
+                                  result.emplace(std::move(receipt));
+                                }}) != n::Enqueue::queued)
+        return false;
+      if(owner.schedule_review({}) != n::Enqueue::full) broken = true;
+      if(mode == "generation-bg-stop-wait") owner.stop();
+      while(!ticket && !result) uv_run(&loop, UV_RUN_ONCE);
+      if(ticket && mode != "generation-bg-refuse") {
+        if(owner.reviewed(ticket + 1, Owner::Unchanged{}) != n::Enqueue::invalid) broken = true;
+        if(mode == "generation-bg-stop") owner.stop();
+        if(mode == "generation-bg-wrong") candidate.evidence.run += "wrong";
+        Owner::ReviewReply reply = std::move(candidate);
+        if(mode == "generation-bg-keep") reply = Owner::Unchanged{};
+        if(owner.reviewed(ticket, std::move(reply)) != n::Enqueue::queued || owner.reviewed(ticket, Owner::Unchanged{}) != n::Enqueue::invalid) broken = true;
+      }
+      while(!result) uv_run(&loop, UV_RUN_ONCE);
+      owner.stop();
+      uv_run(&loop, UV_RUN_DEFAULT);
+      const bool started = mode != "generation-bg-stop-wait";
+      if(broken || held || owner.busy() || terminal != 1 || claims != (started ? 2u : 0u) || releases != claims || result->claimed != started ||
+         result->released != started || result->work_error)
+        return false;
+      if(mode != "generation-bg-publish") {
+        auto* failure = std::get_if<Owner::ReviewFailure>(&result->outcome);
+        return !mounts && !result->mounted && (failure || std::holds_alternative<Owner::Unchanged>(result->outcome)) &&
+               output({{"claimed", result->claimed}, {"released", result->released}, {"error", failure ? failure->diagnostic : ""}});
+      }
+      if(mounts != 1 || !result->mounted || !std::holds_alternative<n::memory::swap_generation::Result>(result->outcome)) return false;
+      joined.emplace();
+      joined->generation = std::move(std::get<n::memory::swap_generation::Result>(result->outcome));
+      return true;
     };
-    const bool is_review = mode == "generation-reviewed";
+    const bool is_review = mode == "generation-reviewed" || mode.starts_with("generation-bg-");
     bool ok = is_review                  ? reviewed()
               : mode == "generation-new" ? step(w::CreateGeneration{root, selected->generation, "sqlite_vec_l3", "sqlite_vec_l3",
                                                                     factory->make_swap_generation({root, "sqlite_vec_l3", selected->generation})})
@@ -102,8 +171,8 @@ int swap_worker(std::string root, std::string id, std::string mode) {
            {"released", r.release && r.release->stage == n::memory::active_fence::Stage::complete},
            {"work_error", joined->work_error}});
     };
-    if(ok) ok = present(is_review ? "final" : "prepared");
-    if(ok && joined->generation->next && mode != "generation-pause") {
+    if(ok && (!is_review || joined)) ok = present(is_review ? "final" : "prepared");
+    if(ok && joined && joined->generation->next && mode != "generation-pause") {
       if(mode == "generation-wait") {
         char buffer[32]{};
         ok = std::fgets(buffer, sizeof(buffer), stdin) != nullptr;

@@ -23318,3 +23318,35 @@ The four candidate cases also passed separately under isolated Python
 using the installed wheel. Iso202 had failed dynamic access inventory
 before the explicit field comparison. No native topology changed.
 Source gate no_known_blockers, release_ready=false. No activation.
+
+### Exclusive generation review lane (iso205)
+
+GenerationBackground now admits a second operation on its existing
+configuration loop. Reviewed work waits for idle and an exclusive memory
+claim before lending a ticket to the reviewer. The host supplies the
+root, source generation and physical provider. Review replies contain
+only candidate evidence, an unchanged result or a failure. A matching
+ticket is consumable once. A claimed review remains owned through
+shutdown until its reply arrives. Shutdown before publication, wrong
+run identity, unchanged work and submission refusal all bypass the
+publisher. A valid proposal enters the existing FF finalizer, mount and
+release path without replaying ordinary migration copies.
+
+The Python channel driver uses real candidate storage and publication
+with injected maintenance and mount callbacks. It forces backpressure
+on both claim and release, exercises shutdown while waiting and while
+reviewing, rejects stale and duplicate tickets and checks for one terminal
+receipt. Installed launch, plugin pinning, scheduling and the connection
+to resident maintenance callbacks for this new operation remain open.
+
+The Jacquard relation and custody TLC checks passed, including 116
+distinct custody states and both additional expected counterexamples
+(missing review hold and publication after stop). Full check_memory_swap
+also verified 2816 transition/guard observations on the swap store driver.
+Evidence under build/cutover-ci-659cf5c3/swap-review-tlc-kClR3m.
+
+51 focused tests passed, covering generation workers, installed common
+and cross-provider migration and Dreaming controls. Formal inventory
+passed. Source gate no_known_blockers, release_ready=false. Binary SHA-256
+631b3f31ab11ccee66572541bf7b959dccc310d4d99e61099bd1b482cc761915.
+No production activation.

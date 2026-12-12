@@ -7,6 +7,29 @@ class GenerationBackground final {
   std::unique_ptr<Impl> impl_;
 
 public:
+  struct Candidate {
+    std::string generation;
+    memory::publication::ReviewedCandidate evidence;
+  };
+  struct Unchanged {};
+  struct ReviewFailure {
+    std::string diagnostic;
+    int code = 0;
+  };
+  using ReviewReply = std::variant<ReviewFailure, Unchanged, Candidate>;
+  using ReviewStart = std::function<Enqueue(std::uint64_t)>;
+  struct ReviewResult {
+    std::variant<ReviewFailure, Unchanged, memory::swap_generation::Result> outcome;
+    bool claimed = false, mounted = false, released = false;
+    int work_error = 0;
+  };
+  using ReviewDone = std::function<void(ReviewResult)>;
+  struct Review {
+    std::string run, source;
+    std::unique_ptr<memory::swap_facet::Operation> facet;
+    ReviewStart start;
+    ReviewDone done;
+  };
   using Notice = std::function<void(bool)>;
   using AdmissionDone = std::function<void(Receipt, Notice)>;
   using DeliverNotice = std::function<bool(channel::UserRoute, Notice)>;
@@ -26,6 +49,10 @@ public:
   bool busy() const noexcept;
   bool running(std::string_view) const noexcept;
   Enqueue start(Command, std::string id, AdmissionDone) noexcept;
+  // Both operations run on the configuration loop. An accepted start owns
+  // one ticket until reviewed() joins it, including during shutdown.
+  Enqueue schedule_review(Review) noexcept;
+  Enqueue reviewed(std::uint64_t ticket, ReviewReply) noexcept;
   Enqueue pause(std::string id, Done) noexcept;
   void stop() noexcept;
 };
