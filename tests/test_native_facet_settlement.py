@@ -175,3 +175,42 @@ def test_an_effect_without_idempotency_mounts_only_with_its_custody_whatever_it_
         assert isinstance(poked, FacetToolOutcome) and poked.ok is True and poked.delivery is None and poked.structured == {"poked": True}
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("issue", ["structured", "content", "context", "abort", "retired"])
+def test_unpublishable_reply_releases_delivery_once(tmp_path, monkeypatch, issue):
+    from pal.execution import native_tool_facet as facet
+
+    root = str(tmp_path)
+    calls = []
+
+    def abort():
+        calls.append("abort")
+        if issue == "abort":
+            raise RuntimeError("private provider detail")
+
+    def handler(args, context):
+        if issue == "retired":
+            assert facet.close_tool_facet(root) == 0
+        return FacetToolOutcome(
+            True, "\ud800" if issue == "content" else "text",
+            structured={"value": float("nan")} if issue == "structured" else {},
+            contexts=(facet.FacetToolContext("body", "reference", {"bad": object()}),) if issue in {"context", "abort"} else (),
+            delivery=facet.FacetDeliveryHandle(abort=abort),
+        )
+
+    def load(session):
+        descriptor = FacetToolDescriptor("read", "fixture.read", "read", {})
+        session.tools["read"] = facet._RegisteredTool(descriptor, handler)
+
+    monkeypatch.setattr(facet, "_load_declared_providers", load)
+    assert facet.open_tool_facet(root) == 0
+    try:
+        reply = facet.invoke_tool_facet(root, ("turn", "call", "read", "fixture.read", "{}", "direct", 0, 0, 1))
+        assert reply[0] is False and reply[11] is None
+        assert ("abort failed" in reply[6]) == (issue == "abort")
+        assert "private provider detail" not in reply[6]
+        assert calls == ["abort"]
+    finally:
+        assert facet.close_tool_facet(root) == 0
+    assert calls == ["abort"]

@@ -7,6 +7,7 @@ boundary checks, and delivery settlement tokens per opened runtime root.
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 import asyncio
@@ -77,7 +78,7 @@ class FacetToolContext:
             raise ValueError("tool context semantic_kind must be non-empty")
 
     def as_tuple(self) -> FacetToolContextTuple:
-        return (self.content, self.semantic_kind, json.dumps(dict(self.metadata), ensure_ascii=False, sort_keys=True), tuple(self.artifact_ids))
+        return (self.content, self.semantic_kind, json.dumps(dict(self.metadata), ensure_ascii=False, sort_keys=True, allow_nan=False), tuple(self.artifact_ids))
 
 
 @dataclass
@@ -125,7 +126,7 @@ class _RootToolSession:
     expose_discovery_builtins: bool = False
     tools: dict[str, _RegisteredTool] = field(default_factory=dict)
     approval_policy: FacetApprovalPolicy | None = None
-    lifecycle_events: list[tuple[int, str]] = field(default_factory=list)
+    lifecycle_events: deque[tuple[int, str]] = field(default_factory=lambda: deque(maxlen=256))
     deliveries: dict[str, FacetDeliveryHandle] = field(default_factory=dict)
     # The turns this facet has begun and not ended, and the scope it files a turn's data under.
     active_turns: set[str] = field(default_factory=set)
@@ -305,29 +306,44 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
         err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
         return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, ())
 
-    structured_json = json.dumps(outcome.structured) if outcome.structured is not None else ""
-    token: str | None = None
-    if outcome.delivery is not None:
-        token = f"deliv-{uuid.uuid4().hex}"
+    # Validate the complete Portal reply before publishing a delivery token.
+    # A failed conversion must leave no reservation for a future turn to find.
+    delivery = outcome.delivery
+    diagnostic = "tool facet reply encoding failed"
+    try:
+        structured_json = json.dumps(outcome.structured, allow_nan=False, ensure_ascii=False) if outcome.structured is not None else ""
+        contexts = tuple(context.as_tuple() for context in outcome.contexts)
+        status = outcome.status or ("ok" if outcome.ok else "error")
+        provider_id = outcome.provider_id or registered.descriptor.provider_id
+        for field_value in (status, outcome.content, structured_json, provider_id):
+            field_value.encode("utf-8")
+        for optional in (outcome.stagnation_structured_json, outcome.stagnation_text):
+            if optional is not None:
+                optional.encode("utf-8")
+        for content, semantic_kind, metadata, artifacts in contexts:
+            for text in (content, semantic_kind, metadata, *artifacts):
+                text.encode("utf-8")
+        token = f"deliv-{uuid.uuid4().hex}" if delivery is not None else None
+        reply: ToolFacetReply = (
+            True, bool(outcome.ok), status, outcome.content, structured_json, provider_id, "",
+            bool(outcome.stop_after_batch), bool(outcome.finalization_required),
+            outcome.stagnation_structured_json, outcome.stagnation_text, token, contexts,
+        )
+        if token is None or delivery is None:
+            return reply
         with _LOCK:
-            session.deliveries[token] = outcome.delivery
-    status = outcome.status or ("ok" if outcome.ok else "error")
-    provider_id = outcome.provider_id or registered.descriptor.provider_id
-    return (
-        True,
-        bool(outcome.ok),
-        status,
-        outcome.content,
-        structured_json,
-        provider_id,
-        "",
-        bool(outcome.stop_after_batch),
-        bool(outcome.finalization_required),
-        outcome.stagnation_structured_json,
-        outcome.stagnation_text,
-        token,
-        tuple(context.as_tuple() for context in outcome.contexts),
-    )
+            if _SESSIONS.get(key) is session:
+                session.deliveries[token] = delivery
+                return reply
+        diagnostic = "tool facet retired before delivery"
+    except Exception as exc:
+        diagnostic += f" ({type(exc).__name__})"
+    if delivery is not None and delivery.abort is not None:
+        try:
+            delivery.abort()
+        except Exception:
+            diagnostic += "; unpublished delivery abort failed"
+    return (False, False, "error", "", "", "python.tool_facet", diagnostic, False, False, None, None, None, ())
 
 
 def lifecycle_tool_facet(root: str, kind: int, turn_id: str) -> int:

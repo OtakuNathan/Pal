@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
 #include "../../../experiments/native_core/bootstrap/native_tool_execution.hpp"
@@ -347,9 +348,11 @@ void test_pure_native_discovery_and_execution(std::string const& lib_dir) {
     }
     if(round == 3) {
       saw_man = body.find("native:math.calc") != std::string::npos;
-      return completion_calls("cmpl-3",
-                              {{"c3", "call_tool", R"({"alias":"secret_calc","arguments":{"a":19,"b":23}})"}, {"c4", "native_ping", R"({"msg":"hello"})"}});
+      return completion_calls("cmpl-3", {{"c3", "call_tool", R"({"alias":"secret_calc","arguments":{"a":19,"b":23}})"},
+                                         {"c4", "native_ping", R"({"msg":"hello"})"},
+                                         {"malformed", "call_tool", R"({"alias":"secret_calc","arguments":[]})"}});
     }
+    check(body.find("invalid_arguments") != std::string::npos);
     saw_calc = body.find("42") != std::string::npos;
     saw_ping = body.find("pong:hello") != std::string::npos;
     return completion_text("cmpl-4", "Answer is 42 and pong:hello.");
@@ -577,6 +580,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       return m;
     }
     b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
+      if(req.call_id == "cf1") check(req.arguments_json == R"({"msg":"中文"})");
       if(std::this_thread::get_id() != loop_thread_) stats_.ran_off_loop.store(true, std::memory_order_release);
       auto current = std::this_thread::get_id();
       if(stats_.worker_thread == std::thread::id{}) stats_.worker_thread = current;
@@ -612,7 +616,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   bool saw_truncated = false, saw_unknown_err = false;
   LoopbackModelServer server([&](std::string const& body) {
     ++round;
-    if(round == 1) return completion_calls("f1", {{"cf1", "big_facet", "{}"}, {"cf2", "ghost_tool", "{}"}});
+    if(round == 1) return completion_calls("f1", {{"cf1", "big_facet", R"({"msg":"中文"})"}, {"cf2", "ghost_tool", "{}"}});
     saw_truncated =
         body.find("HEAD-") != std::string::npos && body.find("-TAIL") != std::string::npos && body.find("[truncated by native execution]") != std::string::npos;
     saw_unknown_err = body.find("unknown_tool") != std::string::npos;
@@ -637,6 +641,10 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
     options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), reused);
+    options.snapshot_root = dir + "/not-a-directory";
+    int occupied = ::open(options.snapshot_root.c_str(), O_CREAT | O_WRONLY | O_EXCL, 0600);
+    check(occupied >= 0 && ::close(occupied) == 0);
+    options.max_inline_chars = 128;
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     unsigned completed = 0;
     for(unsigned index = 0; index < 3; ++index) {
@@ -644,7 +652,8 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
                               [&](b::ToolCallOutcome result) {
                                 auto value = take<b::ToolCallResult>(std::move(result));
                                 check(value.commit_delivery());
-                                value.acknowledge();
+                                check(value.acknowledge());
+                                check(value.result.value.ok && value.result.value.content.find("snapshot unavailable") != std::string::npos);
                                 ++completed;
                               }) == n::Enqueue::queued);
       uv_run(&loop, UV_RUN_DEFAULT);
@@ -733,7 +742,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
 void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_dir) {
   auto dir = make_temp_dir("snapshot-spill");
   auto snap_dir = (std::filesystem::path(dir) / "data/result-snapshots").string();
-  const std::string payload = "BEGIN-" + std::string(200, 'A') + "-SECRET_MIDDLE_TOKEN-" + std::string(200, 'Z') + "-END";
+  const std::string payload = "中😀" + std::string(199, 'A') + "-SECRET_MIDDLE_TOKEN-" + std::string(200, 'Z') + "-END";
   int round = 0;
   std::string captured_id;
   bool saw_secret_middle = false;
@@ -762,11 +771,19 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
                                        {"cs4", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":-1})"},
                                        {"cs5", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":0})"},
                                        {"cs6", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":"1"})"},
+                                       {"tiny", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":1})"},
+                                       {"mid", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":1})"},
+                                       {"partial", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":5})"},
+                                       {"emoji", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":3,"limit":4})"},
                                        {"cs7", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":18446744073709551615})"}});
     }
     unsigned invalid = 0;
     for(std::size_t pos = 0; (pos = body.find("invalid_arguments", pos)) != std::string::npos; ++pos) ++invalid;
     check(invalid == 4);
+    auto first = body.find("invalid_utf8_boundary");
+    check(first != std::string::npos && body.find("invalid_utf8_boundary", first + 1) != std::string::npos);
+    check(body.find(R"(\"content\":\"中\")") != std::string::npos);
+    check(body.find(R"(\"content\":\"😀\")") != std::string::npos);
     saw_secret_middle = body.find("SECRET_MIDDLE_TOKEN") != std::string::npos;
     saw_traversal_rejected = body.find("invalid_snapshot_id") != std::string::npos;
     return completion_text("sp-3", "Read spilled token cleanly.");

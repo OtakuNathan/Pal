@@ -34,8 +34,8 @@ struct ToolCallResult {
   bool stop_after_batch = false;
   bool finalization_required = false;
   std::function<bool()> commit_delivery;
-  std::function<void()> abort_delivery;
-  std::function<void()> acknowledge;
+  std::function<bool()> abort_delivery;
+  std::function<bool()> acknowledge;
 };
 using ToolCallOutcome = std::variant<ToolCallResult, Fault>;
 

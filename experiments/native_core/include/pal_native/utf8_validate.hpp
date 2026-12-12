@@ -6,6 +6,17 @@
 #include <optional>
 
 namespace pal::native_v1::utf8 {
+inline bool continuation_byte(char byte) noexcept { return (static_cast<unsigned char>(byte) & 0xc0) == 0x80; }
+inline std::size_t prefix_end(std::string_view text, std::size_t end) noexcept {
+  if(end > text.size()) end = text.size();
+  while(end && end < text.size() && continuation_byte(text[end])) --end;
+  return end;
+}
+inline std::size_t suffix_begin(std::string_view text, std::size_t begin) noexcept {
+  while(begin < text.size() && continuation_byte(text[begin])) ++begin;
+  return begin;
+}
+
 inline bool valid_utf8(std::string_view text) noexcept {
   for(std::size_t i = 0; i < text.size();) {
     auto first = static_cast<unsigned char>(text[i++]);

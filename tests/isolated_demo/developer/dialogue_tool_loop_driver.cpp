@@ -477,10 +477,16 @@ b::ToolCallOutcome make_echo_result(b::ToolCallRequest const& req, bool commit_o
     };
   }
   if(aborted_flag) {
-    out.abort_delivery = [aborted_flag]() { *aborted_flag = true; };
+    out.abort_delivery = [aborted_flag]() {
+      *aborted_flag = true;
+      return true;
+    };
   }
   if(acked_flag) {
-    out.acknowledge = [acked_flag]() { *acked_flag = true; };
+    out.acknowledge = [acked_flag]() {
+      *acked_flag = true;
+      return true;
+    };
   }
   return out;
 }
@@ -596,6 +602,44 @@ void test_stagnation_triggers_finalization_and_fallback(std::string const& lib_d
   cleanup_dir(dir);
 }
 
+void test_invalid_result_encoding(std::string const& lib_dir) {
+  auto dir = make_temp_dir("invalid-result");
+  LoopbackModelServer server([&](std::string const&) { return completion_tools_json("cmpl-wire", "", {{"call_wire", R"({"v":"bad"})"}}); });
+  bool committed = false, aborted = false, acked = false;
+  auto res = run_scenario(lib_dir, dir, server.url(), true, [&](b::ToolCallRequest const& req) {
+    auto value = make_echo_result(req, true, &committed, &aborted, &acked);
+    auto& result = std::get<b::ToolCallResult>(value);
+    result.result.structured_json.reset();
+    result.result.value.structured = ir::Json{{"bad", std::string(1, static_cast<char>(0xff))}};
+    return value;
+  });
+  check(!committed && aborted && !acked);
+  check(res.outbox.empty() && res.tool_calls.size() == 1);
+  check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
+  cleanup_dir(dir);
+}
+void test_post_commit_failure(std::string const& lib_dir) {
+  for(bool invalid_context : {true, false}) {
+    auto dir = make_temp_dir("post-commit");
+    LoopbackModelServer server([&](std::string const&) { return completion_tools_json("cmpl-post", "", {{"call_post", R"({"v":"published"})"}}); });
+    bool committed = false, aborted = false;
+    unsigned acked = 0;
+    auto res = run_scenario(lib_dir, dir, server.url(), true, [&](b::ToolCallRequest const& req) {
+      auto value = make_echo_result(req, true, &committed, &aborted);
+      auto& result = std::get<b::ToolCallResult>(value);
+      result.acknowledge = [&]() {
+        ++acked;
+        return invalid_context;
+      };
+      if(invalid_context) result.contexts.push_back({"body", "context", "[]", {}});
+      return value;
+    });
+    check(committed && !aborted && acked == 1);
+    check(res.outbox.empty() && res.tool_calls.size() == 1);
+    check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
+    cleanup_dir(dir);
+  }
+}
 void test_delivery_commit_rollback(std::string const& lib_dir) {
   auto dir = make_temp_dir("rollback");
   LoopbackModelServer server([&](std::string const&) { return completion_tools_json("cmpl-r1", "", {{"call_rb", R"({"v":"failcommit"})"}}); });
@@ -660,8 +704,10 @@ int main(int argc, char** argv) {
   test_interject_between_rounds(lib_dir);
   test_stagnation_triggers_finalization_and_fallback(lib_dir);
   test_delivery_commit_rollback(lib_dir);
+  test_post_commit_failure(lib_dir);
+  test_invalid_result_encoding(lib_dir);
   test_interrupt_drains_accepted_batch(lib_dir);
   test_text_only_still_refuses_tool_calls(lib_dir);
-  std::cout << "native dialogue active tool loop passed (6/6)\n";
+  std::cout << "native dialogue active tool loop passed (8/8)\n";
   return 0;
 }

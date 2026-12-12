@@ -3,6 +3,7 @@
 #include "../kernel/stagnation.hpp"
 #include "../model/human_prompt_debug.hpp"
 #include "pal_native/static_flow.hpp"
+#include "pal_native/json_values.hpp"
 #include <openssl/crypto.h>
 #include <algorithm>
 #include <array>
@@ -758,9 +759,14 @@ class DialogueTextEffects::Impl {
                            std::move(frozen_tools), tools_enabled}));
   }
   void finish_invoke(Ticket ticket, std::string call_id, std::string tool_name, std::size_t part_index, ToolCallOutcome outcome) {
-    if(!on_owner() || !active_ || !pending_) return;
-    auto* work = std::get_if<Request<Invoke>>(&*pending_);
-    if(!work || !same(work->ticket, ticket)) return;
+    if(!on_owner()) return;
+    auto* work = active_ && pending_ ? std::get_if<Request<Invoke>>(&*pending_) : nullptr;
+    if(!work || !same(work->ticket, ticket)) {
+      auto* late = std::get_if<ToolCallResult>(&outcome);
+      if(late && late->abort_delivery && !late->abort_delivery())
+        sink_->diagnose({DialogueCode::stale, FaultKind::transport, "retired tool delivery abort failed"});
+      return;
+    }
     active_->invoking_tool = false;
     if(auto* error = std::get_if<Fault>(&outcome)) return fault_pending(std::move(*error));
     auto result = std::get<ToolCallResult>(std::move(outcome));
@@ -769,19 +775,22 @@ class DialogueTextEffects::Impl {
       if(auto* recorded = std::get_if<DialogueToolRecorded>(&active_->boundary)) return recorded->ticket;
       return {};
     }();
-    if(!batch_ticket || !active_->batch) {
-      if(result.abort_delivery) result.abort_delivery();
-      return fault_pending({FaultKind::stale, Extent::applied, "missing active native tool batch"});
-    }
+    auto abort_unpublished = [&](Fault failure) {
+      if(result.abort_delivery && !result.abort_delivery()) failure.diagnostic += "; tool delivery abort failed";
+      fault_pending(std::move(failure));
+    };
+    if(!batch_ticket || !active_->batch) return abort_unpublished({FaultKind::stale, Extent::applied, "missing active native tool batch"});
     auto now = dialogue_timestamp();
-    if(!now) {
-      if(result.abort_delivery) result.abort_delivery();
-      return fault_pending({FaultKind::unavailable, Extent::applied, "native timestamp unavailable for tool result"});
-    }
+    if(!now) return abort_unpublished({FaultKind::unavailable, Extent::applied, "native timestamp unavailable for tool result"});
+    auto const& value = result.result.value;
+    if(!ir::valid_utf8(value.content) || (value.structured && ir::validate_wire_json(*value.structured)))
+      return abort_unpublished({FaultKind::schema, Extent::applied, "invalid native tool result encoding"});
     const bool tool_ok = result.result.value.ok;
     const bool stop_after_batch = result.stop_after_batch;
     active_->last_tool_name = tool_name;
-    active_->last_tool_summary = result.result.value.content.size() > 200 ? result.result.value.content.substr(0, 200) : result.result.value.content;
+    active_->last_tool_summary = result.result.value.content.size() > 200
+                                     ? result.result.value.content.substr(0, utf8::prefix_end(result.result.value.content, 200))
+                                     : result.result.value.content;
     std::string structured = result.stagnation_structured_json ? std::move(*result.stagnation_structured_json)
                              : result.result.structured_json   ? *result.result.structured_json
                              : result.result.value.structured  ? result.result.value.structured->dump()
@@ -791,16 +800,33 @@ class DialogueTextEffects::Impl {
                                                  turn_guard::ResultFields{tool_ok, {std::move(structured)}, std::move(text)}});
     const bool stagnated = verdict.code == turn_guard::DigestCode::ok && verdict.verdict.kind != turn_guard::Kind::ok;
     auto advice = (result.finalization_required || stagnated) ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop;
-    auto step = owner_->record_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), std::move(result.commit_delivery),
-                                           std::move(result.success_hint), std::move(result.contexts));
+    // record_tool_result invokes commit synchronously after L1 publication.
+    // A later context failure cannot undo that publication.
+    bool published = false;
+    std::function<bool()> commit;
+    if(result.commit_delivery || result.acknowledge || result.abort_delivery)
+      commit = [&]() noexcept {
+        published = !result.commit_delivery || result.commit_delivery();
+        return published;
+      };
+    auto step = owner_->record_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), std::move(commit), std::move(result.success_hint),
+                                           std::move(result.contexts));
+    auto& settle = published ? result.acknowledge : result.abort_delivery;
+    const bool settled = !settle || settle();
+    const char* detail = published ? "tool delivery acknowledgement failed after publication" : "tool delivery abort failed";
     if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) {
       active_->boundary = std::move(*recorded);
       ++active_->batch->recorded;
-      if(result.acknowledge) result.acknowledge();
+      if(!settled) return fault_pending({FaultKind::transport, Extent::applied, detail});
       return complete<Invoke>(RecordedResult{CallId{std::move(call_id)}, tool_ok, stop_after_batch, advice});
     }
-    if(result.abort_delivery) result.abort_delivery();
-    fail_step<Invoke>(std::move(step), Extent::applied);
+    auto error = stopped_or_failed(step, Extent::applied);
+    if(!settled) {
+      error.diagnostic += "; ";
+      error.diagnostic += detail;
+    }
+    save_boundary(std::move(step));
+    complete<Invoke>(std::move(error));
   }
   std::string fallback_reply() const {
     if(!active_ || active_->last_tool_name.empty()) return {};
