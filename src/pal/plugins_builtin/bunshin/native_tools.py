@@ -86,14 +86,89 @@ def _submit_workflow(client: BunshinManagerClient, request: dict[str, Any]) -> C
         )
 
 
+INDIRECT_WRITES = (
+    "control_bunshin_workflow", "restart_bunshin_execution", "resolve_bunshin_triage",
+    "answer_bunshin_question", "rebind_bunshin_task_delivery", "submit_bunshin_external_product",
+    "submit_bunshin_artifact", "submit_bunshin_human_decision",
+)
+
+_WORKFLOW_STATUS = {
+    "control_workflow": ("accepted",),
+    "resume_workflow": ("resumed", "not_resumable", "triage_requires_resolution"),
+    "archive_workflow": ("archived",),
+    "restart_execution": ("restart_requested",),
+    "resolve_triage": ("triage_resolved",),
+    "submit_human_decision": ("accepted",),
+}
+
+
+def _confirmed_operation(
+    method: str, request: dict[str, Any], result: dict[str, Any],
+) -> tuple[EffectOutcome, dict[str, Any]]:
+    status = result.get("status")
+    if method in _WORKFLOW_STATUS:
+        if (status not in _WORKFLOW_STATUS[method] or result.get("workflow_id") != request["workflow_id"]
+                or not isinstance(result.get("state"), str) or not result["state"]):
+            raise ValueError("invalid workflow receipt")
+        if method == "archive_workflow":
+            if result.get("archived") is not True or type(result.get("already_archived")) is not bool:
+                raise ValueError("invalid archive receipt")
+        public = {key: result[key] for key in (
+            "status", "state", "reason", "architecture_review", "module_identity_reuse", "next_action",
+            "triage", "next_legal_action", "next_legal_actions", "subject", "resolution", "archived",
+            "already_archived", "archive_scope", "task_state",
+        ) if key in result}
+        if status == "not_resumable" or (method == "archive_workflow" and result["already_archived"]):
+            return EffectOutcome.NONE, public
+        return EffectOutcome.APPLIED, public
+    if method == "answer_workflow_question" and result.get("ok") is True and result.get("clarification"):
+        return EffectOutcome.APPLIED, {"ok": True}
+    if method == "submit_artifact" and status == "published":
+        if (result.get("name") == str(request.get("name") or "").strip()
+                and result.get("artifact_type") == str(request["artifact_type"]).strip() and result.get("artifact_ref")):
+            return EffectOutcome.APPLIED, {key: result[key] for key in ("status", "name", "artifact_type")}
+    if method == "submit_external_product" and status == "imported":
+        identity = "revision_id" if request.get("target") == "plan" else "node_run_id"
+        if result.get("submission_id") == request["submission_id"] and result.get(identity) == request["node_run_id"]:
+            return EffectOutcome.APPLIED, {key: result[key] for key in (
+                "status", "submission_id", "node_run_id", "candidate_digest",
+            ) if key in result}
+    if method == "rebind_task_delivery" and type(result.get("changed")) is bool:
+        if result.get("task_id") == request["task_id"] and result.get("current") == request["binding"]:
+            channel = request["binding"]["channel_id"]
+            return (EffectOutcome.APPLIED if result["changed"] else EffectOutcome.NONE,
+                    {"task": request["task"], "channel_name": channel, "channel_id": channel, "changed": result["changed"]})
+    raise ValueError("invalid Manager operation receipt")
+
+
+def _submit_operation(
+    client: BunshinManagerClient, method: str, request: dict[str, Any], title: str,
+) -> CapabilityResult:
+    effect = EffectOutcome.UNKNOWN
+    try:
+        params = {k: v for k, v in request.items() if k != "task"} if method == "rebind_task_delivery" else request
+        result = client.request_sync(method, params)
+        effect, public = _confirmed_operation(method, request, result)
+        return replace(_public_result(title, public), effect_receipt=EffectReceipt(outcome=effect))
+    except Exception as exc:
+        message = ("Manager operation could not be confirmed." if effect is EffectOutcome.UNKNOWN
+                   else "Manager responded but result rendering failed.")
+        message += " Reconcile the current state before retrying."
+        return CapabilityResult(
+            status=RuntimeStatus.ERROR, text=message, llm_text=message,
+            structured={"error_type": type(exc).__name__, "retry": "reconcile_first"},
+            effect_receipt=EffectReceipt(outcome=effect),
+        )
+
+
 def _manager_custody(result: CapabilityResult) -> None:
-    # The durable Manager owns creation independently of conversation delivery.
+    # The durable Manager owns writes independently of conversation delivery.
     # There is no reversible reservation and no cancellation on an L1 abort.
     receipt = result.effect_receipt
-    if receipt is None or receipt.outcome not in {EffectOutcome.NOT_STARTED, EffectOutcome.UNKNOWN, EffectOutcome.APPLIED}:
+    if receipt is None or receipt.outcome not in {EffectOutcome.NONE, EffectOutcome.NOT_STARTED, EffectOutcome.UNKNOWN, EffectOutcome.APPLIED}:
         raise NativeToolMountError("missing Manager submission receipt")
-    if result.status == RuntimeStatus.OK and receipt.outcome is not EffectOutcome.APPLIED:
-        raise NativeToolMountError("unconfirmed workflow creation")
+    if result.status == RuntimeStatus.OK and receipt.outcome not in {EffectOutcome.APPLIED, EffectOutcome.NONE}:
+        raise NativeToolMountError("unconfirmed Manager operation")
 
 
 def _mount_tools(
@@ -105,8 +180,10 @@ def _mount_tools(
     custody = {}
     if capture_delivery is not None:
         provider.submit_workflow = lambda request: _submit_workflow(client, request)
-        actions = (*actions, "start_bunshin_workflow")
-        custody["start_bunshin_workflow"] = _manager_custody
+        provider.submit_operation = lambda method, request, title: _submit_operation(client, method, request, title)
+        writes = ("start_bunshin_workflow", *INDIRECT_WRITES)
+        actions = (*actions, *writes)
+        custody = dict.fromkeys(writes, _manager_custody)
     return mount_native_tool_provider(
         register,
         provider,

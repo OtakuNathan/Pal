@@ -28,6 +28,7 @@ from pydantic import Field
 from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.tool_facade import StrictToolModel, ToolGuidance
 from pal.execution.tool_semantics import DIRECT_CONTROL
+from pal.bunshin.workflow_operations import apply_workflow_write
 from pal.bunshin.service import BunshinWorkflowService
 from pal.foundation.diagnostics import exception_reason
 from pal.foundation.sidecar import SidecarRpcError
@@ -125,7 +126,7 @@ class BackgroundResultInput(StrictToolModel):
 
 
 class ExternalProductInput(StrictToolModel):
-    workflow_id: str = Field(description="Exact workflow ID returned by read_bunshin_task_status.")
+    workflow_id: str | None = Field(default=None, description="Optional existing workflow ID. Omit to use the selected node or revision.")
     node_run_id: str = Field(description="Exact node or plan revision ID returned by waiting_for_external_product in workflow status.")
     generation: int = Field(description="Current generation from the same external product wait record.")
     submission_id: str = Field(description="Choose a stable unique submission identity once; reuse the exact ID returned by this tool for retries.")
@@ -327,6 +328,28 @@ class BunshinPublicProvider:
     manager_request: Callable[[str, dict[str, Any] | None], dict[str, Any]] | None = None
     capture_delivery: Callable[[str], dict[str, Any]] | None = None
     submit_workflow: Callable[[dict[str, Any]], CapabilityResult] | None = None
+    submit_operation: Callable[[str, dict[str, Any], str], CapabilityResult] | None = None
+
+    def _write_failure(self, title: str, exc: Exception) -> CapabilityResult:
+        invalid = isinstance(exc, ValueError)
+        if self.submit_operation is None:
+            return _invalid(title, exc) if invalid else _error(title, exc)
+        return CapabilityResult(
+            status=RuntimeStatus.INVALID if invalid else RuntimeStatus.ERROR, text=title, llm_text=title,
+            structured={"kind": "rejected", "retry": "correct_input" if invalid else "do_not_retry"},
+            effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
+        )
+
+    def _write(self, method: str, request: dict[str, Any], title: str) -> CapabilityResult:
+        if self.submit_operation is not None:
+            return self.submit_operation(method, request, title)
+        payload = apply_workflow_write(self.service, method, request)
+        if method not in {"archive_workflow", "submit_artifact"}:
+            self._wake()
+        result = _public_result(title, payload)
+        if method == "archive_workflow" and payload.get("already_archived"):
+            return replace(result, effect_receipt=EffectReceipt(outcome=EffectOutcome.NONE, receipt={"already_archived": True}))
+        return result
 
     def __post_init__(self) -> None:
         self.service = BunshinWorkflowService(Path(self.runtime_root))
@@ -440,11 +463,17 @@ class BunshinPublicProvider:
         try:
             actor, _ = self._actor_and_channel(call)
             args = {**dict(call.args or {}), "actor": actor}
+            if not args.get("workflow_id"):
+                args["workflow_id"] = self.service.external_product_workflow(
+                    target=str(args.get("target") or "node"), node_run_id=str(args["node_run_id"]), actor=actor,
+                )
             if args.get("target") == "plan":
                 args["artifact_ref"] = self.service.resolve_artifact_name(name=str(args.get("artifact") or ""), actor=actor)
+            if self.submit_operation is not None:
+                return self.submit_operation("submit_external_product", args, "external product imported")
             return _public_result("external product imported", self._request_manager("submit_external_product", args))
         except Exception as exc:
-            return _error("external product import failed", exc)
+            return self._write_failure("external product import failed", exc)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,
@@ -515,19 +544,16 @@ class BunshinPublicProvider:
     def submit_artifact(self, call: CapabilityCall) -> CapabilityResult:
         try:
             actor, channel = self._actor_and_channel(call)
-            payload = self.service.submit_artifact(
-                {
-                    **dict(call.args or {}),
-                    "actor": actor,
-                    "source_channel": channel,
-                    "trusted_internal_source": False,
-                }
-            )
-            return _public_result("bunshin artifact published", payload)
+            return self._write("submit_artifact", {
+                **dict(call.args or {}),
+                "actor": actor,
+                "source_channel": channel,
+                "trusted_internal_source": False,
+            }, "bunshin artifact published")
         except ValueError as exc:
-            return _invalid("Bunshin artifact invalid", exc)
+            return self._write_failure("Bunshin artifact invalid", exc)
         except Exception as exc:
-            return _error("Bunshin artifact publish failed", exc)
+            return self._write_failure("Bunshin artifact publish failed", exc)
 
     @capability_action(
         namespace=INTROSPECTION_NAMESPACE,
@@ -682,17 +708,15 @@ class BunshinPublicProvider:
             )
             if not workflow_id:
                 raise ValueError("Task has no active workflow to resume")
-            payload = self.service.resume_workflow(
+            return self._write("resume_workflow", dict(
                 workflow_id=workflow_id,
                 actor=actor,
                 source_channel=channel,
-            )
-            self._wake()
-            return _public_result("bunshin workflow resume requested", payload)
+            ), "bunshin workflow resume requested")
         except ValueError as exc:
-            return _invalid("Bunshin workflow cannot resume", exc)
+            return self._write_failure("Bunshin workflow cannot resume", exc)
         except Exception as exc:
-            return _error("Bunshin workflow resume failed", exc)
+            return self._write_failure("Bunshin workflow resume failed", exc)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,
@@ -721,18 +745,16 @@ class BunshinPublicProvider:
             )
             if not workflow_id:
                 raise ValueError("Task has no active workflow to restart")
-            payload = self.service.restart_execution_from_architecture(
+            return self._write("restart_execution", dict(
                 workflow_id=workflow_id,
                 actor=actor,
                 source_channel=channel,
                 reason=str(call.args.get("reason") or ""),
-            )
-            self._wake()
-            return _public_result("bunshin execution restart requested", payload)
+            ), "bunshin execution restart requested")
         except ValueError as exc:
-            return _invalid("Bunshin execution restart invalid", exc)
+            return self._write_failure("Bunshin execution restart invalid", exc)
         except Exception as exc:
-            return _error("Bunshin execution restart failed", exc)
+            return self._write_failure("Bunshin execution restart failed", exc)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,
@@ -759,19 +781,17 @@ class BunshinPublicProvider:
             )
             if not workflow_id:
                 raise ValueError("Task has no active workflow in triage")
-            payload = self.service.resolve_triage(
+            return self._write("resolve_triage", dict(
                 workflow_id=workflow_id,
                 actor=actor,
                 source_channel=channel,
                 subject=str(call.args.get("subject") or ""),
                 resolution=str(call.args.get("resolution") or ""),
-            )
-            self._wake()
-            return _public_result("bunshin triage resolved", payload)
+            ), "bunshin triage resolved")
         except ValueError as exc:
-            return _invalid("Bunshin triage resolution invalid", exc)
+            return self._write_failure("Bunshin triage resolution invalid", exc)
         except Exception as exc:
-            return _error("Bunshin triage resolution failed", exc)
+            return self._write_failure("Bunshin triage resolution failed", exc)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,
@@ -798,24 +818,20 @@ class BunshinPublicProvider:
             )
             if not workflow_id:
                 raise ValueError("Task has no active workflow awaiting a decision")
-            payload = self.service.submit_human_decision(
-                {
-                    **{
-                        key: value
-                        for key, value in dict(call.args or {}).items()
-                        if key != "task"
-                    },
-                    "workflow_id": workflow_id,
-                    "actor": actor,
-                    "source_channel": channel,
-                }
-            )
-            self._wake()
-            return _public_result("bunshin human decision accepted", payload)
+            return self._write("submit_human_decision", {
+                **{
+                    key: value
+                    for key, value in dict(call.args or {}).items()
+                    if key != "task"
+                },
+                "workflow_id": workflow_id,
+                "actor": actor,
+                "source_channel": channel,
+            }, "bunshin human decision accepted")
         except ValueError as exc:
-            return _invalid("Bunshin human decision stale or invalid", exc)
+            return self._write_failure("Bunshin human decision stale or invalid", exc)
         except Exception as exc:
-            return _error("Bunshin human decision failed", exc)
+            return self._write_failure("Bunshin human decision failed", exc)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,
@@ -845,10 +861,13 @@ class BunshinPublicProvider:
                 call,
                 str(call.args.get("channel_name") or ""),
             )
-            payload = self._request_manager(
-                "rebind_task_delivery",
-                {"task_id": task_id, "binding": binding},
-            )
+            request = {"task_id": task_id, "binding": binding}
+            if self.submit_operation is not None:
+                return self.submit_operation(
+                    "rebind_task_delivery", {**request, "task": str(call.args.get("task") or "").strip()},
+                    "bunshin Task delivery rebound",
+                )
+            payload = self._request_manager("rebind_task_delivery", request)
             public = {
                 "task": str(call.args.get("task") or "").strip(),
                 "channel_name": str(binding.get("channel_id") or "").strip(),
@@ -857,9 +876,9 @@ class BunshinPublicProvider:
             }
             return _public_result("bunshin Task delivery rebound", public)
         except ValueError as exc:
-            return _invalid("bunshin Task delivery rebind invalid", exc)
+            return self._write_failure("bunshin Task delivery rebind invalid", exc)
         except Exception as exc:
-            return _error("bunshin Task delivery rebind failed", exc)
+            return self._write_failure("bunshin Task delivery rebind failed", exc)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,
@@ -889,18 +908,18 @@ class BunshinPublicProvider:
                 raise ValueError("Task has no active workflow question")
             if self.manager_request is None:
                 raise RuntimeError("bunshin sidecar request path is unavailable")
-            payload = self.manager_request(
-                "answer_workflow_question",
-                {
-                    "workflow_id": workflow_id,
-                    "answer": str(call.args.get("answer") or ""),
-                },
-            )
+            request = {
+                "workflow_id": workflow_id,
+                "answer": str(call.args.get("answer") or ""),
+            }
+            if self.submit_operation is not None:
+                return self.submit_operation("answer_workflow_question", request, "bunshin question answered")
+            payload = self._request_manager("answer_workflow_question", request)
             return _public_result("bunshin question answered", payload)
         except ValueError as exc:
-            return _invalid("bunshin question answer invalid", exc)
+            return self._write_failure("bunshin question answer invalid", exc)
         except Exception as exc:
-            return _error("bunshin question answer failed", exc)
+            return self._write_failure("bunshin question answer failed", exc)
 
     @capability_action(
         namespace=OPERATION_NAMESPACE,
@@ -942,19 +961,17 @@ class BunshinPublicProvider:
             )
             if not workflow_id:
                 raise ValueError("Task has no active workflow to control")
-            payload = self.service.control_workflow(
+            return self._write("control_workflow", dict(
                 workflow_id=workflow_id,
                 command=operation,
                 actor=actor,
                 source_channel=channel,
                 reason=str(call.args.get("reason") or ""),
-            )
-            self._wake()
-            return _public_result("bunshin workflow control requested", payload)
+            ), "bunshin workflow control requested")
         except ValueError as exc:
-            return _invalid("Bunshin workflow control invalid", exc)
+            return self._write_failure("Bunshin workflow control invalid", exc)
         except Exception as exc:
-            return _error("Bunshin workflow control failed", exc)
+            return self._write_failure("Bunshin workflow control failed", exc)
 
     def archive_workflow(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -966,19 +983,15 @@ class BunshinPublicProvider:
             )
             if not workflow_id:
                 raise ValueError("Task has no workflow to archive")
-            payload = self.service.archive_workflow(
+            return self._write("archive_workflow", dict(
                 workflow_id=workflow_id,
                 actor=actor,
                 reason=str(call.args.get("reason") or ""),
-            )
-            result = _public_result("bunshin workflow archived", payload)
-            if payload.get("already_archived"):
-                result = replace(result, effect_receipt=EffectReceipt(outcome=EffectOutcome.NONE, receipt={"already_archived": True}))
-            return result
+            ), "bunshin workflow archived")
         except ValueError as exc:
-            return _invalid("Bunshin workflow archive invalid", exc)
+            return self._write_failure("Bunshin workflow archive invalid", exc)
         except Exception as exc:
-            return _error("Bunshin workflow archive failed", exc)
+            return self._write_failure("Bunshin workflow archive failed", exc)
 
     def _actor_and_channel(self, call: CapabilityCall) -> tuple[str, str]:
         actor = str(call.meta.get("actor_id") or call.meta.get("persona_id") or "pal")

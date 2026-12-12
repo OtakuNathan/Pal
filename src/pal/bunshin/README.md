@@ -823,9 +823,9 @@ contracts. It has no execution registry or resident. The browser provider
 retains its own sidecar. The broker forwards the run scope, validates input
 strictly and joins pending workers before closing the browser and database.
 
-### Native resident queries
+### Native resident tools
 
-To enable the public queries, list `pal.plugins_builtin.bunshin.native_tools`
+To enable the public tools, list `pal.plugins_builtin.bunshin.native_tools`
 in the main root's `config/native_tool_providers.json`. With a matching
 enabled first-party Bunshin declaration the installed C++ bootstrap selects
 the owning entry point. The plugin starts one isolated Manager, verifies
@@ -838,10 +838,20 @@ native Manager via RPC. They cannot attach, replace or shut it down. A
 disabled plugin, pending removal, role root or missing required service
 rejects the explicit mount. A root cannot change ownership in place.
 
-The four indirect aliases are `read_bunshin_catalog`, `search_bunshin_tasks`,
+The four borrowed query aliases are `read_bunshin_catalog`, `search_bunshin_tasks`,
 `read_bunshin_task_status` and `read_bunshin_task_result`. The existing
 public provider owns selectors, task ledger queries and result projection.
 Catalog and status use Manager RPC. Role workers retain their separate
-`pal.bunshin.native_tools` assignment-scoped provider. Workflow writes
-require a turn-bound reply route and delivery settlement and are not
-published by this query module.
+`pal.bunshin.native_tools` assignment-scoped provider. Only the owner registers writes. It exposes
+`start_bunshin_workflow` directly. The other eight actions are available
+through `call_tool` for control, restart, triage, question answers, delivery
+rebinding, external products, artifacts and manual architecture decisions.
+
+Every write requires a current turn binding. The facade resolves public
+selectors, and the Manager handles the mutation and scheduler wake in
+one RPC. An unconfirmed receipt requires reconciliation before another
+attempt. Losing conversation delivery does not undo a durable write.
+External products can use the waiting node or plan revision without a
+private workflow ID. The Manager still verifies ownership and generation.
+The resident can rebind to the current reply target. A different endpoint
+requires a live channel default route, currently unavailable on this mount.

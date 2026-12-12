@@ -918,6 +918,16 @@ class BunshinWorkflowService:
             "artifact_ref": ref.to_dict(),
         }
 
+    def external_product_workflow(self, *, target: str, node_run_id: str, actor: str) -> str:
+        # Public status exposes the waiting node/revision, never its parent ID.
+        kind = {"node": AggregateType.DAG_NODE_RUN, "plan": AggregateType.ARCHITECTURE_REVISION}[target]
+        record = self.repository.snapshots.read_snapshot(kind, node_run_id)
+        if record is not None:
+            workflow = self.repository.snapshots.read_snapshot(AggregateType.WORKFLOW, record.workflow_id)
+            if workflow is not None and workflow.payload.get("owner") == actor:
+                return record.workflow_id
+        raise ValueError("Unknown external product target")
+
     def resolve_task_selector(self, *, selector: str, actor: str) -> str:
         query = str(selector or "").strip()
         if not query:
@@ -1066,10 +1076,14 @@ class BunshinWorkflowService:
         action_types = {"pause": "REQUEST_PAUSE", "cancel": "REQUEST_CANCEL"}
         if normalized not in action_types:
             raise ValueError("workflow control command must be pause or cancel")
-        workflow = self._workflow_snapshot(workflow_id)
         coordinator = WorkflowCoordinator(self.repository)
         with self.repository.transaction() as connection:
-            result = (connection or self.repository).transitions.dispatch(
+            # The scheduler may advance a newly created workflow before this
+            # write begins. Bind the expected version under the same writer.
+            workflow = connection.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id)
+            if workflow is None:
+                raise ValueError(f"workflow not found: {workflow_id}")
+            result = connection.transitions.dispatch(
                 ActionEnvelope(
                     action_type=action_types[normalized],
                     workflow_id=workflow_id,

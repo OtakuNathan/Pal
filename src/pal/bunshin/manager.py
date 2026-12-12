@@ -17,6 +17,7 @@ from pal.foundation.service_logging import current_service_log_sink_description
 from pal.foundation.sidecar import dispatch_sidecar_request, pack_sidecar_message, read_sidecar_message
 from pal.foundation.fd_lease import fd_lease_snapshot
 from pydantic import ValidationError
+from pal.bunshin.workflow_operations import WORKFLOW_WRITES, apply_workflow_write
 from pal.bunshin.verifier_tool_diagnostics import VerifierToolDiagnostic, is_verifier_pack
 from pal.bunshin.producer_tool_diagnostics import (
     MAX_PRODUCER_TOOL_DIAGNOSTICS, ProducerToolDiagnostic, is_producer_pack,
@@ -451,6 +452,11 @@ class BunshinManager:
                 # A validation rejection before any workflow is admitted is a
                 # terminal trigger outcome, distinct from a lost IPC response.
                 return {"status": "rejected", "error": str(exc)}
+            self._wake_event.set()
+            return result
+        if method in WORKFLOW_WRITES:
+            from pal.foundation.workers import run_worker
+            result = await run_worker(lambda: apply_workflow_write(self.workflow_service, method, params))
             self._wake_event.set()
             return result
         if workflow_method == "start_workflow":

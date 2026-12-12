@@ -169,7 +169,7 @@ def test_exclusive_manager_registration_preserves_foreign_owner(tmp_path, monkey
     assert provider.process is None
 
 
-def _submit_product(root, client, *, file=False):
+def _prepare_product(root, *, file=False):
     from pal.bunshin.contracts import AggregateType
     from pal.bunshin.service import BunshinWorkflowService
     from pal.bunshin.workspace_git import _git
@@ -189,12 +189,17 @@ def _submit_product(root, client, *, file=False):
     clone = root / "external-note"
     _git(root, "clone", str(root / "data/bunshin/general/research"), str(clone))
     candidate = commit(clone, "note.md", "private working note")
-    client.request_sync("submit_external_product", {
+    return service, workflow_id, {
         "workflow_id": workflow_id, "node_run_id": node.aggregate_id,
         "generation": node.payload["graph_generation"], "submission_id": "external-1",
         "repository": str(clone), "commit_sha": candidate, "result_text": "Observation complete",
         "deliverable_paths": ["note.md"] if file else [],
-    })
+    }
+
+
+def _submit_product(root, client, *, file=False):
+    service, workflow_id, product = _prepare_product(root, file=file)
+    client.request_sync("submit_external_product", product)
     return service, workflow_id
 
 
@@ -394,7 +399,7 @@ def _check_task_memory(root, store, *, stale, invalid=False):
         ]
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -417,7 +422,7 @@ def test_installed_resident_owns_declared_manager(scenario):
     invalid = scenario.endswith("_invalid")
     file = "_file" in scenario
     lost = scenario.endswith("_lost")
-    submission = telegram or scenario in {"submit", "notify", "notify_card", "notify_file"}
+    submission = telegram or scenario in {"submit", "control", "product", "notify", "notify_card", "notify_file"}
 
     def respond(req):
         requests.append(req)
@@ -425,8 +430,20 @@ def test_installed_resident_owns_declared_manager(scenario):
             if len(requests) == 1:
                 return _tool_calls_reply("start", [("task", "start_bunshin_workflow", {
                     "title": "research", "profile": "general.generic", "workspace": {"kind": "managed_git"},
-                    "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel" if scenario != "submit" else "resident",
+                    "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel" if scenario not in {"submit", "control", "product"} else "resident",
                     "role_overrides": {"implementation": None}, "task_spec": {"objective": "Write a note"},
+                })])
+            if scenario == "product" and len(requests) == 2:
+                service, workflow_id, product = _prepare_product(root)
+                assert product.pop("workflow_id") == workflow_id
+                with pytest.raises(ValueError, match="Unknown external product target"):
+                    service.external_product_workflow(target="node", node_run_id=product["node_run_id"], actor="other")
+                return _tool_calls_reply("product", [("external", "call_tool", {
+                    "alias": "submit_bunshin_external_product", "arguments": product,
+                })])
+            if scenario == "control" and len(requests) == 2:
+                return _tool_calls_reply("cancel", [("cancel-task", "call_tool", {
+                    "alias": "control_bunshin_workflow", "arguments": {"task": "research", "operation": "cancel"},
                 })])
             return _text_reply("finished", "Submission checked.")
         if len(requests) == 1:
@@ -512,7 +529,14 @@ def test_installed_resident_owns_declared_manager(scenario):
                     frames = (_deliver_external_note(root, client, file=file, card=scenario == "notify_card") if scenario.startswith("notify") else
                               _send_socket_turn(root / "pal.sock", "Create the research task with an external product."))
                     assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
-                    assert len(requests) == 2
+                    assert len(requests) == (3 if scenario in {"control", "product"} else 2)
+                    if scenario == "product":
+                        assert "external product imported" in _message_texts(requests[2]), _message_texts(requests[2])[-1200:]
+                        assert requests[2]["tools"] == requests[0]["tools"]
+                    if scenario == "control":
+                        assert "bunshin workflow control requested" in _message_texts(requests[2]), _message_texts(requests[2])[-1200:]
+                        assert requests[2]["tools"] == requests[0]["tools"]
+                        assert "control_bunshin_workflow" not in {t["function"]["name"] for t in requests[0]["tools"]}
                     assert "bunshin workflow created" in _message_texts(requests[1]), _message_texts(requests[1])[-1200:]
                     assert all("fixture-socket" not in json.dumps(req) and "req-1" not in json.dumps(req) for req in requests)
                 else:
@@ -525,6 +549,14 @@ def test_installed_resident_owns_declared_manager(scenario):
                     service = BunshinWorkflowService(root)
                     task_id = service.resolve_task_selector(selector="research", actor="pal")
                     assert len(service.repository.queries.workflow_ids()) == (2 if scenario.endswith("_card") else 1)
+                    if scenario == "product":
+                        workflow_id, = service.repository.queries.workflow_ids()
+                        assert all(workflow_id not in json.dumps(req) for req in requests)
+                        assert any(n.payload.get("external_submission", {}).get("id") == "external-1"
+                                   for n in service.repository.queries.list_workflow_snapshots(workflow_id))
+                    if scenario == "control":
+                        workflow_id, = service.repository.queries.workflow_ids()
+                        assert service._workflow_snapshot(workflow_id).state in {"CANCEL_REQUESTED", "CANCELLING", "CANCELLED"}
                     binding = service.repository.delivery_bindings.read_task_delivery(task_id)["current"]
                     if telegram:
                         assert binding["channel_id"] == "telegram-fixture"
@@ -733,5 +765,93 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         else:
             assert reply[-1] == ("failed", "unknown", "reconcile_first"), reply
             assert "read_bunshin_task_status" in reply[3]
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+@pytest.mark.parametrize("case", [
+    "pause", "cancel", "resume", "archive", "restart_execution", "resolve_triage",
+    "submit_human_decision", "answer_question", "submit_artifact", "submit_external_product",
+    "rebind_task_delivery", "lost", "unbound", "mismatch", "bad_target",
+])
+def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
+    from pal.bunshin.capabilities import BunshinManagerProvider
+    from pal.bunshin.ipc import BunshinManagerClient
+    from pal.bunshin.service import BunshinWorkflowService
+
+    _declare(tmp_path)
+    PluginSettings(tmp_path).set("plugin.enabled:bunshin", True)
+    calls = []
+    workflow = "private-workflow"
+    actor_tasks = []
+
+    def select(self, **kwargs):
+        actor_tasks.append(kwargs)
+        return "private-task", workflow
+
+    def request(self, method, params=None):
+        calls.append((method, params))
+        if case == "lost":
+            raise TimeoutError("private-route")
+        result = {"workflow_id": workflow, "state": "ACTIVE", "route": "private-route"}
+        if case == "mismatch":
+            return {**result, "status": "accepted", "workflow_id": "other"}
+        if case == "rebind_task_delivery":
+            return {"changed": False, "task_id": "private-task", "current": params["binding"]}
+        if case == "submit_artifact":
+            return {"status": "published", "name": "Guide", "artifact_type": "Note", "artifact_ref": {"id": "private-ref"}}
+        if case == "submit_external_product":
+            return {"status": "imported", "node_run_id": "node", "submission_id": "sub"}
+        if case == "answer_question":
+            return {"ok": True, "clarification": {"run_id": "private-run"}}
+        if case == "archive":
+            return {**result, "status": "archived", "archived": True, "already_archived": True}
+        return {**result, "status": {"resume": "resumed", "restart_execution": "restart_requested",
+                                     "resolve_triage": "triage_resolved"}.get(case, "accepted")}
+
+    monkeypatch.setattr(BunshinManagerProvider, "attach_manager", lambda self: None)
+    monkeypatch.setattr(BunshinManagerProvider, "detach_manager", lambda self: None)
+    monkeypatch.setattr(BunshinManagerClient, "request_sync", request)
+    monkeypatch.setattr(BunshinWorkflowService, "resolve_task_workflow_selector", select)
+    monkeypatch.setattr(BunshinWorkflowService, "resolve_task_selector", lambda self, **kwargs: "private-task")
+    root = str(tmp_path)
+    assert facet.open_tool_facet(root, "pal.plugins_builtin.bunshin.native_tools") == 0
+    try:
+        if case != "unbound":
+            assert facet.lifecycle_tool_facet(root, 1, "turn", "local", "socket", '{"session_id":"private-route"}', "scope") == 0
+        method, args = {
+            "restart_execution": ("restart_execution", {"reason": "new attempt"}),
+            "resolve_triage": ("resolve_triage", {"resolution": "resolved"}),
+            "submit_human_decision": ("submit_human_decision", {"decision": "edit", "edit_instruction": "fix drift"}),
+            "answer_question": ("answer_question", {"answer": "Yes"}),
+            "submit_artifact": ("submit_artifact", {"name": "Guide", "artifact_type": "Note", "content": {}}),
+            "submit_external_product": ("submit_external_product", {"workflow_id": workflow, "node_run_id": "node",
+                                         "generation": 1, "submission_id": "sub", "result_text": "done"}),
+            "rebind_task_delivery": ("rebind_task_delivery", {"channel_name": "local"}),
+            "bad_target": ("rebind_task_delivery", {"channel_name": "other"}),
+        }.get(case, ("control_workflow", {"operation": case if case in {"resume", "archive", "cancel"} else "pause"}))
+        if method not in {"submit_artifact", "submit_external_product"}:
+            args["task"] = "Quartz"
+        verb, noun = method.split("_", 1)
+        alias = f"{verb}_bunshin_{noun}"
+        reply = facet.invoke_tool_facet(root, (
+            "turn", "call", alias, "op_bunshin_" + method, json.dumps(args), "indirect", 0, 0, 1,
+        ))
+        assert reply[0] and "private-" not in str(reply), reply
+        if case in {"unbound", "bad_target"}:
+            assert not calls and reply[-1][:2] == ("rejected", "not_started"), reply
+            return
+        assert len(calls) == 1
+        rpc, params = calls[0]
+        assert rpc == {"resume": "resume_workflow", "archive": "archive_workflow",
+                       "answer_question": "answer_workflow_question"}.get(case, method)
+        if actor_tasks:
+            assert actor_tasks[0]["actor"] == "pal" and actor_tasks[0]["selector"] == "Quartz"
+            assert params["workflow_id"] == workflow
+        if case in {"lost", "mismatch"}:
+            assert reply[-1] == ("failed", "unknown", "reconcile_first"), reply
+        else:
+            effect = "none" if case in {"archive", "rebind_task_delivery"} else "applied"
+            assert reply[-1] == ("complete", effect, None), reply
     finally:
         assert facet.close_tool_facet(root) == 0

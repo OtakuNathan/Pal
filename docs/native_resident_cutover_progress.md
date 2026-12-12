@@ -21628,3 +21628,44 @@ After correcting that expectation, all three installed Memory cases passed.
 11 native checks, 27 actual delivery TLC checks and contract mypy passed.
 No live service, provider or production data was used. The fixture starts
 from the outbox and does not exercise extraction by a live role model.
+
+### 2026-12-12 — Owned workflow controls and resident integration
+
+The installed owner publishes the 13 public Bunshin aliases. Only start
+is direct. Borrowed mounts still expose four queries. The new indirect
+writes reuse the decorated inputs, require a live turn binding, and send
+one named Manager RPC. The Manager owns mutation and wakeup. The facade
+checks receipts before projecting results. Lost replies and mismatched
+workflow IDs require reconciliation. A repeated archive or an unchanged
+reply target reports no change. Cross-endpoint rebinding still lacks
+an attached channel default-route port.
+
+A newly created task could advance between a control snapshot and its
+write. Pause and cancel now read the version in the same transaction as
+dispatch. The installed immediate-cancel scenario passed five consecutive
+reruns. The public external product contract used to require a private
+workflow ID hidden by task status. The owner can now derive it from the
+waiting node or revision and checks ownership. The original explicit
+ID remains accepted. Installed socket tests exercised cancellation and
+actual submission of a local Git product. Other indirect operations have
+facet receipt tests with a stub Manager, not full workflow coverage.
+
+Linux isolated bundle 78835a46032f9f02c693733c0736879da0203b2aee26bb0d40625200858bfeb5
+passed 278 focused tests including architecture checks and Manager
+reattachment. The installed prefix supplies the required role guard image.
+The checkout-only interpreter lacks that image and failed the staged test.
+Contract mypy passed 148 files. Two installed CLI comparisons with legacy
+27874658 passed, covering root-only effort across compact and restart,
+and a four-shape switch sequence with offline providers.
+
+Before these facade changes, 7025ad30 passed 131 CTests and 173 TLC cases.
+Six integration expectations were stale. ed262f5b checks the retained
+storage failure, frozen effort after interruption and real pin evidence
+against the independent history reader. All six passed focused reruns.
+Four-batch CI started before the changes and is not final certification.
+
+Unsuppressed Valgrind on the earlier installed four-turn SSE workload
+was clean. The read-file workload with the Python facade still failed
+with 240 bytes definite, zero indirect and 1104 possible in pydantic_core.
+Isolated Pydantic 2.12.5 and 2.10.6 probes each also lost 160 definite
+bytes. No project dependencies or Memcheck criteria were changed.
