@@ -529,7 +529,18 @@ def _bind_installed_language(args: list[str], role: NativeRoleSandbox) -> None:
     binary = Path(role.binary)
     if not binary.is_absolute() or not binary.is_file():
         raise RuntimeError(f"a sandboxed native role needs an absolute resident executable: {binary}")
-    append_bind_path(args, binary.parent, read_only=True)
+    if binary.parent.name == "bin":
+        # Installed RUNPATH is $ORIGIN/../lib/pal-native. Binding all of
+        # bin would also introduce the venv's python symlink at the exact
+        # destination where the launcher must be mounted below.
+        libraries = binary.parent.parent / "lib" / "pal-native"
+        if binary.is_symlink() or binary.parent.is_symlink() or libraries.parent.is_symlink() or libraries.is_symlink() or not libraries.is_dir():
+            raise RuntimeError(f"invalid native role installation under {binary.parent.parent}")
+        append_bind_path(args, binary, read_only=True)
+        append_bind_path(args, libraries, read_only=True)
+    else:
+        # Private CMake builds colocate the resident and its images.
+        append_bind_path(args, binary.parent, read_only=True)
     python = Path(role.python).absolute()
     if not python.is_file():
         raise RuntimeError(f"a sandboxed native role's language interpreter is unavailable: {python}")

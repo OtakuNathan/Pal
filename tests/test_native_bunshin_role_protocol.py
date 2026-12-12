@@ -4,11 +4,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 from types import SimpleNamespace
 from typing import Any
@@ -47,9 +47,73 @@ from tests.isolated_demo.developer.test_native_active_tools import _start_model_
 from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION, _build
 
 
-def _language_paths() -> tuple[Path, ...]:
-    checkout = Path(__file__).resolve().parents[1]
-    return (checkout / "src", checkout)
+def _role_launch() -> dict[str, Any]:
+    from pal.native_launch import installed_language_location
+
+    python, package = installed_language_location()
+    spec = native_role_harness_spec(executable=_build() / "pal-native")
+    return {
+        "native_binary": Path(spec.worker_argv[0]),
+        "python": Path(python),
+        "language_paths": (Path(package),),
+        "tool_providers": tuple(spec.config["tool_providers"]),
+    }
+
+
+def test_installed_role_mounts_only_the_binary_and_private_libraries(tmp_path):
+    from pal.bunshin.sandbox import NativeRoleSandbox, _bind_installed_language
+
+    prefix = tmp_path / "venv"
+    binary = prefix / "bin/pal-native"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    python = binary.with_name("python")
+    python.symlink_to("/usr/bin/python3")
+    libraries = prefix / "lib/pal-native"
+    packages = prefix / "lib/python/site-packages"
+    packages.mkdir(parents=True)
+    root = tmp_path / "role"
+    root.mkdir()
+    role = NativeRoleSandbox(root, binary, python, (packages,))
+    with pytest.raises(RuntimeError, match="invalid native role installation"):
+        _bind_installed_language([], role)
+    libraries.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="invalid native role installation"):
+        _bind_installed_language([], role)
+    libraries.unlink()
+    libraries.mkdir()
+    args = []
+    _bind_installed_language(args, role)
+    readonly = [Path(args[i + 1]) for i, flag in enumerate(args) if flag == "--ro-bind"]
+    assert readonly == [binary, libraries, python, packages]
+
+
+def test_installed_role_protocol_uses_release_prefix(tmp_path):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("private installed native release prefix not supplied")
+    prefix = Path(prefix).resolve()
+    env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
+    env.update(HOME=str(tmp_path), NO_PROXY="127.0.0.1,localhost", PAL_NATIVE_MODEL_BUILD=str(prefix / "bin"))
+    script = """
+import sys
+from pathlib import Path
+import pal
+from pal.bunshin.harnesses import native_role_harness_spec
+
+prefix = Path(sys.prefix)
+assert Path(pal.__file__).is_relative_to(prefix)
+assert Path(native_role_harness_spec().worker_argv[0]) == prefix / "bin/pal-native"
+# Only the test fixtures come from the checkout. The Manager and the
+# sandboxed resident must agree on the installed package location.
+sys.path.append(sys.argv[1])
+from tests import test_native_bunshin_role_protocol as cases
+assert cases._role_launch()["language_paths"] == (Path(pal.__file__).parents[1],)
+cases.test_native_role_submits_through_role_gateway_and_completes_pipeline()
+cases.test_native_role_without_submission_receipt_is_rejected_by_terminal_validation()
+"""
+    subprocess.run([prefix / "bin/python", "-I", "-c", script, str(Path(__file__).resolve().parents[1])],
+                   cwd=tmp_path, env=env, timeout=90, check=True)
 
 
 def _setup_manager_runtime(
@@ -330,7 +394,7 @@ def test_bunshin_native_tools_refuse_missing_pack_and_validate_inputs(tmp_path: 
     assert unsupported.structured and unsupported.structured["error_code"] == "unsupported_role_capability"
 
 
-def test_harness_binding_marks_only_python_worker_checkpoint_capable(tmp_path: Path):
+def test_native_harness_persists_its_own_root_without_python_checkpoints(tmp_path: Path):
     """Native roles persist their own private root instead of emitting Python agent-session checkpoints."""
     from pal.bunshin.harnesses import single_harness_generation
 
@@ -424,11 +488,8 @@ def test_native_role_submits_through_role_gateway_and_completes_pipeline():
                         run_id="run-1",
                         pack=binding["pack"],
                         model=issue_role_model(manager, binding["pack"].metadata),
-                        native_binary=_build() / "pal-native",
                         manager_database=manager / "pal.sqlite3",
-                        python=Path(sys.executable),
-                        language_paths=_language_paths(),
-                        tool_providers=("pal.plugins_builtin.skill.native_tools", "pal.bunshin.native_tools"),
+                        **_role_launch(),
                         role_gateway_token=binding["access_token"],
                     )
                     processes = WorkerProcesses()
@@ -504,6 +565,10 @@ def test_native_role_submits_through_role_gateway_and_completes_pipeline():
 
     assert exited.worker_error == "" and exited.owner.returncode == 0
     assert len(requests) == 3
+    for request in requests:
+        names = {tool["function"]["name"] for tool in request.get("tools", ())}
+        assert {"submit_candidate", "update_checklist"} <= names
+        assert not names.intersection({"run_shell", "read_file", "write_file", "edit_file"})
     # The durable submission receipt was recorded by the Manager over role-gateway.sock before turn end.
     assert validated.assignment_after_process["state"] == RoleAssignmentState.RESULT_RECORDED.value
     assert validated.assignment_after_process["submission_artifact_ref"]["sha256"]
@@ -540,11 +605,8 @@ def test_native_role_without_submission_receipt_is_rejected_by_terminal_validati
                         run_id="run-1",
                         pack=binding["pack"],
                         model=issue_role_model(manager, binding["pack"].metadata),
-                        native_binary=_build() / "pal-native",
                         manager_database=manager / "pal.sqlite3",
-                        python=Path(sys.executable),
-                        language_paths=_language_paths(),
-                        tool_providers=("pal.plugins_builtin.skill.native_tools", "pal.bunshin.native_tools"),
+                        **_role_launch(),
                         role_gateway_token=binding["access_token"],
                     )
                     checkpoints = RoleCheckpoints(

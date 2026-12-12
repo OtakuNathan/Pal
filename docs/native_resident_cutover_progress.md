@@ -21304,3 +21304,28 @@ resident records match (7, 8, 7 and 14 frames respectively). The standalone
 interpreter also reports a separate possible 64 bytes. Importing only
 pydantic_core reproduced the three definite records. No suppressions or
 changes to the resident gate were made.
+
+### Installed Linux Bunshin role launch
+
+The wheel and NativeBootstrap layout at df2ebf46 reproduced a bwrap
+startup failure before the role ready event. The sandbox mounted all
+of bin, then tried to mount Python on the venv symlink exposed inside it.
+The build directory also colocates DSOs with its executable while the
+installed executable searches ../lib/pal-native. Installed roles now
+bind the executable and private library directory individually read-only
+and retain the venv launcher spelling. No Manager DB or secret-store
+mount and no network namespace changes.
+
+Rebuilt private bundle SHA-256
+c3d07c638884dd9a36c0c99e64e698403542d197951d474019a7f8d24307dc57.
+Ran 110 focused role, sandbox, ownership and public-launch cases on Linux
+with PAL_NATIVE_RELEASE_TEST_PREFIX set to a private venv containing the
+installed wheel, NativeBootstrap and copied third-party dependencies.
+No editable paths or dependency .pth files. The isolated Manager test
+uses the built-in harness tool list, a local model fixture, a private git
+workspace and the real role gateway. The role completed its checklist and
+submitted a candidate through the gateway. The negative case rejected
+completion without a durable receipt. The execution provider was present
+but the role pack did not authorize shell or file tools and they were
+absent from all three requests. This exercises the attempt pipeline,
+not submission of a workflow by the public resident.
