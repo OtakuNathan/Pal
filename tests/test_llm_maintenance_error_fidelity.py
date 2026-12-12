@@ -23,6 +23,7 @@ from pal.shared.json_values import thaw_json
 from tests.test_llm_runtime_ir import _endpoint, _Settings, _request, _capture_turn_failure_signal
 from tests.test_memory_dreaming import ReviewingLLM
 from tests.test_memory_review import setup_review
+from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_compaction import _ScriptedLLM, _valid_pal_payload
 
 

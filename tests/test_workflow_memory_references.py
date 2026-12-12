@@ -116,8 +116,9 @@ def test_manager_builds_one_real_web_runtime_without_workflow_memory(tmp_path, g
         first, second = await asyncio.gather(manager._host_tool_runtime_bundle(), manager._host_tool_runtime_bundle())
         try:
             assert first is second
-            assert set(first.context.module_registry.modules) == {'execution', 'web_search', 'web_fetch'}
-            aliases = first.execution_runtime.registry_generation.direct_aliases
+            assert not hasattr(first, "execution_runtime")
+            aliases = first._routes
+            assert set(aliases) == {"search_web", "read_browser_page"}
             assert aliases['search_web'].canonical_path == 'op_web_search'
             assert aliases['read_browser_page'].canonical_path == 'op_browser_read'
         finally:

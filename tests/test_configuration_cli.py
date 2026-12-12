@@ -128,7 +128,7 @@ def test_core_offline_configuration_is_atomic_and_reports_on_start(runtime_root)
 
 
 @pytest.mark.parametrize('force_tcp', [False, True])
-def test_core_cli_reaches_busy_owner_and_shutdown_closes_idle_clients(runtime_root, monkeypatch, force_tcp):
+def test_legacy_core_cli_reaches_busy_owner_and_shutdown_closes_idle_clients(runtime_root, monkeypatch, force_tcp):
     if force_tcp:
         async def unavailable_unix_server(*args, **kwargs):
             raise OSError('Unix socket unavailable in this fixture')
@@ -150,11 +150,16 @@ def test_core_cli_reaches_busy_owner_and_shutdown_closes_idle_clients(runtime_ro
             try:
                 if force_tcp:
                     assert endpoint.port_path.exists()
-                process = await asyncio.create_subprocess_exec(sys.executable, '-m', 'pal.main',
+                # This fixture serves the legacy Python sidecar protocol. The public
+                # CLI now execs pal-native and uses its own configuration endpoint.
+                process = await asyncio.create_subprocess_exec(sys.executable, '-c',
+                    'import asyncio; from pal.main import _build_parser; '
+                    'from pal.cache_reminder.cli import run_core_cli_async; '
+                    'raise SystemExit(asyncio.run(run_core_cli_async(_build_parser().parse_args())))',
                     'core', 'cache-reminder', 'configure', '--no-enabled', '--runtime-root', str(runtime_root), '--json',
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
                 stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=30)
-                assert process.returncode == 0, stderr.decode()
+                assert process.returncode == 0, stderr.decode() or stdout.decode()
                 payload = json.loads(stdout)
                 assert payload['activation'] == 'live' and payload['state']['timer_scheduled'] is False
                 assert core.state.active_turn_id == 'waiting-for-cli'
