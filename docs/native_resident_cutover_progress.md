@@ -21219,3 +21219,30 @@ provider and lacks the legacy memory actions. Recheck after surface parity.
   A separate hashed-embedding fixture checks semantic reads. Local focused
   regression passed 117. This read path does not increment usage, refresh
   indexes or expose writes. A new package is required after ABI changes.
+
+### Native memory mutations and package baseline at b2c62898
+
+* ABI 30 adds the opt-in pal.plugins_builtin.memory.native_mutations
+  declaration alongside native_tools. Tested the installed CLI with a
+  private socket and synthetic model, including replacement references,
+  tombstones, wrong-provider refusal and subsequent turns. The plugin
+  checks the generation and head in the mutation transaction. No role-root
+  attachment or L2 callbacks. Small windows can require compact before any
+  eligible closed L exists. This remains an explicit refusal.
+* Linux package SHA-256
+  7d169c4001c4d2e4ef60dae22327b6996bb6d2fa04ba08b2904d2b4d82973eef
+  installed in a private venv with shared third-party dependencies.
+  Focused checks passed 147, package checks 48, CTest 131 and mypy 148 files.
+* benchmark_runtime.py with --messages 35 --no-builtins --native-execution
+  --memory-tools, local synthetic provider on ext4, Python then Native.
+  Read-file median/p95/p99 in ms 250.86/463.53/475.48 and 50.07/52.97/53.14,
+  settled RSS/PSS in KiB 207600/184187 and 90960/70854 (72 requests each).
+  SSE 78.28/121.15/203.86 and 37.10/39.14/39.22, RSS/PSS 204576/181177
+  and 89728/69618 (36 requests each). Both exposed four memory aliases.
+  The full surfaces differ (11 versus 12, read_tool versus man_tool plus
+  read_result_snapshot), as do system prompt sizes. These measurements
+  cannot predict remote inference time.
+* Unsuppressed Valgrind on the installed memory workload remains red.
+  240 bytes definitely lost and 1104 possibly lost with pydantic_core
+  frames. Importing pydantic_core alone also reproduced definite loss.
+  This does not establish attribution for all resident allocations.
