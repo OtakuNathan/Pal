@@ -1,5 +1,6 @@
 """Actual selected read-only data facade; no artifact bytes are opened."""
 from dataclasses import replace
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +12,27 @@ from pal.artifact.native_read_repository import NativeReadOnlyArtifactRepository
 from pal.artifact.repository import ArtifactRepository
 from pal.foundation import PalV2Database
 from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
-from tests.test_native_live_bridge import native_module  # noqa: F401
+from pal.artifact import native_repository
+
+
+@pytest.fixture
+def native_module(monkeypatch):
+    if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+        executable = Path(prefix).absolute() / "bin" / "pal-native"
+        monkeypatch.setattr(native_repository, "installed_executable", lambda: executable)
+        native_repository.installed_artifact_factory.cache_clear()
+        try:
+            module = native_repository.installed_artifact_factory()._module
+            assert Path(module.__file__) == executable.parent.parent / "lib/pal-native/_pal_artifact_metadata.so"
+            assert not hasattr(module, "LiveSession") and not hasattr(module, "RoleCheckpointAuthentication")
+            yield module
+        finally:
+            native_repository.installed_artifact_factory.cache_clear()
+        return
+    if build := os.environ.get("PAL_NATIVE_LIVE_DIR"):
+        monkeypatch.syspath_prepend(build)
+    yield pytest.importorskip("_pal_native_resident", reason="development Portal image not built")
+
 
 
 @pytest.fixture

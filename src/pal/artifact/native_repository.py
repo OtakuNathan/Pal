@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from enum import IntEnum
+from functools import cache
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import json
 from typing import Any, Callable, Protocol, cast
@@ -9,6 +11,7 @@ from typing import Any, Callable, Protocol, cast
 from pal.artifact.contracts import ArtifactHotState, ArtifactRecord, ArtifactRepresentation, PreparedArtifactRetirement
 from pal.artifact.native_read_repository import NativeReadOnlyArtifactRepository, _Owner, _Row, _bind_reader, _record, _representation
 from pal.foundation import utc_now
+from pal.native_launch import installed_executable
 from pal.foundation.native_contracts import bind_native_factory
 
 
@@ -138,3 +141,17 @@ class NativeArtifactRepositoryFactory:
 
     def __call__(self, database_path: Path) -> NativeArtifactRepository:
         return NativeArtifactRepository(self._module, database_path, _writer=self._writer, _reader=self._reader)
+
+
+@cache
+def installed_artifact_factory() -> NativeArtifactRepositoryFactory:
+    """Select only the metadata image paired with the installed CLI."""
+    image = installed_executable().parent.parent / "lib/pal-native/_pal_artifact_metadata.so"
+    if image.is_symlink() or image.parent.is_symlink() or image.parent.parent.is_symlink() or not image.is_file():
+        raise ImportError(f"Invalid or missing installed artifact metadata image: {image}")
+    spec = spec_from_file_location("_pal_artifact_metadata", image)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load installed artifact metadata image: {image}")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return NativeArtifactRepositoryFactory(module)

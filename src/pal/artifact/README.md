@@ -4,13 +4,14 @@ The Artifact facade owns the existing scope, TTL, representation and
 managed-file processing policy. The metadata storage contract is
 `ArtifactRepository` in the portable runtime.
 
-The selected Native startup cold-admits both versions of the Portal
-metadata repository and injects its callable factory into the existing
-built-in Artifact plugin. The factory is resident-owned and remains
-valid across plugin import generations; the plugin must not compare
-its local, reloaded class identity. Database admission occurs against
-the exact configured database after provisioning, without creating a new
-schema or choosing a per-operation fallback.
+The installed tool facet loads `_pal_artifact_metadata.so` only from
+the CLI's paired installation. The Portal module exports the read and
+write contracts from `live/artifact_export.def`. It has no resident,
+model, or Bunshin bindings. The Python adapter admits both factories
+before touching the runtime database. The plugin provisions missing
+tables on a short-lived private connection. Each mount then opens the
+native owners on its own database path. A failed admission aborts the
+mount. No operation consults a global ORM binding.
 
 - `artifact/read_repository.hpp`: fixed SQLite read-only database queries,
   owning typed row receipts, no attachment file access.

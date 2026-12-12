@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pal.artifact.capabilities import ArtifactIntrospectionProvider
 from pal.artifact.models import ArtifactHotStateModel, ArtifactRecordModel, ArtifactRepresentationModel
-from pal.artifact.repository import ArtifactRepository
+from pal.artifact.native_repository import installed_artifact_factory
 from pal.artifact.service import ArtifactManager
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution import native_tool_facet
@@ -68,27 +68,41 @@ def register_native_tools(
 ) -> FacetToolSession:
     """Mount the artifact module's import, lookup and search for one runtime root."""
     root = Path(runtime_root)
-    database = PalV2Database(root / "pal.sqlite3")
     try:
-        database.initialize((ArtifactRecordModel, ArtifactRepresentationModel, ArtifactHotStateModel))
-        service = ArtifactManager(runtime_root=root, repository=ArtifactRepository())
+        factory = installed_artifact_factory()
+        path = root / "pal.sqlite3"
+        _prepare_tables(path)
+        service = ArtifactManager(runtime_root=root, repository=factory(path))
         service.recover_lifecycle()
     except BaseException as error:
-        database.close()
         raise NativeToolMountError(f"artifact: its tables are not usable under {runtime_root}: {error}") from error
     provider = ArtifactIntrospectionProvider(service=service, execution_runtime=_TurnHost(str(root)))
+    return mount_native_tool_provider(
+        register, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
+        actions=NATIVE_ARTIFACT_ALIASES, run_coroutines=True, custody={"import_artifact": _import_custody(service)},
+    )
+
+
+def _prepare_tables(path: Path) -> None:
+    # Provision the existing plugin schema without rebinding any live model.
+    # All subsequent reads, writes and cleanup receipts belong to Portal.
+    owner = PalV2Database(path)
     try:
-        session = mount_native_tool_provider(
-            register, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
-            actions=NATIVE_ARTIFACT_ALIASES, run_coroutines=True, custody={"import_artifact": _import_custody(service)},
-        )
-    except BaseException:
-        database.close()
-        raise
+        class Record(ArtifactRecordModel):
+            class Meta:
+                database = owner.peewee_db
+                table_name = "artifact_records"
 
-    def close() -> None:
-        if session.close is not None:
-            session.close()
-        database.close()
+        class Representation(ArtifactRepresentationModel):
+            class Meta:
+                database = owner.peewee_db
+                table_name = "artifact_representations"
 
-    return FacetToolSession(close=close, search_records=session.search_records)
+        class HotState(ArtifactHotStateModel):
+            class Meta:
+                database = owner.peewee_db
+                table_name = "artifact_hot_states"
+
+        owner.peewee_db.create_tables((Record, Representation, HotState), safe=True)
+    finally:
+        owner.close()

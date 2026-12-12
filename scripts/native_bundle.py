@@ -39,7 +39,7 @@ def inventory(prefix: Path, wheel: Path) -> dict:
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
-    for image in ("_pal_bunshin_guards", "libpal_native_python_channel_image", "pal_model_common_strategies",
+    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "libpal_native_python_channel_image", "pal_model_common_strategies",
                   "pal_model_openai_completion", "pal_model_openai_response",
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():
@@ -64,8 +64,16 @@ if guards.ROLE_CHECKPOINT_AUTH_ENABLED != 6 or guards.ROLE_MEMORY_SOURCE_ENABLED
     raise SystemExit("incompatible Bunshin Manager contracts")
 guards.RoleCheckpointAuthentication(6)
 guards.RoleMemorySourceValidation(1, "")
+spec = importlib.util.spec_from_file_location("_pal_artifact_metadata", sys.argv[2])
+metadata = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(metadata)
+if (metadata.ARTIFACT_READ_REPOSITORY_ENABLED, metadata.ARTIFACT_WRITE_REPOSITORY_ENABLED) != (1, 2):
+    raise SystemExit("incompatible artifact metadata contracts")
+if not callable(metadata.ArtifactReadRepository) or not callable(metadata.ArtifactWriteRepository):
+    raise SystemExit("missing artifact metadata export")
 """
-    subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so"],
+    subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so",
+                    prefix / "lib/pal-native/_pal_artifact_metadata.so"],
                    check=True, timeout=30)
 
 

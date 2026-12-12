@@ -9,7 +9,7 @@ import pytest
 from pal.execution import native_tool_facet as facet
 from pal.foundation import PalV2Database
 from pal.foundation.persistence import database_proxy
-from tests.test_native_live_bridge import native_module  # noqa: F401
+from tests.test_native_artifact_read_repository import native_module  # noqa: F401
 
 
 ARTIFACT_ALIASES = ["import_artifact", "inspect_artifact_info", "inspect_artifact_state", "search_artifacts"]
@@ -45,6 +45,7 @@ def _session(root: Path):
 
 
 def test_artifact_tools_run_through_the_facet_session_with_a_loop_a_scope_and_custody(native_module, tmp_path):
+    previous = database_proxy.obj
     root = _root(tmp_path / "runtime")
     first, second = _sample(root, "notes.txt", "deployment notes\n"), _sample(root, "later.txt", "a later import\n")
     try:
@@ -112,8 +113,8 @@ def test_artifact_tools_run_through_the_facet_session_with_a_loop_a_scope_and_cu
 
         loop_thread = session.loop_thread
         assert facet.close_tool_facet(str(root)) == 0
-        # The loop went with the session, and the plugin's connection is closed.
-        assert not loop_thread.is_alive() and database_proxy.obj.is_closed()
+        # The facet never borrows or rebinds the shared ORM connection.
+        assert not loop_thread.is_alive() and database_proxy.obj is previous
     finally:
         facet.close_tool_facet(str(root))
 
@@ -196,3 +197,50 @@ def test_a_coroutine_action_mounts_only_when_the_provider_says_so_and_a_write_ne
     )
     assert [descriptor.alias for descriptor, _handler in mounted] == ["search_artifacts"] and session.close is not None
     session.close()
+
+
+def test_import_and_abort_are_scoped_to_the_original_database(native_module, tmp_path):
+    import sqlite3
+
+    roots = []
+    try:
+        for name in ("one", "two"):
+            root = _root(tmp_path / name)
+            assert facet.open_tool_facet(str(root)) == 0
+            roots.append(root)
+            assert facet.lifecycle_tool_facet(str(root), BEGIN_TURN, "turn-1") == 0
+        first, other = roots
+        tools = json.loads(facet.describe_tool_facet(str(first)))["tools"]
+        tool = next(t for t in tools if t["alias"] == "import_artifact")
+        imported = _invoke(first, tool, {"path": str(_sample(first, "notes.txt", "private content"))})
+        assert imported[1] and imported[11], imported
+        artifact_id = json.loads(imported[4])["artifact_id"]
+
+        def records(path):
+            with sqlite3.connect(path / "pal.sqlite3") as db:
+                return db.execute("SELECT artifact_id,status FROM artifact_records").fetchall()
+
+        assert records(other) == []
+        assert records(first)[0][0] == artifact_id
+        assert facet.settle_tool_delivery_facet(str(first), imported[11], ABORT) == 0
+        assert records(first) == [(artifact_id, "retired")]
+        assert records(other) == []
+    finally:
+        for root in reversed(roots):
+            facet.lifecycle_tool_facet(str(root), END_TURN, "turn-1")
+            facet.close_tool_facet(str(root))
+
+
+def test_missing_metadata_image_refuses_before_provisioning(tmp_path, monkeypatch):
+    from pal.artifact import native_repository
+
+    root = _root(tmp_path / "root")
+    monkeypatch.setattr(native_repository, "installed_executable", lambda: tmp_path / "prefix/bin/pal-native")
+    native_repository.installed_artifact_factory.cache_clear()
+    try:
+        assert facet.open_tool_facet(str(root)) == 1
+        assert not (root / "pal.sqlite3").exists()
+        assert facet._canonical_root(str(root)) not in facet._SESSIONS
+    finally:
+        native_repository.installed_artifact_factory.cache_clear()
+        facet.close_tool_facet(str(root))
