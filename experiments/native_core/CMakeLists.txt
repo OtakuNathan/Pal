@@ -1790,6 +1790,8 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         if(PAL_NATIVE_BUILD_TESTS)
             add_executable(native_local_hub_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/local_hub_driver.cpp)
+            # This driver exercises libuv setup and teardown inside assertions.
+            target_compile_options(native_local_hub_driver PRIVATE -UNDEBUG)
             target_include_directories(native_local_hub_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/channel)
             target_link_libraries(native_local_hub_driver PRIVATE pal_native_local_channel pal_native_model_compile_mode ${PAL_NATIVE_LIBUV_LIBRARY})
             add_test(NAME native_local_hub_test COMMAND native_local_hub_driver)
