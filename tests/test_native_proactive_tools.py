@@ -711,8 +711,8 @@ def test_installed_deadline_chains_silent_receipt_before_workflow_wake():
                 with owner.peewee_db.bind_ctx([SkillModel]):
                     owner.peewee_db.create_tables([SkillModel])
                 name = "memory-dreaming-failure-demo"
-                with installed_services(root, url, "proactive", "bunshin", "notice", memory=True, channel_fixture=_role_schema,
-                                        package_fixture=_reminder_consumer, passive_plugins=("null_channel",)):
+                with installed_services(root, url, "proactive", "bunshin", "dreaming", memory=True, channel_fixture=_role_schema,
+                                        public_cli=True, passive_plugins=("null_channel",)):
                     until = time.monotonic() + 20
                     while not (run := repo.latest_run(name)) or run.status != "completed":
                         assert time.monotonic() < until, run
@@ -723,7 +723,7 @@ def test_installed_deadline_chains_silent_receipt_before_workflow_wake():
                 # Crash window between committing the task and recording its ACK.
                 with storage.connection(write=True) as db:
                     db.execute("UPDATE dreaming_runs SET report_json=?", (pending,))
-                with installed_services(root, url, restart=True, package_fixture=_reminder_consumer):
+                with installed_services(root, url, restart=True, public_cli=True):
                     until = time.monotonic() + 5
                     while True:
                         with storage.connection() as db:

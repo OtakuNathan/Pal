@@ -53,17 +53,38 @@ def test_dreaming_installed_controls():
                 for command, value in zip(("status", "report missing", "config"), expected, strict=True):
                     actual = send(command)
                     assert actual == json.dumps(value, indent=2, ensure_ascii=False), actual
-                assert "read-only" in send("start")
+                assert "No run was started" in send("start")
+                assert "Invalid dreaming configuration" in send('configure {"retention_days": 1}')
+                assert "Unknown or disabled" in send('configure {"endpoint_id": "missing"}')
+                assert "Invalid dreaming configuration" in send('configure [1]')
+                assert json.loads(send("config")) == expected[2]
+                changed = json.loads(send('configure {"endpoint_id": "fixture-offline", "neighbors": 9}'))
+                assert changed["current_configuration"] == {**expected[2], "endpoint_id": "fixture-offline", "neighbors": 9}
+                enabled = json.loads(send("enable"))
+                assert enabled["enabled"] and enabled["next_due"] and enabled["scheduler_ready"] is False
+                assert json.loads(send("disable"))["next_due"] is None
                 with sqlite3.connect(root / "memory/archive.sqlite3") as db:
                     assert db.execute("SELECT count(*) FROM dreaming_runs").fetchone() == (0,)
             with sqlite3.connect(root / "memory/archive.sqlite3") as db:
                 db.execute("INSERT INTO dreaming_runs(run_id,status,source_generation,report_json,created_at,updated_at) "
                            "VALUES(?,?,?,?,?,?)", ("done", "completed", "initial", '{"note":"已完成"}', "a", "b"))
-                db.execute("INSERT OR REPLACE INTO memory_settings VALUES('dreaming_config',?)", ('{"neighbors":9}',))
+            with (root / "config.toml").open("a") as stream:
+                stream.write("\n[memory.dreaming]\nneighbors=23\n")
             with installed_services(root, url, "dreaming", memory=True, public_cli=True, restart=True):
                 expected = _legacy(root, ORACLE, {})
+                assert expected[2]["neighbors"] == 9
                 assert send("report done") == json.dumps(expected[0], indent=2, ensure_ascii=False)
                 assert send("config") == json.dumps(expected[2], indent=2, ensure_ascii=False)
+            with sqlite3.connect(root / "memory/archive.sqlite3") as db:
+                db.execute("INSERT INTO dreaming_runs(run_id,status,source_generation,report_json,created_at,updated_at) "
+                           "VALUES(?,?,?,?,?,?)", ("incomplete", "refining", "initial", '{"processed_groups":1}', "c", "d"))
+            with installed_services(root, url, "dreaming", memory=True, public_cli=True, restart=True):
+                interrupted = json.loads(send("report incomplete"))
+                assert interrupted["status"] == "failed" and interrupted["generation_id"] == "initial"
+                report = interrupted["report"]
+                assert report["processed_groups"] == 1 and report["failure_reminder"] == {"scheduled": False}
+                assert json.loads(Path(report["failure_log"]).read_text())["report"] == report
+                assert json.loads(send("report done"))["status"] == "completed"
             assert not requests
     finally:
         server.shutdown()
@@ -71,6 +92,10 @@ def test_dreaming_installed_controls():
 
 
 def test_dreaming_generation_has_no_model_tools(tmp_path):
+    from pal.memory.storage import MemoryStorage
+    MemoryStorage(tmp_path).create_initial()
+    with sqlite3.connect(tmp_path / "pal.sqlite3") as db:
+        db.execute("CREATE TABLE pal_runtime_settings(setting_key TEXT, setting_value TEXT)")
     module = "pal.plugins_builtin.dreaming.native_tools"
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [module]}))
@@ -85,3 +110,93 @@ def test_dreaming_generation_has_no_model_tools(tmp_path):
             assert facet.release_tool_generation(root, generation - 1) == 0
     finally:
         assert facet.close_tool_facet(root) == 0
+
+
+SCHEDULE_ORACLE = """
+import json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from pal.memory.dreaming import runtime
+from pal.memory.dreaming.service import DreamingService
+from pal.memory.dreaming.contracts import DreamingConfig
+from pal.memory.storage import MemoryStorage
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz):
+        return cls(2031, 1, 4, 3, 0, tzinfo=timezone.utc)
+runtime.datetime = Clock
+root = Path(sys.argv[1])
+storage = MemoryStorage(root)
+storage.create_initial()
+service = DreamingService(storage=storage, provider=None, llm=None, config=DreamingConfig.load(root, storage=storage))
+source = runtime.DreamingEventSource(service)
+with storage.connection(write=True) as db:
+    db.execute("INSERT OR REPLACE INTO memory_settings VALUES('dreaming_next_due', '2031-01-01T03:00:00+00:00')")
+assert source.prepare(None)
+source.drain(None)
+with storage.connection() as db:
+    slot, generation, config = db.execute("SELECT slot, source_generation, config_json FROM dreaming_runs").fetchone()
+print(json.dumps([slot, generation, json.loads(config), source.due.isoformat()]))
+"""
+
+
+def test_dreaming_coalesces_slots_atomically(tmp_path):
+    from datetime import datetime, timezone
+    import pytest
+    from pal.memory.dreaming.catalog import DreamingCatalog
+    from pal.memory.storage import MemoryStorage
+
+    root = tmp_path / "native"
+    for directory in (tmp_path / "legacy", root):
+        directory.mkdir()
+        (directory / "config.toml").write_text('[memory.dreaming]\nenabled=true\ntimezone="UTC"\ncron="0 3 * * *"\n')
+    expected = _legacy(tmp_path / "legacy", SCHEDULE_ORACLE, {})
+    storage = MemoryStorage(root)
+    storage.create_initial()
+    catalog = DreamingCatalog(root, set)
+    due = "2031-01-01T03:00:00+00:00"
+    now = datetime(2031, 1, 4, 3, tzinfo=timezone.utc)
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE memory_settings SET value=? WHERE key='dreaming_next_due'", (due,))
+        db.execute("CREATE TRIGGER fail_due BEFORE INSERT ON memory_settings WHEN new.key='dreaming_next_due' "
+                   "BEGIN SELECT RAISE(ABORT, 'deadline refused'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="deadline refused"):
+        catalog.claim_due(now)
+    with pytest.raises(sqlite3.IntegrityError, match="deadline refused"):
+        catalog.configure({"cron": "0 4 * * *"})
+    status = catalog.inspect("status")
+    assert status["status"] == "idle" and status["next_due"] == due
+    assert status["current_configuration"]["cron"] == "0 3 * * *"
+    with storage.connection(write=True) as db:
+        db.execute("DROP TRIGGER fail_due")
+    receipt = DreamingCatalog(root, set).claim_due(now)
+    assert receipt.run_id and catalog.claim_due(now).run_id is None
+    with storage.connection() as db:
+        (slot, generation, config), = db.execute("SELECT slot, source_generation, config_json FROM dreaming_runs")
+        assert [slot, generation, json.loads(config), receipt.due.isoformat()] == expected
+    assert catalog.configure({"enabled": False}, active_run_id=receipt.run_id)["status"] == "scheduled"
+    disabled = catalog.configure({"enabled": False})
+    assert disabled["report"] == {"outcome": "not_started", "reason": "automatic_schedule_disabled"}
+    assert catalog.claim_due(now).due is None
+    with storage.connection(write=True) as db:
+        db.execute("UPDATE generation_bindings SET provider_id='replacement'")
+    with pytest.raises(RuntimeError, match="committed sqlite_vec_l3"):
+        catalog.configure({"enabled": True})
+
+
+def test_dreaming_failure_projection_keeps_durable_catalogue(tmp_path):
+    from pal.memory.dreaming.catalog import DreamingCatalog
+    from pal.memory.storage import MemoryStorage
+
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    catalog = DreamingCatalog(tmp_path, set)
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO dreaming_runs(run_id,status,created_at,updated_at) VALUES('../outside','sleeping','a','b')")
+    catalog.recover_interrupted()
+    status = catalog.inspect("status")
+    assert status["status"] == "failed" and "failure_log_error" in status["report"]
+    assert status["report"]["failure_log"] == str(storage.catalog_path)
+    assert not (tmp_path / "memory/outside").exists()
+    catalog.recover_interrupted()
+    assert catalog.inspect("status") == status

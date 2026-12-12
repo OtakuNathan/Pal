@@ -1,0 +1,193 @@
+"""Plugin-owned Dreaming settings and reports on an existing Memory catalogue."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any
+from uuid import uuid4
+
+from pal.foundation.diagnostics import exception_report
+from pal.memory.dreaming.contracts import DreamingConfig
+from pal.memory.persistence.checkpoint import atomic_json
+from pal.shared.cron import cron_occurrence
+
+
+class DreamingConfigurationError(ValueError):
+    """An invalid proposed change. Storage errors must retain their own identity."""
+
+
+@dataclass(frozen=True)
+class DreamingDeadline:
+    due: datetime | None
+    run_id: str | None = None
+
+
+class DreamingCatalog:
+    def __init__(self, root: Path, enabled_endpoints: Callable[[], set[str]]):
+        self._path = root / "memory/archive.sqlite3"
+        self._enabled_endpoints = enabled_endpoints
+        with self.connection(write=True) as db:
+            if self._setting(db, "dreaming_config") is None:
+                config = DreamingConfig.load(root)
+                self._store(db, "dreaming_config", json.dumps(asdict(config)))
+            else:
+                config = self._configuration(db)
+            if config.enabled:
+                self._due(db, config, datetime.now(timezone.utc))
+
+    @contextmanager
+    def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        # Never initialize the Memory schema or write to a replacement provider.
+        uri = self._path.as_uri() + ("?mode=rw" if write else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            self._head(db)
+            yield db
+
+    @staticmethod
+    def _head(db: sqlite3.Connection) -> str:
+        row = db.execute("SELECT generation_id FROM memory_head JOIN generation_bindings USING(generation_id) "
+                         "WHERE singleton=1 AND provider_id='sqlite_vec_l3'").fetchone()
+        if row is None:
+            raise RuntimeError("Dreaming requires the committed sqlite_vec_l3 provider")
+        return str(row[0])
+
+    @staticmethod
+    def _setting(db: sqlite3.Connection, key: str) -> str | None:
+        row = db.execute("SELECT value FROM memory_settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def _store(db: sqlite3.Connection, key: str, value: str) -> None:
+        db.execute("INSERT OR REPLACE INTO memory_settings(key,value) VALUES (?,?)", (key, value))
+
+    def _configuration(self, db: sqlite3.Connection) -> DreamingConfig:
+        raw = self._setting(db, "dreaming_config")
+        if raw is None:
+            raise RuntimeError("missing Dreaming configuration")
+        return DreamingConfig(**json.loads(raw))
+
+    def inspect(self, operation: str, run_id: str | None = None) -> dict[str, Any]:
+        with self.connection() as db:
+            config = self._configuration(db)
+            if operation == "config":
+                return asdict(config)
+            return self._status(db, config, run_id)
+
+    def _status(self, db: sqlite3.Connection, config: DreamingConfig, run_id: str | None) -> dict[str, Any]:
+        row = (db.execute("SELECT * FROM dreaming_runs WHERE run_id=?", (run_id,)).fetchone() if run_id
+               else db.execute("SELECT * FROM dreaming_runs ORDER BY created_at DESC LIMIT 1").fetchone())
+        current = {"enabled": config.enabled, "current_configuration": asdict(config),
+                   "next_due": self._setting(db, "dreaming_next_due") if config.enabled else None,
+                   "active_run_id": None, "active_configuration": None}
+        if row is None:
+            return {**current, "status": "not_found" if run_id else "idle", "generation_id": self._head(db)}
+        return {**current, **{key: row[key] for key in ("run_id", "status", "source_generation", "created_at", "updated_at")},
+                "configuration": json.loads(row["config_json"]), "report": json.loads(row["report_json"]), "generation_id": self._head(db)}
+
+    def configure(self, changes: object, *, active_run_id: str | None = None) -> dict[str, Any]:
+        if not isinstance(changes, dict):
+            raise DreamingConfigurationError("dreaming configuration must be an object")
+        with self.connection(write=True) as db:
+            previous = self._configuration(db)
+            try:
+                config = replace(previous, **changes)
+            except (ValueError, TypeError) as exc:
+                raise DreamingConfigurationError(str(exc)) from exc
+            if {"endpoint_id", "review_endpoint_id"}.intersection(changes):
+                enabled = self._enabled_endpoints()
+                for value in (config.endpoint_id, config.review_endpoint_id):
+                    if value and value not in enabled:
+                        raise DreamingConfigurationError(f"Unknown or disabled dreaming endpoint: {value}")
+            schedule = (config.cron, config.timezone)
+            reset = (config.enabled and not previous.enabled) or schedule != (previous.cron, previous.timezone)
+            now = datetime.now(timezone.utc)
+            self._store(db, "dreaming_config", json.dumps(asdict(config)))
+            if reset:
+                self._advance(db, config, now)
+            if not config.enabled or reset:
+                reason = "automatic_schedule_changed" if config.enabled else "automatic_schedule_disabled"
+                db.execute("UPDATE dreaming_runs SET status='failed', report_json=?, updated_at=? "
+                           "WHERE status='scheduled' AND slot IS NOT NULL AND run_id!=?",
+                           (json.dumps({"outcome": "not_started", "reason": reason}), now.isoformat(), active_run_id or ""))
+            return self._status(db, config, None)
+
+    def _advance(self, db: sqlite3.Connection, config: DreamingConfig, now: datetime) -> datetime:
+        following = cron_occurrence(config.cron, config.timezone, now)
+        self._store(db, "dreaming_next_due", following.isoformat())
+        self._store(db, "dreaming_schedule", json.dumps([config.cron, config.timezone]))
+        return following
+
+    def _due(self, db: sqlite3.Connection, config: DreamingConfig, now: datetime) -> datetime:
+        due = self._setting(db, "dreaming_next_due")
+        previous = self._setting(db, "dreaming_schedule")
+        if due is None or (previous is not None and previous != json.dumps([config.cron, config.timezone])):
+            return self._advance(db, config, now)
+        instant = datetime.fromisoformat(due)
+        if instant.tzinfo is None:
+            raise ValueError("Dreaming deadline has no timezone")
+        return instant
+
+    def claim_due(self, now: datetime) -> DreamingDeadline:
+        """Called by the idle generation owner. Commit the slot and next wake together."""
+        if now.tzinfo is None:
+            raise ValueError("Dreaming clock has no timezone")
+        now = now.astimezone(timezone.utc)
+        with self.connection(write=True) as db:
+            config = self._configuration(db)
+            if not config.enabled:
+                return DreamingDeadline(None)
+            due = self._due(db, config, now)
+            if due > now:
+                return DreamingDeadline(due)
+            # A running owner will recheck the deadline on completion. Never
+            # consume a missed occurrence on behalf of unrelated manual work.
+            active = db.execute("SELECT run_id FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
+            if active:
+                return DreamingDeadline(None)
+            slot = cron_occurrence(config.cron, config.timezone, now + timedelta(microseconds=1), previous=True).isoformat()
+            existing = db.execute("SELECT 1 FROM dreaming_runs WHERE slot=?", (slot,)).fetchone()
+            run_id = None
+            if not existing:
+                run_id = "dream_" + uuid4().hex
+                db.execute("INSERT INTO dreaming_runs(run_id,slot,status,source_generation,config_json,created_at,updated_at) "
+                           "VALUES(?,?,'scheduled',?,?,?,?)", (run_id, slot, self._head(db), json.dumps(asdict(config)),
+                                                              now.isoformat(), now.isoformat()))
+            return DreamingDeadline(self._advance(db, config, now), run_id)
+
+    def recover_interrupted(self) -> None:
+        """Retire abandoned work after native recovery without publishing memory."""
+        with self.connection(write=True) as db:
+            row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
+            if row is None:
+                return
+            run_id = row["run_id"]
+            report = json.loads(row["report_json"])
+            now = datetime.now(timezone.utc).isoformat()
+            # A crash before the separate JSON projection still leaves a
+            # usable diagnostic reference and a pending reminder.
+            report.update(outcome="failed", error="Dreaming interrupted by host restart before completion.",
+                          failed_at=now, failure_log=str(self._path), failure_reminder={"scheduled": False})
+            durable = json.dumps(report)
+            db.execute("UPDATE dreaming_runs SET status='failed', report_json=?, updated_at=? WHERE run_id=?",
+                       (durable, now, run_id))
+
+        directory = self._path.parent / "runs"
+        path = directory / run_id / "failure.json"
+        try:
+            if (not run_id or run_id in {".", ".."} or Path(run_id).name != run_id or "\x00" in run_id
+                    or directory.is_symlink() or path.parent.is_symlink()):
+                raise ValueError("invalid Dreaming report location")
+            projected = {**report, "failure_log": str(path)}
+            atomic_json(path, {"run_id": run_id, "status": "failed", "report": projected})
+        except (OSError, ValueError) as exc:
+            projected = {**report, "failure_log_error": exception_report(exc)}
+        with self.connection(write=True) as db:
+            db.execute("UPDATE dreaming_runs SET report_json=? WHERE run_id=? AND status='failed' AND report_json=?",
+                       (json.dumps(projected), run_id, durable))

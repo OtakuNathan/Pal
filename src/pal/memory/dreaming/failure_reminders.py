@@ -1,15 +1,18 @@
 """Dreaming's durable failure-to-silent-turn policy."""
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import asdict
 import json
-from typing import TYPE_CHECKING, Protocol
+import sqlite3
+from typing import Protocol
 
 from pal.foundation.diagnostics import exception_report
 from pal.memory.dreaming.contracts import DreamingFailureNotice
 
-if TYPE_CHECKING:
-    from pal.memory.storage import MemoryStorage
+
+class ReminderCatalog(Protocol):
+    def connection(self, *, write: bool = False) -> AbstractContextManager[sqlite3.Connection]: ...
 
 
 class ReminderScheduler(Protocol):
@@ -40,7 +43,7 @@ def schedule_failure_reminder(host: ReminderScheduler, notice: DreamingFailureNo
 
 
 def reconcile_failure_reminders(
-    storage: MemoryStorage, scheduler: ReminderScheduler, *, service_ready: bool,
+    storage: ReminderCatalog, scheduler: ReminderScheduler, *, service_ready: bool,
 ) -> None:
     """Call the scheduler outside the catalogue transaction, then settle only that report."""
     with storage.connection() as db:

@@ -23182,3 +23182,31 @@ automatic scheduling, outstanding run recovery and the resident exchange
 lifetime still require integration. A stored enabled setting describes
 configuration alone. No scheduler is running for this plugin yet.
 Focused installed, plugin control, model port and boundary regressions passed (33 cases).
+
+### Dreaming configuration, recovery and reminder handoff (iso197)
+
+The installed Dreaming service imports TOML once and owns settings and
+run reports in the existing catalogue. Each transaction verifies the
+committed provider. Configuration edits validate enabled endpoint IDs
+through a read-only projection. Endpoint binding for model requests still
+belongs to the resident. The public socket exercised configuration,
+invalid edits, schedule changes, restart and interrupted-run reporting.
+Recovery commits a catalogue diagnostic before writing the separate log.
+The installed Proactive and Bunshin test now uses the real Dreaming
+deadline consumer through public pal run. A lost reminder receipt and
+restart produced one completed silent run without duplicate dispatch.
+
+The plugin catalogue can claim the latest missed occurrence and advance
+the deadline atomically. Pinned legacy 27874658 agreed on the slot,
+source generation, configuration and next deadline. Injected SQLite
+failures rolled back the slot and the settings edit. This claim is tested
+at the catalogue boundary only. The bound deadline currently services
+failure reminders. Automatic execution still needs a resident-pinned
+runner, maintenance admission, model exchange and a timer wake after
+configuration writes. Enabled status explicitly reports scheduler_ready
+as false. Manual start, resume and dry runs remain unavailable.
+
+57 focused tests passed with 30 dependency warnings. Contract mypy passed
+153 files. No native topology change. Executable SHA-256 remains
+ad6cc39463c7ecace0c44e8bfebcc26b869141f14a8a6339d0f6e7943a862163.
+Source gate no_known_blockers, release_ready=false. No activation.

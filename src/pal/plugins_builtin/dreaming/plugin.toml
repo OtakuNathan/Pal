@@ -7,3 +7,6 @@ module_id = "memory.dreaming"
 requires_plugins = ["sqlite_vec_l3"]
 requires_ports = ["core:control", "memory:memory", "llm:llm", "l3.sqlite_vec_l3:provider:sqlite_vec_l3"]
 reload_modules = ["pal.memory.dreaming"]
+
+[native_tools]
+registration = "service.v1"

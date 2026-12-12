@@ -1,60 +1,76 @@
-"""Human-only Dreaming inspection on the installed control route."""
+"""Human Dreaming controls on the installed resident route."""
 from __future__ import annotations
 
-from contextlib import closing
-from dataclasses import asdict
+from collections.abc import Callable
+from contextlib import closing, nullcontext
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any
 
 from pal.control.contracts import ControlAction, ControlCommandInvocation, ControlCommandSpec
 from pal.core.control_action_registry import ControlActionSpec
-from pal.execution.native_tool_facet import FacetToolSession
-from pal.memory.dreaming.contracts import DreamingConfig
+from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeadline, FacetDestinations, FacetToolSession
+from pal.memory.dreaming.catalog import DreamingCatalog, DreamingConfigurationError
+from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
 from pal.plugins.native_controls import reply
+from pal.plugins_builtin.native_service_guard import check_service_root
+from pal.plugins_builtin.native_tool_support import FacetRegister
+from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER, SilentOnceSchedulerPort
 
 
-def _inspect(root: Path, operation: str, run_id: str | None) -> dict[str, Any]:
-    # Pin the configuration, head and report to one read snapshot even during
-    # generation publication. This reader must never initialize the catalogue.
-    uri = (root / "memory/archive.sqlite3").as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
-        settings = dict(db.execute("SELECT key, value FROM memory_settings WHERE key IN ('dreaming_config','dreaming_next_due')"))
-        config = (DreamingConfig(**json.loads(settings["dreaming_config"])) if "dreaming_config" in settings
-                  else DreamingConfig.load(root))
-        if operation == "config":
-            return asdict(config)
-        head = db.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()
-        if head is None:
-            raise RuntimeError("missing committed memory generation")
-        row = (db.execute("SELECT * FROM dreaming_runs WHERE run_id=?", (run_id,)).fetchone() if run_id
-               else db.execute("SELECT * FROM dreaming_runs ORDER BY created_at DESC LIMIT 1").fetchone())
-        current = {"enabled": config.enabled, "current_configuration": asdict(config),
-                   "next_due": settings.get("dreaming_next_due") if config.enabled else None,
-                   "active_run_id": None, "active_configuration": None}
-        if row is None:
-            return {**current, "status": "not_found" if run_id else "idle", "generation_id": head[0]}
-        return {**current, **{key: row[key] for key in ("run_id", "status", "source_generation", "created_at", "updated_at")},
-                "configuration": json.loads(row["config_json"]), "report": json.loads(row["report_json"]), "generation_id": head[0]}
+def register_service_native_tools(register: FacetRegister, root: Path, set_approval_policy: Callable[[FacetApprovalPolicy], None],
+                                  *, enabling: bool = False) -> FacetToolSession:
+    check_service_root(root, "dreaming", enabling=enabling)
 
+    def enabled_endpoints() -> set[str]:
+        # Configuration validation only. The model owner captures and binds the
+        # actual endpoint at run admission, never from this list.
+        with closing(sqlite3.connect((root / "pal.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            return {row[0] for row in db.execute("SELECT endpoint_id FROM llm_endpoints WHERE enabled=1")}
 
-def register_native_tools(register: Any, root: Path, set_approval_policy: Any) -> FacetToolSession:
+    catalog = DreamingCatalog(root, enabled_endpoints)
+    # Bootstrap has recovered the Memory fence. A reload retires the prior
+    # generation before opening this service, so no live run belongs to it.
+    catalog.recover_interrupted()
+
     def command(invocation: ControlCommandInvocation) -> ControlAction:
-        return ControlAction("memory_dreaming", "dreaming", args={"argv": list(invocation.argv)})
+        return ControlAction("memory_dreaming", "dreaming", args={"argv": list(invocation.argv), "raw_text": invocation.raw_text})
 
     async def execute(action: ControlAction) -> None:
         argv = action.args["argv"] or ["status"]
-        if argv[0] not in {"status", "report", "config"}:
-            await reply(action, "Dreaming is read-only on this host. Use /dreaming status | report [run_id] | config.")
+        operation = argv[0]
+        if operation in {"configure", "enable", "disable"}:
+            try:
+                raw = action.args["raw_text"].split(None, 2)
+                material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
+                changes = json.loads(material) if operation == "configure" else {"enabled": operation == "enable"}
+            except json.JSONDecodeError as exc:
+                await reply(action, f"Invalid dreaming configuration: {exc}")
+                return
+            try:
+                result = catalog.configure(changes)
+            except DreamingConfigurationError as exc:
+                await reply(action, f"Invalid dreaming configuration: {exc}")
+                return
+        elif operation in {"status", "report", "config"}:
+            result = catalog.inspect(operation, argv[1] if len(argv) > 1 else None)
+        else:
+            await reply(action, "Dreaming execution is unavailable on this host. No run was started.")
             return
-        result = _inspect(root, argv[0], argv[1] if len(argv) > 1 else None)
+        if operation != "config" and result["enabled"]:
+            result["scheduler_ready"] = False
+            result["scheduler_diagnostic"] = "Schedule saved. Automatic execution is unavailable on this host."
         await reply(action, json.dumps(result, ensure_ascii=False, indent=2))
 
+    async def reconcile(scheduler: SilentOnceSchedulerPort, routes: FacetDestinations) -> int:
+        # Pending failure receipts survive disabled automatic runs and reload.
+        reconcile_failure_reminders(catalog, scheduler, service_ready=True)
+        return 0
+
     return FacetToolSession(
+        deadline=FacetDeadline(SILENT_ONCE_SCHEDULER, reconcile, nullcontext),
         control_commands=(ControlCommandSpec(name="dreaming", handler=command,
-            description="Inspect memory duplicate consolidation.", usage="/dreaming status | report [run_id] | config"),),
+            description="Inspect or configure memory duplicate consolidation.",
+            usage="/dreaming status | report [run_id] | config | configure <JSON> | enable | disable"),),
         control_action_handlers={"memory_dreaming": ControlActionSpec(execute, allow_during_maintenance=True)},
     )
