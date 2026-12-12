@@ -16,10 +16,13 @@ cmake -S experiments/native_core -B build/native-live -G Ninja \
   -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease-headers> \
   -DPAL_NATIVE_CCTZ_SOURCE_DIR=<cctz-v2.4-source-root> \
   -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal-python>
-cmake --build build/native-live --target _pal_native_resident
+cmake --build build/native-live --target pal-native-portal-fixtures
 ctest --test-dir build/native-live -R 'native_live_' --output-on-failure
 ```
 
+The fixture target builds the extension, archive calendar driver and
+test-only model assemblies and strategy together. The wheel target
+`_pal_native_resident` does not include the test-only images.
 No runtime configuration or live services are changed by this build.
 Use the existing focused live binding and private differential tests
 to exercise the transitional mixed host. Public `pal run --native-core`

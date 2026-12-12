@@ -37,6 +37,7 @@ DRIVERS = (
     ("PAL_NATIVE_HTTP_RESIDENT_DRIVER", "native_http_resident_driver"),
     ("PAL_NATIVE_ARCHIVE_REDACTION_DRIVER", "native_archive_redaction_driver"),
 )
+MODEL_FIXTURES = ("cache_assembly", "opaque_assembly", "paid_assembly", "strategy")
 OPPOSITE_IMAGE = "PAL_NATIVE_INCOMPATIBLE_IMAGE_ROOT"
 
 
@@ -64,7 +65,8 @@ def environment(live_dir: Path, direct_dir: Path, legacy_root: Path | None,
     # The build variables this run owns are resolved here or left unset: a
     # driver, root or image inherited from the caller would make files see
     # different builds than the ones named on the command line.
-    owned = {variable for variable, _ in DRIVERS} | {OPPOSITE_IMAGE, "PAL_NATIVE_CATALOGUE_LEGACY_ROOT", "PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT"}
+    owned = {variable for variable, _ in DRIVERS} | {OPPOSITE_IMAGE, "PAL_NATIVE_CATALOGUE_LEGACY_ROOT", "PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT",
+                                                           "PAL_NATIVE_LEGACY_ORACLE_ROOT"}
     env = {key: value for key, value in os.environ.items() if key not in owned}
     # The extension directory goes on PYTHONPATH: some fixtures import it
     # directly instead of through the fixture that reads PAL_NATIVE_LIVE_DIR.
@@ -78,6 +80,7 @@ def environment(live_dir: Path, direct_dir: Path, legacy_root: Path | None,
     if legacy_root is not None and legacy_root.is_dir():
         env["PAL_NATIVE_CATALOGUE_LEGACY_ROOT"] = str(legacy_root.resolve())
         env["PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT"] = str(legacy_root.resolve())
+        env["PAL_NATIVE_LEGACY_ORACLE_ROOT"] = str(legacy_root.resolve())
     for variable, executable in DRIVERS:
         if (direct_dir / executable).is_file():
             env[variable] = str(direct_dir / executable)
@@ -118,6 +121,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not list(args.live_dir.glob("_pal_native_resident*.so")):
         print(f"no _pal_native_resident extension in {args.live_dir}", file=sys.stderr)
+        return 2
+    missing = [name for name in MODEL_FIXTURES if not (args.live_dir / f"pal_model_fixture_{name}.so").is_file()]
+    if missing:
+        print(f"missing model fixtures {missing} in {args.live_dir}. Build target pal-native-portal-fixtures.", file=sys.stderr)
         return 2
     if args.output is None:
         parser.error("--output is required unless --list is given")

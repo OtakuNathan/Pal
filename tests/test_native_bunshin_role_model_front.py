@@ -17,7 +17,7 @@ import pytest
 from pal.bunshin.native_role import NativeRoleCommand, NativeRoleProcess, role_command, role_events
 from pal.bunshin.role_model_front import ModelFront, Upstream, upstream_for
 from pal.bunshin.role_root import issue_role_model
-from pal.bunshin.sandbox import _python_runtime_paths, _python_sandbox
+from pal.bunshin.sandbox import NativeRoleSandbox, _bind_installed_language, _python_dependency_paths, _python_sandbox
 from pal.foundation import PalV2Database
 from pal.foundation.bwrap_permissions import append_bind_path
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -373,12 +373,13 @@ def _sandboxed(command: NativeRoleCommand, root: Path) -> NativeRoleCommand:
     bwrap = shutil.which("bwrap")
     if not bwrap:
         pytest.skip("bubblewrap is required for a sandboxed role")
-    checkout = Path(__file__).resolve().parents[1]
     args = _python_sandbox(bwrap, ["--tmpfs", "/tmp"])
-    append_bind_path(args, root, read_only=False)
-    append_bind_path(args, checkout, read_only=True)
-    for path in _python_runtime_paths():
-        append_bind_path(args, path, read_only=True)
+    # The build and the test interpreter may both live outside the checkout.
+    _bind_installed_language(args, NativeRoleSandbox(
+        root=root, binary=Path(command.argv[0]), python=Path(sys.executable), language_paths=_language_paths(),
+    ))
+    for path in _python_dependency_paths():
+        append_bind_path(args, Path(path), read_only=True)
     # The base already starts with the bwrap executable itself.
     return NativeRoleCommand(argv=(*args, "--", *command.argv), socket_path=command.socket_path)
 

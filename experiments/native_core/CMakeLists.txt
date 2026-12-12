@@ -1889,6 +1889,13 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         # belong to one current build, including targeted extension builds.
         add_dependencies(_pal_native_resident pal_model_default_assembly pal_model_common_strategies pal_model_deepseek_assembly pal_model_gemini_assembly pal_model_chatgpt_assembly
             pal_model_openai_response pal_model_openai_completion pal_model_anthropic_messages pal_model_gemini_interactions)
+        if(PAL_NATIVE_BUILD_TESTS)
+            # Test images are paired with the host but never installed with it.
+            add_custom_target(pal-native-portal-fixtures DEPENDS
+                _pal_native_resident native_archive_calendar_driver
+                pal_model_fixture_cache_assembly pal_model_fixture_opaque_assembly
+                pal_model_fixture_paid_assembly pal_model_fixture_strategy)
+        endif()
     endif()
     if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_model_settings_store_driver

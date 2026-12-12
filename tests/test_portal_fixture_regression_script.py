@@ -45,6 +45,7 @@ def test_environment_exposes_the_private_builds_only(tmp_path):
     # A missing legacy checkout leaves the oracle variables unset rather than pointing elsewhere.
     assert "PAL_NATIVE_CATALOGUE_LEGACY_ROOT" not in env
     assert "PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT" not in env
+    assert "PAL_NATIVE_LEGACY_ORACLE_ROOT" not in env
 
 
 def test_inherited_build_variables_do_not_reach_the_fixtures(tmp_path, monkeypatch):
@@ -67,6 +68,7 @@ def test_inherited_build_variables_do_not_reach_the_fixtures(tmp_path, monkeypat
     env = regression.environment(live, direct, legacy_root, root)
     assert env[image] == str(root.resolve())
     assert env[legacy] == str(legacy_root.resolve())
+    assert env["PAL_NATIVE_LEGACY_ORACLE_ROOT"] == str(legacy_root.resolve())
 
 
 def test_absent_opt_in_artifacts_are_listed_instead_of_counted_as_passed(tmp_path):
@@ -88,3 +90,12 @@ def test_absent_opt_in_artifacts_are_listed_instead_of_counted_as_passed(tmp_pat
     root = tmp_path / "opposite"
     root.mkdir()
     assert regression.absent_opt_in(live, direct, root) == []
+
+
+def test_extension_alone_does_not_admit_model_replacement_tests(tmp_path, capsys):
+    (tmp_path / ("_pal_native" + "_resident.so")).touch()
+    for name in ("opaque_assembly", "paid_assembly", "strategy"):
+        (tmp_path / f"pal_model_fixture_{name}.so").touch()
+    assert regression.main(["--live-dir", str(tmp_path), "--output", str(tmp_path / "report")]) == 2
+    assert "cache_assembly" in capsys.readouterr().err
+    assert not (tmp_path / "report").exists()
