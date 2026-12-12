@@ -278,3 +278,24 @@ Protocol reference: https://modelcontextprotocol.io/specification/2025-06-18/sch
 The protocol schema is vendored from the `2025-06-18` tag of
 `modelcontextprotocol/modelcontextprotocol` (`schema/2025-06-18/schema.json`), with its
 MIT license in `src/pal/mcp/SCHEMA_LICENSE.txt`. Runtime validation requires no network.
+
+## Installed native resident
+
+The installed `mcp` service opts into `service.v1` through the provider
+`pal.plugins_builtin.mcp.native_tools` in the `modules` array of
+`config/native_tool_providers.json`. The service must be enabled.
+An attachment starts its own Manager and waits for initial discovery.
+An occupied endpoint prevents attachment. A lost Manager invalidates calls
+through that attachment. Reload the plugin to obtain a fresh snapshot.
+
+The snapshot publishes discovered tool calls, prompt rendering and
+`inspect_mcp_state`, `list_mcp_servers` and `read_mcp_server`. The resident
+retains the fixed direct tool surface. The plugin validates external schemas
+locally. A successful call with invalid declared output reports an applied
+effect and prohibits retry. Only the projected output enters the validation
+diagnostic.
+
+This path does not yet publish changes from in-place rescans, management
+operations or quarantine, register declared prompt skills, or resolve
+scoped artifact inputs. The broader lifecycle described above applies to
+the legacy host.

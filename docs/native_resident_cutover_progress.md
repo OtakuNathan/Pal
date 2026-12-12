@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers and scoped plugin confirmations are wired. Verify remaining input policies, non-tool lifecycles and general dependency retirement |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers and scoped plugin confirmations are wired. Memory Review inputs and MCP snapshot reload have installed coverage. Verify generic input policies, live MCP publication, non-tool lifecycles and general dependency retirement |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22513,3 +22513,28 @@ release_ready=false for installed binary SHA-256
 a549e36a5ad09402a9e8461cc9dc2645569aa6d460f1d23a019d5f270e0ae56c.
 Free-form plugin interaction inputs, remaining non-tool lifecycles and
 final composition remain open. No production activation.
+
+### 2026-12-12 — Stage 5 installed MCP snapshot and input coverage
+
+The installed Memory Review fixture passed both manual decision cases on
+iso147, including edit input and field rejection. General third-party
+interaction input policies remain open.
+
+The MCP plugin now supplies its own service.v1 projection through the
+existing Portal tool facet. The Manager owns discovery and stdio sessions.
+The resident owns routing and publication. No new native state machine,
+ABI change, MainContext or LLMRuntime was required. See the
+[installed scope and remaining differences](pal_mcp_contract.md#installed-native-resident).
+
+The iso151 socket fixture called a local stdio peer, rendered a prompt,
+reloaded the plugin and called the replacement Manager in one conversation.
+The Manager PID changed and the model tool surface stayed fixed. Separate
+checks covered an occupied endpoint with a live owner, Manager loss, input
+rejection before dispatch, unknown effects and invalid output after an
+applied effect. The last case follows legacy 27874658's do_not_retry rule.
+
+The focused MCP, facet, service, LSP and boundary suites passed 240 tests
+with three warnings and no skips. Domain mypy passed 148 files. The
+installed binary SHA-256 matches iso147. The source probe returned
+no_known_blockers and release_ready=false. No full release run or
+production activation. Stages 5 and 6 remain open.

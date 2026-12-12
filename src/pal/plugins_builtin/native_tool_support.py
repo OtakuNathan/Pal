@@ -7,7 +7,7 @@ language-neutral facet contract in ``pal.execution.native_tool_facet``.
 
 It never constructs MainContext or LLMRuntime. A provider that needs them is
 refused when it is mounted and nothing is registered: a non-singleton
-target, an MCP contract, or an effect the facet cannot settle. Two mount
+target, an MCP contract (projected separately by the MCP plugin), or an effect the facet cannot settle. Two mount
 only as the provider module says so: a coroutine handler, which runs on the
 facet's own loop, and an effect without idempotency, local or external,
 which needs a custody factory for its alias.
@@ -96,7 +96,8 @@ class _Settled:
     receipt: FacetReceipt
 
 
-def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, result: CapabilityResult) -> _Settled:
+def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, result: CapabilityResult,
+            *, external_output: tuple[Any, Callable[[Any], None]] | None = None) -> _Settled:
     """What the legacy runtime makes of a handler's result.
 
     The record's result rules choose the route, the effect and the retry from
@@ -139,9 +140,14 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
     if plan.route is not ResultRoute.VALIDATE:
         raise RuntimeError("invalid handler return result plan")
     try:
-        if record.output_model is None:
-            raise TypeError("internal tool has no OutputModel")
-        output = dump_output(validate_output(record.output_model, unvalidated["output"]))
+        if external_output is not None and record.is_mcp:
+            output, validate_external = external_output
+            unvalidated["output"] = output
+            validate_external(output)
+        else:
+            if record.output_model is None:
+                raise TypeError("internal tool has no OutputModel")
+            output = dump_output(validate_output(record.output_model, unvalidated["output"]))
     except (ValidationError, TypeError) as exc:
         outcome = plan.validation_failure_effect
         return _Settled(False, "error", (
