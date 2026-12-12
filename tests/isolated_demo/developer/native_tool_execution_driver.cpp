@@ -426,7 +426,12 @@ public:
     rep.contexts.push_back({"a second body", "skill_manual", "{}", {}});
     return rep;
   }
-  bool lifecycle(b::ToolFacetLifecycleKind, std::string) noexcept override { return true; }
+  bool lifecycle(b::ToolFacetLifecycleKind kind, std::string turn, std::optional<n::channel::UserRoute> route) noexcept override {
+    if(kind == b::ToolFacetLifecycleKind::begin_turn && turn == "ctx") {
+      return route && route->endpoint == "origin" && route->channel == "socket" && route->scope == "exact" && route->reply_target == R"({"request_id":"one"})";
+    }
+    return !route;
+  }
   bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
 };
 
@@ -439,6 +444,8 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
     options.facet = std::make_unique<ContextFacet>();
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     std::optional<b::ToolCallResult> held;
+    check(!host->begin_turn("ctx"));
+    check(host->begin_turn("ctx", n::channel::UserRoute{"origin", "socket", R"({"request_id":"one"})", "exact", {}}));
     check(host->submit_call({"ctx", "ctx-call", "facet_manual", ir::Json::object(), 0, {0, 1, 0}, true},
                             [&](b::ToolCallOutcome result) { held = take<b::ToolCallResult>(std::move(result)); }) == n::Enqueue::queued);
     bool joined = false;
@@ -595,7 +602,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       rep.delivery_token = "tok-" + req.call_id;
       return rep;
     }
-    bool lifecycle(b::ToolFacetLifecycleKind kind, std::string) noexcept override {
+    bool lifecycle(b::ToolFacetLifecycleKind kind, std::string, std::optional<n::channel::UserRoute>) noexcept override {
       if(kind == b::ToolFacetLifecycleKind::begin_turn) stats_.began.fetch_add(1);
       else if(kind == b::ToolFacetLifecycleKind::seal_batch) stats_.sealed.fetch_add(1);
       else if(kind == b::ToolFacetLifecycleKind::end_turn) stats_.ended.fetch_add(1);
@@ -996,7 +1003,7 @@ public:
     return m;
   }
   b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept override { return {}; }
-  bool lifecycle(b::ToolFacetLifecycleKind, std::string) noexcept override { return true; }
+  bool lifecycle(b::ToolFacetLifecycleKind, std::string, std::optional<n::channel::UserRoute>) noexcept override { return true; }
   bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
 };
 

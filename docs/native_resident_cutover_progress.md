@@ -21418,3 +21418,16 @@ mutation of a returned copy, duplicate begin, interrupt, end and reopen.
 Fixed the execution role tests to use the current harness launch contract
 after their old helper was removed. Workflow submission, effect receipts
 and asynchronous result delivery remain separate integration gates.
+
+Rebuilt the dialogue, tool execution and resident bootstrap drivers for
+the route ABI. Updated both fixture implementations and verified that
+the execution host propagates a refused turn opening and forwards the
+exact channel, endpoint, reply target and scope on an accepted opening.
+Five native dialogue and execution CTests passed.
+
+Next delivery gate from the legacy executor: the background result inbox
+is acknowledged only after the checkpoint containing its L1 context has
+succeeded. An ordinary tool delivery commit precedes that checkpoint.
+The stored background_handoff_ids must cover a crash between checkpoint
+and inbox ACK. Both automatic insertion on the next ordinary chat and
+an explicit result read during a tool batch need this behavior.

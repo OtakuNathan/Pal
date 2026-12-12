@@ -296,7 +296,10 @@ public:
   }
 
   ir::ToolBatch frozen_tools() const noexcept override { return tools_; }
-  void begin_turn(std::string const& turn_id) noexcept override { began.push_back(turn_id); }
+  bool begin_turn(std::string turn_id, std::optional<n::channel::UserRoute>) noexcept override {
+    began.push_back(std::move(turn_id));
+    return true;
+  }
   void seal_batch(std::string const& turn_id) noexcept override { sealed.push_back(turn_id); }
   void interrupt_turn(std::string const& turn_id) noexcept override { interrupted.push_back(turn_id); }
   void end_turn(std::string const& turn_id) noexcept override { ended.push_back(turn_id); }
