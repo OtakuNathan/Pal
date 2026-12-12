@@ -3249,8 +3249,13 @@ are checked on return.
 
 The `native_python_channel_driver --tool-bindings` exercise uses the
 real Checklist registration and checks a fresh instance after withdrawal.
-It stages, publishes and releases on one running execution host. It does
-not reload the imported module's source code.
+It stages, publishes and releases on one running execution host. An
+installed candidate uses its packaged manifest to scope import refresh
+to its facade and declared private implementation modules under its
+own namespace. During registration, the importing thread reads source
+even when timestamps and sizes match stale bytecode. Import failure
+leaves the withdrawn route unavailable. A later attempt needs a fresh
+generation ID. Unrelated modules retain their Python class identities.
 
 Reopening an existing root with the same attachment returns the same
 session. It does not reload changed code. The

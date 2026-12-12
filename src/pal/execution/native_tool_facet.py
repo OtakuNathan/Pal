@@ -25,6 +25,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
 from pal.execution.native_search_rank import build_rank_manifest
+from pal.plugins.native_imports import registration_imports
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 if TYPE_CHECKING:
@@ -222,6 +223,7 @@ class _RootToolSession:
     owned_provider: str = ""
     service_providers: dict[str, _InstalledService] = field(default_factory=dict)
     installed_candidates: tuple[tuple[str, str], ...] = ()
+    reload_scopes: dict[str, tuple[str, ...]] = field(default_factory=dict)
     generation: int = 1
     expose_discovery_builtins: bool = False
     tools: dict[str, _RegisteredTool] = field(default_factory=dict)
@@ -257,7 +259,7 @@ def _canonical_root(root: str) -> str:
     return str(Path(root).resolve())
 
 
-def _installed_services(candidates: tuple[tuple[str, str], ...], modules: set[str]) -> dict[str, _InstalledService]:
+def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str, _InstalledService]:
     """Intersect resident eligibility and explicit requests with the installed package.
 
     Runtime manifests cannot select an import target or grant a service role.
@@ -265,7 +267,7 @@ def _installed_services(candidates: tuple[tuple[str, str], ...], modules: set[st
     """
     services: dict[str, _InstalledService] = {}
     seen: set[str] = set()
-    for plugin_id, version in candidates:
+    for plugin_id, version in owner.installed_candidates:
         if not plugin_id or plugin_id in seen or not version:
             raise ValueError("invalid installed plugin identity")
         seen.add(plugin_id)
@@ -277,16 +279,25 @@ def _installed_services(candidates: tuple[tuple[str, str], ...], modules: set[st
         manifest = files("pal.plugins_builtin").joinpath(plugin_id).joinpath("plugin.toml")
         with manifest.open("rb") as stream:
             record = tomllib.load(stream)
-        if "native_tools" not in record:
-            continue
-        spec = record["native_tools"]
-        if (not isinstance(spec, dict) or spec.get("registration") != "service.v1"
-                or spec.keys() - {"registration", "publish_captures", "isolated_transform"}
-                or record.get("plugin_id") != plugin_id or record.get("module_id") != plugin_id
+        if (record.get("plugin_id") != plugin_id or record.get("module_id") != plugin_id
                 or record.get("version") != version or record.get("lifecycle_protocol") != "raii.v1"
                 or record.get("requires_plugins") or record.get("requires_ports")
                 or "channel" in record or "native_memory" in record):
             raise ValueError("incompatible installed tool service")
+        scope = record.get("reload_modules", [])
+        package = f"pal.plugins_builtin.{plugin_id}"
+        owned = (package, f"pal.{plugin_id}")
+        if not isinstance(scope, list) or any(
+                not isinstance(prefix, str) or not any(prefix == name or prefix.startswith(name + ".") for name in owned)
+                or any(not part.isidentifier() for part in prefix.split(".")) for prefix in scope):
+            raise ValueError("invalid installed reload scope")
+        owner.reload_scopes[module] = (package, *scope)
+        if "native_tools" not in record:
+            continue
+        spec = record["native_tools"]
+        if (not isinstance(spec, dict) or spec.get("registration") != "service.v1"
+                or spec.keys() - {"registration", "publish_captures", "isolated_transform"}):
+            raise ValueError("invalid installed tool registration")
         publish = spec.get("publish_captures", False)
         if type(publish) is not bool:
             raise ValueError("invalid capture publication declaration")
@@ -335,7 +346,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     if len(set(modules)) != len(modules):
         raise ValueError("duplicate provider module")
     if session.installed_candidates:
-        session.service_providers = _installed_services(session.installed_candidates, set(modules))
+        session.service_providers = _installed_services(session, set(modules))
         if session.owned_provider in session.service_providers:
             raise ValueError("conflicting tool service owners")
     for entry in modules:
@@ -623,9 +634,10 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
     )
     try:
         if attach:
-            mod = importlib.import_module(entry)
-            register = mod.register_service_native_tools if entry in owner.service_providers else mod.register_native_tools
-            _mount_provider(staged, entry, register)
+            with registration_imports(entry, owner.reload_scopes.get(entry, ())):
+                mod = importlib.import_module(entry)
+                register = mod.register_service_native_tools if entry in owner.service_providers else mod.register_native_tools
+                _mount_provider(staged, entry, register)
             aliases = staged.aliases[entry]
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
             if not aliases or direct != owner.original_direct[entry] or any(not _detachable_tool(staged.tools[a]) for a in aliases):

@@ -172,7 +172,9 @@ int tool_bindings(std::string root) {
   uv_loop_t loop{};
   require(ports && uv_loop_init(&loop) == 0);
   auto* thread = PyEval_SaveThread();
-  auto scope = ports->create_tool_facet(root);
+  b::ToolFacetMount mount;
+  mount.services.candidates.push_back({"checklist", "1.0.0"});
+  auto scope = ports->create_tool_facet(root, std::move(mount));
   require(scope.facet && scope.retirement);
   b::NativeToolHostOptions options;
   options.facet = std::move(scope.facet);

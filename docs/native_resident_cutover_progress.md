@@ -21984,3 +21984,32 @@ The public command still needs the management transaction connecting
 these port operations to the resident. Registration recreation uses the
 imported module. Source refresh, dependency lifecycles and event and
 artifact owner replacement remain separate work. No production activation.
+
+### 2026-12-12 — Plan reconciliation and installed registration refresh
+
+The original seven stages in [the cutover plan](native_resident_cutover_plan.md)
+remain authoritative. This checkpoint supersedes the earlier public-run
+inventory for current status. It does not certify an installed release.
+
+| Stage | Current evidence | Outstanding gate |
+| --- | --- | --- |
+| 0 | Legacy baseline 27874658, separate direct build and installed executable, public run advertised | Pin all release evidence to the same final revision |
+| 1–4 | Native history, model, turn and persistence paths have public socket, shape, tool and checkpoint evidence in earlier entries | Repeat the plan's behavior and failure sequences against one installed candidate and legacy |
+| 5 | Native dispatch and generation retirement with a real Portal registration, human command and channel fixtures | Connect the management transaction to the public resident, including dependent lifetimes, preference changes, cleanup errors, event and artifact owners |
+| 6 | Public run and native role subprocesses exist. The old Python worker launch was removed | Verify the complete composition and compatibility on the final installation, including a plugin-free run |
+| Release | Four-batch snapshot at 659cf5c3 had six failures. Subsequent focused runs are separate evidence | Full local gates, TLC, comparable performance and unsuppressed Memcheck including the decorated path remain open |
+
+At 51bc6d99, check_native_resident_cutover.py reported no known source
+blockers and release_ready=false for both the direct ed94e922f473 and
+installed 2048cde17fcd executable hashes. These probes predate the Python
+refresh change. No new production activation.
+
+The new registration adapter reloads source for the installed first-party
+facade and declared private imports once the old registration drains.
+It rejects another module's namespace before import. The registration
+scope ends on both success and failure. A test rewrites source at matching
+size and timestamp, injects a syntax error and retries with a fresh ID.
+The embedded Checklist driver now passes a versioned candidate through
+the actual language port. 58 selected tests passed, 68 unrelated cases
+deselected. Facet and import adapter mypy passed. The driver was rebuilt.
+No ABI or transition change. No public manage_plugin call yet.

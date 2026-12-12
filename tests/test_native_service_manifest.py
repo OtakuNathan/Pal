@@ -195,3 +195,82 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
         assert facet.close_tool_facet(root) == 0
         assert history.count(("close", "second-2")) == 1
         assert history.count(("close", "sample-1")) == (2 if failure == "close" else 1)
+
+
+def test_installed_refresh_reads_current_source_after_retirement(tmp_path, monkeypatch):
+    import os
+    import sys
+    import pal.plugins_builtin as packages
+
+    _configure(tmp_path, "sample")
+    package = tmp_path / "package/sample"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "plugin.toml").write_text('''plugin_id="sample"
+module_id="sample"
+version="1"
+lifecycle_protocol="raii.v1"
+''')
+    entry = "pal.plugins_builtin.sample.native_tools"
+    root = str(tmp_path)
+    monkeypatch.setattr(packages, "__path__", [str(package.parent), *packages.__path__])
+    monkeypatch.setattr(facet, "files", lambda _: package.parent)
+    source = package / "native_tools.py"
+    helper = package / "private.py"
+    source.write_text('''from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
+def register_native_tools(add, root, policy):
+    from .private import marker
+    add(FacetToolDescriptor("sample", "op_sample", "Sample", {}, mode="indirect"),
+        lambda *_: FacetToolOutcome(True, "old-" + marker))
+''')
+    helper.write_text('marker = "one"')
+    before = tuple(sys.meta_path)
+    stamps = [p.stat().st_mtime_ns for p in (source, helper)]
+
+    def stage(base, generation, attach):
+        return json.loads(facet.stage_tool_generation(root, base, generation, entry, attach))["ok"]
+
+    def value(generation):
+        return facet.invoke_tool_generation(root, generation, (
+            "turn", "call", "sample", "op_sample", "{}", "indirect", 0, 0, 1,
+        ))[3]
+
+    try:
+        assert facet.open_installed_tool_facet(root, "", (("sample", "1"),)) == 0
+        assert value(1) == "old-one"
+        assert stage(1, 2, False)
+        source.write_text(source.read_text().replace("old-", "new-"))
+        helper.write_text("broken = ")
+        assert not stage(2, 3, True)
+        assert value(1) == "old-one"
+        assert facet.release_tool_generation(root, 1) == 0
+        assert not stage(2, 3, True)
+        assert tuple(sys.meta_path) == before and entry not in sys.modules
+        helper.write_text('marker = "two"')
+        for path, stamp in zip((source, helper), stamps):
+            os.utime(path, ns=(stamp, stamp))
+        assert stage(2, 4, True)
+        assert value(4) == "new-two"
+        assert tuple(sys.meta_path) == before
+    finally:
+        assert facet.close_tool_facet(root) == 0
+        for name in list(sys.modules):
+            if name == entry.rpartition(".")[0] or name.startswith(entry.rpartition(".")[0] + "."):
+                sys.modules.pop(name)
+        vars(packages).pop("sample", None)
+
+
+@pytest.mark.parametrize("prefix", ["pal.shared", "pal.plugins_builtin.sample_other", "pal.sample..sub"])
+def test_installed_refresh_rejects_unowned_imports(tmp_path, monkeypatch, prefix):
+    _configure(tmp_path, "sample")
+    package = tmp_path / "package/sample"
+    package.mkdir(parents=True)
+    (package / "plugin.toml").write_text(f'''plugin_id="sample"
+module_id="sample"
+version="1"
+lifecycle_protocol="raii.v1"
+reload_modules=["{prefix}"]
+''')
+    monkeypatch.setattr(facet, "files", lambda _: package.parent)
+    monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: pytest.fail("imported")))
+    assert facet.open_installed_tool_facet(str(tmp_path), "", (("sample", "1"),)) == 1
