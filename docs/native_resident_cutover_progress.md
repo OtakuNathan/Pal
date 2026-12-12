@@ -24211,3 +24211,36 @@ and authored domain aliases still need independent comparison. The
 strict standalone demo, whole-process memory finding, final clean build,
 full CI, formal verification and release evidence are separate gates.
 This slice introduced no state machine and did not activate a service.
+
+### Full discovery inventory and independent search replies
+
+4905a663 publishes static search contracts and mounted owner aliases
+(language image ABI 62). The next correction restores suggestions from
+the alternate registry namespace while retaining the domain, module,
+family, tags and original hit count. Seven queries run through the two
+independent socket processes. They compare complete result fields except
+the prose usage hint, where the check covers the new man_tool name.
+This includes avatar, skills, a domain directory, facets, a typo, a
+filtered exact alias and a broad keyword query. The iso253 private build
+passed the three targeted tests (first.log), the 148-test focused group
+(check.log) and seven CTests (ctest253.log).
+
+The new audit command is
+`python -m tests.isolated_demo.developer.audit_resident_discovery`.
+It uses PAL_NATIVE_LEGACY_ORACLE_ROOT and PAL_NATIVE_RELEASE_TEST_PREFIX.
+It lists actual advertised domains then reads every domain directory
+from a disposable root, with local tools and memory writes enabled.
+Only discovery is invoked. Exit 1 is an inventory difference and exit
+2 is incomplete evidence. Artifacts under
+build/cutover-ci-659cf5c3/check-c4c46a5e/iso253/owners.json record
+19 domains and 111 entries in the legacy process versus 15 and 87
+in the installed candidate. The direct schema checks did not reveal
+these missing registry entries.
+
+Keep this gate open. The initial gap includes three execution discovery
+controls (call_tool and search_tools already callable, read_tool renamed
+man_tool), observe_core, inspect_llm, inspect_failure, seven channel
+actions, four memory actions and seven plugin/package actions. The
+recall_memory description also differs. Count each gap against the
+responsible service and its real invocation path. Do not populate the
+directory with unbound declarations.

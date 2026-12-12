@@ -586,9 +586,11 @@ struct NativeToolExecutionHost::Impl {
     matches.reserve(selected.selected.size());
     for(auto const& alias : selected.selected) {
       auto raw_search = catalog_->payload(alias, static_cast<int>(execution::CatalogView::search));
-      if(raw_search.code != execution::CatalogCode::ok) continue;
+      if(raw_search.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing discovery payload");
       auto parsed = ir::parse_json(raw_search.value);
-      ir::Json entry = std::holds_alternative<ir::Json>(parsed) ? std::get<ir::Json>(std::move(parsed)) : ir::Json{{"alias", alias}};
+      if(!std::holds_alternative<ir::Json>(parsed) || !std::get<ir::Json>(parsed).is_object())
+        return make_error_result(req, "catalog_error", "invalid discovery payload");
+      auto entry = std::get<ir::Json>(std::move(parsed));
       int score = 1;
       if(!query.lower_query.empty()) {
         auto lower_alias = to_lower_ascii(alias);
@@ -628,23 +630,38 @@ struct NativeToolExecutionHost::Impl {
   // selection is the visibility set; only tools with a rank record are ranked.
   ToolCallOutcome handle_ranked_search(ToolCallRequest const& req, std::string const& raw_query, execution::CatalogQuery const& query,
                                        execution::CatalogSelection const& selected, std::size_t limit, bool explicit_limit) const {
-    execution::search::Words visible;
-    for(auto const& alias : selected.selected)
-      if(std::binary_search(ranked_.begin(), ranked_.end(), alias)) visible.push_back(alias);
-    execution::search::normalize(visible);
-    execution::search::Query terms{raw_query, query.lower_query, query.domain, intent_terms(query.domain), intent_terms(raw_query), std::move(visible)};
-    auto plan = query.domain.empty() ? rank_->keywords(terms) : rank_->domain(terms);
-    if(plan.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "search rank rejected the query");
-    if(query.domain.empty() && plan.rows.empty() && !raw_query.empty()) {
+    auto rank_scope = [&](execution::search::Words visible) {
+      std::erase_if(visible, [&](auto const& alias) { return !std::binary_search(ranked_.begin(), ranked_.end(), alias); });
+      execution::search::Query terms{raw_query, query.lower_query, query.domain, intent_terms(query.domain), intent_terms(raw_query), std::move(visible)};
+      if(!query.domain.empty()) return rank_->domain(std::move(terms));
+      auto plan = rank_->keywords(terms);
+      if(plan.code != execution::CatalogCode::ok || !plan.rows.empty() || raw_query.empty()) return plan;
       auto purpose = rank_->domain(std::move(terms));
-      if(purpose.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "purpose rank rejected the query");
-      if(!purpose.rows.empty()) plan = std::move(purpose);
-    }
+      if(purpose.code != execution::CatalogCode::ok || !purpose.rows.empty()) return purpose;
+      return plan;
+    };
+    auto eligible_count = [explicit_limit](auto const& rows) -> std::size_t {
+      if(explicit_limit || rows.empty() || rows.front().tier < 3) return rows.size();
+      auto best = rows.front().score;
+      return std::count_if(rows.begin(), rows.end(), [best](auto const& row) { return row.score == best; });
+    };
+    auto plan = rank_scope(selected.selected);
+    if(plan.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "search rank rejected the query");
     auto const total = plan.rows.size();
-    auto eligible = total;
-    if(!explicit_limit && total && plan.rows.front().tier >= 3) {
-      auto best = plan.rows.front().score;
-      eligible = std::count_if(plan.rows.begin(), plan.rows.end(), [best](auto const& row) { return row.score == best; });
+    auto const eligible = eligible_count(plan.rows);
+    bool alternate = false;
+    if(!total && plan.suggestions.empty() && !query.name_space.empty() && !raw_query.empty()) {
+      auto retry = query;
+      retry.name_space = query.name_space == "operation" ? "introspection" : "operation";
+      auto other = catalog_->select(std::move(retry));
+      if(other.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "alternate namespace unavailable");
+      auto candidates = rank_scope(std::move(other.selected));
+      if(candidates.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "alternate namespace ranking failed");
+      if(!candidates.rows.empty()) {
+        candidates.rows.resize(eligible_count(candidates.rows));
+        plan.suggestions = std::move(candidates.rows);
+        alternate = true;
+      }
     }
     auto contract = [&](auto const& row) -> std::optional<ir::Json> {
       auto raw = catalog_->payload(row.alias, static_cast<int>(execution::CatalogView::search));
@@ -684,7 +701,12 @@ struct NativeToolExecutionHost::Impl {
         if(suggestions.size() == std::min<std::size_t>(limit, 3)) break;
         auto suggested = contract(row);
         if(!suggested) return make_error_result(req, "catalog_error", "invalid discovery suggestion");
-        suggestions.push_back({{"contract", std::move(*suggested)}});
+        ir::Json candidate = {{"contract", std::move(*suggested)}};
+        if(alternate && !row.show_evidence) {
+          candidate["matched_terms"] = ir::Json::array();
+          candidate["unmatched_terms"] = ir::Json::array();
+        }
+        suggestions.push_back(std::move(candidate));
       }
       result["suggestions"] = std::move(suggestions);
     }
@@ -696,12 +718,15 @@ struct NativeToolExecutionHost::Impl {
       result["facets"] = facet_payload(std::move(counts));
     }
     std::string hint;
-    if(!query.domain.empty() && !std::binary_search(selected.domains.begin(), selected.domains.end(), query.domain)) {
+    if(alternate) {
+      hint = "No hits in namespace=" + query.name_space + ". Suggestions keep all other filters. Ignore them if the namespace is required.";
+    } else if(!query.domain.empty() && !std::binary_search(selected.domains.begin(), selected.domains.end(), query.domain)) {
       result["available_domains"] = selected.domains;
       hint = "Unknown or unavailable domain. No other bucket was searched. Choose an available domain or omit the filter.";
-    } else if(!total && !query.domain.empty() && plan.suggestions.empty() && !terms.selected.empty()) {
+    } else if(!total && !query.domain.empty() && plan.suggestions.empty() && !selected.selected.empty()) {
       auto directory = ir::Json::array();
-      for(auto const& alias : terms.selected) {
+      for(auto const& alias : selected.selected) {
+        if(!std::binary_search(ranked_.begin(), ranked_.end(), alias)) continue;
         auto raw = catalog_->payload(alias, static_cast<int>(execution::CatalogView::search));
         if(raw.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing directory entry");
         auto parsed = ir::parse_json(raw.value);
@@ -732,7 +757,17 @@ struct NativeToolExecutionHost::Impl {
               : "Spelling-recovery candidates include full contracts. Verify the original request before invoking. Unmatched words do not establish supported features.";
     } else if(!total) hint = search_miss_guidance;
     else if(!query.domain.empty()) hint = "Check unmatched terms and the contract before invoking a match.";
-    if(!total)
+    if(!total && !alternate && query.domain.empty()) {
+      result["available_domains"] = selected.domains;
+      if(!plan.query_matches.empty()) {
+        auto counts = catalog_->facets(std::move(plan.query_matches));
+        if(counts.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing filter suggestion");
+        result["filter_suggestions"] = facet_payload(std::move(counts));
+        hint = "The supplied filters exclude matching tools. Check filter_suggestions.";
+      }
+      hint += " Choose a domain from available_domains and pass domain alone to browse its directory.";
+    }
+    if(!total && !alternate)
       hint +=
           " If rephrasing, corrected filters and the relevant directory still yield no suitable tool, report possible unavailability and uncertainty. Stop repeating discovery.";
     if(!hint.empty()) result["usage_hint"] = std::move(hint);

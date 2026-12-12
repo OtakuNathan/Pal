@@ -1,6 +1,6 @@
 """Actual CLI/socket turns with separate legacy and native checkout processes.
 
-The only tool invoked is a read-only inventory in a disposable runtime.
+Tool queries are read-only inventory and discovery in disposable runtimes.
 No real provider, user runtime or credentials are involved.
 The release case runs the installed public CLI on a legacy-provisioned
 root. The separate mixed fixture exercises only the transitional graph.
@@ -658,6 +658,24 @@ def test_independent_installed_plugin_schemas(legacy_root):
         assert resident[alias]["parameters"] == legacy[alias]["parameters"], alias
 
 
+def run_discovery_queries(legacy_root, cli, queries):
+    fixture = OperatorProvider(discovery_queries=queries)
+    try:
+        with tempfile.TemporaryDirectory(prefix="pal-discovery-") as tmp:
+            root = Path(tmp) / "r"
+            args, env = prepare_checkout(legacy_root, cli, fixture, root)
+            if cli:
+                prepare_native_plugins(cli, root, env, with_local_tools=True)
+            replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(cli), tag="discovery")
+            assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
+            rows = [row for row in fixture.requests[1][1]["input"] if row.get("type") == "function_call_output"]
+            assert len(rows) == len(queries)
+            results = {row["call_id"]: json.loads(row["output"][0]["text"]) for row in rows}
+            return [results[f"call_search_{i}"] for i in range(len(queries))]
+    finally:
+        fixture.close()
+
+
 def test_independent_installed_discovery_results(legacy_root):
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not prefix:
@@ -668,29 +686,17 @@ def test_independent_installed_discovery_results(legacy_root):
         {"domain": "checklist", "query": "read_checklist", "facets": True},
         {"domain": "checklist", "query": "progres"},
         {"domain": "skills", "query": "read_skill"},
+        {"query": "read_checklist", "namespace": "inspect"},
+        {"query": "checklist progress", "facets": True},
     )
-    runs = []
-    for cli in (None, Path(prefix).resolve() / "bin/pal"):
-        fixture = OperatorProvider(discovery_queries=queries)
-        try:
-            with tempfile.TemporaryDirectory(prefix="pal-discovery-") as tmp:
-                root = Path(tmp) / "r"
-                args, env = prepare_checkout(legacy_root, cli, fixture, root)
-                if cli:
-                    prepare_native_plugins(cli, root, env, with_local_tools=True)
-                replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(cli), tag="discovery")
-                assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
-                rows = [row for row in fixture.requests[1][1]["input"] if row.get("type") == "function_call_output"]
-                assert len(rows) == len(queries)
-                results = {row["call_id"]: json.loads(row["output"][0]["text"]) for row in rows}
-                runs.append([results[f"call_search_{i}"] for i in range(len(queries))])
-        finally:
-            fixture.close()
-    legacy, resident = runs
+    legacy = run_discovery_queries(legacy_root, None, queries)
+    resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
     assert legacy[0]["directory"]["domain"] == "emotion"
     assert legacy[2]["hits"][0]["alias"] == "read_checklist"
     assert legacy[3]["suggestions"][0]["contract"]["alias"] == "read_checklist"
     assert legacy[4]["hits"][0]["alias"] == "read_skill"
+    assert not legacy[5]["hits"] and legacy[5]["suggestions"][0]["contract"]["alias"] == "read_checklist"
+    assert legacy[6]["omitted_weaker_count"] > 0
     for query, before, after in zip(queries, legacy, resident, strict=True):
         assert before.keys() == after.keys(), query
         for key in before:
