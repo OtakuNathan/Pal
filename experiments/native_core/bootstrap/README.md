@@ -3414,3 +3414,31 @@ the live attachment different from the startup preference. Inspect both
 receipt fields. Retrying enable on a live group only retries persistence.
 An uncertain commit uses the existing observation and reconciliation
 protocol. No preference write can grant management of the default socket.
+
+### Human command publication on the resident graph
+
+The holder of the current text graph ticket can publish a module through
+`HumanDialogueHost::publish_text_commands`. Supply the owner, previous
+mount (zero for a new module), callback generation, command declarations
+and action declarations. An empty pair of declaration lists withdraws an
+exact mount. The owner loop normalizes names and aliases. Optional built-in
+names remain reserved even when the corresponding domain is absent.
+
+`RouteRegistry::replace_batch` checks retained keys and prepares all new
+mounts before a single registry publication. Slots are local to a mount
+and route kind. A conflict in the last action leaves the preceding
+commands, aliases and generation unchanged. The session retains detached
+presentation data. The language facet retains callback payloads.
+
+Human slash classification returns a canonical command, parsed arguments,
+the original text and a native pin identifying owner, mount, binding
+generation and parser slot. For panel requests the native one-use token
+retains the same pin. An old card cannot select a replacement by name.
+`resolve_text_action` checks the parser pin, target module and action
+mount before returning the action slot and its declared access policy.
+The caller still has to enforce maintenance, confirmation and lifecycle
+access before invoking the callback. No control declaration enters the
+model tool surface.
+
+This is the host contract. Installed plugin callback submission and
+refreshing physical channel menus after publication are separate steps.

@@ -61,14 +61,60 @@ struct HumanCommandInfo {
 struct HumanCommandCatalog {
   std::vector<HumanCommandInfo> commands;
 };
+// The facet retains the handler. A publication replaces one exact grant.
+struct PluginCommandDeclaration {
+  HumanCommandInfo info;
+  std::vector<std::string> aliases;
+  std::uint64_t slot;
+  std::string panel_label{};
+};
+struct PluginActionDeclaration {
+  std::string kind;
+  std::uint64_t slot;
+  execution::GateMode access = execution::GateMode::shared;
+  bool allow_during_maintenance = false;
+};
+struct PluginCommands {
+  std::string owner;
+  std::uint64_t previous_mount, binding_generation;
+  std::vector<PluginCommandDeclaration> declarations;
+  std::vector<PluginActionDeclaration> actions{};
+};
+struct PluginCommandReceipt {
+  execution::GateCode code;
+  std::uint64_t mount = 0;
+};
+struct PluginCommandCall {
+  std::string owner, name;
+  std::uint64_t mount, binding_generation, slot;
+  std::vector<std::string> arguments;
+};
+struct PluginActionQuery {
+  PluginCommandCall source;
+  std::string target_scope, kind;
+};
+using PluginActionResolution = std::variant<execution::GateCode, PluginActionDeclaration>;
 // Only a normalized, trusted human input may enter this control path.
 enum class HumanImmediateControl { interrupt, status, side_question };
 // Owning result of the committed human command registry's classification.
 // Only a human ingress may request this; model output has no such port.
-enum class HumanControlRoute { ordinary, catalogue, interrupt, status, quit, side_question, invalid_side_question, review_open, invalid_review, unavailable };
+enum class HumanControlRoute {
+  ordinary,
+  catalogue,
+  interrupt,
+  status,
+  quit,
+  side_question,
+  invalid_side_question,
+  review_open,
+  invalid_review,
+  plugin,
+  unavailable
+};
 struct HumanControlPlan {
   HumanControlRoute route;
   std::string text;
+  std::optional<PluginCommandCall> plugin{};
 };
 [[nodiscard]] std::optional<HumanImmediateControl> immediate_control(HumanControlRoute) noexcept;
 [[nodiscard]] std::optional<HumanImmediateControl> human_immediate_candidate(std::string text);
@@ -320,6 +366,9 @@ public:
   [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner&);
   [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
+  [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands);
+  [[nodiscard]] bool admits_plugin_command(PluginCommandCall) const;
+  [[nodiscard]] PluginActionResolution resolve_plugin_action(PluginActionQuery) const;
   [[nodiscard]] bool close();
   [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&);
   [[nodiscard]] ConfigurationStep begin_configuration(ConfigurationQuery);

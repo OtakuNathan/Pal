@@ -30,6 +30,16 @@ Install ==
   /\ revision'=revision+1 /\ last'="install"
   /\ UNCHANGED pinned /\ granted'=FALSE
 
+Replace ==
+  /\ routes#Empty /\ revision<4
+  /\ Next /\ Other!Next
+  /\ \/ /\ routes=Rows(1) /\ event'="Revoke" /\ otherEvent'="Publish"
+        /\ routes'=Rows(2)
+     \/ /\ routes=Rows(2) /\ event'="Publish" /\ otherEvent'="Revoke"
+        /\ routes'=Rows(1)
+  /\ revision'=revision+1 /\ last'="replace"
+  /\ UNCHANGED pinned /\ granted'=FALSE
+
 RejectCollision ==
   /\ routes#Empty
   /\ UNCHANGED <<state,event,otherState,otherEvent,routes,revision,pinned>>
@@ -57,7 +67,7 @@ Dispatch ==
   /\ last'="dispatch"
 
 SafetyNext ==
-  /\ (Install \/ RejectCollision \/ Withdraw \/ Capture \/ Dispatch)
+  /\ (Install \/ Replace \/ RejectCollision \/ Withdraw \/ Capture \/ Dispatch)
   /\ previousRoutes'=routes /\ previousRevision'=revision
 
 SafetySpec ==
@@ -73,7 +83,11 @@ NoStaleDispatch ==
   granted => pinned#0 /\ pinned=routes["action"]
 NoPartialCollision ==
   last="collision" => routes=previousRoutes /\ revision=previousRevision
+ExactReplacement ==
+  last="replace" =>
+    \/ /\ previousRoutes=Rows(1) /\ routes=Rows(2) /\ state="Revoked"
+    \/ /\ previousRoutes=Rows(2) /\ routes=Rows(1) /\ otherState="Revoked"
 RevisionCAS ==
-  IF last \in {"install","withdraw"} THEN revision=previousRevision+1
+  IF last \in {"install","withdraw","replace"} THEN revision=previousRevision+1
   ELSE revision=previousRevision
 ====

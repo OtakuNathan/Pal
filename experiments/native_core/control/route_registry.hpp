@@ -37,7 +37,7 @@ struct MountNumber {
 struct BatchPublished {
   execution::GateCode code = execution::GateCode::invalid;
   std::uint64_t generation = 0;
-  std::vector<MountNumber> mounts;
+  std::vector<MountNumber> mounts{};
 };
 struct RoutePin {
   execution::GateCode code = execution::GateCode::withdrawn;
@@ -95,8 +95,16 @@ public:
   // language facade retains callback payloads by mount/slot, not by name.
   // All contributions are verified and staged before one generation CAS.
   // The returned mount order is exactly the caller's contribution order.
-  [[nodiscard]] BatchPublished install_batch(std::vector<Contribution> contributions) {
+  [[nodiscard]] BatchPublished install_batch(std::vector<Contribution> contributions) { return replace_batch({}, std::move(contributions)); }
+  // Validate conflicts against retained mounts. A failed replacement never
+  // withdraws a working generation, including its aliases.
+  [[nodiscard]] BatchPublished replace_batch(std::vector<MountNumber> retired_mounts, std::vector<Contribution> contributions) {
     auto current = authority_.snapshot().generation;
+    std::set<std::uint64_t> retired;
+    for(auto mount : retired_mounts) {
+      if(!mounted_.contains(mount.value)) return {Code::withdrawn, current};
+      if(!retired.insert(mount.value).second) return {Code::invalid, current};
+    }
     if(contributions.empty() || current == std::numeric_limits<std::uint64_t>::max()) return {Code::invalid, current};
     std::set<Key> unique;
     for(auto const& contribution : contributions) {
@@ -104,15 +112,21 @@ public:
       for(auto const& row : contribution.routes) {
         if(!row.slot || !valid_key(row.kind, row.key)) return {Code::invalid, current};
         Key key{row.kind, row.key};
-        if(routes_.contains(key) || !unique.insert(std::move(key)).second) return {Code::conflict, current};
+        auto live = routes_.find(key);
+        if((live != routes_.end() && !retired.contains(live->second.mount)) || !unique.insert(std::move(key)).second) return {Code::conflict, current};
       }
     }
-    auto children = retained();
+    auto children = retained(retired);
     // Prepare the entire detached mount relation and route payload before
     // publication. A refused later contribution cannot expose an earlier one.
     auto candidate_authority = authority_;
     auto candidate = routes_;
     auto candidate_mounts = mounted_;
+    for(auto mount : retired) {
+      auto it = candidate_mounts.find(mount);
+      for(auto const& key : it->second.keys) candidate.erase(key);
+      candidate_mounts.erase(it);
+    }
     std::vector<MountNumber> installed;
     installed.reserve(contributions.size());
     for(auto& contribution : contributions) {

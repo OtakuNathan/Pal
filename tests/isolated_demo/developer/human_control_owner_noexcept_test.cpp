@@ -64,6 +64,27 @@ int main() {
   auto commands = grouped.command_catalogue();
   CHECK(commands.generation == 2 && commands.rows.size() == 3 && commands.rows[2].name == "model" &&
         commands.rows[2].aliases == std::vector<std::string>{"models"});
+  {
+    auto replacement = grouped;
+    auto batch = []() {
+      return std::vector<Contribution>{{"memory", {{RouteKind::command, "model", 1}}},
+                                       {"model", {{RouteKind::command, "compact", 1}, {RouteKind::action, "new_action", 2}}}};
+    };
+    CHECK(replacement.replace_batch({memory, memory}, batch()).code == Code::invalid);
+    CHECK(replacement.replace_batch({memory, {0}}, batch()).code == Code::withdrawn);
+    CHECK(replacement.replace_batch({memory}, batch()).code == Code::conflict);
+    auto broken = batch();
+    broken.back().routes.push_back({RouteKind::command, "status", 3});
+    CHECK(replacement.replace_batch({memory, model}, std::move(broken)).code == Code::conflict);
+    CHECK(replacement.status().generation == 2 && replacement.matches({{RouteKind::command, "models"}, model.value, 1}));
+    auto swapped = replacement.replace_batch({memory, model}, batch());
+    CHECK(swapped.code == Code::ok && swapped.generation == 3 && swapped.mounts.size() == 2);
+    CHECK(replacement.matches({{RouteKind::command, "model"}, swapped.mounts[0].value, 1}));
+    CHECK(replacement.matches({{RouteKind::action, "new_action"}, swapped.mounts[1].value, 2}));
+    CHECK(replacement.resolve({RouteKind::command, "models"}).code == Code::withdrawn);
+    CHECK(replacement.matches({{RouteKind::command, "status"}, existing.mount, 1}));
+    CHECK(replacement.replace_batch({memory, model}, batch()).code == Code::withdrawn && replacement.status().generation == 3);
+  }
   auto failed_close = grouped.withdraw_batch({memory, {0}});
   CHECK(failed_close.code == Code::withdrawn && failed_close.generation == 2 && grouped.matches({{RouteKind::command, "compact"}, memory.value, 1}));
   failed_close = grouped.withdraw_batch({model, model});

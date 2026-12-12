@@ -65,6 +65,25 @@ def main() -> int:
         (human_mutant / human.with_suffix(".cfg").name).write_text(human.with_suffix(".cfg").read_text())
         check(human_mutant / human.name, "human_stale_dispatch", SPEC / f"{phase}.tla", "NoStaleDispatch")
 
+        source = human.read_text()
+        for name, before, after, invariant in (
+            ("human_replace_gap", r"""otherEvent'="Publish"
+        /\ routes'=Rows(2)
+     \/""", r"""otherEvent'="Publish"
+        /\ routes'=Empty
+     \/""", "ExactReplacement"),
+            ("human_replace_two_revisions", r"""revision'=revision+1 /\ last'="replace" """.strip(),
+             r"""revision'=revision+2 /\ last'="replace" """.strip(), "RevisionCAS"),
+        ):
+            if source.count(before) != 1:
+                raise ValueError(f"expected exact mutation target: {before!r}")
+            directory = work / name
+            directory.mkdir()
+            (directory / human.name).write_text(source.replace(before, after, 1))
+            (directory / human.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(directory / human.name, name, SPEC / f"{phase}.tla", invariant)
+
         batch = SPEC / "HumanControlBatchSafety.tla"
         check(batch, "human_control_batch_safety", SPEC / f"{phase}.tla")
         source = batch.read_text()

@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Complete dynamic plugin controls, menus and remaining non-tool lifecycles |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Native control publication now covers commands and actions. Connect installed callbacks, live channel menus and remaining non-tool lifecycles |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22360,3 +22360,38 @@ boundary tests passed 135/135 with three dependency warnings. The release
 probe still reports release_ready=false. Dynamic plugin controls, channel
 menu updates, remaining non-tool lifecycles and the Stage 6 composition
 checks remain open. No activation.
+
+### 2026-12-12 — Stage 5, human control registry replacement
+
+The human session now publishes commands, aliases and actions for an
+exact plugin mount. The host requires the current graph ticket. A
+replacement commits in one registry revision and a rejected replacement
+preserves the prior routes. The slash lexer and the /control panel both
+yield native owner, mount, generation and slot identities. A callback
+request has to resolve against the original module's current action.
+The catalogue validates slot and mount together, including when the
+same numeric slot exists in a built-in module and a plugin.
+
+The native dialogue fixture verified alias normalization, quoted arguments,
+action ownership, an alias or action collision, foreign thread refusal,
+one-use selection, stale card and parser rejection across replacement,
+and preservation of the built-in status command. The native no-exception
+fixture also exercised simultaneous replacement of two mounts with
+overlapping names. The focused dialogue selection passed 4/4 and the
+human-control CTest selection passed 2/2. Unsuppressed Valgrind on the
+control owner fixture reported 287 allocations and frees, no errors
+and zero bytes at exit.
+
+The generated mount topology is unchanged. HumanControlRegistrySafety
+now models revocation and publication in a single revision with both
+orientations of the replacement. Actual TLC and relation checks passed
+under registry-tlc-ZWVueS, including expected counterexamples for a
+publication gap and a double revision. The independent inventory check
+also passed. Payload checks remain runtime obligations.
+
+The iso129 plugin/channel management selection passed 28 tests with three
+jieba warnings. Those tests cover existing management paths. The new
+dynamic publication checks run in the C++ session driver. The installed
+language facet still needs callback registration and invocation, lifecycle
+access enforcement and physical command-menu refresh. The source probe
+reported no known blockers and release_ready=false. No deployment.

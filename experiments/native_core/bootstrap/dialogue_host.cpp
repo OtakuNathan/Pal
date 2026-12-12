@@ -328,6 +328,18 @@ AutoProfileResult HumanDialogueHost::text_auto_profile(std::uint64_t ticket, Aut
   if(!impl_->text_admitted(ticket)) return DialogueFault{DialogueCode::stale};
   return impl_->human->auto_profile(std::move(input));
 }
+PluginCommandReceipt HumanDialogueHost::publish_text_commands(std::uint64_t ticket, PluginCommands update) {
+  if(!impl_->text_admitted(ticket)) return {execution::GateCode::wrong_ticket};
+  return impl_->human->publish_plugin_commands(std::move(update));
+}
+PluginActionResolution HumanDialogueHost::resolve_text_action(std::uint64_t ticket, PluginActionQuery query) const {
+  if(!impl_->text_admitted(ticket)) return execution::GateCode::wrong_ticket;
+  return impl_->human->resolve_plugin_action(std::move(query));
+}
+std::optional<channel::CommandMenu> HumanDialogueHost::text_command_menu(std::uint64_t ticket) {
+  if(!impl_->text_admitted(ticket)) return {};
+  return impl_->human->command_menu();
+}
 HumanControlPlan HumanDialogueHost::classify_text_control(std::uint64_t ticket, std::string text) const {
   if(!impl_->text_admitted(ticket)) return {HumanControlRoute::unavailable, {}};
   return impl_->human->classify_control(std::move(text));

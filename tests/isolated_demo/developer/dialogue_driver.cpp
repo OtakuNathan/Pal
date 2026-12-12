@@ -629,6 +629,66 @@ void human_session(std::string directory, m::MountInput config) {
   check(session.classify_control("/status extra").route == R::catalogue);
   check(session.classify_control("/llm_refresh@Pal").route == R::catalogue);
   check(session.classify_control("/unknown@Pal").route == R::catalogue);
+  {
+    using Code = pal::native_v1::execution::GateCode;
+    auto plugin = [](std::uint64_t previous, std::uint64_t generation, std::string alias) {
+      return b::PluginCommands{
+          "example",
+          previous,
+          generation,
+          {{{"/DeMo@Pal", "", "Plugin command", true}, {"", "DEMO", std::move(alias)}, 1, "Run demo"}, {{"hidden", "", "Private", false}, {}, 2}},
+          {{"demo_ping", 9, pal::native_v1::execution::GateMode::exclusive, true}}};
+    };
+    auto before = session.command_menu();
+    auto first = session.publish_plugin_commands(plugin(0, 11, "/D@Pal"));
+    check(first.code == Code::ok && first.mount);
+    auto menu = session.command_menu();
+    check(before && menu && menu->entries.size() == before->entries.size() + 1 && menu->entries.back().name == "demo");
+    auto plan = session.classify_control("/D@Pal one 'two words'");
+    check(plan.route == R::plugin && plan.plugin && plan.plugin->name == "demo" && plan.plugin->binding_generation == 11 && plan.plugin->slot == 1 &&
+          plan.plugin->arguments == std::vector<std::string>{"one", "two words"} && session.admits_plugin_command(*plan.plugin));
+    check(session.classify_control("ordinary /d").route == R::ordinary && session.classify_control("/hidden").route == R::plugin);
+    auto action = take<b::PluginActionDeclaration>(session.resolve_plugin_action({*plan.plugin, "example", "demo_ping"}));
+    check(action.slot == 9 && action.allow_during_maintenance && action.access == pal::native_v1::execution::GateMode::exclusive);
+    auto peer = session.publish_plugin_commands({"peer", 0, 1, {}, {{"peer_ping", 9}}});
+    check(peer.code == Code::ok);
+    check(take<Code>(session.resolve_plugin_action({*plan.plugin, "peer", "peer_ping"})) == Code::wrong_mount);
+    check(take<Code>(session.resolve_plugin_action({*plan.plugin, "example", "peer_ping"})) == Code::wrong_mount);
+    auto conflict = plugin(first.mount, 12, "new_name");
+    conflict.actions.front().kind = "peer_ping";
+    check(session.publish_plugin_commands(std::move(conflict)).code == Code::conflict);
+    check(session.classify_control("/new_name").route == R::catalogue);
+    check(take<b::PluginActionDeclaration>(session.resolve_plugin_action({*plan.plugin, "example", "demo_ping"})).slot == 9);
+    check(session.publish_plugin_commands({"peer", peer.mount, 0, {}}).code == Code::ok);
+    check(session.publish_plugin_commands(plugin(first.mount, 12, "status")).code == Code::conflict);
+    check(session.publish_plugin_commands(plugin(first.mount, 12, "hidden")).code == Code::conflict);
+    check(session.publish_plugin_commands({"other", first.mount, 0, {}}).code == Code::wrong_mount);
+    check(session.admits_plugin_command(*plan.plugin) && session.classify_control("/d").route == R::plugin);
+    auto panel = [&] {
+      auto reply = take<b::HumanResidentReply>(session.begin_resident_control({"/control", 1, {}, {false, false, false, true}}));
+      auto catalogue = take<b::HumanCommandCatalog>(std::move(reply.reply));
+      check(catalogue.commands.back().name == "hidden" && reply.menu && reply.menu->buttons.back().label == "Run demo");
+      return b::HumanMenuChoice{reply.menu->identity, reply.menu->buttons.back().token, b::HumanMenuKind::panel};
+    };
+    auto live = panel();
+    auto selected = take<b::HumanControlPlan>(session.select_panel(live, 1));
+    check(selected.plugin && selected.plugin->mount == first.mount && selected.text == "/demo");
+    check(take<b::HumanRefused>(session.select_panel(live, 1)).reason == b::HumanRefusal::no_confirmation);
+    auto stale = panel();
+    auto second = session.publish_plugin_commands(plugin(first.mount, 12, "updated"));
+    check(take<b::HumanRefused>(session.select_panel(stale, 1)).reason == b::HumanRefusal::no_confirmation);
+    check(second.code == Code::ok && second.mount != first.mount && !session.admits_plugin_command(*plan.plugin));
+    check(session.publish_plugin_commands({"example", first.mount, 0, {}}).code == Code::withdrawn);
+    check(take<Code>(session.resolve_plugin_action({*plan.plugin, "example", "demo_ping"})) == Code::withdrawn);
+    auto current = session.classify_control("/updated");
+    check(session.classify_control("/d").route == R::catalogue && current.plugin && session.admits_plugin_command(*current.plugin));
+    std::thread outsider([&] { check(session.publish_plugin_commands({"example", second.mount, 0, {}}).code == Code::wrong_worker); });
+    outsider.join();
+    check(session.publish_plugin_commands({"example", second.mount, 0, {}}).code == Code::ok);
+    check(!session.admits_plugin_command(*current.plugin) && session.classify_control("/demo").route == R::catalogue);
+    auto after = session.command_menu();
+    check(after && after->entries.size() == before->entries.size() && session.classify_control("/status").route == R::status);
+  }
   check(session.classify_control("ordinary /status").route == R::ordinary);
   check(session.classify_control(std::string("/status\0", 8)).route == R::unavailable);
   std::thread foreign([&] { check(session.classify_control("/status").route == R::unavailable); });
