@@ -291,6 +291,11 @@ status report bound roles' pinned endpoints; null denotes resident inheritance.
 Fresh planning from a cancelled, unapproved plan reuses its explicit endpoint
 choices unless the caller supplies a new map (an empty map clears them).
 
+Native roles receive the same rendered task text as the original Bunshin
+task envelope. The plugin projects the assignment, acceptance criteria,
+workspace and immutable reference paths. A role can use the supplied
+read_file arguments to read its task ledger within the existing sandbox.
+
 Each attempt reads its endpoint and budget when issuing the role root.
 ModelFront holds the upstream credentials and routes the admitted HTTP
 exchange. The native child owns codecs, model dialogue and usage. The Manager

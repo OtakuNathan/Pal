@@ -20,6 +20,7 @@ from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister, mount_native_tool_provider
 from pal.proactive.dispatch import dispatch_pending_run
 from pal.shared.background_protocol import BACKGROUND_WORKFLOWS, BackgroundWorkflowPort
+from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER
 from pal.proactive import (
     ProactiveIntrospectionProvider, ProactiveManager, ProactiveRepository,
 )
@@ -117,6 +118,14 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
                     routes_for_call.reset(token)
             register(descriptor, edit)
 
+        class SilentOnce:
+            def ensure_silent_once(self, *, proactive_id: str, goal: str, method: str) -> str:
+                with writer.transaction():
+                    scheduler = load(ledger)
+                    receipt = scheduler.ensure_silent_once(proactive_id=proactive_id, goal=goal, method=method)
+                provider.manager = replace(scheduler, repository=repository)
+                return receipt
+
         async def wake(backend: BackgroundWorkflowPort, routes: FacetDestinations) -> int:
             scheduler = load(ledger)
             scheduler.enqueue_due_triggers()
@@ -137,6 +146,7 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
                 resources.callback(session.close)
             records.update(session.search_records)
         return FacetToolSession(close=resources.close, search_records=records,
+                                deadline_port=(SILENT_ONCE_SCHEDULER, SilentOnce()),
                                 deadline=FacetDeadline(BACKGROUND_WORKFLOWS, wake, bound, frozenset(_WRITES)))
     except BaseException:
         resources.close()

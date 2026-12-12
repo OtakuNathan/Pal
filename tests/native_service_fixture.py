@@ -73,12 +73,17 @@ def installed_services(root, url, *plugins, restart=False, management=False,
     if package_fixture:
         cmd[-1:] = [package_site, "--installed-language-path", site]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
+    started = False
     try:
         event = _read_ready_event(proc)
+        started = True
         if ready_event is not None:
             ready_event.update(event)
         yield proc
     finally:
-        proc.send_signal(signal.SIGINT)
+        # A startup error is emitted before rollback completes and can
+        # precede installation of the host's signal handlers.
+        if started:
+            proc.send_signal(signal.SIGINT)
         out, err = proc.communicate(timeout=25)
     assert proc.returncode == 0, (out, err)

@@ -16,6 +16,7 @@ from pathlib import Path
 from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
 from pal.bunshin.native_role import NativeRoleDriver, RoleChannel, RoleIdentity, role_command
 from pal.bunshin.native_tools import write_role_pack
+from pal.bunshin.prompt_adapter import render_bunshin_task_prompt
 from pal.bunshin.role_model_front import ModelFront
 from pal.bunshin.role_root import RoleModel, RoleRoot, build_role_root
 from pal.bunshin.sandbox import NativeRoleSandbox, build_sandboxed_runner_invocation
@@ -25,13 +26,8 @@ from pal.shared import BunshinInvocationPack
 
 
 def invocation_text(pack: BunshinInvocationPack) -> str:
-    """What a native role is asked first: the pack's instruction, else its goal.
-
-    The resident's own system instructions stand behind it. Whether a role's
-    prompt scaffold should be more than that is the decision still open.
-    """
-    instruction = str(pack.instruction or "").strip()
-    return instruction if instruction else str(pack.goal or "").strip()
+    """Submit the plugin's existing assignment and scoped reference projections."""
+    return render_bunshin_task_prompt(pack)
 
 
 @dataclass(frozen=True)

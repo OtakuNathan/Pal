@@ -1197,6 +1197,23 @@ public:
     // Cold startup only: the same existing native host composition and
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
+    // Own stop signals before any plugin can launch a child. A signal
+    // arriving during attach is delivered when this loop starts pumping.
+    stop_ = ingress.stop;
+    for(std::size_t i = 0; i < signals_.size(); ++i) {
+      auto status = uv_signal_init(&loop, &signals_[i]);
+      if(status) return false;
+      signal_initialized_[i] = true;
+      signals_[i].data = this;
+      if(uv_signal_start(
+             &signals_[i],
+             [](uv_signal_t* h, int) {
+               auto* service = static_cast<CommonTextService*>(h->data);
+               if(service->stop_) service->stop_();
+             },
+             i ? SIGTERM : SIGINT))
+        return false;
+    }
     ColdDialogueJoiner cold;
     const bool installed = installed_.has_value();
     std::optional<RuntimeRootLease> admitted;
@@ -1594,7 +1611,6 @@ public:
                   {"work_error", fault.work_error},
                   {"diagnostic", std::move(fault.diagnostic)}});
         });
-    stop_ = ingress.stop;
     resident_view_ = ingress.view;
     LocalCacheReminderPort cache_port;
     if(cache_selected) {
@@ -1645,13 +1661,6 @@ public:
           if(stop_) stop_();
         });
     if(!generation_background_->valid()) return false;
-    for(std::size_t i = 0; i < signals_.size(); ++i) {
-      auto status = uv_signal_init(&loop, &signals_[i]);
-      if(status) return false;
-      signal_initialized_[i] = true;
-      signals_[i].data = this;
-      if(uv_signal_start(&signals_[i], [](uv_signal_t* h, int) { static_cast<CommonTextService*>(h->data)->stop_(); }, i ? SIGTERM : SIGINT)) return false;
-    }
     channel_directory_.emplace();
     if(!socket->start(
            loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
@@ -1800,6 +1809,13 @@ public:
       host_.reset();
     }
     cache_owner_.reset();
+    // Keep signals owned through startup rollback and the last child join.
+    for(std::size_t i = 0; i < signals_.size(); ++i)
+      if(signal_initialized_[i]) {
+        if(auto code = uv_signal_stop(&signals_[i]); code) signal_cleanup = code;
+        uv_close(reinterpret_cast<uv_handle_t*>(&signals_[i]), nullptr);
+        signal_initialized_[i] = false;
+      }
     joined = true;
   }
   void shutdown() noexcept override {
@@ -1808,12 +1824,6 @@ public:
     service_routes_ = {};
     if(swap_background_) swap_background_->stop();
     if(generation_background_) generation_background_->stop();
-    for(std::size_t i = 0; i < signals_.size(); ++i)
-      if(signal_initialized_[i]) {
-        if(auto code = uv_signal_stop(&signals_[i]); code) signal_cleanup = code;
-        uv_close(reinterpret_cast<uv_handle_t*>(&signals_[i]), nullptr);
-        signal_initialized_[i] = false;
-      }
     stop_ = {};
     if(attached_) {
       if(cache_owner_) {

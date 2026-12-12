@@ -287,7 +287,10 @@ Interaction rule:
 
 Dreaming enters maintenance silently after idle admission. Failures retain the
 existing run report and private diagnostic log, then request an idempotent silent
-once proactive handoff through Core. Notification transport is not a precondition
+once proactive handoff through the scheduler port. The call runs outside
+the catalogue transaction. Only a receipt naming this run's expected task
+can mark the reminder scheduled. A late result cannot replace a newer
+report, and an unavailable scheduler leaves the reminder pending. Notification transport is not a precondition
 for sleep. The handoff uses the Proactive scheduler and Bunshin, with a durable result
 appended to L1 on the next ordinary resident turn; see
 [Dreaming](../../../docs/pal_memory_dreaming.md).

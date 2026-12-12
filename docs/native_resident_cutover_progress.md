@@ -22892,3 +22892,36 @@ BackgroundHandoffLifecycle (drain-tlc-DHgFbF). Contract mypy passed 148
 files. Additional strict checking of the four touched implementation
 files returned the same 46 diagnostics as dbbc5357 with shadow files.
 Source gate no_known_blockers, release_ready=false. No activation.
+
+### Typed deadline suppliers, role reference parity and startup rollback
+
+A service generation can offer a typed port to another deadline callback.
+Binding orders callers before suppliers, so a silent task created during
+a wake is visible before Proactive computes its next deadline. The
+generation pin retains the original supplier across detach. Cross-owner
+publication, cycles and mismatched contracts fail at binding.
+
+Dreaming now reconciles through a narrow scheduler contract. Receipt
+identity must match the requested task, and an old reply cannot overwrite
+a newer report. The installed test uses a synthetic consumer of this
+real callback, the real Proactive provider, independent Manager and
+sandboxed role. It exposed a missing reference projection. The role now
+receives the original Bunshin task envelope text and reads the scoped
+task file using the projected arguments. The offline peer observed the
+failure facts in the tool result. Losing the scheduler acknowledgement
+and restarting recovered one completed occurrence without rearming it.
+This does not establish an installed Dreaming lifecycle. Its declared
+control, Memory, L3 and model dependencies still need real composition.
+
+An intentionally invalid tool rank exposed a startup interruption window
+after Manager attachment. The fixture waits for startup rollback without
+a second signal. The native owner holds both signal handles across mount
+and rollback. Tests inject SIGINT and SIGTERM during provider registration
+and verify rejection and cleanup of both IPC endpoints.
+
+Iso177 passed 227 focused tests. Iso178 passed 45 installed and facet
+checks including the signal cases (three jieba warnings). Two native
+CTests, tool declarations, targeted mypy, 148-file contract mypy and six
+Jacquard relation and TLC checks passed (handoff-tlc-X9JBTT).
+Native SHA-256 c1d645e413461b6d7ad6c8290359745e28f4322fe059fdfe8ddfd14cc6a212e8.
+Source gate no_known_blockers, release_ready=false. No activation.

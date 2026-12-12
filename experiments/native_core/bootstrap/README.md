@@ -3528,6 +3528,17 @@ Resident shutdown settles timers and drains accepted jobs before physical
 retirement. The service defers while memory maintenance holds the barrier.
 Existing per-turn destination defaults continue to exclude unbound routes.
 
+A service can publish a typed deadline port under its own module name.
+The adapter validates contracts and orders callbacks at candidate binding
+time. A callback that writes to its supplier runs before the supplier
+computes its next wake. Missing suppliers leave their consumers dormant.
+Cycles or conflicting contracts reject the candidate. The old generation
+retains its original callbacks and suppliers until retirement.
+
+The resident takes ownership of SIGINT and SIGTERM before mounting
+language providers. It keeps the libuv handles until child cleanup joins,
+including rollback after a tool declaration is rejected.
+
 ### Schedule edits and route snapshots (physical language ABI 58)
 
 The installed declaration names the exact aliases allowed to consume a

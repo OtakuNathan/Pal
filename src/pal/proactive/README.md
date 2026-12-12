@@ -146,5 +146,11 @@ Edits reload the ledger inside a transaction and publish the new reader
 view after commit. An edit completion wakes the resident deadline owner
 to re-read the ledger, including after an uncertain reply. Without a
 workflow provider tasks can still be edited, but remain dormant until a
-provider attaches. The internal silent-once creation port still needs
-native registration for Dreaming failure handoffs.
+provider attaches.
+
+The installed generation publishes the internal silent-once scheduler
+under its own typed key. Enqueue reloads the ledger inside the write
+transaction. The reader changes only after commit. Existing identifiers,
+including completed and disabled tasks, keep their stored cursor. This
+port has no model tool alias. Dreaming's full installed lifecycle and its
+Memory and model bindings remain separate work.

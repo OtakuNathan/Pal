@@ -422,6 +422,12 @@ print(json.dumps([handlers[name](IntrospectionCall(name=name, args=args, meta={"
         assert facet.close_tool_facet(str(root)) == 0
 
 
+def _role_schema(root, conn):
+    # The small socket fixture omits audit columns read by the Manager.
+    for column in ("created_at", "updated_at"):
+        conn.execute(f"ALTER TABLE llm_endpoints ADD COLUMN {column} TEXT DEFAULT '2025-01-01T00:00:00+00:00'")
+
+
 @pytest.mark.parametrize("restart", [None, "inflight", "startup_failure"])
 def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart):
     from contextlib import ExitStack, closing
@@ -435,11 +441,6 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
     from pal.foundation.background_inbox import BackgroundInbox
     from pal.proactive import ProactiveRepository
     from pal.skill.models import SkillModel
-
-    def role_schema(root, conn):
-        # The small socket fixture omits audit columns read by the Manager.
-        for column in ("created_at", "updated_at"):
-            conn.execute(f"ALTER TABLE llm_endpoints ADD COLUMN {column} TEXT DEFAULT '2025-01-01T00:00:00+00:00'")
 
     held = threading.Event()
     release = threading.Event()
@@ -477,7 +478,7 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
                     install_skills()
                 with ExitStack() as stack:
                     proc = stack.enter_context(installed_services(
-                        root, url, "proactive", "bunshin", channel_fixture=role_schema, passive_plugins=("null_channel",),
+                        root, url, "proactive", "bunshin", channel_fixture=_role_schema, passive_plugins=("null_channel",),
                     ))
                     frames = _send_socket_turn(root / "pal.sock", "Schedule a silent task.")
                     assert "Checked." in str(frames), frames
@@ -643,3 +644,185 @@ def test_passive_destination_cannot_supply_a_workflow_control_binding(tmp_path, 
         assert facet.lifecycle_tool_facet(root, 4, "turn") == 0
     finally:
         assert facet.close_tool_facet(root) == 0
+
+
+def _reminder_consumer(folder):
+    """Test only the deadline port. This fixture supplies no Dreaming runtime."""
+    from tests.test_native_plugin_management import _install_dependency_fixture
+
+    _install_dependency_fixture(folder, (("notice", []),))
+    package = folder / "notice"
+    manifest = package / "plugin.toml"
+    manifest.write_text(manifest.read_text() + '\n[native_tools]\nregistration = "service.v1"\n')
+    (package / "native_tools.py").write_text('''from contextlib import nullcontext
+from pal.execution.native_tool_facet import FacetDeadline, FacetToolDescriptor, FacetToolSession
+from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
+from pal.memory.storage import MemoryStorage
+from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER
+
+
+def register_service_native_tools(add, root, policy):
+    add(FacetToolDescriptor("read_notice", "op_read_notice", "Read notice", {"type": "object"},
+                            mode="indirect", domain="system", module_id="notice"), lambda *_: (True, "notice"))
+
+    async def reconcile(port, routes):
+        reconcile_failure_reminders(MemoryStorage(root), port, service_ready=True)
+        return 0
+
+    return FacetToolSession(search_records={"read_notice": {"domain": "system", "purpose": "Read notice"}},
+                            deadline=FacetDeadline(SILENT_ONCE_SCHEDULER, reconcile, nullcontext))
+''')
+
+
+def test_installed_deadline_chains_silent_receipt_before_workflow_wake():
+    import time
+    from pal.foundation import PalV2Database
+    from pal.memory.storage import MemoryStorage
+    from pal.proactive import ProactiveRepository
+    from pal.skill.models import SkillModel
+
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            line, = [line for line in _message_texts(req).splitlines() if line.startswith("- reference:task:")]
+            args, _ = json.JSONDecoder().raw_decode(line.split("read_file_args=", 1)[1])
+            return _tool_calls_reply("read", [("read-task", "read_file", args)])
+        if len(requests) == 2:
+            return _tool_calls_reply("notice", [("submit", "submit_candidate", {"result_text": "Pending notice."})])
+        return _text_reply("done", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            storage = MemoryStorage(root)
+            storage.create_initial()
+            pending = json.dumps({"failed_at": "yesterday", "failure_log": "private.json", "error": "offline review",
+                                  "failure_reminder": {"scheduled": False}})
+            with storage.connection(write=True) as db:
+                db.execute("INSERT INTO dreaming_runs(run_id,status,report_json,created_at,updated_at) "
+                           "VALUES ('demo','failed',?,'then','then')", (pending,))
+            owner = PalV2Database(root / "pal.sqlite3")
+            try:
+                repo = ProactiveRepository(owner=owner)
+                owner.peewee_db.create_tables([repo.definitions, repo.runs])
+                with owner.peewee_db.bind_ctx([SkillModel]):
+                    owner.peewee_db.create_tables([SkillModel])
+                name = "memory-dreaming-failure-demo"
+                with installed_services(root, url, "proactive", "bunshin", "notice", memory=True, channel_fixture=_role_schema,
+                                        package_fixture=_reminder_consumer, passive_plugins=("null_channel",)):
+                    until = time.monotonic() + 20
+                    while not (run := repo.latest_run(name)) or run.status != "completed":
+                        assert time.monotonic() < until, run
+                        time.sleep(.05)
+                    assert run.output_summary == "Pending notice."
+                    assert "offline review" in _message_texts(requests[1])
+                    assert repo.run_count() == 1
+                # Crash window between committing the task and recording its ACK.
+                with storage.connection(write=True) as db:
+                    db.execute("UPDATE dreaming_runs SET report_json=?", (pending,))
+                with installed_services(root, url, restart=True, package_fixture=_reminder_consumer):
+                    until = time.monotonic() + 5
+                    while True:
+                        with storage.connection() as db:
+                            report = json.loads(db.execute("SELECT report_json FROM dreaming_runs").fetchone()[0])
+                        if report["failure_reminder"]["scheduled"]:
+                            break
+                        assert time.monotonic() < until, report
+                        time.sleep(.05)
+                    assert report["failure_reminder"]["proactive_id"] == name
+                    task, = repo.list_definitions()
+                    assert task.next_due_at_utc is None
+                    assert repo.run_count() == 1
+                    assert len(requests) == 3
+            finally:
+                owner.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("interrupt", [None, "SIGINT", "SIGTERM"])
+def test_invalid_tool_after_manager_attachment_rolls_back(interrupt):
+    def broken(folder):
+        _reminder_consumer(folder)
+        module = folder / "notice/native_tools.py"
+        source = module.read_text().replace(
+            'search_records={"read_notice": {"domain": "system", "purpose": "Read notice"}}',
+            'search_records={}',
+        )
+        if interrupt:
+            # Raise only inside the isolated resident, while opening its
+            # provider and before the host rejects the broken rank record.
+            source = source.replace("    return FacetToolSession(",
+                                    f"    import signal\n    signal.raise_signal(signal.{interrupt})\n    return FacetToolSession(")
+        module.write_text(source)
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        with pytest.raises(AssertionError, match="tool has no search rank record: read_notice"):
+            with installed_services(root, "http://127.0.0.1:1", "bunshin", "notice", package_fixture=broken):
+                pytest.fail("accepted an unranked tool")
+        assert (root / "data/bunshin/bunshin.sqlite3").exists()
+        assert not (root / "data/bunshin/manager.sock").exists()
+        assert not (root / "data/bunshin-role/role.sock").exists()
+
+
+@pytest.mark.parametrize("case", ["foreign_owner", "wrong_contract", "cycle", "detach"])
+def test_deadline_binding_is_typed_and_generation_scoped(tmp_path, monkeypatch, case):
+    from contextlib import nullcontext
+    from pal.plugins_builtin.lsp import native_tools as first
+    from pal.plugins_builtin.mcp import native_tools as second
+    from pal.shared.ports import PortKey
+    from pal.shared.proactive_protocol import SilentOnceSchedulerPort
+
+    source = PortKey("lsp:demo", SilentOnceSchedulerPort)
+    sink = PortKey("mcp:demo", SilentOnceSchedulerPort)
+    seen = []
+
+    class Port:
+        def ensure_silent_once(self, *, proactive_id, goal, method):
+            return proactive_id
+
+    port = Port()
+
+    async def wake(supplier, routes):
+        seen.append(supplier)
+        return 42
+
+    def mount(name, offered, required):
+        def register(add, root, policy):
+            add(facet.FacetToolDescriptor(name, "op_" + name, name, {}, mode="indirect"), lambda *_: None)
+            return facet.FacetToolSession(
+                close=lambda: seen.append(name),
+                deadline_port=(offered, port),
+                deadline=facet.FacetDeadline(required, wake, nullcontext) if required else None,
+            )
+        return register
+
+    monkeypatch.setattr(first, "register_service_native_tools",
+                        mount("left", sink if case == "foreign_owner" else source, sink if case == "cycle" else None))
+    monkeypatch.setattr(second, "register_service_native_tools",
+                        mount("right", sink, PortKey(source.name, object) if case == "wrong_contract" else source))
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [first.__name__, second.__name__]}))
+    root = str(tmp_path)
+    status = facet.open_installed_tool_facet(root, "", (("lsp", "0.1.0"), ("mcp", "0.1.0")))
+    if case != "detach":
+        assert status == 1
+        assert seen == (["left"] if case == "foreign_owner" else ["right", "left"])
+        return
+    assert status == 0
+    try:
+        assert json.loads(facet.describe_tool_facet(root))["service_deadline"]
+        detached = json.loads(facet.stage_tool_generation(root, 1, 2, first.__name__, False))
+        assert detached["ok"] and "service_deadline" not in detached
+        assert facet.invoke_service_deadline(root, 2, ()) == 0 and not seen
+        assert facet.invoke_service_deadline(root, 1, ()) == 42 and seen == [port]
+        assert facet.release_tool_generation(root, 1) == 0
+        assert seen == [port, "left"]
+    finally:
+        assert facet.close_tool_facet(root) == 0
+    assert seen == [port, "left", "right"]
