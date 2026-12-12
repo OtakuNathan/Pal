@@ -73,6 +73,9 @@ class _Resolver:
     def __init__(self, *endpoints: _Endpoint) -> None:
         self.endpoints = list(endpoints)
 
+    def lookup(self, endpoint_id: str) -> _Endpoint | None:
+        return next((endpoint for endpoint in self.endpoints if endpoint.endpoint_id == endpoint_id), None)
+
     def primary(self, *, preferred_endpoint_id=None):
         if preferred_endpoint_id:
             for endpoint in self.endpoints:
