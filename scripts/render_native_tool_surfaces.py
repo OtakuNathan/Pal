@@ -11,6 +11,7 @@ from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.tool_registry import compile_registry_generation
 from pal.plugins_builtin.native_tool_support import facet_descriptor
+from pal.proactive import ProactiveManager, ProactiveIntrospectionProvider
 from pal.web_fetch.capabilities import WebFetchIntrospectionProvider
 from pal.web_search.capabilities import WebSearchIntrospectionProvider
 
@@ -23,6 +24,7 @@ class _Declarations:
 def surfaces():
     for declaration in (
         ChecklistIntrospectionProvider(service=_Declarations()),
+        ProactiveIntrospectionProvider(ProactiveManager()),
         WebFetchIntrospectionProvider(service=_Declarations()),
         WebSearchIntrospectionProvider(service=_Declarations()),
         BunshinPublicProvider(runtime_root=Path(".")),

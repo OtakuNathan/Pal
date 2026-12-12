@@ -420,6 +420,7 @@ struct NativeToolExecutionHost::Impl {
   bool snapshot_reader_builtin_ = false;
   bool resident_management_ = false;
   bool service_deadline_ = false;
+  std::vector<std::string> deadline_writes_;
   std::vector<std::string> manageable_;
   BindRecall bind_recall_;
   std::function<memory::mutation::Binding()> bind_mutation_;
@@ -771,6 +772,14 @@ struct NativeToolExecutionHost::Impl {
       return Enqueue::closed;
     }
     const auto generation = resumed_generation ? resumed_generation : generation_;
+    if(management && service_deadline_ && std::ranges::find(deadline_writes_, alias) != deadline_writes_.end()) {
+      // The write is durable before its physical callback returns. Even a
+      // lost reply must re-read the ledger, never repeat the operation.
+      finish = [port = *management, done = std::move(finish)](ToolCallOutcome outcome) mutable {
+        if(port->state->host->impl_->service_deadline_ && port->state->host->deadline_changed_) port->state->host->deadline_changed_(true);
+        done(std::move(outcome));
+      };
+    }
     if(management) job->management.emplace(std::move(*management));
     job->custody = std::make_shared<FacetReceiptCustody>(job->shared, generation);
     job->recall = std::move(recall);
@@ -1206,6 +1215,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   impl->generation_ = merged.generation;
   impl->resident_management_ = merged.resident_management;
   impl->service_deadline_ = merged.service_deadline;
+  impl->deadline_writes_ = std::move(merged.deadline_writes);
   impl->manageable_ = std::move(merged.manageable);
   impl->max_inline_chars_ = options.max_inline_chars;
   impl->snapshot_root_ = std::move(options.snapshot_root);

@@ -1233,6 +1233,17 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     if(!doc["service_deadline"].is_boolean()) return std::string("invalid service deadline flag");
     manifest.service_deadline = doc["service_deadline"].get<bool>();
   }
+  if(doc.contains("turn_destinations")) {
+    if(!doc["turn_destinations"].is_boolean()) return std::string("invalid turn destination flag");
+    manifest.turn_destinations = doc["turn_destinations"].get<bool>();
+  }
+  if(doc.contains("deadline_writes")) {
+    if(!manifest.service_deadline || !doc["deadline_writes"].is_array()) return std::string("invalid service deadline writes");
+    for(auto const& alias : doc["deadline_writes"]) {
+      if(!alias.is_string() || alias.get_ref<const std::string&>().empty()) return std::string("invalid service deadline alias");
+      manifest.deadline_writes.push_back(alias.get<std::string>());
+    }
+  }
   if(doc.contains("controls")) {
     if(!doc["controls"].is_array()) return std::string("invalid controls");
     for(auto const& group : doc["controls"]) {
@@ -1441,6 +1452,7 @@ TaskEventBinding resolve_task_events(std::string root, std::uint64_t generation)
 class PythonToolFacet final : public ToolFacet {
   const std::string root_;
   const std::string producer_;
+  bool turn_destinations_ = false;
 
 public:
   PythonToolFacet(std::string root, std::string producer) : root_(std::move(root)), producer_(std::move(producer)) {}
@@ -1451,7 +1463,9 @@ public:
       return portal::call_describe_tool_facet(port, root_);
     });
     if(raw.empty()) return std::string("tool facet describe transport failed");
-    return parse_tool_facet_manifest(raw);
+    auto parsed = parse_tool_facet_manifest(raw);
+    if(auto* manifest = std::get_if<ToolFacetManifest>(&parsed)) turn_destinations_ = manifest->turn_destinations;
+    return parsed;
   }
   ToolBindingOutcome bindings(ToolBindingWork work) noexcept override {
     auto release = [this](std::uint64_t generation) {
@@ -1519,11 +1533,12 @@ public:
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       channel::UserRoute route{};
-      if(!producer_.empty() && origin) route = std::move(*origin);
+      if((!producer_.empty() || turn_destinations_) && origin) route = std::move(*origin);
       else {
         route.reply_target.clear();
         destinations.routes.clear();
       }
+      if(!turn_destinations_) std::erase_if(destinations.routes, [](auto const& value) { return value.scope.empty(); });
       return portal::call_lifecycle_tool_facet(port, root_, static_cast<unsigned>(kind), std::move(turn_id), std::move(route.endpoint),
                                                std::move(route.channel), std::move(route.reply_target), std::move(route.scope), std::move(destinations)) == 0;
     });

@@ -135,5 +135,16 @@ two-second check, or an earlier wake if another task is due. An idle
 scheduler requests no timer. Reloading either participant re-evaluates
 the deadline. Existing workflows remain owned by the independent Manager.
 
-Task editing tools and the internal silent-once creation port still need
-native registration and a wake after a committed schedule change.
+The four editing tools are indirect. Only `upsert_proactive_task` and
+`set_proactive_destination` receive a turn-scoped route snapshot. The
+current conversation takes precedence over that endpoint's default.
+The operator record retains the target and frozen submission. The model
+receives the channel name and whether a reply target is present. It
+does not receive the private target or internal workflow request.
+
+Edits reload the ledger inside a transaction and publish the new reader
+view after commit. An edit completion wakes the resident deadline owner
+to re-read the ledger, including after an uncertain reply. Without a
+workflow provider tasks can still be edited, but remain dormant until a
+provider attaches. The internal silent-once creation port still needs
+native registration for Dreaming failure handoffs.

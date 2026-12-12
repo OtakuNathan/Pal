@@ -44,6 +44,8 @@ struct ToolFacetManifest {
   std::vector<TransformRoute> transform_routes{};
   std::vector<PluginCommands> controls{};
   bool service_deadline = false;
+  std::vector<std::string> deadline_writes{};
+  bool turn_destinations = false;
 };
 
 struct ToolFacetInvokeRequest {

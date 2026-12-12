@@ -84,7 +84,7 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
 
 @pytest.mark.parametrize("name,version", [
     ("bunshin", "0.1.0"), ("artifact", "1.0.0"), ("checklist", "1.0.0"), ("skill", "1.0.0"), ("web_search", "0.1.0"),
-    ("web_fetch", "0.2.0"), ("lsp", "0.1.0"),
+    ("web_fetch", "0.2.0"), ("lsp", "0.1.0"), ("proactive", "1.0.0"),
 ])
 def test_disabled_startup_never_imports_the_provider(tmp_path, monkeypatch, name, version):
     from types import SimpleNamespace
@@ -96,7 +96,8 @@ def test_disabled_startup_never_imports_the_provider(tmp_path, monkeypatch, name
     monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: pytest.fail("disabled plugin imported")))
     root = str(tmp_path)
     try:
-        assert facet.open_installed_tool_facet(root, module if name == "bunshin" else "", ((name, version, False),)) == 0
+        candidate = (name, version, False, (), True) if name == "proactive" else (name, version, False)
+        assert facet.open_installed_tool_facet(root, module if name == "bunshin" else "", (candidate,)) == 0
         manifest = json.loads(facet.describe_tool_facet(root))
         assert manifest["manageable"] == [name]
         assert manifest["tools"] == []
@@ -186,7 +187,7 @@ def test_preference_persistence_and_failure_receipts(reject):
         server.server_close()
 
 
-@pytest.mark.parametrize("plugin", ["skill", "web_fetch", "lsp", "web_search", "artifact", "bunshin"])
+@pytest.mark.parametrize("plugin", ["skill", "web_fetch", "lsp", "web_search", "artifact", "bunshin", "proactive"])
 def test_installed_service_reactivation(plugin):
     requests = []
     operations = iter(("disable", None, "enable", None, "reload", None))
@@ -205,6 +206,10 @@ def test_installed_service_reactivation(plugin):
     try:
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
+            if plugin == "proactive":
+                from tests.test_native_proactive_tools import ORACLE
+                from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+                _legacy(root, ORACLE, "preserved")
             for turn in range(3):
                 with installed_services(root, url, plugin, management=True, restart=turn > 0):
                     n = len(requests) + 1

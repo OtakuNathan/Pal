@@ -22829,3 +22829,31 @@ b265f9896c7afd07a187e707a467b3099290324dd5e9b26f346d5527cf9e036c.
 No activation. Producer and host require a matched ABI 57 rebuild.
 Native registration of schedule edits and silent-once creation, wake on
 writes and full terminal role acceptance remain open.
+
+### Proactive edits and post-write wake (physical language ABI 58)
+
+Mounted the original four indirect editing actions. The direct list slot
+now has a packaged dormant declaration. The service lends a detached
+turn route only to the two declared destination-aware aliases. Output
+text omits reply targets and frozen dispatch metadata. Operator records
+and SQLite keep those facts. Failed persistence leaves the prior reader
+view intact. A completed edit asks the currently published deadline to
+read the ledger again, including after an uncertain result.
+
+The first installed edit fixture exposed that the Hub inventory omitted
+passive sinks. The corrected inventory includes only admitted sinks and
+does not grant a control scope. An installed socket turn created a silent
+task, updated its due time from idle and produced a single Manager workflow.
+Other checks compared nine edits to independent legacy 27874658, covered
+a rejected SQLite write, implicit socket targets without a Manager, and
+disable, restart, enable and reload with a stable wire tool list.
+
+Iso171 passed 237 focused tests. Iso172 made the scope check independent
+of channel kind. 44 selected tests and a separate passive binding denial
+test passed. Both use native SHA-256
+a88a0eac0b1a7622c8b1493e8fa98e8de2a519768bdbef8bdbe23898cd843b88.
+Two native CTests, contract and targeted mypy, declaration check and five
+actual TLC and generated relation checks passed (edit-tlc-AIJ4Gi).
+Source gate no_known_blockers, release_ready=false. No activation.
+The public silent schedule test does not exercise Dreaming's internal
+failure handoff or prove role terminal completion.

@@ -1669,6 +1669,13 @@ channel::TaskDestinations LocalHumanSocket::task_destinations(bool include_unbou
     if(endpoint && facts) result.routes.push_back({std::move(*endpoint), slot->kind, std::move(facts->reply_target), std::move(facts->scope), {}});
     else if(endpoint && include_unbound) result.routes.push_back({std::move(*endpoint), slot->kind, "{}", {}, {}});
   }
+  // Passive destinations have no control scope or interactive authority.
+  if(include_unbound) {
+    for(auto const& sink : impl_->sinks_) {
+      if(!sink->hub.admitted(impl_->directory_)) continue;
+      if(auto endpoint = sink->hub.endpoint()) result.routes.push_back({std::move(*endpoint), "null", R"({"sink":"null"})", {}, {}});
+    }
+  }
   return result;
 }
 LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept {

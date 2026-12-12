@@ -80,6 +80,26 @@ class ProactiveTaskRunsInput(ProactiveCapabilitiesProactiveIntrospectionProvider
     name: str = Field(min_length=1, description="Task name returned by list_proactive_tasks.")
 
 
+def _task_text(title: str, payload: dict) -> str:
+    """Keep routing facts available to operators without sending them to the model."""
+    def public_run(row: dict) -> dict:
+        metadata = row.get("trigger_metadata")
+        if not isinstance(metadata, dict):
+            return row
+        return {**row, "trigger_metadata": {
+            key: value for key, value in metadata.items() if key not in {"definition", "dispatch_request"}
+        }}
+
+    public = dict(payload)
+    if "out_reply_target" in public:
+        public["has_reply_target"] = bool(public.pop("out_reply_target"))
+    if isinstance(public.get("run"), dict):
+        public["run"] = public_run(public["run"])
+    if isinstance(public.get("items"), list):
+        public["items"] = [public_run(row) for row in public["items"]]
+    return render_diagnostic_record_for_llm(title, public)
+
+
 @capability_node(
     namespace=INTROSPECTION_NAMESPACE,
     scope="proactive",
@@ -113,6 +133,7 @@ class ProactiveIntrospectionProvider:
     refresh_capabilities: Callable[[], None] | None = None
     context: MainContext | None = None
     dispatch_available: bool | Callable[[], bool] = True
+    destination_resolver: Callable[[str | None, dict[str, object] | None, bool], tuple[str, dict[str, object]]] | None = None
 
     def _current_delivery_binding(self, call: IntrospectionCall) -> dict[str, object]:
         runtime = self.context.execution_runtime if self.context is not None else None
@@ -124,6 +145,8 @@ class ProactiveIntrospectionProvider:
         reply_target: dict[str, object] | None = None,
         allow_empty_target: bool = False,
     ) -> tuple[str, dict[str, object]]:
+        if self.destination_resolver is not None:
+            return self.destination_resolver(endpoint_id, reply_target, allow_empty_target)
         current = self._current_delivery_binding(call)
         channel = self.context.port_registry.get("channel:channel") if self.context is not None else None
         resolve = getattr(channel, "resolve_output_destination", None)
@@ -267,13 +290,13 @@ class ProactiveIntrospectionProvider:
         if latest.status != RuntimeStatus.OK:
             payload["diagnostics"].update(partial=True, unavailable_sections={"latest_run": payload.get("error") or payload.get("reason")})
             return CapabilityResult(status=latest.status, text=latest.text, structured=payload,
-                                    llm_text=render_diagnostic_record_for_llm("Proactive task", payload),
+                                    llm_text=_task_text("Proactive task", payload),
                                     effect_receipt=EffectReceipt(outcome=EffectOutcome.NONE))
         return IntrospectionResult(
             status=latest.status,
             text="proactive task snapshot",
             structured=payload,
-            llm_text=render_diagnostic_record_for_llm("Proactive task snapshot", payload),
+            llm_text=_task_text("Proactive task snapshot", payload),
         )
 
     def last_run(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
@@ -286,7 +309,7 @@ class ProactiveIntrospectionProvider:
                 status=RuntimeStatus.OK,
                 text="proactive run history unavailable",
                 structured=payload,
-                llm_text=render_diagnostic_record_for_llm("Proactive latest run", payload),
+                llm_text=_task_text("Proactive latest run", payload),
             )
         try:
             run = repository.latest_run(target.proactive_id)
@@ -298,14 +321,14 @@ class ProactiveIntrospectionProvider:
                 status=RuntimeStatus.OK,
                 text="no durable proactive run record",
                 structured=payload,
-                llm_text=render_diagnostic_record_for_llm("Proactive latest run", payload),
+                llm_text=_task_text("Proactive latest run", payload),
             )
         payload = {"name": target.proactive_id, "proactive_id": target.proactive_id, "run": self._render_run(run), "history_status": "available"}
         return IntrospectionResult(
             status=RuntimeStatus.OK,
             text="proactive latest run",
             structured=payload,
-            llm_text=render_diagnostic_record_for_llm("Proactive latest run", payload),
+            llm_text=_task_text("Proactive latest run", payload),
         )
 
     @capability_action(
@@ -334,7 +357,7 @@ class ProactiveIntrospectionProvider:
                 status=RuntimeStatus.OK,
                 text="proactive run history unavailable",
                 structured=payload,
-                llm_text=render_diagnostic_record_for_llm("Proactive run history", payload),
+                llm_text=_task_text("Proactive run history", payload),
             )
         limit = max(1, min(50, int(call.args.get("limit") or 10)))
         try:
@@ -346,7 +369,7 @@ class ProactiveIntrospectionProvider:
             status=RuntimeStatus.OK,
             text="proactive run history",
             structured=payload,
-            llm_text=render_diagnostic_record_for_llm("Proactive run history", payload),
+            llm_text=_task_text("Proactive run history", payload),
         )
 
     @capability_action(
@@ -429,7 +452,7 @@ class ProactiveIntrospectionProvider:
             status=RuntimeStatus.OK,
             text="proactive task created",
             structured=payload,
-            llm_text=render_diagnostic_record_for_llm("Proactive task created", payload),
+            llm_text=_task_text("Proactive task created", payload),
         )
 
     @capability_action(
@@ -561,7 +584,7 @@ class ProactiveIntrospectionProvider:
             status=RuntimeStatus.OK,
             text="proactive output destination updated",
             structured=payload,
-            llm_text=render_diagnostic_record_for_llm("Proactive output destination updated", payload),
+            llm_text=_task_text("Proactive output destination updated", payload),
         )
 
     @capability_action(

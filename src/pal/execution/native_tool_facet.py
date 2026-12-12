@@ -181,6 +181,7 @@ class _RegisteredTool:
     publishes_captures: bool = False
     transform: _TransformBinding | None = None
     artifact_consumer: _ArtifactConsumer | None = None
+    turn_destinations: bool = False
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
@@ -237,6 +238,7 @@ class FacetDeadline:
     requires: PortKey[object]
     invoke: Callable[[Any, FacetDestinations], Awaitable[int]]
     scope: FacetCallScope
+    writes: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -265,6 +267,7 @@ class FacetToolSession:
 
 @dataclass(frozen=True)
 class _InstalledService:
+    turn_destinations: frozenset[str] = frozenset()
     publish_captures: bool = False
     transform: _TransformBinding | None = None
 
@@ -396,7 +399,7 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
             continue
         spec = record["native_tools"]
         if (not isinstance(spec, dict) or spec.get("registration") != "service.v1"
-                or spec.keys() - {"registration", "publish_captures", "isolated_transform"}):
+                or spec.keys() - {"registration", "publish_captures", "isolated_transform", "turn_destinations"}):
             raise ValueError("invalid installed tool registration")
         publish = spec.get("publish_captures", False)
         if type(publish) is not bool:
@@ -410,7 +413,10 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
                     or type(route["temperature"]) not in (int, float) or not 0 <= route["temperature"] <= 2):
                 raise ValueError("invalid isolated transform declaration")
             transform = _TransformBinding(route["alias"], route["canonical"], route["output_tokens"], float(route["temperature"]))
-        services[module] = _InstalledService(publish, transform)
+        readers = spec.get("turn_destinations", [])
+        if not isinstance(readers, list) or any(type(item) is not str or not item for item in readers):
+            raise ValueError("invalid turn destination declarations")
+        services[module] = _InstalledService(frozenset(readers), publish, transform)
     return services
 
 
@@ -447,6 +453,8 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         raise ValueError("duplicate provider module")
     if session.installed_candidates:
         session.service_providers = _installed_services(session, set(modules))
+        if any(service.turn_destinations for service in session.service_providers.values()):
+            session.delivery_reader = True
         if session.owned_provider in session.service_providers:
             raise ValueError("conflicting tool service owners")
         if any(deps for _, _, deps, _ in session.installed_candidates):
@@ -559,7 +567,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
                 route = current.active_turns.get(turn_id)
             if route is not None and requested and requested != route[0] and current is not None:
                 route = current.task_destinations.get(turn_id, {}).get(requested)
-                if route is None:
+                if route is None or not route[3]:
                     raise ValueError("channel has no admitted default task destination")
         if route is None:
             raise RuntimeError("turn delivery binding is unavailable")
@@ -650,6 +658,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             task = result.deadline
             if (entry not in session.service_providers or not isinstance(task, FacetDeadline)
                     or not isinstance(task.requires, PortKey) or not callable(task.invoke) or not callable(task.scope)
+                    or not isinstance(task.writes, frozenset) or not task.writes.issubset(pending)
                     or result.observer is not None):
                 raise ValueError("invalid service deadline")
             session.deadlines[entry] = task
@@ -665,6 +674,8 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             session.search_records[alias] = json.loads(json.dumps(dict(record)))
     session.aliases[entry] = frozenset(pending)
     service = session.service_providers.get(entry, _InstalledService())
+    if not refreshing and not service.turn_destinations.issubset(pending):
+        raise ValueError("unbound turn destination declaration")
     if service.transform is not None:
         target = pending.get(service.transform.alias)
         if target is None or target[0].canonical != service.transform.canonical or target[0].mode != "indirect":
@@ -678,6 +689,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         session.tools[alias] = _RegisteredTool(
             descriptor, handler, policy, background_reader, service.publish_captures, transform,
             _ArtifactConsumer(handler, consumers[alias]) if alias in consumers else None,
+            alias in service.turn_destinations,
         )
 
 
@@ -794,10 +806,12 @@ def describe_tool_facet(root: str) -> str:
     with _LOCK:
         owner = _SESSIONS.get(key)
         initial = owner.bindings.get(1) if owner else None
-    return _describe(initial) if initial else _refusal("initial tool facet not open for root")
+    if not initial or not owner:
+        return _refusal("initial tool facet not open for root")
+    return _describe(initial, turn_destinations=any(service.turn_destinations for service in owner.service_providers.values()))
 
 
-def _describe(session: _ToolBindings) -> str:
+def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str:
     tools_list = []
     for alias in sorted(session.tools):
         desc = session.tools[alias].descriptor
@@ -833,9 +847,15 @@ def _describe(session: _ToolBindings) -> str:
         "manageable": session.manageable,
         "dormant": session.dormant,
     }
+    if turn_destinations:
+        described["turn_destinations"] = True
     if session.deadline_port is not None and any(
             task.requires == session.deadline_port[0] for task in session.deadlines.values()):
         described["service_deadline"] = True
+        described["deadline_writes"] = sorted(
+            alias for task in session.deadlines.values() if task.requires == session.deadline_port[0]
+            for alias in task.writes
+        )
     if session.controls:
         described["controls"] = [table.describe(entry.split(".")[2]) for entry, table in session.controls.items()]
     if session.search_records:
@@ -1079,6 +1099,14 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
             return (False, False, "error", "", "", "", "invalid tool continuation", False, False, None, None, None, (), None)
         context["transform"] = resumed
 
+    if registered.turn_destinations:
+        # Only the exact installed aliases may read a detached snapshot for
+        # this invocation. Never pass a lookup by caller-selected turn id.
+        with _LOCK:
+            origin = session.active_turns.get(turn_id)
+            if origin is not None:
+                context["turn_destinations"] = (origin, tuple(session.task_destinations.get(turn_id, {}).values()))
+
     # Preserve existing authorization & approval boundary before executing handler!
     if registered.descriptor.requires_approval:
         approved = False
@@ -1201,7 +1229,7 @@ def lifecycle_tool_facet(
         if session is None:
             return 1
         route = (endpoint, channel, reply_target, control_scope)
-        if any(route) and (kind != 1 or not session.owned_provider or not all(route)):
+        if any(route) and (kind != 1 or not session.delivery_reader or not all(route)):
             return 1
         if type(destinations) is not tuple or (destinations and (kind != 1 or not endpoint or not session.delivery_reader)):
             return 1
@@ -1209,9 +1237,13 @@ def lifecycle_tool_facet(
             if not turn_id or turn_id in session.active_turns:
                 return 1
             defaults = {}
+            # A service may use a noninteractive endpoint for a scheduled
+            # output. A workflow control reader still needs a nonempty scope.
+            passive = any(service.turn_destinations for service in session.service_providers.values())
             for row in destinations:
-                if (type(row) is not tuple or len(row) != 4 or any(type(s) is not str or not s or "\x00" in s for s in row)
-                        or row[0] in defaults):
+                if (type(row) is not tuple or len(row) != 4 or any(type(s) is not str or "\x00" in s for s in row)
+                        or not all(row[:3]) or row[0] in defaults
+                        or (not row[3] and not passive)):
                     return 1
                 defaults[row[0]] = row
             if defaults:

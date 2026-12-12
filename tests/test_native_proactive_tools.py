@@ -73,7 +73,10 @@ def test_proactive_queries_match_independent_python_and_isolate_roots(tmp_path):
     try:
         for root, baseline in zip(roots, expected, strict=True):
             tools = json.loads(facet.describe_tool_facet(str(root)))["tools"]
-            assert {row["alias"] for row in tools} == set(baseline)
+            assert {row["alias"] for row in tools} == set(baseline) | {
+                "upsert_proactive_task", "manage_proactive_task", "set_proactive_destination", "update_proactive_schedule",
+            }
+            assert [row["alias"] for row in tools if row["mode"] == "direct"] == ["list_proactive_tasks"]
             for alias, (args, original) in baseline.items():
                 reply = _invoke(root, alias, args)
                 assert reply[:3] == (True, True, "ok"), reply
@@ -365,3 +368,195 @@ def test_installed_deadline_resolves_private_route_and_rejects_missing_channel()
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_durable_edits_match_legacy_and_turn_routes_expire(tmp_path):
+    operations = [
+        ("upsert_proactive_task", {"name": "note", "goal": "first"}),
+        ("set_proactive_destination", {"name": "note", "out_channel_name": "other"}),
+        ("upsert_proactive_task", {"name": "note", "goal": "changed"}),
+        ("update_proactive_schedule", {"name": "note", "schedule": {"cadence": "once", "run_at_utc": "2099-01-02T15:00:00Z"}}),
+        ("manage_proactive_task", {"name": "note", "operation": "disable"}),
+        ("manage_proactive_task", {"name": "note", "operation": "enable"}),
+        ("set_proactive_destination", {"name": "note", "out_reply_target": {}}),
+        ("set_proactive_destination", {"name": "note", "out_channel_name": None}),
+        ("manage_proactive_task", {"name": "note", "operation": "delete"}),
+    ]
+    expected = _legacy(tmp_path, """
+import json, sys
+from types import SimpleNamespace
+from pal.channel import ChannelRuntime
+from pal.proactive import ProactiveManager, ProactiveIntrospectionProvider
+from pal.shared import IntrospectionCall
+channel = ChannelRuntime()
+for name, chat in (("current", "1"), ("other", "2")):
+    channel.endpoint_registry.register(SimpleNamespace(
+        endpoint=SimpleNamespace(endpoint_id=name, channel_kind="telegram"),
+        derive_default_reply_target=lambda value=chat: {"chat_id": value},
+    ))
+turn = SimpleNamespace(capture_delivery_binding=lambda _: {
+    "channel_id": "current", "channel_kind": "telegram", "reply_target": {"chat_id":"1","thread_id":"7"}})
+context = SimpleNamespace(execution_runtime=SimpleNamespace(turn_io=turn), port_registry={"channel:channel":channel})
+provider = ProactiveIntrospectionProvider(ProactiveManager(), context=context)
+handlers = {"upsert_proactive_task": provider.create, "set_proactive_destination": provider.set_destination,
+            "update_proactive_schedule": provider.update_schedule, "manage_proactive_task": provider.manage_task}
+print(json.dumps([handlers[name](IntrospectionCall(name=name, args=args, meta={"turn_id":"turn"})).structured
+                  for name,args in json.load(sys.stdin)]))
+""", operations)
+    root = tmp_path / "mounted"
+    _mount(root, "original")
+    try:
+        assert facet.lifecycle_tool_facet(str(root), 1, "turn", "current", "telegram",
+            '{"chat_id":"1","thread_id":"7"}', "private-scope", (("other", "telegram", '{"chat_id":"2"}', "other-scope"),)) == 0
+        for (alias, args), original in zip(operations, expected, strict=True):
+            reply = _invoke(root, alias, args)
+            assert reply[:3] == (True, True, "ok"), reply
+            assert json.loads(reply[4]) == original
+            assert "chat_id" not in reply[3] and "thread_id" not in reply[3]
+        assert facet.lifecycle_tool_facet(str(root), 4, "turn") == 0
+        failed = _invoke(root, "upsert_proactive_task", {"name": "late", "goal": "no stale delivery"})
+        assert not failed[1], failed
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            assert db.execute("SELECT proactive_id FROM proactive_definitions").fetchall() == [("original",)]
+    finally:
+        assert facet.close_tool_facet(str(root)) == 0
+
+
+def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface():
+    from datetime import datetime, timedelta, timezone
+    import time
+    from pal.foundation import PalV2Database
+    from pal.proactive import ProactiveRepository
+
+    requests = []
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("create", [("create", "call_tool", {"alias": "upsert_proactive_task",
+                "arguments": {"name": "timer", "goal": "read notes", "out_channel_name": "null"}})])
+        if len(requests) == 2:
+            due = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+            return _tool_calls_reply("update", [("update", "call_tool", {"alias": "update_proactive_schedule",
+                "arguments": {"name": "timer", "schedule": {"cadence": "once", "run_at_utc": due}}})])
+        return _text_reply(f"r{len(requests)}", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            owner = PalV2Database(root / "pal.sqlite3")
+            try:
+                repo = ProactiveRepository(owner=owner)
+                owner.peewee_db.create_tables([repo.definitions, repo.runs])
+                with installed_services(root, url, "proactive", "bunshin", passive_plugins=("null_channel",)):
+                    frames = _send_socket_turn(root / "pal.sock", "Schedule a silent task.")
+                    assert "Checked." in str(frames), frames
+                    assert len(requests) == 3, requests
+                    assert all(req["tools"] == requests[0]["tools"] for req in requests)
+                    assert len(repo.list_definitions()) == 1, _message_texts(requests[1])
+                    task, = repo.list_definitions()
+                    assert task.definition.out_channel_id == "null" and task.next_due_at_utc, _message_texts(requests[2])
+                    until = time.monotonic() + 8
+                    while time.monotonic() < until:
+                        run = repo.latest_run("timer")
+                        if run and run.trigger_metadata.get("workflow_id"):
+                            break
+                        time.sleep(.05)
+                    assert run and run.trigger_metadata.get("workflow_id"), run
+                    assert run.trigger_metadata["dispatch_request"]["discard_output"] is True
+                    assert repo.run_count() == 1
+            finally:
+                owner.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_edit_failure_cannot_publish_or_retain_private_routes(tmp_path):
+    root = tmp_path / "mounted"
+    _mount(root, "original")
+    try:
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            db.execute("""CREATE TRIGGER fail_update BEFORE UPDATE ON proactive_definitions
+                          BEGIN SELECT RAISE(ABORT, 'fixture refusal'); END""")
+            private = {"chat_id": "private-999", "thread_id": 44}
+            run_data = {"background_protocol": 1, "definition": {"out_reply_target": private},
+                        "dispatch_request": {"delivery_binding": {"reply_target": private}}}
+            db.execute("UPDATE proactive_runs SET trigger_metadata=?", (json.dumps(run_data),))
+        reply = _invoke(root, "manage_proactive_task", {"name": "original", "operation": "disable"})
+        assert not reply[1] and "fixture refusal" in reply[3], reply
+        for alias in ("read_proactive_task", "list_proactive_runs"):
+            result = _invoke(root, alias, {"name": "original"})
+            assert result[1] and "private-999" in result[4] and "private-999" not in result[3]
+            if alias == "read_proactive_task":
+                assert json.loads(result[4])["enabled"] is True
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            assert db.execute("SELECT enabled FROM proactive_definitions").fetchone() == (1,)
+    finally:
+        assert facet.close_tool_facet(str(root)) == 0
+
+
+def test_installed_implicit_destination_is_private_without_a_manager():
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("create", [("create", "call_tool", {"alias": "upsert_proactive_task",
+                "arguments": {"name": "personal", "goal": "read notes"}})])
+        if len(requests) == 2:
+            return _tool_calls_reply("read", [("read", "call_tool", {"alias": "read_proactive_task",
+                "arguments": {"name": "personal"}})])
+        return _text_reply("end", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            _legacy(root, ORACLE, "preserved")
+            with installed_services(root, url, "proactive"):
+                frames = _send_socket_turn(root / "pal.sock", "Create a task", "private-origin-654")
+                assert "Checked." in str(frames), frames
+            assert len(requests) == 3
+            with sqlite3.connect(root / "pal.sqlite3") as db:
+                row = db.execute("SELECT out_channel_id,out_reply_target_blob FROM proactive_definitions "
+                                 "WHERE proactive_id='personal'").fetchone()
+                assert row and row[0] == "fixture-socket" and json.loads(row[1]), row
+            assert "private-origin-654" not in json.dumps(requests)
+            assert all("out_reply_target" not in _message_texts({"messages": [
+                message for message in req["messages"] if message.get("tool_call_id")
+            ]}) for req in requests[1:])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_passive_destination_cannot_supply_a_workflow_control_binding(tmp_path, monkeypatch):
+    from pal.plugins_builtin.bunshin import native_tools
+    from pal.plugins.settings import PluginSettings
+
+    readers = []
+    def register(add, root, policy, capture):
+        readers.append(capture)
+        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, mode="indirect"), lambda *_: None)
+        return facet.FacetToolSession(events=facet.FacetTaskEvents(42, lambda: 0, lambda *_: 1))
+
+    monkeypatch.setattr(native_tools, "register_owned_native_tools", register)
+    _legacy(tmp_path, ORACLE, "original")
+    PluginSettings(tmp_path).set("plugin.enabled:proactive", True)
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config/native_tool_providers.json").write_text(
+        json.dumps({"modules": [native_tools.__name__, MODULE]}))
+    root = str(tmp_path)
+    candidates = (("bunshin", "0.1.0", True, (), True), *CANDIDATES)
+    assert facet.open_installed_tool_facet(root, native_tools.__name__, candidates) == 0
+    try:
+        assert facet.lifecycle_tool_facet(root, 1, "turn", "socket", "socket", '{"session":"1"}',
+            "socket-a", (("null", "null", '{"sink":"null"}', ""),)) == 0
+        with pytest.raises(ValueError, match="no admitted"):
+            readers[0]("turn", "null")
+        reply = _invoke(tmp_path, "set_proactive_destination", {"name": "original", "out_channel_name": "null"})
+        assert reply[1] and json.loads(reply[4])["out_reply_target"] == {"sink": "null"}
+        assert facet.lifecycle_tool_facet(root, 4, "turn") == 0
+    finally:
+        assert facet.close_tool_facet(root) == 0

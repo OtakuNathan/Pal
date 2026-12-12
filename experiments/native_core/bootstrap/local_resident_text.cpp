@@ -1171,7 +1171,7 @@ public:
   OpeningContext take_opening_context(std::string_view binding, std::string_view message) noexcept {
     if(!on_owner() || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message) return {};
     auto opening = std::exchange(pending_->opening, {});
-    if(opening.route && socket_) opening.destinations = socket_->task_destinations();
+    if(opening.route && socket_) opening.destinations = socket_->task_destinations(true);
     return opening;
   }
   void preview(DialogueTextDelivery value) noexcept {

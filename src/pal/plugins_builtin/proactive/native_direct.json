@@ -1,0 +1,13 @@
+[
+  {
+    "alias": "list_proactive_tasks",
+    "canonical": "intro_module_proactive_list",
+    "description": "Purpose: List proactive task names, brief goals, schedule summaries, next due time and enabled status.\nUse when: Checking what scheduled, recurring, reminder, or push tasks exist. The authoritative source for proactive task inventory. An empty list means no proactive tasks are registered.\nDo not use when: Checking module-level health (use inspect_proactive_status). Checking one task's run history (use list_proactive_runs).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "EmptyToolInput",
+      "type": "object"
+    }
+  }
+]

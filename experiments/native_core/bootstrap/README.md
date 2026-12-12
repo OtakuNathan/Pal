@@ -3527,3 +3527,15 @@ a callback failure with a retry. A retired generation cannot re-arm.
 Resident shutdown settles timers and drains accepted jobs before physical
 retirement. The service defers while memory maintenance holds the barrier.
 Existing per-turn destination defaults continue to exclude unbound routes.
+
+### Schedule edits and route snapshots (physical language ABI 58)
+
+The installed declaration names the exact aliases allowed to consume a
+turn destination. This is independent of owning a Manager. Interactive
+workflow capture still requires an admitted route with a control scope.
+Active passive sinks and endpoints with no default can be selected by
+scheduled edits, without gaining interactive authority. At turn end or
+interrupt the facet drops the route. A provider declaring deadline writes
+must own those aliases in the same registration. The host rechecks the
+currently published deadline after the physical callback, even for an
+uncertain write. It never retries the write itself.
