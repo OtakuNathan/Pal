@@ -5,12 +5,15 @@ from pal.web_search.models import WebSearchProviderModel
 
 
 class WebSearchProviderRepository:
+    def __init__(self, *, model: type[WebSearchProviderModel] = WebSearchProviderModel) -> None:
+        self.model = model
+
     def upsert(self, **payload) -> WebSearchProviderModel:
         provider_id = str(payload["provider_id"])
-        instance = WebSearchProviderModel.get_or_none(WebSearchProviderModel.provider_id == provider_id)
+        instance = self.model.get_or_none(self.model.provider_id == provider_id)
         now = utc_now()
         if instance is None:
-            return WebSearchProviderModel.create(created_at=now, updated_at=now, **payload)
+            return self.model.create(created_at=now, updated_at=now, **payload)
         for key, value in payload.items():
             setattr(instance, key, value)
         instance.updated_at = now
@@ -22,17 +25,17 @@ class WebSearchProviderRepository:
             self.upsert(**dict(payload))
 
     def get(self, provider_id: str) -> WebSearchProviderModel | None:
-        return WebSearchProviderModel.get_or_none(WebSearchProviderModel.provider_id == str(provider_id))
+        return self.model.get_or_none(self.model.provider_id == str(provider_id))
 
     def list_all(self) -> list[WebSearchProviderModel]:
-        query = WebSearchProviderModel.select().order_by(WebSearchProviderModel.priority, WebSearchProviderModel.provider_id)
+        query = self.model.select().order_by(self.model.priority, self.model.provider_id)
         return list(query)
 
     def list_enabled(self) -> list[WebSearchProviderModel]:
         query = (
-            WebSearchProviderModel.select()
-            .where(WebSearchProviderModel.enabled == True)
-            .order_by(WebSearchProviderModel.priority, WebSearchProviderModel.provider_id)
+            self.model.select()
+            .where(self.model.enabled == True)
+            .order_by(self.model.priority, self.model.provider_id)
         )
         return list(query)
 

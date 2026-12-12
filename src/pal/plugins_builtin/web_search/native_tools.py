@@ -17,11 +17,9 @@ from pathlib import Path
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolDescriptor, FacetToolHandler, FacetToolSession
 from pal.foundation import PalV2Database
-from pal.llm.models import PalRuntimeSettingModel
-from pal.llm.repository import RuntimeSettingRepository
 from pal.plugins_builtin.native_tool_support import NativeToolMountError, mount_native_tool_provider
 from pal.web_search.capabilities import WebSearchIntrospectionProvider
-from pal.web_search.contracts import WebSearchProviderPort
+from pal.web_search.contracts import ACTIVE_WEB_SEARCH_PROVIDER_SETTING_KEY, WebSearchProviderPort
 from pal.web_search.models import WebSearchProviderModel
 from pal.web_search.repository import WebSearchProviderRepository
 from pal.web_search.service import WebSearchService
@@ -40,17 +38,35 @@ def register_native_tools(
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
 ) -> FacetToolSession:
     """Mount the web search module's lookup and query for one runtime root."""
-    database = PalV2Database(Path(runtime_root) / "pal.sqlite3", read_only=True)
+    owner = PalV2Database(Path(runtime_root) / "pal.sqlite3", read_only=True)
     try:
-        database.initialize((WebSearchProviderModel, PalRuntimeSettingModel))
-        # The table must be readable before anything is published.
-        WebSearchProviderRepository().list_all()
+        class Provider(WebSearchProviderModel):
+            class Meta:
+                database = owner.peewee_db
+                table_name = "web_search_providers"
+
+        class Settings:
+            def get(self, setting_key: str, /) -> str | None:
+                if setting_key != ACTIVE_WEB_SEARCH_PROVIDER_SETTING_KEY:
+                    raise ValueError("unknown web search setting")
+                row = owner.peewee_db.execute_sql(
+                    "SELECT setting_value FROM pal_runtime_settings WHERE setting_key=?", (setting_key,),
+                ).fetchone()
+                return row[0] if row else None
+
+            def set(self, setting_key: str, setting_value: str, /) -> None:
+                raise PermissionError("web search facet settings are read-only")
+
+        providers = WebSearchProviderRepository(model=Provider)
+        settings = Settings()
+        providers.list_all()
+        settings.get(ACTIVE_WEB_SEARCH_PROVIDER_SETTING_KEY)
     except BaseException as error:
-        database.close()
+        owner.close()
         raise NativeToolMountError(f"web_search: its tables are not readable under {runtime_root}: {error}") from error
     try:
         service = WebSearchService(
-            repository=WebSearchProviderRepository(), settings_repository=RuntimeSettingRepository(),
+            repository=providers, settings_repository=settings,
             providers=dict(provider_ports()) if provider_ports is not None else {},
         )
         session = mount_native_tool_provider(
@@ -58,12 +74,14 @@ def register_native_tools(
             lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True, actions=NATIVE_WEB_SEARCH_ALIASES,
         )
     except BaseException:
-        database.close()
+        owner.close()
         raise
 
     def close() -> None:
-        if session.close is not None:
-            session.close()
-        database.close()
+        try:
+            if session.close is not None:
+                session.close()
+        finally:
+            owner.close()
 
     return FacetToolSession(close=close, search_records=session.search_records)

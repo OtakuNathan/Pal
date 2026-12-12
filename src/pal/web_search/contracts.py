@@ -36,6 +36,11 @@ class WebSearchQueryResult:
     provider_errors: list[dict[str, str]] = field(default_factory=list)
 
 
+class WebSearchSettingsPort(Protocol):
+    def get(self, setting_key: str, /) -> str | None: ...
+    def set(self, setting_key: str, setting_value: str, /) -> object: ...
+
+
 class WebSearchProviderPort(Protocol):
     provider_kind: str
 

@@ -134,3 +134,33 @@ def test_a_root_without_a_readable_web_search_table_refuses_the_provider_before_
     assert facet.open_tool_facet(str(root)) == 1
     assert facet._SESSIONS == {}  # noqa: SLF001
     assert facet.close_tool_facet(str(root)) == 0
+
+
+def test_provider_and_selected_setting_belong_to_the_mounted_root(tmp_path, monkeypatch):
+    from pal.llm.repository import RuntimeSettingRepository
+    from pal.web_search.contracts import ACTIVE_WEB_SEARCH_PROVIDER_SETTING_KEY
+
+    monkeypatch.setenv("PAL_WEB_SEARCH_FIXTURE_URL", "http://127.0.0.1:9/")
+    roots = []
+    try:
+        for name in ("one", "two#1?test"):
+            root = _root(tmp_path / name)
+            db = PalV2Database(root / "pal.sqlite3")
+            db.initialize((WebSearchProviderModel, PalRuntimeSettingModel))
+            try:
+                WebSearchProviderRepository().upsert(
+                    provider_id=name, provider_kind="duckduckgo_search", display_name=name, enabled=True, priority=1,
+                )
+                RuntimeSettingRepository().set(ACTIVE_WEB_SEARCH_PROVIDER_SETTING_KEY, name)
+            finally:
+                db.close()
+            assert facet.open_tool_facet(str(root)) == 0
+            roots.append(root)
+        for root in roots:
+            tools = json.loads(facet.describe_tool_facet(str(root)))["tools"]
+            inspect = next(tool for tool in tools if tool["alias"] == "inspect_web_search")
+            state = _invoke(root, inspect, {})
+            assert state[1] and json.loads(state[4])["effective_active_provider_id"] == root.name
+    finally:
+        for root in reversed(roots):
+            assert facet.close_tool_facet(str(root)) == 0

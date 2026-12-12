@@ -54,7 +54,7 @@ class PalV2Database:
         database_options: dict[str, object] = {}
         pragmas = {"foreign_keys": 1, "journal_mode": "wal"}
         if self.read_only:
-            database_path = f"file:{self.db_path.resolve()}?mode=ro"
+            database_path = self.db_path.resolve().as_uri() + "?mode=ro"
             database_options["uri"] = True
             pragmas = {"foreign_keys": 1, "query_only": 1}
         self._database = OwnedSqliteDatabase(
