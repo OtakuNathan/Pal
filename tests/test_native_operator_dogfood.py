@@ -31,7 +31,8 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 class OperatorProvider:
-    def __init__(self, *, first_tool: str | None = None):
+    def __init__(self, *, first_tool: str | None = None, second_fault: str | None = None):
+        assert second_fault in {None, "reject", "disconnect"}
         self.requests: list[tuple[str, dict]] = []
         self.responses: list[dict] = []
         self.heartbeats = 0
@@ -45,6 +46,16 @@ class OperatorProvider:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 owner.requests.append((self.path, request))
                 number = len(owner.requests)
+                fault = second_fault if number == 2 and self.path.endswith("/responses") else None
+                if fault == "reject":
+                    wire = json.dumps({"error": {"message": "fixture invalid request",
+                                                "type": "invalid_request_error", "code": "invalid_value"}}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(wire)))
+                    self.end_headers()
+                    self.wfile.write(wire)
+                    return
                 model = request.get("model", "")
                 raw = json.dumps(request, ensure_ascii=False)
                 compact = ("<compact_source" in raw or "The final visible JSON checkpoint" in raw)
@@ -132,6 +143,10 @@ class OperatorProvider:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(wire)))
                 self.end_headers()
+                if fault == "disconnect":
+                    # The client has received reasoning and a complete item but no terminal.
+                    wire = wire[:wire.index(b"event: response.completed")]
+                    self.close_connection = True
                 self.wfile.write(wire)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

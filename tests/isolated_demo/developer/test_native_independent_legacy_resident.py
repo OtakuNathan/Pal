@@ -122,7 +122,7 @@ async def run_matrix_session(root, actions, *, native, installed=False):
         await writer.wait_closed()
 
 
-def run_host(args, env, root, messages, *, native, tag):
+def run_host(args, env, root, messages, *, native, tag, expected_failure=None):
     installed = native and len(args) == 1
     def command(mode):
         return [*args, mode, "--runtime-root", str(root)] if installed else [*args, mode]
@@ -160,6 +160,9 @@ def run_host(args, env, root, messages, *, native, tag):
                     client = subprocess.run([*command("client"), "--message", text], env=env, cwd=root.parent,
                                             capture_output=True, text=True, timeout=45)
                     assert client.returncode == 0, (client.stdout, client.stderr, failure())
+                    if text == expected_failure:
+                        output.append((client.stdout, client.stderr))
+                        continue
                     assert "[llm-error]" not in client.stderr and "[error]" not in client.stderr, (client.stderr, failure())
                     output.append(client.stdout)
             completed = True
@@ -369,3 +372,56 @@ def test_independent_installed_streamed_tool_restart(legacy_root):
         finally:
             fixture.close()
     assert observations[0] == observations[1], observations
+
+
+@pytest.mark.parametrize("fault", ["reject", "disconnect"])
+def test_independent_installed_provider_failure_recovery(legacy_root, fault):
+    """Do not resubmit an accepted request or replay an incomplete provider turn."""
+    if not (prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")):
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    assert cli.is_file() and cli.with_name("pal-native").is_file()
+    observations = []
+    for native in (True, False):
+        fixture = OperatorProvider(second_fault=fault)
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-fault-oracle-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, cli if native else None, fixture, root)
+                before, failed, after = run_host(
+                    args, env, root, ["ORACLE_GOOD", "ORACLE_BAD", "ORACLE_RECOVER"],
+                    native=native, tag="failure", expected_failure="ORACLE_BAD",
+                )
+                stdout, stderr = failed
+                preview = "fixture reply 2" if fault == "disconnect" else ""
+                if native:
+                    assert stdout == preview and stderr.strip().startswith("[error] "), failed
+                    terminal, = json.loads(stderr.strip().removeprefix("[error] "))
+                    assert terminal["event"] == "turn_failed" and terminal["cancelled"] is False
+                    assert terminal["history_accepted"] is False
+                    assert terminal["extent"] == terminal["failure"]["model_extent"] == 2
+                    assert terminal["failure"].get("http_status") == (400 if fault == "reject" else None)
+                    assert "fixture invalid request" not in stderr
+                else:
+                    assert stdout.startswith(preview + "I could not repair the llm issue inline."), failed
+                    assert "LLM invocation failed" in stdout and not stderr, failed
+                assert "fixture reply 1" in before and "fixture reply 3" in after, (before, failed, after)
+                assert len(fixture.requests) == 3
+                restored, = run_host(args, env, root, ["ORACLE_RESTART"], native=native, tag="restart")
+                assert "fixture reply 4" in restored and len(fixture.requests) == 4
+                observed = []
+                for path, body in fixture.requests:
+                    assert path.endswith("/responses") and body["stream"]
+                    wire = json.dumps(body["input"])
+                    assert "fixture invalid request" not in wire and "LLM invocation failed" not in wire
+                    assert "turn_failed" not in wire and "RemoteProtocolError" not in wire
+                    assert not any(item.get("id") in {"reason_2", "msg_2"} for item in body["input"])
+                    observed.append(re.findall(r"ORACLE_[A-Z]+|fixture reply [0-9]+|opaque-fixture-[0-9]+", wire))
+                observations.append(observed)
+        finally:
+            fixture.close()
+    good = ["ORACLE_GOOD", "opaque-fixture-1", "fixture reply 1", "ORACLE_BAD"]
+    recovered = [*good, "ORACLE_RECOVER"]
+    assert observations[0] == observations[1] == [
+        ["ORACLE_GOOD"], good, recovered, [*recovered, "opaque-fixture-3", "fixture reply 3", "ORACLE_RESTART"],
+    ]
