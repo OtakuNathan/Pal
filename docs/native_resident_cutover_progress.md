@@ -23458,3 +23458,27 @@ Contract mypy passed 153 files. The native image hash is unchanged from
 iso211. Source gate no_known_blockers, release_ready=false. Full release
 checks, real provider acceptance, performance and whole-process memory
 acceptance remain open.
+
+### Stage 6 — separate catalogue admission from simulated transport
+
+The offline HTTP/WebSocket matrix for iso213 passed 22/22 using the
+transitional test host. The production admission compiler rejected all
+22 sanitized persisted declarations at input with zero submission extent.
+None had a native_model binding. In a different temporary database the
+same installed executable accepted 22/22 with the wizard's first choices.
+No credentials were read or changed. No runtime migration was performed.
+Treat existing histories and credentials as unverified until rehearsing
+an explicit migration. The preview cannot pass the persisted gate.
+
+Reproduce with the two commands in native_model_development.md.
+The audit reads enabled rows without credential references, requires a
+nonempty catalogue, and calls init-storage and llm add on private roots.
+A separate preview preserves existing declarations including invalid
+ones. Tests cover valid, missing, unregistered and empty catalogues and
+source byte preservation. 61 focused tests passed including setup. Contract
+mypy passed 153 files. The Release build with Lease checking and model
+noexcept enabled passed 131 CTests. The complete pinned TLC inventory
+passed all 173 cases (81 positive, 82 negative, 10 witness) under
+build/cutover-ci-659cf5c3/check-618c7963/tlc. This inventory is separate
+from native component-specific Jacquard checks. Production activation
+remains gated.

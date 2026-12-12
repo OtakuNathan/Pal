@@ -714,11 +714,8 @@ def _append_prompted_endpoints(endpoints: list[WizardLLMEndpoint], *, start_inde
             break
 
 
-def _prompt_native_binding(endpoint: WizardLLMEndpoint) -> WizardLLMEndpoint:
-    """Choose a shipped image at provisioning time, never during generation."""
+def native_binding_choices(endpoint: WizardLLMEndpoint) -> list[str]:
     caps = endpoint.capabilities_blob
-    if caps.get("native_model") is not None:
-        return endpoint
     shape = endpoint.wire_shape
     if endpoint.auth_kind == "oauth" and endpoint.provider == "chatgpt":
         if endpoint.transport != "websocket" or shape != "openai_response":
@@ -735,7 +732,25 @@ def _prompt_native_binding(endpoint: WizardLLMEndpoint) -> WizardLLMEndpoint:
             choices = ["default_assembly"]
     else:
         raise ValueError(f"{endpoint.endpoint_id}: no bundled image for this access and transport combination")
-    print(f"  {endpoint.endpoint_id} ({shape}) needs an explicit native binding.")
+    return choices
+
+
+def with_native_binding(endpoint: WizardLLMEndpoint, assembly: str) -> WizardLLMEndpoint:
+    if endpoint.capabilities_blob.get("native_model") is not None or assembly not in native_binding_choices(endpoint):
+        raise ValueError("Expected an unbound endpoint and a bundled assembly for its shape")
+    return replace(endpoint, capabilities_blob={**endpoint.capabilities_blob, "native_model": {
+        "assembly": assembly, "common_strategy": "common_strategies",
+        "replay_contract": f"pal.v1:{assembly}:{endpoint.wire_shape}",
+    }})
+
+
+def _prompt_native_binding(endpoint: WizardLLMEndpoint) -> WizardLLMEndpoint:
+    """Choose a shipped image at provisioning time, never during generation."""
+    caps = endpoint.capabilities_blob
+    if caps.get("native_model") is not None:
+        return endpoint
+    choices = native_binding_choices(endpoint)
+    print(f"  {endpoint.endpoint_id} ({endpoint.wire_shape}) needs an explicit native binding.")
     if len(choices) > 1:
         print("  Choose deepseek_assembly only for the DeepSeek Messages hook.")
     while True:
@@ -743,11 +758,10 @@ def _prompt_native_binding(endpoint: WizardLLMEndpoint) -> WizardLLMEndpoint:
         if assembly in choices:
             break
         print("  Select a listed assembly. Use a separate deployment for custom images.")
-    contract = f"pal.v1:{assembly}:{shape}"
+    bound = with_native_binding(endpoint, assembly)
+    contract = bound.capabilities_blob["native_model"]["replay_contract"]
     print(f"  Strategy: common_strategies. Replay contract: {contract}")
-    return replace(endpoint, capabilities_blob={**caps, "native_model": {
-        "assembly": assembly, "common_strategy": "common_strategies", "replay_contract": contract,
-    }})
+    return bound
 
 
 def prompt_llm_endpoints_with_current(
