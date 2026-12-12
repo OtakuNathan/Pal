@@ -92,7 +92,7 @@ BEGIN_CALLABLE_GROUP(invoke_tool_facet)
     DECL_CALLABLE(::pal::native_v1::bootstrap::ToolFacetInvokeReply, std::string, ::pal::native_v1::bootstrap::ToolFacetInvokeRequest)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(lifecycle_tool_facet)
-    DECL_CALLABLE(int, std::string, unsigned, std::string)
+    DECL_CALLABLE(int, std::string, unsigned, std::string, std::string, std::string, std::string, std::string)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(settle_tool_delivery_facet)
     DECL_CALLABLE(int, std::string, std::string, unsigned)

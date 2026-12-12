@@ -1,5 +1,6 @@
 #pragma once
 #include "../history/turn_table.hpp"
+#include "../channel/user_route.hpp"
 #include "../execution/result_policy.hpp"
 #include "pal_native/effects.hpp"
 #include "pal_native/prompt_ir.hpp"
@@ -62,7 +63,7 @@ public:
   virtual ir::ToolBatch frozen_tools() const noexcept = 0;
   virtual bool tools_enabled() const noexcept { return bool(frozen_tools()); }
   virtual std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
-  virtual void begin_turn(std::string const& turn_id) noexcept { (void)turn_id; }
+  [[nodiscard]] virtual bool begin_turn(std::string, std::optional<channel::UserRoute> = {}) noexcept { return true; }
   virtual Enqueue submit_call(ToolCallRequest, std::function<void(ToolCallOutcome)> finish) noexcept = 0;
   virtual void seal_batch(std::string const& turn_id) noexcept { (void)turn_id; }
   virtual void interrupt_turn(std::string const& turn_id) noexcept { (void)turn_id; }

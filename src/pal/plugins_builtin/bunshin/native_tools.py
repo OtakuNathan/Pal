@@ -9,6 +9,7 @@ from collections.abc import Callable
 import json
 import os
 from pathlib import Path
+from typing import Any
 import sqlite3
 
 from pal.bunshin.capabilities import BunshinManagerProvider
@@ -54,10 +55,13 @@ def register_native_tools(
     return _mount_queries(register, runtime_root, client)
 
 
-def _mount_queries(register: FacetRegister, runtime_root: Path, client: BunshinManagerClient) -> FacetToolSession:
+def _mount_queries(
+    register: FacetRegister, runtime_root: Path, client: BunshinManagerClient,
+    capture_delivery: Callable[[str], dict[str, Any]] | None = None,
+) -> FacetToolSession:
     return mount_native_tool_provider(
         register,
-        BunshinPublicProvider(runtime_root, manager_request=client.request_sync),
+        BunshinPublicProvider(runtime_root, manager_request=client.request_sync, capture_delivery=capture_delivery),
         module_id="bunshin",
         lifecycle_scope=MODULE_TIER_DETACHABLE,
         detachable=True,
@@ -70,6 +74,7 @@ def register_owned_native_tools(
     register: FacetRegister,
     runtime_root: Path,
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
+    capture_delivery: Callable[[str], dict[str, Any]],
 ) -> FacetToolSession:
     """Called only for the installed first-party declaration selected by bootstrap."""
     _check_root(runtime_root)
@@ -79,7 +84,7 @@ def register_owned_native_tools(
     )
     owner.attach_manager()
     try:
-        session = _mount_queries(register, runtime_root, owner.client)
+        session = _mount_queries(register, runtime_root, owner.client, capture_delivery)
     except BaseException:
         owner.detach_manager()
         raise

@@ -34,9 +34,8 @@ from pal.execution.native_tool_facet import (
 )
 from pal.shared import BunshinInvocationPack
 from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _text_reply, _tool_calls_reply
-from tests.isolated_demo.developer.test_native_bundle_deployment import _build
 from tests.test_native_bunshin_role_protocol import (
-    _language_paths,
+    _role_launch,
     _make_worker_exec,
     _serve_gateway,
     _setup_manager_runtime,
@@ -332,15 +331,8 @@ def test_native_coder_role_reads_edits_runs_shell_and_submits_end_to_end():
                         run_id="run-1",
                         pack=pack,
                         model=issue_role_model(manager, pack.metadata),
-                        native_binary=_build() / "pal-native",
                         manager_database=manager / "pal.sqlite3",
-                        python=Path(sys.executable),
-                        language_paths=_language_paths(),
-                        tool_providers=(
-                            "pal.execution.native_tools",
-                            "pal.plugins_builtin.skill.native_tools",
-                            "pal.bunshin.native_tools",
-                        ),
+                        **_role_launch(),
                         role_gateway_token=binding["access_token"],
                     )
                     checkpoints = RoleCheckpoints(
@@ -471,15 +463,8 @@ def test_native_coder_role_with_exact_file_scope_edits_through_mounted_editor():
                         run_id="run-1",
                         pack=pack,
                         model=issue_role_model(manager, pack.metadata),
-                        native_binary=_build() / "pal-native",
                         manager_database=manager / "pal.sqlite3",
-                        python=Path(sys.executable),
-                        language_paths=_language_paths(),
-                        tool_providers=(
-                            "pal.execution.native_tools",
-                            "pal.plugins_builtin.skill.native_tools",
-                            "pal.bunshin.native_tools",
-                        ),
+                        **_role_launch(),
                         role_gateway_token=binding["access_token"],
                     )
                     assert "bwrap_companion.py" in " ".join(attempt.argv)

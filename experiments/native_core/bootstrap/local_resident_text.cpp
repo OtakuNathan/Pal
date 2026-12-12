@@ -146,6 +146,7 @@ class LocalResidentTextChannel::Impl {
     std::vector<FailedProposal> failed_proposals;
     std::optional<channel::UserRoute> cache_route{};
     bool cache_hot_capable = false;
+    std::optional<channel::UserRoute> opening_route{};
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -587,6 +588,7 @@ class LocalResidentTextChannel::Impl {
     auto cache_route = cache_.settled && socket_->cache_notice_capable(route) ? socket_->user_route(route, value.request_id, session_) : std::nullopt;
     pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
     pending_->cache_route = std::move(cache_route);
+    pending_->opening_route = std::move(value.opening_route);
     pending_->cache_hot_capable = socket_->cache_hot_result_capable(route);
     auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
     if(offered == Enqueue::queued) ++report_.offered;
@@ -675,6 +677,9 @@ class LocalResidentTextChannel::Impl {
     auto route = message.envelope.route;
     auto value = socket_->user_route(route, message.request_id, session_, true);
     if(!value) return refuse_route(std::move(input), "Native human route identity refused.");
+    // Copy the exact admitted route before the persistence worker consumes it.
+    // An immediate command or later channel activity cannot replace this value.
+    if(auto* ordinary = std::get_if<LocalSocketMessage>(&input)) ordinary->opening_route = *value;
     route_write_.emplace(std::move(input));
     ++report_.route_writes;
     static constexpr auto blueprint =
@@ -875,6 +880,10 @@ public:
     }
     advance<E::Start>();
     return true;
+  }
+  std::optional<channel::UserRoute> take_opening_route(std::string_view binding, std::string_view message) noexcept {
+    if(!on_owner() || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message) return {};
+    return std::exchange(pending_->opening_route, {});
   }
   void preview(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || value.text.empty()) return;
@@ -1115,6 +1124,9 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
+std::optional<channel::UserRoute> LocalResidentTextChannel::take_opening_route(std::string_view binding, std::string_view message) noexcept {
+  return impl_->take_opening_route(binding, message);
+}
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }
 void LocalResidentTextChannel::settled(DialogueTextSettlement value) noexcept { impl_->settled(std::move(value)); }

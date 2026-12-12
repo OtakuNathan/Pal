@@ -55,6 +55,7 @@ struct DialogueTextSettlement {
 class DialogueTextSink {
 public:
   virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
+  virtual std::optional<channel::UserRoute> take_opening_route(std::string_view, std::string_view) noexcept { return {}; }
   virtual void preview(DialogueTextDelivery) noexcept {}
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}

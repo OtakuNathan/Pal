@@ -25,6 +25,7 @@ struct LocalSocketMessage {
   HumanEnvelope envelope;
   std::string request_id;
   std::optional<HumanInteractionSelection> interaction{};
+  std::optional<channel::UserRoute> opening_route{};
 };
 struct LocalImmediateRequest {
   LocalSocketMessage message;

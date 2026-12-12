@@ -368,14 +368,14 @@ struct Evaluation {
     append(ir::Role::user, ir::Text{scenario.prompt}, "user");
     if(scenario.seed) {
       auto turn = scenario.turn + ":seed";
-      tools->begin_turn(turn);
+      if(!tools->begin_turn(turn)) return false;
       bool success = invoke(turn, *scenario.seed, 0, 0, 1);
       if(success) tools->seal_batch(turn);
       tools->end_turn(turn);
       if(!success) return false;
       sequence = 0;
     }
-    tools->begin_turn(scenario.turn);
+    if(!tools->begin_turn(scenario.turn)) return false;
     bool ok = rounds(scenario);
     tools->end_turn(scenario.turn);
     return ok;

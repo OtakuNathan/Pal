@@ -187,6 +187,8 @@ def test_installed_resident_owns_declared_manager(rollback):
         requests.append(req)
         if len(requests) == 1:
             return _tool_calls_reply("first", [("catalog", "call_tool", {"alias": "read_bunshin_catalog", "arguments": {}})])
+        if len(requests) == 2:
+            return _tool_calls_reply("second", [("tasks", "call_tool", {"alias": "search_bunshin_tasks", "arguments": {}})])
         return _text_reply("final", "Catalog complete.")
 
     server, url = _start_model_server(respond)
@@ -236,7 +238,9 @@ def test_installed_resident_owns_declared_manager(rollback):
     finally:
         server.shutdown()
         server.server_close()
-    assert len(requests) == 2 and "Bunshin catalog:" in _message_texts(requests[-1])
+    assert len(requests) == 3 and "Bunshin catalog:" in _message_texts(requests[1])
+    assert "Bunshin task search:" in _message_texts(requests[2])
+    assert all("fixture-socket" not in json.dumps(req) and "req-1" not in json.dumps(req) for req in requests)
 
 
 def test_exclusive_detach_reports_failed_child(tmp_path, monkeypatch):
@@ -263,3 +267,54 @@ def test_tool_session_cannot_change_lifecycle_owner_in_place(tmp_path):
         assert facet.open_tool_facet(root) == 0
     finally:
         assert facet.close_tool_facet(root) == 0
+
+
+def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+
+    readers = []
+    owner = ModuleType("fixture_owned")
+    ordinary = ModuleType("fixture_plain")
+
+    def register_owner(register, root, policy, capture):
+        with pytest.raises(RuntimeError, match="registration"):
+            capture("turn")
+        readers.append(capture)
+
+    owner.register_owned_native_tools = register_owner
+    ordinary.register_native_tools = lambda register, root, policy: None
+    for module in (owner, ordinary):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(
+        json.dumps({"modules": [owner.__name__, ordinary.__name__]})
+    )
+    root = str(tmp_path)
+    first = ("a", "socket", '{"session_id":"A","request_id":"one"}', "scope-a")
+    second = ("b", "socket", '{"session_id":"B","request_id":"two"}', "scope-b")
+    for generation in range(2):
+        assert facet.open_tool_facet(root, owner.__name__) == 0
+        try:
+            capture = readers[-1]
+            assert facet.lifecycle_tool_facet(root, 1, "turn", *first) == 0
+            assert facet.lifecycle_tool_facet(root, 1, "turn", *second) == 1
+            assert facet.lifecycle_tool_facet(root, 2, "turn", *second) == 1
+            assert facet.lifecycle_tool_facet(root, 1, "another", *second) == 0
+            assert facet.lifecycle_tool_facet(root, 2, "turn") == 0
+            capture("turn")["reply_target"].clear()
+            assert capture("turn") == {"channel_id": "a", "channel_kind": "socket", "control_scope_key": "scope-a",
+                                       "reply_target": {"session_id": "A", "request_id": "one"}}
+            assert capture("another")["reply_target"]["session_id"] == "B"
+            if generation:
+                with pytest.raises(RuntimeError, match="unavailable"):
+                    readers[0]("turn")
+            for turn, kind in (("turn", 3), ("another", 4)):
+                assert facet.lifecycle_tool_facet(root, kind, turn) == 0
+                with pytest.raises(RuntimeError, match="unavailable"):
+                    capture(turn)
+            assert facet.lifecycle_tool_facet(root, 1, "reused", *first) == 0
+        finally:
+            assert facet.close_tool_facet(root) == 0
+        with pytest.raises(RuntimeError, match="unavailable"):
+            capture("reused")

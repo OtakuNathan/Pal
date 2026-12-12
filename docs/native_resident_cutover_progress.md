@@ -21398,3 +21398,23 @@ scope conflicts, role protocol, human review, active tools, ownership and
 import boundaries. No default configuration or active runtime changes.
 The resident still needs the turn-specific reply binding, workflow effect
 receipts and control/event delivery before publishing workflow mutations.
+
+### 2026-12-12 — Turn-scoped delivery on the installed provider boundary
+
+Physical language ABI 32 preserves the exact opening route across the
+existing route-write receipt. The channel transfers it once for a matching
+message and binding. The tool host passes detached values through Portal
+during turn admission and checks the admission result. The owned facade
+gets a scoped reader. Ordinary handlers receive no route in their call
+metadata. The reader decodes a fresh reply target on demand, rejects an
+unknown or retired turn and cannot follow a replacement attachment. No
+history scan, most-recent-route lookup or new state machine.
+
+Linux bundle f58c2cb70e79b47941f675d143055d452f0727fcfe71ff19b7764a0e70cd07d5
+passed 247 focused cases. Installed public run now exercises task search
+through the captured route and checks that the socket and request IDs do
+not appear in model requests. The scope test exercises simultaneous IDs,
+mutation of a returned copy, duplicate begin, interrupt, end and reopen.
+Fixed the execution role tests to use the current harness launch contract
+after their old helper was removed. Workflow submission, effect receipts
+and asynchronous result delivery remain separate integration gates.

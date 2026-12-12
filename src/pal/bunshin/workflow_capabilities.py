@@ -325,6 +325,7 @@ class BunshinPublicProvider:
     context: MainContext | None = None
     wake_manager: Callable[[], None] | None = None
     manager_request: Callable[[str, dict[str, Any] | None], dict[str, Any]] | None = None
+    capture_delivery: Callable[[str], dict[str, Any]] | None = None
 
     def __post_init__(self) -> None:
         self.service = BunshinWorkflowService(Path(self.runtime_root))
@@ -974,6 +975,8 @@ class BunshinPublicProvider:
 
     def _capture_delivery_binding(self, call: CapabilityCall) -> dict[str, Any]:
         turn_id = str(call.meta.get("turn_id") or "")
+        if self.capture_delivery is not None:
+            return self.capture_delivery(turn_id)
         if self.context is None or not turn_id:
             return {}
         port = self.context.execution_runtime.turn_io

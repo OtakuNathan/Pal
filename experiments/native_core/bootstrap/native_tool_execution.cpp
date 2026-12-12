@@ -1070,8 +1070,10 @@ std::size_t NativeToolExecutionHost::direct_tool_count() const noexcept { return
 std::size_t NativeToolExecutionHost::indirect_tool_count() const noexcept { return impl_ ? impl_->indirect_count_ : 0; }
 ir::ToolBatch NativeToolExecutionHost::frozen_tools() const noexcept { return impl_ ? impl_->frozen_tools_ : ir::ToolBatch{}; }
 
-void NativeToolExecutionHost::begin_turn(std::string const& turn_id) noexcept {
-  if(impl_ && impl_->shared_facet_ && impl_->shared_facet_->facet) (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::begin_turn, turn_id);
+bool NativeToolExecutionHost::begin_turn(std::string turn_id, std::optional<channel::UserRoute> route) noexcept {
+  if(!impl_) return false;
+  if(!impl_->shared_facet_ || !impl_->shared_facet_->facet) return true;
+  return impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::begin_turn, std::move(turn_id), std::move(route));
 }
 void NativeToolExecutionHost::seal_batch(std::string const& turn_id) noexcept {
   if(impl_ && impl_->shared_facet_ && impl_->shared_facet_->facet) (void)impl_->shared_facet_->facet->lifecycle(ToolFacetLifecycleKind::seal_batch, turn_id);

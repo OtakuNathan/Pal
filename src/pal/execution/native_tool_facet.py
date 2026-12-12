@@ -161,7 +161,8 @@ class _RootToolSession:
     lifecycle_events: deque[tuple[int, str]] = field(default_factory=lambda: deque(maxlen=256))
     deliveries: dict[str, FacetDeliveryHandle] = field(default_factory=dict)
     # The turns this facet has begun and not ended, and the scope it files a turn's data under.
-    active_turns: set[str] = field(default_factory=set)
+    active_turns: dict[str, tuple[str, str, str, str] | None] = field(default_factory=dict)
+    delivery_reader: bool = False
     scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
     loop: asyncio.AbstractEventLoop | None = None
@@ -269,8 +270,30 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             raise ValueError("invalid or duplicate approval policy")
         policy = value
 
+    root_key, scope = str(session.root), session.scope
+
+    def capture_delivery(turn_id: str) -> dict[str, Any]:
+        # Bind the permission to this exact attachment. A retained facade
+        # must never read a later session that reused the same root and ID.
+        if active:
+            raise RuntimeError("turn delivery is unavailable during registration")
+        with _LOCK:
+            current = _SESSIONS.get(root_key)
+            route = current.active_turns.get(turn_id) if current is not None and current.scope == scope else None
+        if route is None:
+            raise RuntimeError("turn delivery binding is unavailable")
+        endpoint, channel, target, control_scope = route
+        reply = json.loads(target)
+        if not isinstance(reply, dict) or not reply:
+            raise ValueError("turn reply target is unavailable")
+        return {"channel_id": endpoint, "channel_kind": channel, "reply_target": reply, "control_scope_key": control_scope}
+
     try:
-        result = fn(register, session.root, set_approval_policy)
+        if entry == session.owned_provider:
+            result = fn(register, session.root, set_approval_policy, capture_delivery)
+            session.delivery_reader = True
+        else:
+            result = fn(register, session.root, set_approval_policy)
     finally:
         active = False
     closer = result.close if isinstance(result, FacetToolSession) else result
@@ -448,18 +471,27 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     return (False, False, "error", "", "", "python.tool_facet", diagnostic, False, False, None, None, None, (), None)
 
 
-def lifecycle_tool_facet(root: str, kind: int, turn_id: str) -> int:
+def lifecycle_tool_facet(
+    root: str, kind: int, turn_id: str, endpoint: str = "", channel: str = "",
+    reply_target: str = "", control_scope: str = "",
+) -> int:
     key = _canonical_root(root)
     with _LOCK:
         session = _SESSIONS.get(key)
         if session is None:
             return 1
-        session.lifecycle_events.append((kind, turn_id))
-        # begin_turn opens a turn; an interrupt or its end closes it.
+        route = (endpoint, channel, reply_target, control_scope)
+        if any(route) and (kind != 1 or not session.owned_provider or not all(route)):
+            return 1
         if kind == 1:
-            session.active_turns.add(turn_id)
+            if not turn_id or turn_id in session.active_turns:
+                return 1
+            session.active_turns[turn_id] = route if endpoint and session.delivery_reader else None
         elif kind in (3, 4):
-            session.active_turns.discard(turn_id)
+            session.active_turns.pop(turn_id, None)
+        elif kind != 2:
+            return 1
+        session.lifecycle_events.append((kind, turn_id))
     return 0
 
 

@@ -1078,9 +1078,10 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
 }
 class PythonToolFacet final : public ToolFacet {
   const std::string root_;
+  const bool deliver_;
 
 public:
-  explicit PythonToolFacet(std::string root) : root_(std::move(root)) {}
+  PythonToolFacet(std::string root, bool deliver) : root_(std::move(root)), deliver_(deliver) {}
   std::variant<ToolFacetManifest, std::string> describe() noexcept override {
     auto raw = checked(std::string{}, [&] {
       const char* module = tool_facet_module;
@@ -1100,11 +1101,15 @@ public:
       return portal::call_invoke_tool_facet(port, root_, std::move(request));
     });
   }
-  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id) noexcept override {
+  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id, std::optional<channel::UserRoute> origin) noexcept override {
     return checked(false, [&] {
       const char* module = tool_facet_module;
       auto port = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
-      return portal::call_lifecycle_tool_facet(port, root_, static_cast<unsigned>(kind), std::move(turn_id)) == 0;
+      channel::UserRoute route{};
+      if(deliver_ && origin) route = std::move(*origin);
+      else route.reply_target.clear();
+      return portal::call_lifecycle_tool_facet(port, root_, static_cast<unsigned>(kind), std::move(turn_id), std::move(route.endpoint),
+                                               std::move(route.channel), std::move(route.reply_target), std::move(route.scope)) == 0;
     });
   }
   bool settle_delivery(std::string token, ToolFacetDeliveryAction action) noexcept override {
@@ -1216,7 +1221,7 @@ public:
   }
   ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
     if(!initialize()) return {};
-    auto facet = std::unique_ptr<ToolFacet>(new(std::nothrow) PythonToolFacet(root));
+    auto facet = std::unique_ptr<ToolFacet>(new(std::nothrow) PythonToolFacet(root, !mount.owned_provider.empty()));
     auto retirement = std::unique_ptr<ToolFacetRetirement>(new(std::nothrow) PythonToolRetirement(root));
     if(!facet || !retirement) return {};
     bool opened = checked(false, [&] {
