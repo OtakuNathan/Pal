@@ -783,3 +783,28 @@ def test_pal_native_searches_the_web_through_the_facet(tmp_path):
         server.server_close()
         loopback.shutdown()
         loopback.server_close()
+
+
+@pytest.mark.parametrize("invalid", ["directory", "dangling"])
+def test_public_run_refuses_unreadable_tool_declaration_before_ready(tmp_path, invalid):
+    root = tmp_path / "runtime"
+    db = _seed(root, "http://127.0.0.1:1/v1")
+    with sqlite3.connect(db) as conn:
+        conn.execute("DELETE FROM channel_endpoints")
+        conn.execute(
+            "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+        )
+    manifest = root / "config/native_tool_providers.json"
+    manifest.parent.mkdir(exist_ok=True)
+    if invalid == "directory":
+        manifest.mkdir()
+    else:
+        manifest.symlink_to("missing.json")
+    command = _installed_language_args(_build(), root)
+    command[1] = "run"
+    completed = subprocess.run(command, capture_output=True, text=True, env=_edge_environment(), timeout=15)
+    assert completed.returncode == 1, (completed.stdout, completed.stderr)
+    events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    assert not any(event.get("event") == "ready" for event in events)
+    assert any(event.get("stage") == "native_tool_manifest" for event in events), events

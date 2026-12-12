@@ -340,3 +340,17 @@ def test_skill_read_actions_are_the_legacy_compiled_surface(tmp_path):
         assert descriptor.domain == legacy.search_records[alias]["domain"] == "skill"
         assert descriptor.summary == record.guidance.purpose
         assert descriptor.provider_id == record.source == "builtin:skill"
+
+
+@pytest.mark.parametrize("invalid", ["directory", "dangling", "string_boolean"])
+def test_invalid_provider_manifest_never_becomes_an_empty_or_expanded_surface(tmp_path, invalid):
+    path = tmp_path / "config/native_tool_providers.json"
+    path.parent.mkdir()
+    if invalid == "directory":
+        path.mkdir()
+    elif invalid == "dangling":
+        path.symlink_to("missing.json")
+    else:
+        path.write_text('{"expose_discovery_builtins":"false"}', encoding="utf-8")
+    assert facet.open_tool_facet(str(tmp_path)) == 1
+    assert json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"] is False

@@ -1375,8 +1375,16 @@ public:
     if(enable_tools_) {
       NativeToolHostOptions tool_options;
       std::error_code tool_ec;
-      const bool has_tool_providers = std::filesystem::is_regular_file(std::filesystem::path(root_) / "config/native_tool_providers.json", tool_ec) && !tool_ec;
-      if(has_tool_providers) {
+      const auto manifest = std::filesystem::path(root_) / "config/native_tool_providers.json";
+      const auto entry = std::filesystem::symlink_status(manifest, tool_ec);
+      // An absent declaration is a valid empty surface. A broken declaration
+      // must never silently turn an installed tool host into a text-only one.
+      const bool absent = entry.type() == std::filesystem::file_type::not_found && tool_ec == std::errc::no_such_file_or_directory;
+      if(!absent && (tool_ec || !std::filesystem::is_regular_file(manifest, tool_ec))) {
+        report({{"event", "error"}, {"stage", "native_tool_manifest"}, {"system", tool_ec.value()}});
+        return false;
+      }
+      if(!absent) {
         LanguagePortFactory* ports = (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get();
         if(!ports) {
           report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});

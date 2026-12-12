@@ -15,6 +15,7 @@ import importlib
 import inspect
 import json
 from pathlib import Path
+import stat
 import threading
 import uuid
 from typing import Any
@@ -154,12 +155,19 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     Missing file is normal for pure-native runtimes with zero Python tools.
     """
     manifest_path = session.root / "config" / "native_tool_providers.json"
-    if not manifest_path.is_file():
+    try:
+        manifest_path.lstat()
+    except FileNotFoundError:
         return
+    if not stat.S_ISREG(manifest_path.stat().st_mode):
+        raise ValueError("native_tool_providers.json must be a regular file")
     raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("native_tool_providers.json must be a JSON object")
-    if bool(raw.get("expose_discovery_builtins")):
+    discovery = raw.get("expose_discovery_builtins", False)
+    if not isinstance(discovery, bool):
+        raise ValueError("native_tool_providers.json 'expose_discovery_builtins' must be a boolean")
+    if discovery:
         session.expose_discovery_builtins = True
     modules = raw.get("modules", [])
     if not isinstance(modules, list):
