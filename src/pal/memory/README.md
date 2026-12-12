@@ -13,6 +13,13 @@ Owns:
 - shared L3 recall and prompt projection, plus L2 heat on the portable Pal core
 - atomic replacement and rollback of an already validated compact summary
 
+Small JSON sidecars such as Dreaming failure reports use
+`pal.memory.persistence.atomic_json` without importing the resident
+checkpoint store. The writer owns a temporary file only after exclusive
+creation succeeds. A successful rename followed by a failed directory
+sync leaves a visible file with unconfirmed durability. Callers must
+handle the error even if they can already read the replacement.
+
 Does not own:
 - channel state
 - execution policy

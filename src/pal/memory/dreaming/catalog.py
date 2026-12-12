@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from pal.foundation.diagnostics import exception_report
 from pal.memory.dreaming.contracts import DreamingConfig
-from pal.memory.persistence.checkpoint import atomic_json
+from pal.memory.persistence.atomic_json import atomic_json
 from pal.shared.cron import cron_occurrence
 
 

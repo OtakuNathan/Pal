@@ -9,7 +9,7 @@ from uuid import uuid4
 from pal.memory.dreaming.clustering import MergeTree, discover_clusters
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
-from pal.memory.persistence.checkpoint import atomic_json
+from pal.memory.persistence.atomic_json import atomic_json
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import open_dreaming_preview
 from pal.shared.isolated_text import IsolatedTextModel

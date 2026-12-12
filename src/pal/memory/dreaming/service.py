@@ -21,7 +21,7 @@ from pal.foundation.workers import join_owned_task, run_worker
 from pal.memory.dreaming.clustering import MergeTree, discover_clusters, semantic_document
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
-from pal.memory.persistence.checkpoint import atomic_json
+from pal.memory.persistence.atomic_json import atomic_json
 from pal.llm.portable_text import PortableTextModel
 from pal.memory.dreaming.verification import verify_candidate
 from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
