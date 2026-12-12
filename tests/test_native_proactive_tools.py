@@ -154,3 +154,62 @@ def test_missing_run_ledger_neither_publishes_tools_nor_creates_schema(tmp_path)
                 tmp_path, lambda policy: pytest.fail("installed policy before admission"),
             )
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='proactive_runs'").fetchall()
+
+
+def test_installed_manager_recovers_scheduled_submission_after_lost_ack():
+    import asyncio
+    import os
+
+    from pal.bunshin.capabilities import BunshinManagerProvider
+    from pal.foundation import PalV2Database
+    from pal.proactive import ProactiveDefinition, ProactiveManager, ProactiveRepository
+    from pal.proactive.dispatch import dispatch_pending_run
+
+    server, url = _start_model_server(lambda req: _text_reply("offline", "Checked."))
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            owner = PalV2Database(root / "pal.sqlite3")
+            try:
+                repository = ProactiveRepository(owner=owner)
+                owner.peewee_db.create_tables([repository.definitions, repository.runs])
+                due = "2025-07-01T09:00:00Z"
+                task = ProactiveDefinition("report", "read notes", out_channel_id="null",
+                                            schedule={"cadence": "once", "run_at_utc": due})
+                manager = ProactiveManager(repository=repository)
+                manager.hydrate(task, next_due_at_utc=due, persist=True)
+                with installed_services(root, url, "proactive", "bunshin"):
+                    port = BunshinManagerProvider(root, native_model_service=True)
+                    assert port.client.health_sync()["manager_pid"] != os.getpid()
+                    occurrence, = manager.enqueue_due_triggers()
+                    assert occurrence.metadata["scheduled_for"] == due
+                    receipts = []
+
+                    async def submit(request):
+                        assert request["discard_output"] and not request["delivery_binding"]
+                        receipt = await port.start_scheduled_run(request)
+                        receipts.append(receipt)
+                        if len(receipts) == 1:
+                            raise TimeoutError("discarding committed IPC response")
+                        return receipt
+
+                    class LostAck:
+                        start_scheduled_run = staticmethod(submit)
+
+                    def resolve(channel, target):
+                        pytest.fail("silent task requested an external destination")
+
+                    asyncio.run(dispatch_pending_run(repository, LostAck(), resolve))
+                    assert repository.latest_run("report").status == "submitting"
+                    asyncio.run(dispatch_pending_run(repository, LostAck(), lambda *_: pytest.fail("re-resolved")))
+                    run = repository.latest_run("report")
+                    assert run.status == "dispatched", (run, receipts)
+                    wid = run.trigger_metadata["workflow_id"]
+                    assert [row["workflow_id"] for row in receipts] == [wid, wid]
+                    status = asyncio.run(port.scheduled_run_status(wid))
+                    assert status["workflow"]["workflow_id"] == wid
+            finally:
+                owner.close()
+    finally:
+        server.shutdown()
+        server.server_close()

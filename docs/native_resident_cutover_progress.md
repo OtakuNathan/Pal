@@ -22790,3 +22790,13 @@ The contract mypy suite and dispatch module passed. Separate repository
 mypy diagnostics matched the existing 28. No native state machine changed.
 Native timer wake, cross-process dispatch and destination wiring remain
 open. Installed reader remains read-only. No activation.
+
+### Installed scheduled ACK fault injection (iso164)
+
+Mounted Proactive and Bunshin together in the private installed resident.
+A test-owned scheduler admitted a due silent occurrence using its own
+SQLite connection. The separate installed Manager accepted the request
+over IPC. Discarding that reply at the client and retrying returned the
+same workflow id, confirmed by a subsequent status RPC. No destination
+resolution for null. 13 admission and facet tests passed. This tests the
+Manager boundary, not native timer firing or role completion.
