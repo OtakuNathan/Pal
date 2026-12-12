@@ -24244,3 +24244,34 @@ actions, four memory actions and seven plugin/package actions. The
 recall_memory description also differs. Count each gap against the
 responsible service and its real invocation path. Do not populate the
 directory with unbound declarations.
+
+### Live core observation and discovery controls
+
+At 62d363ec native registrations can publish an owning search record
+alongside their callable declaration. The installed human service binds
+`observe_core` through the existing indirect dispatch path. The callback
+observes the resident scheduler, active dialogue count, joined journal
+sequence and plugin attachment registry. The response marks unmeasured
+write metrics, restore diagnostics and archive counts as partial. The
+observation does not open a second database or materialize history.
+
+The three existing host discovery controls also contribute records when
+assembling a ranked catalogue. Their schemas come from the actual direct
+definitions. A nested call to a direct control remains rejected. No extra
+provider definitions, lifecycle machine or Portal wire version change
+were needed.
+
+Local installed candidate evidence is under
+`build/cutover-ci-659cf5c3/check-c4c46a5e/iso256`. The complete inventory
+audit exited 1 with 16 domains and 91 entries against 19 and 111 at legacy
+27874658. The core directory now matches. Execution differs by the
+intentional read_tool to man_tool rename. Twenty other entries remain
+missing across Channel (7), plugin/package (7), Memory (4), LLM (1)
+and Failure (1). The recall_memory purpose also still differs.
+The directory counts measure published names, not invocation parity.
+
+Seven native dialogue, prompt and execution CTests passed. The focused
+installed and architecture group passed 151 tests, including eight
+independent discovery queries and the detach/attach observation sequence.
+The five initial probes are included in that group. Full release gates
+and activation remain open.

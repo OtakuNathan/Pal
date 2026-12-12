@@ -1,4 +1,5 @@
 #include "native_tool_execution.hpp"
+#include "discovery_controls.hpp"
 #include "tool_plugin_management.hpp"
 #include "dialogue.hpp"
 #include "recall_tool.hpp"
@@ -1482,14 +1483,33 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     impl->native_handlers_.emplace(spec.definition.name, std::move(spec.handler));
   }
 
+  impl->native_specs_ = std::move(options.native_tools);
+  impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
+  impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
+  auto const registered_direct = merged.provider_tools.size();
+  using discovery_controls::Control;
+  auto add_if_absent = [&](ir::ToolDefinition def, std::optional<Control> control = {}) {
+    if(std::ranges::any_of(merged.provider_tools, [&](auto const& item) { return item.name == def.name; })) return;
+    if(control && merged.search_rank) {
+      auto entry = discovery_controls::describe(*control, def, make_signature(def));
+      impl->ranked_.push_back(entry.rank.alias);
+      merged.search_rank->records.push_back(std::move(entry.rank));
+      merged.catalog.rows.push_back(std::move(entry.row));
+    }
+    merged.provider_tools.push_back(std::move(def));
+  };
+  if(impl->discovery_builtins_) {
+    add_if_absent(builtin_search_tools_def(), Control::search);
+    add_if_absent(builtin_man_tool_def(), Control::manual);
+    add_if_absent(builtin_call_tool_def(), Control::call);
+  }
+  if(impl->snapshot_reader_builtin_) add_if_absent(builtin_read_snapshot_def());
+
   if(merged.search_rank) {
     execution::search::normalize(impl->ranked_);
     impl->rank_.emplace(std::move(*merged.search_rank));
     if(impl->rank_->build_receipt().code != execution::CatalogCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "search rank manifest rejected"};
   }
-  impl->native_specs_ = std::move(options.native_tools);
-  impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
-  impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
   impl->guidance_.discovery = impl->discovery_builtins_;
   if(impl->guidance_.discovery) {
     for(auto const& row : merged.catalog.rows)
@@ -1498,18 +1518,6 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
         impl->guidance_.domains.push_back(row.domain);
     execution::search::normalize(impl->guidance_.domains);
   }
-  auto const registered_direct = merged.provider_tools.size();
-  auto add_if_absent = [&](ir::ToolDefinition def) {
-    bool exists = std::any_of(merged.provider_tools.begin(), merged.provider_tools.end(), [&](auto const& item) { return item.name == def.name; });
-    if(!exists) merged.provider_tools.push_back(std::move(def));
-  };
-  if(impl->discovery_builtins_) {
-    add_if_absent(builtin_search_tools_def());
-    add_if_absent(builtin_man_tool_def());
-    add_if_absent(builtin_call_tool_def());
-  }
-  if(impl->snapshot_reader_builtin_) { add_if_absent(builtin_read_snapshot_def()); }
-
   // Deterministic sorted order of provider_tools for prompt-cache prefix stability!
   std::sort(merged.provider_tools.begin(), merged.provider_tools.end(), [](auto const& a, auto const& b) { return a.name < b.name; });
 

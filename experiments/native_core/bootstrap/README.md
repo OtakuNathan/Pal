@@ -3240,6 +3240,29 @@ Portal for candidate validation. The facet stages the candidate until
 delivery commits and retains it until successful skill storage. Pending
 candidates are scoped to the attachment. Inline commit remains supported.
 
+### Resident tool discovery
+
+The ranked catalogue combines facet records with owning native declarations
+before the host seals a generation. Native entries carry their own module,
+namespace, family, rank terms and guidance. The host derives the input
+contract from the same schema used for admission. The three direct controls
+`search_tools`, `man_tool` and `call_tool` contribute catalogue records from
+the frozen definitions. They retain one host dispatch path. Looking them
+up does not make them indirect targets.
+
+`observe_core` is indirect. Its callback reads the scheduler view, the
+dialogue owner's joined checkpoint facts and the current plugin registry
+on the resident loop. No history cursor, model prompt or message payload
+is needed. The response names unavailable metrics in diagnostics. Missing
+archive counts never imply an empty outbox. The saved sequence identifies
+a confirmed checkpoint and can lag in-flight work.
+
+Run `python -m tests.isolated_demo.developer.audit_resident_discovery`
+against the pinned legacy checkout and a private installed release. This
+compares advertised aliases and purposes, including deliberate renames.
+Use the installed plugin management tests to check actual dispatch,
+schema equality and detach/attach behavior.
+
 ### Plugin lifecycle boundary
 
 The independent executable creates the tool facet and dispatch index

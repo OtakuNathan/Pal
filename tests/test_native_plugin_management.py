@@ -866,3 +866,40 @@ def test_installed_observe_core_reads_live_workload_and_plugin_roster(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_discovery_controls_describe_the_frozen_wire_contracts(tmp_path):
+    requests = []
+    names = ("call_tool", "man_tool", "search_tools")
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("discovery", [
+                ("directory", "search_tools", {"domain": "execution"}),
+                *((name, "search_tools", {"domain": "execution", "query": name}) for name in names),
+                ("nested", "call_tool", {"name": "search_tools", "args": {}}),
+            ])
+        return _text_reply("done", "Discovered.")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        with installed_services(root, url, "checklist", management=True):
+            frames = _send_socket_turn(root / "pal.sock", "Inspect discovery controls.")
+            assert "Discovered." in str(frames), frames
+        assert len(requests) == 2 and requests[0]["tools"] == requests[1]["tools"]
+        direct = [tool["function"] for tool in requests[0]["tools"]]
+        outputs = {msg["tool_call_id"]: _message_texts({"messages": [msg]})
+                   for msg in requests[1]["messages"] if msg["role"] == "tool"}
+        aliases = [item["alias"] for item in json.loads(outputs["directory"])["directory"]["tools"]]
+        assert "read_tool" not in aliases
+        for name in names:
+            assert aliases.count(name) == 1
+            hit = json.loads(outputs[name])["hits"][0]
+            assert hit["alias"] == name and hit["invocation_mode"] == "direct"
+            assert [item["parameters"] for item in direct if item["name"] == name] == [hit["input_contract"]]
+        assert "unknown_alias" in outputs["nested"] or "invalid_route" in outputs["nested"], outputs["nested"]
+    finally:
+        server.shutdown()
+        server.server_close()
