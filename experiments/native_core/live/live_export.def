@@ -944,12 +944,7 @@ BEGIN_CLASS(pal_live, RoleRecallLedger)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
-BEGIN_CLASS(pal_live, RoleMemorySourceValidation)
-    DECL_CONSTRUCTOR(unsigned, std::string)
-    BEGIN_MEMBER_CALLABLE_GROUP(observe)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_memory_source::Receipt, std::string)
-    END_MEMBER_CALLABLE_GROUP
-END_CLASS
+#include "role_guards_export.def"
 
 BEGIN_CLASS(pal_live, RoleCheckpointReplay)
     DECL_CONSTRUCTOR(unsigned)
@@ -958,30 +953,6 @@ BEGIN_CLASS(pal_live, RoleCheckpointReplay)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
-BEGIN_CLASS(pal_live, RoleCheckpointAuthentication)
-    DECL_CONSTRUCTOR(unsigned)
-    BEGIN_MEMBER_CALLABLE_GROUP(seal)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_auth::SealReceipt, std::string, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(inventory_current)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_file::InventoryReceipt, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(retire_current)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_file::Receipt, std::string, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(read_current)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_file::Receipt, std::string, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(publish_current)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_file::Receipt, std::string, std::string, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(admit_public)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_auth::Receipt, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(authenticate)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_auth::Receipt, std::string, std::string)
-    END_MEMBER_CALLABLE_GROUP
-END_CLASS
 BEGIN_CLASS(pal_live, MemoryRecall)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(recall)

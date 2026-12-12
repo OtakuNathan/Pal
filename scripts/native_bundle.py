@@ -39,7 +39,7 @@ def inventory(prefix: Path, wheel: Path) -> dict:
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
-    for image in ("libpal_native_python_channel_image", "pal_model_common_strategies",
+    for image in ("_pal_bunshin_guards", "libpal_native_python_channel_image", "pal_model_common_strategies",
                   "pal_model_openai_completion", "pal_model_openai_response",
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():
@@ -54,6 +54,19 @@ def check_commands(prefix: Path) -> None:
                                capture_output=True, text=True, timeout=30).stdout
     if not all(f"pal-native {name} " in help_text for name in ("run", "eval-tools")):
         raise ValueError("native executable lacks resident or evaluation command")
+
+    probe = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("_pal_bunshin_guards", sys.argv[1])
+guards = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guards)
+if guards.ROLE_CHECKPOINT_AUTH_ENABLED != 6 or guards.ROLE_MEMORY_SOURCE_ENABLED != 1:
+    raise SystemExit("incompatible Bunshin Manager contracts")
+guards.RoleCheckpointAuthentication(6)
+guards.RoleMemorySourceValidation(1, "")
+"""
+    subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so"],
+                   check=True, timeout=30)
 
 
 def stage(build: Path, bundle: Path, wheel: Path) -> None:

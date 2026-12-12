@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
-from tests.test_native_live_bridge import native_module  # noqa: F401
+from tests.native_role_guards import native_module  # noqa: F401
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _command, _environment, _seed, provider, compact_gate  # noqa: F401
 
 
@@ -769,7 +769,7 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
     # The isolated fixture does not start the Manager's scheduler or any
     # role. Only its existing local IPC handler and selected read owner.
     native = request.getfixturevalue("native_module")
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native)
+    monkeypatch.setattr("pal.bunshin.native_guards.load_role_guards", lambda: native)
     root = tmp_path / "r"
     url, seen = provider
     db = _seed(root, url)

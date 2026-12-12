@@ -21329,3 +21329,26 @@ completion without a durable receipt. The execution provider was present
 but the role pack did not authorize shell or file tools and they were
 absent from all three requests. This exercises the attempt pipeline,
 not submission of a workflow by the public resident.
+
+### 2026-12-12 — Independent installed Bunshin Manager guards
+
+The installed Manager's native selection still loaded the transitional
+resident extension for checkpoint authentication and memory provenance.
+Extracted their existing Portal declarations into one shared definition.
+The private Manager image exports only those two classes (checkpoint v6,
+source v1). The business implementations compile with exceptions disabled.
+The CPython adapter translates Portal errors at the interpreter boundary.
+The Manager loads from its own CLI prefix. Missing or linked images fail
+closed. The release inventory requires the image and probes both constructors
+using an isolated interpreter. No change to Manager RPC or role permissions.
+
+Linux private bundle 9a0e58d7a21c92bcaee0da414e6bb83eec1644a5d3d4bbd239e08f37b8a97784
+passed 162 focused cases including the installed sidecar attach/detach,
+legacy encrypted checkpoint and memory origin checks, actual review control,
+role protocol, ownership and packaging. Six CPython deprecation warnings
+for Portal types lacking __module__. An isolated Valgrind probe on the
+same image (SHA-256 62e7700bb5c33c6ca08055defa6a4bfd13a12b4895bdbc0f1535183a6ecc604a)
+loaded both guards, rejected malformed inputs and exited with zero errors,
+zero definite/indirect/possible loss and no suppressions. This probe does
+not cover whole-resident lifetime or resolve the Pydantic findings.
+Public resident workflow submission and delivery still need integration.

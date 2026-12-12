@@ -1,4 +1,5 @@
 #pragma once
+#include "history_py_checked.hpp"
 // Included after the pinned Portal Python backend declares converter<T>.
 // Mechanical tuple conversion at the compatibility edge only.
 namespace portal {
@@ -15,10 +16,6 @@ inline optional<std::uint64_t> integer(PyObject* value) {
     return {};
   }
   return optional<std::uint64_t>(n);
-}
-inline PyObject* checked(PyObject* value) {
-  if(!value) throw py_backend::python_error("history Portal conversion failed");
-  return value;
 }
 }
 template <> struct py_backend::converter<HistoryStamp> {

@@ -20,6 +20,12 @@ from tests.legacy_role_wire import LLMProxy, serve_llm_stream
 class LegacyBrokerManager(BunshinManager):
     native_semantic_broker: NativeSemanticBroker | None = None
 
+    @staticmethod
+    def _load_role_guards() -> Any:
+        from pal.core.native_backend import load_native_extension
+
+        return load_native_extension()
+
     def __post_init__(self) -> None:
         self.checkpoint_replays = portable_checkpoint_replays
         if self.native_model_service:

@@ -102,6 +102,12 @@ class BunshinManager:
     _skill_inject_tool: Any | None = field(default=None, init=False, repr=False)
     prompt_log_enabled: bool = field(default=False, init=False)
 
+    @staticmethod
+    def _load_role_guards() -> Any:
+        from pal.bunshin.native_guards import load_role_guards
+
+        return load_role_guards()
+
     def __post_init__(self) -> None:
         self.runtime_root = Path(self.runtime_root)
         if self.runtime_db_path is not None:
@@ -110,9 +116,8 @@ class BunshinManager:
         checkpoint_opener: RoleCheckpointOpener = PortableRoleCheckpointOpener()
         native_source_guard: NativeMemoryProposalSourceGuard | None = None
         if self.native_model_service:
-            from pal.core.native_backend import load_native_extension
             from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
-            extension = load_native_extension()
+            extension = self._load_role_guards()
             checkpoint_opener = NativeRoleCheckpointOpener(extension)
             native_source_guard = NativeMemoryProposalSourceGuard(extension, self.runtime_root, self.logger)
         self.run_ledger = RunLedger(self.runs)

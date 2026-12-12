@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from io import BytesIO
 from pathlib import Path
 import subprocess
@@ -18,15 +19,26 @@ from pal.foundation.sidecar import read_sidecar_message_sync
 
 @pytest.mark.parametrize("native", [False, True])
 def test_cold_manager_never_imports_a_second_model_runtime(tmp_path, request, native):
-    extension = Path(request.getfixturevalue("native_module").__file__).parent if native else None
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX") if native else None
+    executable = Path(prefix).absolute() / "bin/python" if prefix else sys.executable
+    source = "" if prefix else str(Path(__file__).resolve().parents[1] / "src")
+    extension = Path(request.getfixturevalue("native_module").__file__).parent if native and not prefix else None
     code = """
 import asyncio, sys
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
+if sys.argv[1]:
+    sys.path.insert(0, sys.argv[1])
 from pal.bunshin.manager_main import BunshinManager
 if sys.argv[3]:
     sys.path.insert(0, sys.argv[3])
-manager = BunshinManager(Path(sys.argv[2]), native_model_service=bool(sys.argv[3]))
+    import _pal_native_resident
+    BunshinManager._load_role_guards = staticmethod(lambda: _pal_native_resident)
+manager = BunshinManager(Path(sys.argv[2]), native_model_service=sys.argv[4] == "True")
+if not sys.argv[1]:
+    import pal
+    assert Path(pal.__file__).is_relative_to(sys.prefix)
+    assert manager.health()["native_memory_checks"] is True
+    assert "_pal_native_resident" not in sys.modules
 try:
     assert manager.health()["llm_model_service"] == "native_role_v1"
     assert asyncio.run(manager.refresh_llm_endpoints()) == {"ok": True, "runtime_loaded": False, "refreshed": False}
@@ -36,7 +48,7 @@ forbidden = {"pal.llm.runtime", "pal.llm.endpoint", "pal.llm.transport", "pal.bo
              "pal.bunshin.llm_semantic_proxy", "pal.bunshin.llm_transport", "tests.legacy_broker_manager"}
 assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
 """
-    subprocess.run([sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parents[1] / "src"), str(tmp_path), str(extension or "")],
+    subprocess.run([executable, "-I", "-c", code, source, str(tmp_path), str(extension or ""), str(native)],
                    timeout=30, check=True)
 
 
@@ -77,7 +89,8 @@ def test_private_web_facade_has_no_resident_or_general_execution_runtime(tmp_pat
     code = """
 import asyncio, sys
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
+if sys.argv[1]:
+    sys.path.insert(0, sys.argv[1])
 from pal.bunshin.host_web_runtime import build_host_web_runtime
 bundle = build_host_web_runtime(Path(sys.argv[2]))
 try:
@@ -90,3 +103,38 @@ finally:
 """
     subprocess.run([sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parents[1] / "src"),
                     str(tmp_path)], timeout=30, check=True)
+
+
+def test_installed_manager_sidecar_checks_native_guards():
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("requires an isolated installation")
+    code = """
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from pal.bunshin.capabilities import BunshinManagerProvider
+with TemporaryDirectory(dir="/tmp") as root:
+    provider = BunshinManagerProvider(Path(root), native_model_service=True)
+    try:
+        health = provider.attach_manager()
+        assert health["native_memory_checks"] is True
+        assert health["llm_model_service"] == "native_role_v1"
+    finally:
+        provider.detach_manager()
+    assert not (Path(root) / "data/bunshin/manager.sock").exists()
+"""
+    subprocess.run([Path(prefix).absolute() / "bin/python", "-I", "-c", code], timeout=45, check=True)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_missing_or_linked_manager_image_is_never_searched(tmp_path, monkeypatch, linked):
+    from pal.bunshin import native_guards
+
+    monkeypatch.setattr(native_guards, "installed_executable", lambda: tmp_path / "bin/pal-native")
+    image = tmp_path / "lib/pal-native/_pal_bunshin_guards.so"
+    image.parent.mkdir(parents=True)
+    if linked:
+        image.symlink_to(Path(__file__))
+    native_guards.load_role_guards.cache_clear()
+    with pytest.raises(ImportError, match="Invalid or missing installed"):
+        native_guards.load_role_guards()

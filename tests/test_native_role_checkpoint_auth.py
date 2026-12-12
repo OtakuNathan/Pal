@@ -17,7 +17,7 @@ from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
 from pal.bunshin.repository import BunshinRepository
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from tests.test_bunshin_checkpoint import _private_checkpoint
-from tests.test_native_live_bridge import native_module  # noqa: F401
+from tests.native_role_guards import native_module  # noqa: F401
 
 
 @pytest.fixture
@@ -277,7 +277,7 @@ def test_actual_manager_binds_native_authenticator_without_starting_a_role(tmp_p
 
     # This tests only cold dependency composition. No model, role, tool
     # invocation or remote execution authority is opened.
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+    monkeypatch.setattr("pal.bunshin.native_guards.load_role_guards", lambda: native_module)
     manager = BunshinManager(tmp_path, native_model_service=True)
     selected = manager.workflow_service.repository.role_sessions.checkpoint_opener
     assert isinstance(selected, NativeRoleCheckpointOpener)
@@ -304,7 +304,7 @@ def test_manager_refuses_missing_or_old_authentication_abi_before_catalogue_boot
     def forbidden(*args):
         pytest.fail("authentication-only constructor entered before validation ABI admission")
     module = SimpleNamespace(ROLE_CHECKPOINT_AUTH_ENABLED=old_image, RoleCheckpointAuthentication=forbidden) if old_image else object()
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: module)
+    monkeypatch.setattr("pal.bunshin.native_guards.load_role_guards", lambda: module)
     monkeypatch.setattr(BunshinCatalogService, "bootstrap", lambda *args: pytest.fail("bootstrap entered before ABI admission"))
     with pytest.raises(RuntimeError, match="native role checkpoint authentication unavailable"):
         BunshinManager(tmp_path, native_model_service=True)

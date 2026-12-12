@@ -11,10 +11,6 @@ class RoleMemorySourceValidation {
 public:
   RoleMemorySourceValidation(unsigned version, std::string root)
       : valid_(version == ::pal::native_v1::history::role_memory_source::contract_version), root_(std::move(root)) {}
-  ::pal::native_v1::history::role_memory_source::Receipt observe(std::string source) const {
-    namespace guard = ::pal::native_v1::history::role_memory_source;
-    if(!valid_) return {guard::Code::invalid_version};
-    return guard::verify(root_, std::move(source));
-  }
+  ::pal::native_v1::history::role_memory_source::Receipt observe(std::string source) const noexcept;
 };
 }

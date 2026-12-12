@@ -21,7 +21,7 @@ from pal.bunshin.memory_source import (
 )
 from pal.bunshin.paths import bunshin_archive_cutover_marker
 from pal.bunshin.repository import BunshinRepository
-from tests.test_native_live_bridge import native_module  # noqa: F401
+from tests.native_role_guards import native_module  # noqa: F401
 
 
 def seed(repo: BunshinRepository) -> None:
@@ -241,7 +241,7 @@ def test_native_role_memory_source_driver_and_portal_agree(guard, tmp_path):
 def test_selected_manager_source_rpc_never_reads_portable_snapshots(native_module, tmp_path, monkeypatch):
     from pal.bunshin.manager import BunshinManager
 
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+    monkeypatch.setattr("pal.bunshin.native_guards.load_role_guards", lambda: native_module)
     manager = BunshinManager(tmp_path, native_model_service=True)
     assert isinstance(manager.memory_source_guard, NativeMemoryProposalSourceGuard)
     repo = manager.workflow_service.repository
@@ -262,7 +262,7 @@ def test_selected_manager_refuses_missing_source_abi_before_bootstrap(native_mod
 
     module = SimpleNamespace(ROLE_CHECKPOINT_AUTH_ENABLED=native_module.ROLE_CHECKPOINT_AUTH_ENABLED,
                              RoleCheckpointAuthentication=native_module.RoleCheckpointAuthentication)
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: module)
+    monkeypatch.setattr("pal.bunshin.native_guards.load_role_guards", lambda: module)
     monkeypatch.setattr(BunshinCatalogService, "bootstrap", lambda *args: pytest.fail("bootstrap entered before source ABI admission"))
     with pytest.raises(RuntimeError, match="native memory proposal source validation unavailable"):
         BunshinManager(tmp_path, native_model_service=True)
@@ -307,7 +307,7 @@ def test_human_review_source_receipt_through_existing_local_sidecar(native_modul
     from pal.bunshin.manager import BunshinManager
     from pal.bunshin.native_memory_source_facade import review_source_facet
 
-    monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)
+    monkeypatch.setattr("pal.bunshin.native_guards.load_role_guards", lambda: native_module)
     manager = BunshinManager(tmp_path, native_model_service=True)
     repo = manager.workflow_service.repository
     seed(repo)

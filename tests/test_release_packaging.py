@@ -132,7 +132,7 @@ def test_native_release_detects_component_and_wheel_changes_before_install(tmp_p
     binary.write_bytes(b"fixture")
     libraries = prefix / "lib/pal-native"
     libraries.mkdir(parents=True)
-    for name in ("libpal_native_python_channel_image", "pal_model_common_strategies",
+    for name in ("_pal_bunshin_guards", "libpal_native_python_channel_image", "pal_model_common_strategies",
                  "pal_model_openai_completion", "pal_model_openai_response",
                  "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         (libraries / (name + ".so")).write_bytes(b"image")
@@ -150,7 +150,7 @@ def test_native_release_detects_component_and_wheel_changes_before_install(tmp_p
     assert checked == [prefix, venv]
     assert (venv / "lib/pal-native/link.so").readlink() == link.readlink()
     checked.clear()
-    for path in (wheel, binary, libraries / "pal_model_openai_response.so"):
+    for path in (wheel, binary, libraries / "_pal_bunshin_guards.so", libraries / "pal_model_openai_response.so"):
         original = path.read_bytes()
         path.write_bytes(b"changed")
         with pytest.raises(ValueError, match="differs"):
