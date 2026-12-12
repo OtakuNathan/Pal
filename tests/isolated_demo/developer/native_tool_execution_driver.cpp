@@ -1504,6 +1504,20 @@ void test_facet_search_rank() {
     };
     reject("search_tools", {{"namespace", "invalid_namespace"}, {"query", "multiply numbers"}});
     reject("search_tools", {{"top_k", 6}});
+    reject("search_tools", {{"limit", 6}});
+    auto scoped = [&](ir::Json query) {
+      auto result = take<b::ToolCallResult>(invoke("search_tools", std::move(query)));
+      check(result.result.value.ok);
+      return take<ir::Json>(ir::parse_json(result.result.value.content));
+    };
+    auto directory = scoped({{"domain", " Math "}});
+    check(directory["count"] == 0 && directory["directory"]["total_count"] == 1 && directory["directory"]["tools"][0]["alias"] == "facet_math");
+    auto exact = scoped({{"domain", "math"}, {"query", "facet_math"}, {"facets", true}});
+    check(exact["count"] == 1 && exact["tools"][0]["score"] == 1 && exact["facets"]["modules"][0]["module_id"] == "python");
+    auto excluded = scoped({{"domain", "math"}, {"query", "facet_weather"}});
+    check(excluded["count"] == 0 && excluded["directory"]["total_count"] == 1);
+    auto empty = scoped({{"domain", "math"}, {"namespace", "inspect"}});
+    check(empty["count"] == 0 && !empty.contains("directory"));
     reject("search_tools", {{"module_name", "python"}, {"module_id", "python"}});
     auto filtered = take<b::ToolCallResult>(invoke("search_tools", {{"query", "multiply numbers"}, {"module_id", "absent"}}));
     check(filtered.result.value.ok && take<ir::Json>(ir::parse_json(filtered.result.value.content))["count"] == 0);

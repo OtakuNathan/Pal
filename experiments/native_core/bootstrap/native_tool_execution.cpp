@@ -114,7 +114,7 @@ ir::ToolDefinition builtin_search_tools_def() {
         {"module_name", {{"type", "string"}}},
         {"top_k", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5}}},
         {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-        {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 50}}}}},
+        {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5}}}}},
       {"additionalProperties", false}};
   return def;
 }
@@ -535,14 +535,14 @@ struct NativeToolExecutionHost::Impl {
     if(!catalog_) return make_error_result(req, "unavailable", "discovery catalog unavailable");
     execution::CatalogQuery query;
     std::string raw_query;
-    std::size_t limit = 10;
+    std::size_t limit = 3;
     bool explicit_limit = false;
     auto invalid = [&] {
       return make_error_result(req, "invalid_arguments", "Invalid search_tools arguments. Inspect man_tool for the search_tools contract.");
     };
     for(auto const& [key, value] : req.arguments.items()) {
       if(key == "limit" || key == "top_k") {
-        if(!value.is_number_integer() || value < 1 || value > (key == "limit" ? 50 : 5)) return invalid();
+        if(!value.is_number_integer() || value < 1 || value > 5) return invalid();
         if(key == "top_k" || !req.arguments.contains("top_k")) limit = value.get<std::size_t>();
         explicit_limit = true;
       } else if(key == "facets") {
@@ -551,11 +551,13 @@ struct NativeToolExecutionHost::Impl {
         if(!value.is_array()) return invalid();
         for(auto const& tag : value) {
           if(!tag.is_string()) return invalid();
-          query.tags.push_back(tag.get<std::string>());
+          auto filter = to_lower_ascii(trim_whitespace(tag.get<std::string>()));
+          if(!filter.empty()) query.tags.push_back(std::move(filter));
         }
       } else {
         if(!value.is_string()) return invalid();
-        auto text = value.get<std::string>();
+        auto text = trim_whitespace(value.get<std::string>());
+        if(key != "query") text = to_lower_ascii(std::move(text));
         if(key == "domain") query.domain = std::move(text);
         else if(key == "query") {
           raw_query = std::move(text);
@@ -630,37 +632,36 @@ struct NativeToolExecutionHost::Impl {
     for(auto const& alias : selected.selected)
       if(std::binary_search(ranked_.begin(), ranked_.end(), alias)) visible.push_back(alias);
     execution::search::normalize(visible);
-    auto plan =
-        rank_->keywords(execution::search::Query{raw_query, query.lower_query, query.domain, intent_terms(query.domain), intent_terms(raw_query), visible});
+    execution::search::Query terms{raw_query, query.lower_query, query.domain, intent_terms(query.domain), intent_terms(raw_query), std::move(visible)};
+    auto plan = query.domain.empty() ? rank_->keywords(terms) : rank_->domain(terms);
     if(plan.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "search rank rejected the query");
-    struct Candidate {
-      unsigned tier;
-      ir::Json payload;
-    };
-    std::vector<Candidate> candidates;
-    candidates.reserve(plan.rows.size());
+    if(query.domain.empty() && plan.rows.empty() && !raw_query.empty()) {
+      auto purpose = rank_->domain(std::move(terms));
+      if(purpose.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "purpose rank rejected the query");
+      if(!purpose.rows.empty()) plan = std::move(purpose);
+    }
+    auto const total = plan.rows.size();
+    auto eligible = total;
+    if(!explicit_limit && total && plan.rows.front().tier >= 3) {
+      auto best = plan.rows.front().score;
+      eligible = std::count_if(plan.rows.begin(), plan.rows.end(), [best](auto const& row) { return row.score == best; });
+    }
+    auto tools_arr = ir::Json::array();
     for(auto const& row : plan.rows) {
+      if(tools_arr.size() == std::min(eligible, limit)) break;
       auto raw_search = catalog_->payload(row.alias, static_cast<int>(execution::CatalogView::search));
       if(raw_search.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "ranked tool is missing from the discovery catalog");
       auto parsed = ir::parse_json(raw_search.value);
-      ir::Json entry = std::holds_alternative<ir::Json>(parsed) ? std::get<ir::Json>(std::move(parsed)) : ir::Json{{"alias", row.alias}};
+      if(!std::holds_alternative<ir::Json>(parsed) || !std::get<ir::Json>(parsed).is_object())
+        return make_error_result(req, "catalog_error", "invalid discovery payload");
+      auto entry = std::get<ir::Json>(std::move(parsed));
       entry["score"] = row.score;
       if(row.show_evidence) {
         entry["matched_terms"] = row.matched;
         entry["unmatched_terms"] = row.unmatched;
       }
-      candidates.push_back({row.tier, std::move(entry)});
+      tools_arr.push_back(std::move(entry));
     }
-    auto const total = candidates.size();
-    // As in the legacy runtime, a precise match is not padded with weaker
-    // neighbours unless the caller asked for a limit.
-    if(!explicit_limit && !candidates.empty() && candidates.front().tier >= 3) {
-      auto const tier = candidates.front().tier;
-      candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [tier](auto const& item) { return item.tier != tier; }), candidates.end());
-    }
-    if(candidates.size() > limit) candidates.resize(limit);
-    ir::Json tools_arr = ir::Json::array();
-    for(auto& item : candidates) tools_arr.push_back(std::move(item.payload));
     ir::Json domains_arr = ir::Json::array();
     for(auto const& d : selected.domains) domains_arr.push_back(d);
     ir::Json suggestions = ir::Json::array();
@@ -670,7 +671,9 @@ struct NativeToolExecutionHost::Impl {
                        {"tools", std::move(tools_arr)},
                        {"domains", std::move(domains_arr)},
                        {"total_count", total},
-                       {"omitted_weaker_count", total - candidates.size()},
+                       {"omitted_weaker_count", total - eligible},
+                       {"truncated", eligible > limit},
+                       {"top_k", limit},
                        {"suggestions", std::move(suggestions)}};
     if(req.arguments.value("facets", false)) {
       std::vector<std::string> aliases;
@@ -679,7 +682,21 @@ struct NativeToolExecutionHost::Impl {
       if(counts.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing search facet record");
       result["facets"] = facet_payload(std::move(counts));
     }
-    if(candidates.empty()) result["guidance"] = search_miss_guidance;
+    if(!total && !query.domain.empty() && plan.suggestions.empty() && !terms.selected.empty()) {
+      auto directory = ir::Json::array();
+      for(auto const& alias : terms.selected) {
+        auto raw = catalog_->payload(alias, static_cast<int>(execution::CatalogView::search));
+        if(raw.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing directory entry");
+        auto parsed = ir::parse_json(raw.value);
+        if(!std::holds_alternative<ir::Json>(parsed) || !std::get<ir::Json>(parsed).is_object())
+          return make_error_result(req, "catalog_error", "invalid directory entry");
+        auto entry = std::get<ir::Json>(std::move(parsed));
+        if(entry.contains("summary") && !entry["summary"].is_string()) return make_error_result(req, "catalog_error", "invalid directory purpose");
+        directory.push_back({{"alias", alias}, {"purpose", entry.value("summary", std::string{})}});
+      }
+      result["directory"] = {{"domain", query.domain}, {"total_count", directory.size()}, {"tools", std::move(directory)}};
+      result["guidance"] = "Directory entries are navigation. Check man_tool for the contract before relying on a match.";
+    } else if(!total) result["guidance"] = search_miss_guidance;
     return make_ok_result(req, std::move(result));
   }
 

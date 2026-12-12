@@ -24147,3 +24147,34 @@ All four reported zero memory errors and zero definite and indirect loss.
 Three installed skill sanitizer cases passed separately in the same
 selection, outside Memcheck. This driver evidence does not clear the
 whole-process default plugin import finding. See iso245/hot.log.
+
+### Installed tool guidance and discovery contracts
+
+40980b31 adds generation-owned developer guides for mounted builtin tools.
+Execution owns the discovery instructions. The resident samples both for
+cold admission and new epochs, including Compact. Language image ABI 61.
+The independent installed and legacy socket test compares system and
+developer section placement, the first checklist, memory and skill defaults
+and the fixed prefix across an actual tool round. The wizard test detaches
+checklist online, observes unchanged guidance on a warm turn and confirms
+only its instructions disappear at Compact. Native routing text, repository
+guidance and archive directory instructions differ intentionally.
+
+The first private installation of 40980b31 passed 122 focused Python tests
+and six native CTests. The subsequent active tool suite caught overflow on
+the sixth request in a 4096-token conversation with no closed history.
+2f2db6e1 shortened the generic instructions and retained the original budget
+and six requests. All 24 active tool tests passed. It also adds optional
+facets computed over the matched aliases before omission and pagination.
+1aaf427c passes compiled plugin output schemas to the catalog for explicit
+manual views. Requests for unpublished outputs fail explicitly. The default
+view and frozen function definitions do not inline these outputs.
+00b6d703 advertises name/args in the indirect tool contract and guidance.
+The handler also accepts alias/arguments for existing callers. The separate
+installed and legacy processes compare the whole parameter objects of
+call_tool and man_tool (formerly read_tool) and the facets property.
+The iso250 run passed 142 tests with five skipped and three jieba warnings.
+Seven native CTests passed including the rebuilt execution driver. Evidence
+is under build/cutover-ci-659cf5c3/check-c4c46a5e, iso247 through iso250
+and ctest250.log. These checks do not certify the complete discovery
+response or release gates. Operator runtimes were untouched.

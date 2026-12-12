@@ -777,3 +777,35 @@ def test_installed_man_tool_projects_only_requested_contracts(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_search_keeps_domain_browsing_separate_from_hits(tmp_path):
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("queries", [
+                ("browse", "search_tools", {"domain": " Checklist ", "namespace": "inspect"}),
+                ("exact", "search_tools", {"domain": "checklist", "query": "read_checklist", "facets": True}),
+                ("excluded", "search_tools", {"domain": "checklist", "query": "manage_plugin"}),
+                ("unknown", "search_tools", {"domain": "absent", "query": "read_checklist"}),
+            ])
+        return _text_reply("done", "Searched.")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        with installed_services(root, url, "checklist", management=True):
+            frames = _send_socket_turn(root / "pal.sock", "Browse checklist capabilities.")
+            assert "Searched." in str(frames), frames
+        results = {msg["tool_call_id"]: _message_texts({"messages": [msg]})
+                   for msg in requests[1]["messages"] if msg["role"] == "tool"}
+        assert '"directory"' in results["browse"] and '"tools":[]' in results["browse"]
+        assert "read_checklist" in results["browse"] and "close_checklist" not in results["browse"]
+        assert '"score":1,' in results["exact"] and '"facets"' in results["exact"]
+        assert '"tools":[]' in results["excluded"] and '"alias":"manage_plugin"' not in results["excluded"]
+        assert '"tools":[]' in results["unknown"] and '"directory"' not in results["unknown"]
+    finally:
+        server.shutdown()
+        server.server_close()
