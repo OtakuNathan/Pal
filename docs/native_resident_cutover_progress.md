@@ -23482,3 +23482,26 @@ passed all 173 cases (81 positive, 82 negative, 10 witness) under
 build/cutover-ci-659cf5c3/check-618c7963/tlc. This inventory is separate
 from native component-specific Jacquard checks. Production activation
 remains gated.
+
+### Stage 6 — installed interrupt settlement and legacy demo diagnostics
+
+Installed iso213 public CLI on a private socket with Checklist and plugin
+management held a loopback reply until a second socket acknowledged
+`/interrupt`, or until the test sent SIGTERM to that private child.
+Both cases joined the outstanding request, returned an interrupted
+terminal, and exited zero with committed route and delivery counts
+matching. A restarted process answered the next question, with the same
+tool surface and without the discarded answer. All five installed
+composition cases passed. No topology change.
+
+The older optional sink demo verifier now passes the required Lease pin
+to CMake. Its strict raw trace comparison remains red. With current
+Python sources, 13/13 raw traces differed, including an unresolved
+generation on stop_before_accept. The separately scored observable
+projection matched 13/13. The reference adapter imports
+interrupt_active_resident_turns, unavailable at the demo's original
+8ad7788c reference and at the production oracle 27874658. At efd994c2
+the adapter starts but all 13 projections differ, including the first
+provider system message. This demo therefore does not count toward
+independent production parity. Logs under check-618c7963 include
+current-*.log, current-*.projection, raw8ad.log and raw278.log.

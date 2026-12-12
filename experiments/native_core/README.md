@@ -35,6 +35,7 @@ then reads both evidence artifacts and compares them field for field.
 | --- | --- | --- |
 | Flux Foundry | `eedb15cf081ad10570c7ae20da86d9d848deaf67` | bounded FF/libuv loop (not a second event loop) |
 | Jacquard | `d5296bb0dff255f929968d741efe7b69e44f3f0c` | generated production DSL (`smgen`) |
+| Lease | `f99738a73fdfef0fcd3684b6e63e746273283345` | resident access handles |
 | Portal | `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` + local Python binding extension | typed in-process Python calls and callbacks |
 | Pal Python environment | `8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00` | retained effect implementations, encrypted storage, differential oracle |
 
@@ -57,6 +58,7 @@ reference process.
 cmake -S experiments/native_core -B build/native_core -G Ninja \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<flux-foundry checkout root> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard/include> \
+  -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease checkout root> \
   -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<patched portal checkout root> \
   -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal python>
 cmake --build build/native_core -j 4

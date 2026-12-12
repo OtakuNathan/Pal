@@ -542,3 +542,65 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("shutdown", [False, True], ids=["interrupt", "sigterm"])
+def test_installed_composition_interrupt_discards_unaccepted_reply_across_restart(shutdown):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import signal
+    import subprocess
+
+    entered = threading.Event()
+    release = threading.Event()
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            entered.set()
+            assert release.wait(15)
+            return _text_reply("interrupted", "Discard this unaccepted answer.")
+        return _text_reply("recovered", "Resumed safely.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            sock = root / "pal.sock"
+            closed = {}
+            with installed_services(root, url, "checklist", management=True, public_cli=True,
+                                    closed_event=closed) as proc:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    active = pool.submit(_send_socket_turn, sock, "Hold this request.", "active")
+                    try:
+                        assert entered.wait(10)
+                        if shutdown:
+                            proc.send_signal(signal.SIGTERM)
+                            with pytest.raises(subprocess.TimeoutExpired):
+                                proc.wait(timeout=0.15)
+                        else:
+                            ack = _send_socket_turn(sock, "/interrupt", "stop")
+                            assert "Interrupt requested" in str(ack), ack
+                        assert not active.done()
+                    finally:
+                        release.set()
+                    frames = active.result(timeout=20)
+                    assert frames[-1]["finish_reason"] == "interrupted", frames
+                    assert "Discard this" not in str(frames)
+                    if shutdown:
+                        assert proc.wait(timeout=15) == 0
+            assert closed["common_resident"] and closed["configuration_closed"], closed
+            assert closed["delivery_failed"] == closed["route_write_failed"] == 0, closed
+            assert closed["outbox_accepted"] == closed["delivered"] == (1 if shutdown else 2), closed
+            assert closed["route_writes"] == closed["route_committed"] == closed["delivered"], closed
+            with installed_services(root, url, restart=True, public_cli=True):
+                frames = _send_socket_turn(sock, "Next question.", "next")
+                assert "Resumed safely." in str(frames), frames
+            assert len(requests) == 2
+            assert "Discard this" not in _message_texts(requests[-1])
+            assert requests[0]["tools"] == requests[1]["tools"]
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()

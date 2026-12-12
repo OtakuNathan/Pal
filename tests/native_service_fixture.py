@@ -17,7 +17,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None,
-                       passive_plugins=(), ready_event=None):
+                       passive_plugins=(), ready_event=None, closed_event=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -83,7 +83,11 @@ def installed_services(root, url, *plugins, restart=False, management=False,
     finally:
         # A startup error is emitted before rollback completes and can
         # precede installation of the host's signal handlers.
-        if started:
+        if started and proc.poll() is None:
             proc.send_signal(signal.SIGINT)
         out, err = proc.communicate(timeout=25)
     assert proc.returncode == 0, (out, err)
+    if closed_event is not None:
+        events = [json.loads(line) for line in out.splitlines() if line.strip()]
+        terminal, = [event for event in events if event["event"] == "closed"]
+        closed_event.update(terminal)

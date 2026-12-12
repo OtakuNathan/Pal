@@ -2,11 +2,12 @@
 
 Every bound system scenario is declared through one of these command lines, so this
 suite drives the real executable (not an internal library) once the pinned local
-Flux Foundry / Jacquard / Portal builds and the Pal Python environment are supplied:
+Flux Foundry / Jacquard / Lease / Portal builds and the Pal Python environment are supplied:
 
     PAL_RUN_NATIVE_SINK=1
     PAL_NATIVE_FF_INCLUDE_DIR
     PAL_NATIVE_JACQUARD_INCLUDE_DIR
+    PAL_NATIVE_LEASE_INCLUDE_DIR
     PAL_NATIVE_PORTAL_INCLUDE_DIR
     PAL_NATIVE_PYTHON_EXECUTABLE
 
@@ -29,6 +30,7 @@ PROJECT_DIR = REPO_ROOT / "experiments" / "native_core"
 PIN_VARIABLES = (
     "PAL_NATIVE_FF_INCLUDE_DIR",
     "PAL_NATIVE_JACQUARD_INCLUDE_DIR",
+    "PAL_NATIVE_LEASE_INCLUDE_DIR",
     "PAL_NATIVE_PORTAL_INCLUDE_DIR",
     "PAL_NATIVE_PYTHON_EXECUTABLE",
 )
