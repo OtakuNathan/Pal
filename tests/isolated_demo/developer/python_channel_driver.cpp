@@ -178,6 +178,7 @@ int tool_bindings(std::string root) {
   require(scope.facet && scope.retirement);
   b::NativeToolHostOptions options;
   options.facet = std::move(scope.facet);
+  options.installed_tool_plugins = {"checklist"};
   auto created = b::NativeToolExecutionHost::create(&loop, std::move(options));
   require(std::holds_alternative<std::unique_ptr<b::NativeToolExecutionHost>>(created));
   auto host = std::get<std::unique_ptr<b::NativeToolExecutionHost>>(std::move(created));
@@ -219,6 +220,33 @@ int tool_bindings(std::string root) {
   require(!read().result.value.ok && !call("close_checklist", n::ir::Json::object()).result.value.ok);
   change(3, true);
   require(read().result.value.content == "No active checklist.");
+  using Action = b::ToolPluginAction;
+  auto manage = [&](Action action, bool changed, bool unloaded, bool attached, std::uint64_t generation) {
+    std::optional<b::ToolPluginReceipt> result;
+    auto done = [&](b::ToolPluginReceipt value) {
+      require(!result);
+      result.emplace(std::move(value));
+    };
+    require(host->manage_plugin("checklist", action, done) == n::Enqueue::queued);
+    if(!result) require(host->manage_plugin("checklist", Action::attach, done) == n::Enqueue::full);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    if(result && !result->ok) std::fprintf(stderr, "%s\n", result->diagnostic.c_str());
+    require(result && result->ok && result->diagnostic.empty() && result->attached == attached && result->changed == changed &&
+            result->logical_unload_committed == unloaded && result->generation == generation && host->generation() == generation);
+    auto surface = host->frozen_tools();
+    require(n::ir::tool_definitions(surface).data() == identity);
+  };
+  require(host->manage_plugin("memory", Action::detach, [](auto) { std::abort(); }) == n::Enqueue::invalid);
+  require(call("upsert_checklist", {{"plan", n::ir::Json::array({{{"step", "keep me"}}})}}).result.value.ok);
+  manage(Action::attach, false, false, true, 3);
+  require(read().result.value.content.find("keep me") != std::string::npos);
+  manage(Action::reload, true, true, true, 5);
+  require(read().result.value.content == "No active checklist.");
+  manage(Action::detach, true, true, false, 6);
+  require(!read().result.value.ok && !call("close_checklist", n::ir::Json::object()).result.value.ok);
+  manage(Action::detach, false, false, false, 6);
+  manage(Action::attach, true, false, true, 7);
+  require(read().result.value.content == "No active checklist.");
   host->end_turn("turn");
   bool closed = false;
   host->quiesce([&] { closed = true; });
@@ -229,7 +257,7 @@ int tool_bindings(std::string root) {
   require(uv_loop_close(&loop) == 0 && ports->retire(true));
   ports.reset();
   PyEval_RestoreThread(thread);
-  return output({{"generation", 3}, {"fresh", true}}) ? 0 : 1;
+  return output({{"generation", 7}, {"fresh", true}}) ? 0 : 1;
 }
 int cache_notice_port(std::string root, std::string module) {
   auto ports = b::make_python_language_ports({});

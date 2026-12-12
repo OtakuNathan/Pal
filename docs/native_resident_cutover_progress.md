@@ -22013,3 +22013,36 @@ The embedded Checklist driver now passes a versioned candidate through
 the actual language port. 58 selected tests passed, 68 unrelated cases
 deselected. Facet and import adapter mypy passed. The driver was rebuilt.
 No ABI or transition change. No public manage_plugin call yet.
+
+### 2026-12-12 — Public tool plugin management on the resident
+
+Physical language ABI 46. The installed management facade reuses the
+existing indirect declaration. The resident application checks the
+roster and runs the existing Jacquard management, retirement and
+attachment owners. Portal stages and releases registrations on the FF
+lane. Each continuation borrows one stable Lease lineage across route
+replacement. Recreating the lineage during an active callback failed
+checked Lease and was corrected before acceptance.
+
+Installed Linux pal-native SHA-256
+c60af5832136f5473797150bb2d2671f3e592e29ebf77047a98a908c75566d64.
+The private socket and offline model test issued eleven calls in one
+process. It checked preservation of an active checklist, reload,
+withdrawal, reattachment, stable frozen schemas and rejection of Memory
+withdrawal. 208 focused tests passed with 12 warnings. The separate
+embedded Portal test passed across seven generations. Facade mypy and
+11 selected CTests passed. Management, retirement and attachment TLC
+scripts verified generated relations, safety models and expected mutant
+counterexamples in mgmt-tlc-sdpV1H. No transition topology changed.
+
+The native tool driver also exercised delayed delivery, withdrawal
+refusal, incompatible replacement, failed cleanup and failed remount
+with a fresh generation retry. Unsuppressed Memcheck 3.24 returned zero
+errors and zero definite, indirect or possible loss, 896 bytes reachable.
+The decorated Python path still needs separate memory acceptance.
+
+The public route requires an explicit pal.plugins.native_tools entry.
+Only independent installed tool providers are eligible. Persistent
+enable/disable, dependent suspension and restoration, task/event and
+artifact owner replacement, final release gates and activation remain
+open. The installed smoke uses a local model peer. No production change.

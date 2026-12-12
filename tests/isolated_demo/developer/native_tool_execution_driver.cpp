@@ -1050,7 +1050,7 @@ public:
   bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
 };
 
-class ReloadFacet final : public b::ToolFacet {
+class ReloadFacet : public b::ToolFacet {
 public:
   static b::ToolFacetManifest manifest(std::uint64_t generation, bool weather) {
     auto m = take<b::ToolFacetManifest>(RankedFacet(0).describe());
@@ -1081,6 +1081,78 @@ public:
   bool settle_delivery(std::string token, b::ToolFacetDeliveryAction) noexcept override { return token == "old-delivery"; }
 };
 
+enum class ManagementFault { none, withdraw, contract, cleanup, remount };
+class ManagedFacet final : public ReloadFacet {
+  ManagementFault fault_;
+
+public:
+  explicit ManagedFacet(ManagementFault fault) : fault_(fault) {}
+  static b::ToolFacetManifest table(std::uint64_t gen, bool attached) {
+    auto m = manifest(gen, attached);
+    m.manageable = {"weather"};
+    return m;
+  }
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override { return table(1, true); }
+  b::ToolBindingOutcome bindings(b::ToolBindingWork work) noexcept override {
+    if(auto* release = std::get_if<b::ToolBindingRelease>(&work)) {
+      if(fault_ == ManagementFault::cleanup && release->generation == 1) return std::string("cleanup failed");
+      return b::ToolBindingReleased{release->generation};
+    }
+    auto change = std::get<b::ToolBindingChange>(std::move(work));
+    check(change.provider == "pal.plugins_builtin.weather.native_tools");
+    if(!change.attach && fault_ == ManagementFault::withdraw) return std::string("withdraw refused");
+    if(change.attach && fault_ == ManagementFault::remount && change.generation == 3) return std::string("new import refused");
+    auto candidate = table(change.generation, change.attach);
+    if(fault_ == ManagementFault::contract && change.generation == 2) candidate.provider_tools[0].description += "invalid";
+    return candidate;
+  }
+};
+
+void test_plugin_management() {
+  using Action = b::ToolPluginAction;
+  for(auto fault : {ManagementFault::none, ManagementFault::withdraw, ManagementFault::contract, ManagementFault::cleanup, ManagementFault::remount}) {
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<ManagedFacet>(fault);
+    options.installed_tool_plugins = {"weather"};
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    check(host->begin_turn("live"));
+    std::optional<b::ToolCallResult> old;
+    check(host->submit_call({"live", "hold", "call_tool", {{"alias", "facet_weather"}}, 0, {0, 1, 0}, true},
+                            [&](b::ToolCallOutcome value) { old.emplace(take<b::ToolCallResult>(std::move(value))); }) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(old && old->commit_delivery());
+    std::optional<b::ToolPluginReceipt> result;
+    auto done = [&](b::ToolPluginReceipt value) {
+      check(!result);
+      result.emplace(std::move(value));
+    };
+    check(host->manage_plugin("weather", Action::reload, done) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    bool refused = fault == ManagementFault::withdraw || fault == ManagementFault::contract;
+    if(refused) check(result && !result->ok && !result->changed && !result->logical_unload_committed && result->attached && result->generation == 1);
+    else check(!result && host->generation() == 2 && host->indirect_tool_count() == 0);
+    check(old->acknowledge());
+    old.reset();
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(result && result->ok == (fault == ManagementFault::none) && result->diagnostic.empty() == result->ok);
+    if(!refused) check(result->changed && result->logical_unload_committed && result->attached == result->ok && result->generation == (result->ok ? 3u : 2u));
+    if(fault == ManagementFault::cleanup || fault == ManagementFault::remount || fault == ManagementFault::contract) {
+      result.reset();
+      check(host->manage_plugin("weather", fault == ManagementFault::contract ? Action::reload : Action::attach, done) == n::Enqueue::queued);
+      uv_run(&loop, UV_RUN_DEFAULT);
+      if(fault == ManagementFault::cleanup) check(result && !result->ok && !result->attached && !result->changed && result->diagnostic == "cleanup failed");
+      else check(result && result->ok && result->attached && result->generation == 4);
+    }
+    host->end_turn("live");
+    bool joined = false;
+    host->quiesce([&] { joined = true; });
+    check(joined);
+    host.reset();
+    check(uv_loop_close(&loop) == 0);
+  }
+}
 void test_live_registry() {
   uv_loop_t loop;
   check(uv_loop_init(&loop) == 0);
@@ -1295,8 +1367,9 @@ int main(int argc, char** argv) {
   test_snapshot_spill_and_native_read_result_snapshot(lib_dir);
   test_all_four_shapes_active_tool_roundtrip(lib_dir);
   test_live_registry();
+  test_plugin_management();
   test_transform_scope();
   test_facet_search_rank();
-  std::cout << "native tool execution host passed (8/8 incl. 4 shapes + snapshot spill + facet search rank)\n";
+  std::cout << "native tool execution host passed (9/9 incl. 4 shapes + snapshot spill + facet search rank)\n";
   return 0;
 }

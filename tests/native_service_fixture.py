@@ -14,7 +14,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 
 @contextmanager
-def installed_services(root, url, *plugins, restart=False):
+def installed_services(root, url, *plugins, restart=False, management=False):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -35,7 +35,8 @@ def installed_services(root, url, *plugins, restart=False):
                           "{}", "{}", "created", "original", None))
         (root / "config").mkdir(exist_ok=True)
         (root / "config/native_tool_providers.json").write_text(json.dumps({
-            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name in plugins],
+            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name in plugins]
+                       + (["pal.plugins.native_tools"] if management else []),
         }))
         for name in plugins:
             manifest = root / f"plugins/_builtin/{name}/plugin.toml"

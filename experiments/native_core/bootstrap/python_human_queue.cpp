@@ -1189,6 +1189,13 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
   if(!doc.contains("generation") || !doc["generation"].is_number_unsigned() || !doc["generation"].get<std::uint64_t>())
     return std::string("invalid tool facet generation");
   manifest.generation = doc["generation"].get<std::uint64_t>();
+  if(doc.contains("manageable")) {
+    if(!doc["manageable"].is_array()) return std::string("invalid plugin management roster");
+    for(auto const& name : doc["manageable"]) {
+      if(!name.is_string()) return std::string("invalid plugin management target");
+      manifest.manageable.push_back(name.get<std::string>());
+    }
+  }
   manifest.dispatch.generation = manifest.generation;
   manifest.catalog.generation = manifest.generation;
   manifest.catalog.domains = "[]";
@@ -1218,6 +1225,15 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
          !limits.contains("temperature") || !limits["temperature"].is_number())
         return std::string("invalid isolated transform policy");
       manifest.transform_routes.push_back({alias, canonical, {limits["output_tokens"].get<std::uint64_t>(), limits["temperature"].get<double>()}});
+    }
+    if(item.contains("resident_management")) {
+      if(!item["resident_management"].is_boolean()) return std::string("invalid management flag");
+      if(item["resident_management"].get<bool>()) {
+        if(manifest.resident_management || provider_visible || alias != "manage_plugin" || canonical != "op_plugin_mgmt_manage" || module_id != "plugins" ||
+           space != "operation" || family != "management" || item.contains("isolated_transform"))
+          return std::string("invalid plugin management declaration");
+        manifest.resident_management = true;
+      }
     }
     if(item.contains("resident_mutation")) {
       if(!item["resident_mutation"].is_boolean()) return std::string("invalid resident mutation flag");

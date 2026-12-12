@@ -74,6 +74,7 @@ class FacetToolDescriptor:
     inspect_registry: bool = False
     resident_recall: bool = False
     resident_mutation: bool = False
+    resident_management: bool = False
 
 
 @dataclass
@@ -215,6 +216,7 @@ class _ToolBindings:
     search_records: dict[str, dict[str, Any]]
     aliases: dict[str, frozenset[str]]
     expose_discovery_builtins: bool
+    manageable: tuple[str, ...]
 
 
 @dataclass
@@ -389,6 +391,13 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             or descriptor.provider_id != "builtin:execution" or descriptor.mode != "indirect"
         ):
             raise ValueError("invalid native registry inspection owner")
+        if type(descriptor.resident_management) is not bool or (descriptor.resident_management and (
+            entry != "pal.plugins.native_tools" or descriptor.requires_approval
+            or descriptor.provider_id != "builtin:plugins" or descriptor.mode != "indirect"
+            or descriptor.alias != "manage_plugin" or descriptor.canonical != "op_plugin_mgmt_manage"
+            or descriptor.module_id != "plugins"
+        )):
+            raise ValueError("invalid resident plugin management owner")
         if type(descriptor.resident_recall) is not bool or (descriptor.resident_recall and (
             entry != "pal.plugins_builtin.memory.native_tools" or descriptor.requires_approval
             or descriptor.provider_id != "builtin:memory" or descriptor.mode != "direct"
@@ -514,13 +523,13 @@ def open_installed_tool_facet(root: str, owned_provider: str, candidates: tuple[
                 except Exception as cleanup:
                     logging.getLogger(__name__).error("Native tool rollback failed (%s)", type(cleanup).__name__)
             return 1
-        session.bindings[1] = _bindings(session)
         session.detachable = frozenset(
             entry for entry, aliases in session.aliases.items()
             if entry != session.owned_provider and aliases
             and all(_detachable_tool(session.tools[alias]) for alias in aliases)
             and entry != session.artifact_provider
         )
+        session.bindings[1] = _bindings(session)
         session.original_direct = {
             entry: frozenset(alias for alias in aliases if session.tools[alias].descriptor.mode == "direct")
             for entry, aliases in session.aliases.items()
@@ -532,12 +541,14 @@ def open_installed_tool_facet(root: str, owned_provider: str, candidates: tuple[
 
 def _detachable_tool(tool: _RegisteredTool) -> bool:
     desc = tool.descriptor
-    return not (desc.inspect_registry or desc.resident_mutation or desc.resident_recall)
+    return not (desc.inspect_registry or desc.resident_mutation or desc.resident_recall or desc.resident_management)
 
 
 def _bindings(session: _RootToolSession) -> _ToolBindings:
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
-                         session.expose_discovery_builtins)
+                         session.expose_discovery_builtins, tuple(sorted(
+                             entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
+                         )))
 
 
 def _refusal(reason: str) -> str:
@@ -571,6 +582,7 @@ def _describe(session: _ToolBindings) -> str:
             "inspect_registry": desc.inspect_registry,
             "resident_recall": desc.resident_recall,
             "resident_mutation": desc.resident_mutation,
+            "resident_management": desc.resident_management,
         })
         transform = session.tools[alias].transform
         if transform is not None:
@@ -584,6 +596,7 @@ def _describe(session: _ToolBindings) -> str:
             t["mode"] == "indirect" for t in tools_list
         ),
         "tools": tools_list,
+        "manageable": session.manageable,
     }
     if session.search_records:
         # Same (generation, policy, records) tuple the native rank binding
@@ -630,7 +643,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         root=owner.root, generation=generation, tools=dict(previous.tools),
         aliases=dict(previous.aliases), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
-        service_providers=owner.service_providers,
+        service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
     )
     try:
         if attach:

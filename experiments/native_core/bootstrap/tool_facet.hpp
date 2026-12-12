@@ -27,6 +27,8 @@ struct ToolFacetManifest {
   std::optional<execution::search::Manifest> search_rank;
   bool expose_discovery_builtins = false;
   bool inspect_registry = false;
+  bool resident_management = false;
+  std::vector<std::string> manageable{};
   bool resident_recall = false;
   std::vector<std::string> resident_mutations{};
   struct TransformRoute {

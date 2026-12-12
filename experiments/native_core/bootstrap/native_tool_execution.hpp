@@ -26,6 +26,13 @@ struct RecallBinding {
   std::unique_ptr<memory::recall::Operation> operation;
 };
 using BindRecall = std::function<RecallBinding()>;
+enum class ToolPluginAction { attach, detach, reload };
+struct ToolPluginReceipt {
+  bool ok, changed, logical_unload_committed, attached;
+  std::uint64_t generation;
+  std::string diagnostic;
+};
+
 struct NativeToolHostOptions {
   std::vector<NativeToolSpec> native_tools;
   std::unique_ptr<ToolFacet> facet{};
@@ -33,13 +40,16 @@ struct NativeToolHostOptions {
   std::size_t max_inline_chars = 65536;
   std::string snapshot_root;
   bool expose_snapshot_reader = false;
+  std::vector<std::string> installed_tool_plugins{};
   BindRecall bind_recall{};
   std::function<memory::mutation::Binding()> bind_mutation{};
 };
 
 class NativeToolExecutionHost final : public ToolExecutionPort {
+  struct Management;
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  std::unique_ptr<Management> management_;
   explicit NativeToolExecutionHost(std::unique_ptr<Impl>) noexcept;
 
 public:
@@ -51,6 +61,8 @@ public:
   NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;
   NativeToolExecutionHost& operator=(NativeToolExecutionHost const&) = delete;
 
+  // Serialized on the resident loop. A preserved instance can complete inline.
+  [[nodiscard]] Enqueue manage_plugin(std::string, ToolPluginAction, std::function<void(ToolPluginReceipt)>) noexcept;
   [[nodiscard]] Enqueue submit_binding(ToolBindingWork, std::function<void(ToolBindingOutcome)>) noexcept;
   // Owner loop only. The caller stages physical callbacks by generation first.
   // A refusal leaves the current routes untouched. Retirement can run inline.

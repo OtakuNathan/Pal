@@ -3257,10 +3257,24 @@ even when timestamps and sizes match stale bytecode. Import failure
 leaves the withdrawn route unavailable. A later attempt needs a fresh
 generation ID. Unrelated modules retain their Python class identities.
 
-Reopening an existing root with the same attachment returns the same
-session. It does not reload changed code. The
-PluginHost management and detach owners used from Python have not yet
-been connected to this independent route table. Live acceptance must
-exercise attach, detach, reload, enable and disable without a process
-restart, check old invocation and delivery lifetimes and failure
-receipts, and preserve the frozen direct model tool surface.
+Reopening an existing root keeps its session. Physical language ABI 46
+adds a stable list of independently manageable installed providers and
+a resident management declaration. To mount it, include
+`pal.plugins.native_tools` in the explicit tool provider modules. It
+projects the existing indirect `manage_plugin` contract. The native host
+checks the installed roster and owns the management transaction.
+Role roots cannot register this declaration. Only a single-call batch
+can request the operation. The management declaration, Memory,
+registry inspection, task owner and artifact producer cannot be detached
+through this path.
+
+`ToolPluginAction` covers temporary attach, detach and reload. C++ drives
+the existing management, retirement and attach Jacquard owners. A
+preserved attachment keeps its instance. Reload publishes withdrawal,
+waits for the last old receipt, then releases the old registration and
+imports the replacement. The transaction reports committed withdrawal
+even if cleanup or import fails. A rejected candidate is released and
+its ID cannot be reused. Cleanup failure blocks reattachment until
+reconciled. The active code refuses enable and disable pending the
+durable preference connection. Dependent generations, event providers
+and artifact owners require their own lifetime coordination.

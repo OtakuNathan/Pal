@@ -833,4 +833,4 @@ def test_checklist_routes_withdraw_and_rebind_through_portal(tmp_path):
         capture_output=True, text=True, env=_edge_environment(), timeout=20,
     )
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
-    assert json.loads(completed.stdout) == {"generation": 3, "fresh": True}
+    assert json.loads(completed.stdout) == {"generation": 7, "fresh": True}

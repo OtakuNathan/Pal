@@ -1400,6 +1400,7 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});
           return false;
         }
+        for(auto const& candidate : tool_services_.candidates) tool_options.installed_tool_plugins.push_back(candidate.id);
         auto scope =
             ports->create_tool_facet(root_, ToolFacetMount{bunshin_declared_ ? "pal.plugins_builtin.bunshin.native_tools" : "", std::move(tool_services_)});
         if(!scope.facet || !scope.retirement) {

@@ -1727,7 +1727,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_link_libraries(pal_native_dialogue PUBLIC pal_native_resident_owner)
         endif()
         set_target_properties(pal_native_dialogue PROPERTIES POSITION_INDEPENDENT_CODE ON)
-        target_include_directories(pal_native_dialogue PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
+        target_include_directories(pal_native_dialogue PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/config)
         target_link_libraries(pal_native_dialogue PUBLIC pal_native_cold_restore pal_native_prompt_owner pal_native_model_host
             PRIVATE pal_native_checklist_owner pal_native_model_compile_mode OpenSSL::Crypto)
         add_library(pal_native_human_session STATIC bootstrap/dialogue_session.cpp bootstrap/dialogue_host.cpp bootstrap/bundle_deployment.cpp)

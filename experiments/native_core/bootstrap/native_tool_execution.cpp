@@ -1,4 +1,5 @@
 #include "native_tool_execution.hpp"
+#include "tool_plugin_management.hpp"
 #include "recall_tool.hpp"
 #include "mutation_tool.hpp"
 #include "../execution/output_geometry.hpp"
@@ -341,7 +342,7 @@ struct SharedFacetState {
     if(--found->second.count || !found->second.retired) return;
     auto done = std::move(found->second.retired);
     pins.erase(found);
-    done(generation);
+    if(alive.load(std::memory_order_acquire)) done(generation);
   }
   void retire(std::uint64_t generation, std::function<void(std::uint64_t)> done) noexcept {
     auto found = pins.find(generation);
@@ -416,6 +417,8 @@ struct NativeToolExecutionHost::Impl {
   std::string snapshot_root_;
   bool discovery_builtins_ = false;
   bool snapshot_reader_builtin_ = false;
+  bool resident_management_ = false;
+  std::vector<std::string> manageable_;
   BindRecall bind_recall_;
   std::function<memory::mutation::Binding()> bind_mutation_;
   std::vector<std::string> mutation_aliases_;
@@ -428,8 +431,7 @@ struct NativeToolExecutionHost::Impl {
   struct DeferredResult {
     uv_timer_t handle{};
     std::shared_ptr<SharedFacetState> guard;
-    std::function<void(ToolCallOutcome)> finish;
-    ToolCallOutcome outcome;
+    std::function<void()> finish;
   };
 
   struct FacetWorkJob {
@@ -448,6 +450,11 @@ struct NativeToolExecutionHost::Impl {
   };
 
   Enqueue schedule_deferred(std::function<void(ToolCallOutcome)> finish, ToolCallOutcome outcome) noexcept {
+    return defer([finish = std::move(finish), outcome = std::move(outcome)]() mutable {
+      if(finish) finish(std::move(outcome));
+    });
+  }
+  Enqueue defer(std::function<void()> action) noexcept {
     auto* job = new(std::nothrow) DeferredResult{};
     if(!job) return Enqueue::full;
     job->guard = shared_facet_;
@@ -455,8 +462,7 @@ struct NativeToolExecutionHost::Impl {
       delete job;
       return Enqueue::closed;
     }
-    job->finish = std::move(finish);
-    job->outcome = std::move(outcome);
+    job->finish = std::move(action);
     if(uv_timer_init(loop_, &job->handle) != 0) {
       job->guard->complete();
       delete job;
@@ -468,7 +474,6 @@ struct NativeToolExecutionHost::Impl {
            [](uv_timer_t* handle) {
              auto* self = static_cast<DeferredResult*>(handle->data);
              auto cb = std::move(self->finish);
-             auto res = std::move(self->outcome);
              bool alive = !self->guard || self->guard->alive.load(std::memory_order_acquire);
              uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) {
                auto* job = static_cast<DeferredResult*>(h->data);
@@ -476,7 +481,7 @@ struct NativeToolExecutionHost::Impl {
                delete job;
                guard->complete();
              });
-             if(alive && cb) cb(std::move(res));
+             if(alive && cb) cb();
            },
            0, 0) != 0) {
       uv_close(reinterpret_cast<uv_handle_t*>(&job->handle), [](uv_handle_t* h) {
@@ -909,7 +914,8 @@ struct NativeToolExecutionHost::Impl {
     return Enqueue::queued;
   }
 
-  Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish) noexcept {
+  Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish,
+                 std::optional<lease::access::shared_access<Management const>> management) noexcept {
     if(!loop_ || shared_facet_->calls.closing()) return Enqueue::closed;
     if(!req.allow_tools) return schedule_deferred(std::move(finish), Fault{FaultKind::revoked, Extent::not_applied, "tool invocation disabled for this round"});
     if(!ir::valid_utf8(req.tool_name) || !ir::valid_utf8(req.call_id) || !ir::valid_utf8(req.turn_id))
@@ -953,6 +959,44 @@ struct NativeToolExecutionHost::Impl {
         }
         auto canonical = dispatch_->canonical(alias);
         if(!canonical.outcome) { return schedule_deferred(std::move(finish), make_error_result(req, "unknown_alias", "unknown indirect alias: " + alias)); }
+        if(resident_management_ && alias == "manage_plugin") {
+          if(!management || canonical.canonical != "op_plugin_mgmt_manage" || !req.position.valid() || req.position.count != 1)
+            return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "Plugin management requires an exclusive call."));
+          if(inner_args.size() != 2 || !inner_args.contains("name") || !inner_args["name"].is_string() || !inner_args.contains("operation") ||
+             !inner_args["operation"].is_string())
+            return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "Expected exact plugin name and operation."));
+          auto name = inner_args["name"].get<std::string>();
+          auto op = inner_args["operation"].get<std::string>();
+          ToolPluginAction action;
+          if(op == "attach") action = ToolPluginAction::attach;
+          else if(op == "detach") action = ToolPluginAction::detach;
+          else if(op == "reload") action = ToolPluginAction::reload;
+          else return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "Unsupported plugin operation."));
+          if(!(*management)->state->entries.contains(name))
+            return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "No independently manageable tool plugin with this name."));
+          return defer(
+              [port = std::move(*management), req = std::move(req), finish = std::move(finish), name = std::move(name), op = std::move(op), action]() mutable {
+                auto code = port->begin(name, action, [name, op, req, finish](ToolPluginReceipt receipt) {
+                  ir::Json result = {{"plugin_id", name},
+                                     {"operation", op},
+                                     {"status", receipt.ok ? "ok" : "error"},
+                                     {"attached", receipt.attached},
+                                     {"logical_unload_committed", receipt.logical_unload_committed},
+                                     {"generation", receipt.generation}};
+                  auto out = receipt.ok ? make_ok_result(req, result, "builtin:plugins")
+                                        : make_error_result(req, "plugin_management_failed", receipt.diagnostic, "reconcile_first", "builtin:plugins");
+                  if(!receipt.ok) {
+                    out.receipt->retry = execution::Retry::reconcile_first;
+                    result["reason"] = receipt.diagnostic;
+                    out.result.structured_json = result.dump();
+                    out.result.value.content = *out.result.structured_json;
+                  }
+                  if(receipt.changed) out.result.value.effect = out.receipt->effect = ir::Effect::applied;
+                  finish(std::move(out));
+                });
+                if(code != Enqueue::queued) finish(make_error_result(req, "unavailable", "Plugin management is busy."));
+              });
+        }
         if(auto found = native_handlers_.find(alias); found != native_handlers_.end()) {
           ToolCallRequest forwarded = req;
           forwarded.tool_name = alias;
@@ -1010,6 +1054,7 @@ NativeToolExecutionHost::~NativeToolExecutionHost() {
 
 NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) noexcept {
   if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
+  auto installed = std::move(options.installed_tool_plugins);
   auto facet = std::move(options.facet);
   ToolFacetManifest merged;
   if(facet) {
@@ -1020,6 +1065,9 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     merged.dispatch.generation = merged.catalog.generation = merged.generation;
     merged.catalog.domains = "[]";
   }
+  for(auto const& id : merged.manageable)
+    if(std::ranges::find(installed, id) == installed.end()) return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin management target"};
+  installed = merged.manageable;
   auto assembled = Impl::assemble(std::move(merged), std::move(options), false);
   if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
   auto impl = std::get<std::unique_ptr<Impl>>(std::move(assembled));
@@ -1035,7 +1083,24 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   }
   auto host = std::unique_ptr<NativeToolExecutionHost>(new(std::nothrow) NativeToolExecutionHost(std::move(impl)));
   if(!host) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
+  if(!installed.empty() || host->impl_->resident_management_) {
+    if(!host->impl_->shared_facet_->facet) return ToolHostError{ToolHostCode::invalid_manifest, "missing plugin facet"};
+    host->management_.reset(new(std::nothrow) Management(lease::access::make_rw(*host), host->generation()));
+    if(!host->management_ || !host->management_->state) return ToolHostError{ToolHostCode::invalid_manifest, "plugin management allocation failed"};
+    for(auto& id : installed) {
+      if(id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != id.npos ||
+         !host->management_->state->entries.try_emplace(std::move(id)).second)
+        return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
+    }
+  }
   return host;
+}
+
+Enqueue NativeToolExecutionHost::manage_plugin(std::string id, ToolPluginAction action, std::function<void(ToolPluginReceipt)> finish) noexcept {
+  auto caller = uv_thread_self();
+  if(!management_ || !uv_thread_equal(&caller, &impl_->owner_)) return Enqueue::invalid;
+  if(impl_->shared_facet_->calls.closing()) return Enqueue::closed;
+  return management_->begin(std::move(id), action, std::move(finish));
 }
 
 std::variant<std::unique_ptr<NativeToolExecutionHost::Impl>, ToolHostError>
@@ -1043,6 +1108,8 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   auto impl = std::unique_ptr<Impl>(new(std::nothrow) Impl{});
   if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
   impl->generation_ = merged.generation;
+  impl->resident_management_ = merged.resident_management;
+  impl->manageable_ = std::move(merged.manageable);
   impl->max_inline_chars_ = options.max_inline_chars;
   impl->snapshot_root_ = std::move(options.snapshot_root);
   if(!merged.generation || merged.dispatch.generation != merged.generation || merged.catalog.generation != merged.generation ||
@@ -1273,6 +1340,8 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   if(!uv_thread_equal(&caller, &impl_->owner_) || !retired || !impl_->shared_facet_->facet || impl_->shared_facet_->calls.closing() ||
      expected != generation() || candidate.generation <= expected)
     return ToolHostError{ToolHostCode::invalid_manifest, "stale or unavailable tool registry"};
+  if(candidate.resident_management != impl_->resident_management_ || candidate.manageable != impl_->manageable_)
+    return ToolHostError{ToolHostCode::invalid_manifest, "plugin management ownership changed"};
   if(candidate.resident_recall != bool(impl_->bind_recall_) || !std::ranges::is_permutation(candidate.resident_mutations, impl_->mutation_aliases_))
     return ToolHostError{ToolHostCode::invalid_manifest, "resident memory ownership changed"};
 
@@ -1344,7 +1413,7 @@ void NativeToolExecutionHost::end_turn(std::string const& turn_id) noexcept {
 
 Enqueue NativeToolExecutionHost::submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept {
   if(!impl_) return Enqueue::closed;
-  return impl_->submit(std::move(request), std::move(finish));
+  return impl_->submit(std::move(request), std::move(finish), management_ ? std::optional{management_->continuation} : std::nullopt);
 }
 
 } // namespace pal::native_v1::bootstrap
