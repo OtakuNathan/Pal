@@ -156,7 +156,14 @@ class DeliveriesStore:
                 """,
                 (utc_now(), str(delivery_id or "").strip()),
             )
-        return cursor.rowcount == 1
+            if cursor.rowcount == 1:
+                return True
+            # A lost reply may be retried. Only the same durable outcome
+            # confirms the receipt. A missing or conflicting row cannot.
+            return connection.execute(
+                "SELECT 1 FROM bunshin_delivery_outbox WHERE delivery_id=? AND status='delivered'",
+                (str(delivery_id or "").strip(),),
+            ).fetchone() is not None
 
     def suppress_task_delivery(self, delivery_id: str) -> bool:
         """Retire a legacy control-free terminal notice without claiming a send."""
@@ -233,7 +240,14 @@ class DeliveriesStore:
                 "UPDATE bunshin_delivery_outbox SET status='uncertain', last_error=?, updated_at=? WHERE delivery_id=? AND status='pending'",
                 ("external channel acceptance is unknown", utc_now(), delivery_id),
             )
-        return cursor.rowcount == 1
+            if cursor.rowcount == 1:
+                return True
+            # A lost reply may be retried. Only the same durable outcome
+            # confirms the receipt. A missing or conflicting row cannot.
+            return connection.execute(
+                "SELECT 1 FROM bunshin_delivery_outbox WHERE delivery_id=? AND status='uncertain'",
+                (str(delivery_id or "").strip(),),
+            ).fetchone() is not None
 
     def defer_task_delivery(self, delivery_id: str, *, error: str = "") -> bool:
         self.database.ensure_schema()

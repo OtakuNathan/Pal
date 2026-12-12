@@ -1437,6 +1437,7 @@ class BunshinManager:
 
 def _delivery_event_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     event = dict(row.get("payload") or {})
-    event["delivery_id"] = str(row.get("delivery_id") or "")
-    event["task_id"] = str(row.get("task_id") or "")
+    for key in ("delivery_id", "task_id", "workflow_id", "event_kind"):
+        if key in row:
+            event[key] = str(row[key] or "")
     return event

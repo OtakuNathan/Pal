@@ -216,9 +216,24 @@ class BunshinManagerProvider:
 
     def mark_background_delivery_uncertain(self, event: dict[str, Any]) -> None:
         from pal.foundation.background_inbox import BackgroundInbox
-        BackgroundInbox(self.runtime_root).update_delivery(str(event["workflow_id"]), "unknown")
-        self.client.request_sync("mark_task_delivery_uncertain", {"delivery_id": event["delivery_id"]})
+        try:
+            BackgroundInbox(self.runtime_root).update_delivery(str(event["workflow_id"]), "unknown")
+            result = self.client.request_sync("mark_task_delivery_uncertain", {"delivery_id": event["delivery_id"]})
+            if result.get("settled") is not True:
+                raise RuntimeError("Manager did not confirm uncertain delivery")
+        except Exception:
+            self._release_event_claim(event)
+            raise
         self._discard_buffered_event(event)
+
+    def _release_event_claim(self, event: dict[str, Any]) -> None:
+        with self._buffer_lock:
+            self._inflight_event_keys.discard(self._buffered_event_key(event))
+        if self.event_notify is not None:
+            try:
+                self.event_notify()
+            except Exception as exc:
+                self.last_error = f"Manager event notification failed: {type(exc).__name__}"
 
     def settle_event(
         self,
@@ -233,58 +248,42 @@ class BunshinManagerProvider:
         endpoint accepted the delivery.  A failed attempt releases the local
         in-flight reservation and leaves the durable outbox pending.
         """
-        key = self._buffered_event_key(event)
         delivery_id = str(event.get("delivery_id") or "")
         if not accepted:
-            if event.get("background_handoff") and event.get("event_kind") == "workflow_terminal" and channel_result_requested(event):
-                from pal.foundation.background_inbox import BackgroundInbox
-                BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "failed")
-            if delivery_id:
-                with contextlib.suppress(Exception):
-                    self.client.request_sync(
+            try:
+                if event.get("background_handoff") and event.get("event_kind") == "workflow_terminal" and channel_result_requested(event):
+                    from pal.foundation.background_inbox import BackgroundInbox
+                    BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "failed")
+                if delivery_id:
+                    result = self.client.request_sync(
                         "defer_task_delivery",
                         {"delivery_id": delivery_id, "error": str(error or "delivery failed")},
                     )
-            with self._buffer_lock:
-                if not delivery_id:
-                    self._buffered_events = [
-                        item
-                        for item in self._buffered_events
-                        if self._buffered_event_key(item) != key
-                    ]
-                self._inflight_event_keys.discard(key)
-                if not delivery_id:
-                    self._seen_event_keys.discard(key)
-            if self.event_notify is not None:
-                with contextlib.suppress(Exception):
-                    self.event_notify()
+                    if result.get("deferred") is not True:
+                        raise RuntimeError("Manager did not confirm deferral")
+            except Exception as exc:
+                self.last_error = f"Manager delivery deferral failed: {type(exc).__name__}"
+            if not delivery_id:
+                self._discard_buffered_event(event)
+            else:
+                self._release_event_claim(event)
             return False
-        if (event.get("event_kind") == "workflow_terminal" or event.get("role") == "workflow") and channel_result_requested(event):
-            from pal.foundation.background_inbox import BackgroundInbox
-            BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "delivered")
         try:
+            if (event.get("event_kind") == "workflow_terminal" or event.get("role") == "workflow") and channel_result_requested(event):
+                from pal.foundation.background_inbox import BackgroundInbox
+                BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "delivered")
             if delivery_id:
                 suppress = terminal_is_control_only(event.get("event_kind"), event) and not terminal_has_user_actions(event)
                 result = self.client.request_sync(
                     "suppress_task_delivery" if suppress else "ack_task_delivery",
                     {"delivery_id": delivery_id},
                 )
-                # An already acknowledged row is still settled locally; the
-                # manager is the source of truth for duplicate acknowledgements.
-                if result.get("acknowledged") is False:
-                    pass
-        except Exception:
-            # The provider accepted the message, but the durable ACK itself
-            # was not confirmed.  Keep the payload for an at-least-once retry;
-            # leaving it reserved here would strand it until the whole plugin
-            # was restarted.  A duplicate is preferable to silent loss when
-            # the manager may have committed the ACK just before the reply
-            # failed.
-            with self._buffer_lock:
-                self._inflight_event_keys.discard(key)
-            if self.event_notify is not None:
-                with contextlib.suppress(Exception):
-                    self.event_notify()
+                if result.get("acknowledged") is not True:
+                    raise RuntimeError("Manager did not acknowledge delivery")
+        except Exception as exc:
+            # Retain accepted part keys so retrying the ACK cannot resend them.
+            self.last_error = f"Manager delivery acknowledgement failed: {type(exc).__name__}"
+            self._release_event_claim(event)
             return False
         self._discard_buffered_event(event)
         return True
@@ -345,7 +344,7 @@ class BunshinManagerProvider:
             "ack_task_delivery_part",
             {"delivery_id": delivery_id, "part_key": normalized_part_key},
         )
-        return bool(result.get("acknowledged"))
+        return result.get("acknowledged") is True
 
     def _prepare_delivery_event(self, event: dict[str, Any]) -> dict[str, Any] | None:
         item = dict(event)

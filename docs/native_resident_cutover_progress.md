@@ -21485,3 +21485,19 @@ neither carried those route fields. The fixture uses a 65536-token endpoint.
 The original 4096-token fixture cannot fit this full surface and explicitly
 checks refusal before submission. Workflows requiring interactive decisions
 and unsolicited delivery still need the event/control bridge before release.
+
+### 2026-12-12 — Durable delivery receipt boundary
+
+The Manager outbox row supplies the event kind and task, workflow and
+delivery IDs. The shared event projection keeps those fields outside the
+authority of the nested body. Only a literal true confirms an ACK. A
+replayed final receipt succeeds only for the same stored outcome. Delivery
+and uncertainty cannot confirm each other. Lost or refused replies release
+the local claim and retain accepted part keys. An interrupted background
+send retries uncertainty settlement without authorizing another send.
+
+247 focused plugin, delivery, lifecycle and boundary tests passed on Linux,
+including a committed ACK with a lost reply, conflicting dispositions,
+untrusted nested IDs and negative or malformed replies. These checks cover
+the producer and settlement adapter. The resident still needs a native
+event drain and a per-part physical channel completion.
