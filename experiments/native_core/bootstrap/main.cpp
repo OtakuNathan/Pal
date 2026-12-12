@@ -114,6 +114,9 @@ constexpr char usage[] =
     "       pal-native dialogue --runtime-root <directory> [--deployment <manifest.json>]\n"
     "       pal-native dialogue-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
 #ifdef PAL_NATIVE_COMMON_TEXT
+#ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
+    "       pal-native run --runtime-root <directory> [--deployment <manifest.json>] [--installed-language-python <python> --installed-language-path <directory> ...]\n"
+#endif
     "       pal-native dialogue-resident-socket --runtime-root <private-directory> [--deployment <manifest.json>]\n"
     "       pal-native dialogue-configured-socket --runtime-root <private-directory> [--deployment <manifest.json>]"
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
@@ -180,12 +183,40 @@ int check_config(std::string root) {
 }
 
 int main(int argc, char** argv) {
+#if defined(PAL_NATIVE_COMMON_TEXT) && defined(PAL_NATIVE_PHYSICAL_LANGUAGE)
+  if(argc >= 4 && argc <= 139 && std::string_view(argv[1]) == "run" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
+    std::optional<std::string> deployment, installed_python;
+    std::vector<std::string> installed_paths;
+    bool valid = true;
+    for(int index = 4; index < argc;) {
+      auto option = std::string_view(argv[index]);
+      if(index + 1 >= argc || !argv[index + 1][0]) {
+        valid = false;
+        break;
+      }
+      if(option == "--deployment" && !deployment) deployment = argv[index + 1];
+      else if(option == "--installed-language-python" && !installed_python) installed_python = argv[index + 1];
+      else if(option == "--installed-language-path" && installed_paths.size() < 64) installed_paths.emplace_back(argv[index + 1]);
+      else {
+        valid = false;
+        break;
+      }
+      index += 2;
+    }
+    if(valid && (bool(installed_python) == !installed_paths.empty()))
+      return pal::native_v1::bootstrap::run_common_dialogue(argv[3], std::move(deployment), pal::native_v1::channel::LocalMountMode::configured, {},
+                                                            std::move(installed_python), std::move(installed_paths), true);
+    std::fputs(usage, stderr);
+    return 2;
+  }
+#else
   // This partial bootstrap is not the full production graph. The public
   // launcher must not silently start dialogue or the old mixed host.
   if(argc > 1 && std::string_view(argv[1]) == "run") {
     std::fputs("Pal native production run is unavailable in this build: the complete resident graph is not linked.\n", stderr);
     return 2;
   }
+#endif
 
   if(argc == 2 && std::string_view(argv[1]) == "--help") {
     std::fputs(usage, stdout);

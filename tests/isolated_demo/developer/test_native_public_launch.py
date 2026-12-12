@@ -1,16 +1,28 @@
-"""The real independent partial bundle must refuse public production admission."""
+"""The real independent native bundle owns public `pal run` and configuration routes."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
+from pal.foundation import PalV2Database
+from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
+from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _text_reply, _tool_calls_reply
+from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+
 
 @pytest.mark.parametrize("explicit", [True, False])
-def test_public_launcher_handoff_refuses_incomplete_native_graph(tmp_path, explicit):
+def test_public_launcher_handoff_enters_native_resident_run(tmp_path, explicit):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build or not (Path(build) / "pal-native").is_file():
         pytest.skip("private standalone native bundle not built")
@@ -51,9 +63,140 @@ raise SystemExit(main())
         env.pop(key, None)
     result = subprocess.run([sys.executable, "-I", "-c", check, str(source), str(binary), str(root), str(int(explicit))],
                             env=env, capture_output=True, text=True, timeout=10)
-    assert result.returncode == 2, (result.stdout, result.stderr)
-    assert "complete resident graph is not linked" in result.stderr
-    assert not result.stdout and not list(root.iterdir())
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    assert any(
+        event.get("event") == "error" and event.get("stage") in {"database", "installed_language_registry"}
+        for event in events
+    ), events
+    assert not (root / "pal.sqlite3").exists()
+
+
+def test_public_launcher_runs_full_native_resident_dialogue_and_tools_end_to_end(tmp_path):
+    """Public `pal run` execs the installed `pal-native run`, serves a real turn with native file tools, and exits cleanly."""
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build or not (Path(build) / "pal-native").is_file():
+        pytest.skip("private standalone native bundle not built")
+    source = Path(__file__).resolve().parents[3] / "src"
+    prefix = tmp_path / "installed"
+    installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
+                                "--prefix", str(prefix), "--component", "NativeBootstrap"],
+                               capture_output=True, text=True, timeout=30)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    binary = prefix / "bin" / "pal-native"
+
+    work = Path(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))
+    root = work / "rt"
+    root.mkdir(mode=0o700)
+    target_file = tmp_path / "note.txt"
+    target_file.write_text("hello from native run\n", encoding="utf-8")
+    requests: list[dict] = []
+    replies = [
+        _tool_calls_reply("r1", [("call_read_1", "read_file", {"file_path": str(target_file)})]),
+        _text_reply("r2", "Read note.txt cleanly."),
+    ]
+
+    def respond(payload: dict) -> dict:
+        idx = len(requests)
+        requests.append(payload)
+        return replies[idx]
+
+    server, url = _start_model_server(respond)
+    try:
+        init = subprocess.run([str(binary), "init-storage", "--runtime-root", str(root)],
+                              capture_output=True, text=True, timeout=30)
+        assert init.returncode == 0, (init.stdout, init.stderr)
+        db = PalV2Database(root / "pal.sqlite3")
+        try:
+            db.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+            LLMEndpointRepository().upsert(
+                provider="openai", model_id="resident", wire_shape="openai_completion", base_url=url,
+                auth_kind="api_key_ref", credential_ref="RUN_KEY", thinking_levels_blob=["off"],
+                default_thinking_level="off", capabilities_blob=DECLARATION,
+            )
+            RuntimeSettingRepository().set_active_llm_endpoint_id("openai-resident")
+            EncryptedFileSecretStore(root / "secrets.json").set_secret(SecretRef("RUN_KEY"), "sk-native-run")
+        finally:
+            db.close()
+
+        sock_path = root / "resident.sock"
+        import sqlite3
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            conn.execute(
+                "INSERT INTO channel_endpoints("
+                "endpoint_id, channel_kind, binding_key, enabled, max_message_chars, preferred_parse_mode, "
+                "segment_by_default, preserve_code_blocks, supports_typing, supports_receipt_marker, "
+                "supports_message_edit, binding_metadata, send_policy_blob, created_at, updated_at, detached_at"
+                ") VALUES ('local-run', 'socket', ?, 1, NULL, NULL, 0, 1, 0, 0, 0, '{}', '{}', "
+                "'2026-12-12T00:00:00+00:00', '2026-12-12T00:00:00+00:00', NULL)",
+                (str(sock_path),),
+            )
+            conn.commit()
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        (root / "config" / "native_tool_providers.json").write_text(
+            json.dumps({"expose_discovery_builtins": True, "modules": ["pal.execution.native_tools"]}),
+            encoding="utf-8",
+        )
+
+        launcher = """
+import sys
+from pathlib import Path
+source, binary, root = sys.argv[1:]
+sys.path.insert(0, source)
+from pal.main import main
+from pal import native_launch
+native_launch.sysconfig.get_path = lambda name: str(Path(binary).parent) if name == "scripts" else None
+sys.argv = ["pal", "run", "--runtime-root", root]
+raise SystemExit(main())
+"""
+        env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
+        for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+            env.pop(key, None)
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-c", launcher, str(source), str(binary), str(root)],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            assert proc.stdout is not None
+            ready_line = proc.stdout.readline()
+            ready = json.loads(ready_line)
+            assert ready.get("event") == "ready", (ready, proc.stderr.read() if proc.stderr else "")
+
+            def send_turn(text: str, request_id: str) -> list[dict]:
+                frames: list[dict] = []
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                    conn.settimeout(30.0)
+                    conn.connect(str(sock_path))
+                    conn.sendall(pack_sidecar_message({"type": "user_message", "request_id": request_id, "text": text, "attachments": []}))
+                    with conn.makefile("rb") as stream:
+                        while True:
+                            frame = read_sidecar_message_sync(stream)
+                            frames.append(frame)
+                            if frame.get("type") in {"llm_done", "done", "error"}:
+                                break
+                return frames
+
+            frames = send_turn("Read note.txt", "req-1")
+            assert any(f.get("type") == "text_delta" and "Read note.txt cleanly." in str(f.get("text") or "") for f in frames), frames
+            assert frames[-1].get("type") in {"llm_done", "done"}, frames
+            quit_frames = send_turn("/quit", "req-quit")
+            assert quit_frames[-1].get("type") == "done", quit_frames
+            remaining_stdout, stderr = proc.communicate(timeout=20)
+            assert proc.returncode == 0, (remaining_stdout, stderr)
+            closed_events = [json.loads(line) for line in remaining_stdout.splitlines() if line.strip()]
+            assert any(ev.get("event") == "closed" and ev.get("common_resident") is True for ev in closed_events), closed_events
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+    finally:
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(work, ignore_errors=True)
+
+    assert len(requests) == 2
+    tool_msgs = [json.dumps(m.get("content")) for m in requests[1].get("messages", []) if m.get("role") == "tool"]
+    assert any("hello from native run" in text for text in tool_msgs), tool_msgs
 
 
 def public_configuration(binary, *argv):

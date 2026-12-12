@@ -20863,3 +20863,39 @@ same binary and relinked extension as pass 9: 190 files, every one rc=0,
 run on a clean tree at commit `357703ad`; no source was edited while it ran.
 Evidence: `build/native-resident-cutover-direct/portal-fixture-regression-evidence/
 pass10/`.
+
+### `pal-native run`: public native resident entry wired and advertised
+
+`experiments/native_core/bootstrap/main.cpp` now wires and advertises
+`pal-native run` whenever both `PAL_NATIVE_COMMON_TEXT` and
+`PAL_NATIVE_PHYSICAL_LANGUAGE` are linked (builds without the complete resident
+graph still keep the explicit exit-2 refusal):
+
+- Usage advertises `pal-native run --runtime-root <directory> [--deployment
+  <manifest.json>] [--installed-language-python <python> --installed-language-path
+  <directory> ...]`.
+- `pal-native run` parses the same paired installed-language flags that
+  `pal.native_launch:launch` passes via `os.execv` and dispatches directly into
+  `run_common_dialogue(..., LocalMountMode::configured, ..., enable_tools=true)`.
+- Invalid option combinations exit 2 with usage; an uninitialized root exits 1
+  with structured JSON diagnostics (`database` or `installed_language_registry`)
+  without creating `pal.sqlite3`.
+
+Verified:
+- `build/native-resident-cutover-direct` rebuilt with `-fno-exceptions`; direct
+  CTest 131/131 passed (including updated `native_bootstrap_config_test`).
+- `scripts/check_native_resident_cutover.py --native-binary
+  build/native-resident-cutover-direct/pal-native --json` now observes
+  `resident_run_advertised: true`.
+- `tests/isolated_demo/developer/test_native_public_launch.py` (`test_public_launcher_handoff_enters_native_resident_run`
+  and `test_public_launcher_runs_full_native_resident_dialogue_and_tools_end_to_end`)
+  plus `test_native_launch.py` and `test_native_cutover_source_audit.py`: 36
+  passed, 1 skipped (opt-in legacy delete check). The end-to-end test installs
+  `NativeBootstrap`, launches `pal run --runtime-root <dir>` through the real
+  public CLI without importing `_pal_native_resident` or any Python business
+  owner, runs a real `read_file` tool turn over the configured socket channel,
+  and shuts down cleanly via `/quit` (`common_resident: true`, exit 0).
+- Valgrind Memcheck on pure-native `pal-native run` (with broken `PYTHONHOME` /
+  `PYTHONPATH`, real startup, 1 turn over local socket, `/quit` shutdown):
+  rc=0, 0 errors from 0 contexts, 0 definite/indirect/possible loss (5,770 bytes
+  in 21 blocks still reachable).
