@@ -3083,7 +3083,7 @@ independent legacy handler for the source hash and normalized content.
 
 ### Service attachments and LSP
 
-Physical language ABI 40 passes a tuple of eligible service modules to
+Physical language ABI 41 passes a tuple of eligible service modules to
 `open_tool_facet` alongside the separate Bunshin delivery owner. Service
 registration takes only the ordinary registration, root and approval
 arguments. It cannot publish a task event source or capture the reply route.
@@ -3125,3 +3125,17 @@ To repeat the Linux browser test set `PAL_NATIVE_RELEASE_TEST_PREFIX` and
 `tooling/current` and `browsers` from the provisioned plugin. The test
 copies these two directories into an empty root. It uses a loopback web
 page, a loopback model fixture and a real Chromium process.
+
+ABI 41 adds an optional capture list after the delivery receipt. Only
+the mounted browser service can publish this list. Each entry carries
+an ID, SHA-256, byte count and coverage. The resident supplies the
+managed path and originating call. The original fourteen fields remain
+unchanged for calls without captures. Upgrade the executable and the
+language image together.
+
+When a result commits, Dialogue keeps its references with the current
+turn. Before checkpoint or compaction the Execution owner binds these
+references to the current L1 table and turn token. A newer token can
+append references. Replaying an identical binding is harmless. A stale
+token, a reassigned ID or changed content fails before replacing the
+owner. File retirement follows the committed history cut.

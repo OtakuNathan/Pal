@@ -59,6 +59,12 @@ struct ToolFacetInvokeReply {
   std::optional<history::ToolSuccessHint> success_hint;
   std::vector<history::ToolContextBody> contexts;
   std::optional<InvocationReceipt> receipt;
+  struct Capture {
+    std::string id, digest;
+    std::uint64_t bytes;
+    std::string coverage;
+  };
+  std::vector<Capture> captures{};
 };
 
 // Pure C++ language-neutral facet for optional external/Python plugin tools.

@@ -98,6 +98,9 @@ public:
   [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed,
                                                                                   std::vector<ir::SnapshotRef> original = {},
                                                                                   std::vector<SnapshotHistoryRecord> history = {}, std::uint64_t table = 0);
+  // Bind only receipts from the current tool producer. The checkpoint
+  // inventory subsequently proves exact agreement with published L1.
+  [[nodiscard]] std::optional<PassiveModuleFault> bind_turn_captures(PassiveCheckpointModules&, std::uint64_t table, SnapshotHistoryRecord);
   // Prepare an isolated successor via the generated module restore
   // transaction; never mutate the live logical owner while a Compact is
   // being assessed or submitted. Reset prepares a fresh graph.

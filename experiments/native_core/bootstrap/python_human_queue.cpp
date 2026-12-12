@@ -296,7 +296,7 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
     if(!PyTuple_CheckExact(row)) return {};
     auto const size = PyTuple_GET_SIZE(row);
     // The twelfth position was the reply's end until tools could declare context; a reply without it is whole.
-    if(size != 12 && size != 13 && size != 14) return {};
+    if(size != 12 && size != 13 && size != 14 && size != 15) return {};
     auto* t_ok = PyTuple_GET_ITEM(row, 0);
     auto* ok = PyTuple_GET_ITEM(row, 1);
     auto* stop_after = PyTuple_GET_ITEM(row, 7);
@@ -331,7 +331,7 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
     out.stagnation_structured_json = std::move(*stag_struct);
     out.stagnation_text = std::move(*stag_text);
     out.delivery_token = std::move(*token);
-    if(size == 14 && PyTuple_GET_ITEM(row, 13) != Py_None) {
+    if(size >= 14 && PyTuple_GET_ITEM(row, 13) != Py_None) {
       auto* facts = PyTuple_GET_ITEM(row, 13);
       if(!PyTuple_CheckExact(facts) || PyTuple_GET_SIZE(facts) != 3) return {};
       using Effect = pal::native_v1::ir::Effect;
@@ -361,6 +361,22 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
       }
       if(!receipt.valid(out.ok)) return {};
       out.receipt = receipt;
+    }
+    if(size == 15) {
+      auto* rows = PyTuple_GET_ITEM(row, 14);
+      if(!out.receipt || !out.delivery_token || out.delivery_token->empty() || !PyTuple_CheckExact(rows) || PyTuple_GET_SIZE(rows) < 1 ||
+         PyTuple_GET_SIZE(rows) > 64)
+        return {};
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+        auto* item = PyTuple_GET_ITEM(rows, i);
+        if(!PyTuple_CheckExact(item) || PyTuple_GET_SIZE(item) != 4) return {};
+        auto id = string_value(ctx, PyTuple_GET_ITEM(item, 0));
+        auto digest = string_value(ctx, PyTuple_GET_ITEM(item, 1));
+        auto bytes = unsigned_value(PyTuple_GET_ITEM(item, 2));
+        auto coverage = string_value(ctx, PyTuple_GET_ITEM(item, 3));
+        if(!id || !digest || !bytes || !coverage || coverage->size() > 4096) return {};
+        out.captures.push_back({std::move(*id), std::move(*digest), *bytes, std::move(*coverage)});
+      }
     }
     if(size >= 13) {
       // Each body is (content, semantic_kind, metadata_json, artifact_ids): a user-side message, never a role.

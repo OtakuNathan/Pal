@@ -14,7 +14,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 
 @contextmanager
-def installed_services(root, url, *plugins):
+def installed_services(root, url, *plugins, restart=False):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -26,20 +26,21 @@ def installed_services(root, url, *plugins):
     assert site.is_relative_to(prefix)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PAL_NATIVE_") and k not in {"PYTHONPATH", "PYTHONHOME"}}
     env.update(PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
-    with sqlite3.connect(_seed(root, url)) as conn:
-        conn.execute("UPDATE llm_endpoints SET context_window=65536")
-        conn.execute("DELETE FROM channel_endpoints")
-        conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                     ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
-                      "{}", "{}", "created", "original", None))
-    (root / "config").mkdir(exist_ok=True)
-    (root / "config/native_tool_providers.json").write_text(json.dumps({
-        "modules": [f"pal.plugins_builtin.{name}.native_tools" for name in plugins],
-    }))
-    for name in plugins:
-        manifest = root / f"plugins/_builtin/{name}/plugin.toml"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_bytes((site / f"pal/plugins_builtin/{name}/plugin.toml").read_bytes())
+    if not restart:
+        with sqlite3.connect(_seed(root, url)) as conn:
+            conn.execute("UPDATE llm_endpoints SET context_window=65536")
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
+                          "{}", "{}", "created", "original", None))
+        (root / "config").mkdir(exist_ok=True)
+        (root / "config/native_tool_providers.json").write_text(json.dumps({
+            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name in plugins],
+        }))
+        for name in plugins:
+            manifest = root / f"plugins/_builtin/{name}/plugin.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_bytes((site / f"pal/plugins_builtin/{name}/plugin.toml").read_bytes())
     cmd = [prefix / "bin/pal-native", "run", "--runtime-root", root,
            "--installed-language-python", python, "--installed-language-path", site]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)

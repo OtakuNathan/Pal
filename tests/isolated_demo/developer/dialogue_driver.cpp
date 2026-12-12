@@ -1773,6 +1773,23 @@ void passive_snapshot_custody() {
       return ir::SnapshotRef{std::string(32, id), root + "/" + std::string(32, id) + ".txt", std::string(64, id), 23, "private-closed-result", "unknown"};
     };
     auto first = reference('a'), second = reference('b');
+    {
+      auto active = take<std::unique_ptr<b::PassiveCheckpointModules>>(plan->restore({}, false));
+      check(!plan->bind_turn_captures(*active, 123, {"active", 10, {first}}));
+      check(!plan->bind_turn_captures(*active, 123, {"active", 10, {first}}));
+      check(plan->bind_turn_captures(*active, 123, {"active", 10, {first, second}}).has_value());
+      check(!plan->bind_turn_captures(*active, 123, {"active", 11, {first, second}}));
+      check(plan->bind_turn_captures(*active, 123, {"active", 9, {first, second}}).has_value());
+      check(plan->bind_turn_captures(*active, 123, {"active", 12, {second}}).has_value());
+      check(plan->bind_turn_captures(*active, 123, {"other", 12, {first}}).has_value());
+      check(plan->bind_turn_captures(*active, 124, {"active", 12, {first, second}}).has_value());
+      auto changed = second;
+      changed.digest = std::string(64, 'f');
+      check(plan->bind_turn_captures(*active, 123, {"active", 12, {first, changed}}).has_value());
+      auto after = take<b::PassiveCheckpointCapture>(active->capture_checkpoint());
+      auto expected = ir::Json::array({ir::Json(b::snapshot_row(first)), ir::Json(b::snapshot_row(second))});
+      check(after.snapshots && after.snapshots->matches(expected, after.values, 123, std::vector<h::TurnKey>{{"active", 11}}));
+    }
     modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(b::snapshot_row(first));
     auto restore = [&](std::vector<ir::SnapshotRef> original, std::vector<b::SnapshotHistoryRecord> history) {
       auto packed = p::encode_value({{"modules", modules}});

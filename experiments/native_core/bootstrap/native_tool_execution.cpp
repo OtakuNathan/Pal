@@ -768,6 +768,19 @@ struct NativeToolExecutionHost::Impl {
          if(out.receipt) out.result.value.effect = out.receipt->effect;
          out.result.value.call_id = original.call_id;
          out.result.value.name = original.tool_name;
+         for(auto& capture : reply.captures) {
+           constexpr std::string_view hex = "0123456789abcdef";
+           if(snap_root.empty() || capture.id.size() != 32 || capture.id.find_first_not_of(hex) != std::string::npos || capture.digest.size() != 64 ||
+              capture.digest.find_first_not_of(hex) != std::string::npos || !reply.delivery_token || reply.delivery_token->empty() ||
+              std::ranges::any_of(out.result.value.snapshot_refs, [&](auto const& prior) { return prior.snapshot_id == capture.id; })) {
+             auto aborted = abort_unpublished();
+             cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid capture receipt" : "invalid capture receipt; abort failed"});
+             return;
+           }
+           auto path = (std::filesystem::path(snap_root) / (capture.id + ".txt")).string();
+           out.result.value.snapshot_refs.push_back(
+               {std::move(capture.id), std::move(path), std::move(capture.digest), capture.bytes, original.call_id, std::move(capture.coverage)});
+         }
          auto spilled = spill_or_clamp(std::move(reply.content), max_chars, snap_root);
          out.result.value.content = std::move(spilled.text);
          out.result.value.ok = reply.ok;

@@ -5,12 +5,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import tempfile
 import threading
 
 import pytest
 
 from pal.execution import native_tool_facet as facet
+from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
 from pal.plugins.settings import PluginSettings
 from pal.web_fetch.browser_service import BrowserServiceError, BrowserServiceManager
 from tests.isolated_demo.developer.test_native_active_tools import (
@@ -96,7 +98,33 @@ def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
     assert path.exists()
 
 
-def test_installed_browser_turns():
+def _confirmed_reset(path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(20)
+        conn.connect(str(path))
+        with conn.makefile("rb") as stream:
+            def send(request_id, command):
+                conn.sendall(pack_sidecar_message({
+                    "type": "user_message", "request_id": request_id, "text": command, "attachments": [],
+                }))
+                frames = []
+                while True:
+                    frame = read_sidecar_message_sync(stream)
+                    assert frame["request_id"] == request_id
+                    frames.append(frame)
+                    if frame["type"] in {"done", "error", "llm_done"}:
+                        assert frame["type"] == "done", frames
+                        return frames
+
+            confirm = send("offer", "/reset")[0]["text"].splitlines()[-1]
+            assert confirm.startswith("/reset confirm ")
+            send("confirm", confirm)
+
+
+@pytest.mark.parametrize("finish", ["screenshot", "compact", "reset"])
+def test_installed_browser_turns(finish):
+    from pal.memory.persistence.journal import open_resident_journal
+
     assets = os.environ.get("PAL_TEST_BROWSER_ASSETS")
     if not assets or not os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
         pytest.skip("requires a private Playwright CLI and Chromium fixture and installed bundle")
@@ -121,7 +149,13 @@ def test_installed_browser_turns():
             if n == 1:
                 args["url"] = f"http://127.0.0.1:{page.server_port}/"
             return _tool_calls_reply(f"read{n}", [(f"read{n}", "read_browser_page", args)])
-        if n == 4:
+        if n == 5 and finish == "compact":
+            return _text_reply("summary", json.dumps({
+                "schema": "pal.compaction.continuity.v1", "kind": "pal", "summary": {"summary": "Read the page."},
+                "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                "retained_result_refs": [],
+            }))
+        if n == 4 and finish == "screenshot":
             return _tool_calls_reply("capture", [("shot", "call_tool", {"alias": "capture_browser_screenshot", "arguments": {}})])
         return _text_reply(f"done{n}", "Browser checked.")
 
@@ -140,11 +174,35 @@ def test_installed_browser_turns():
                              if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
                     reply = _message_texts({"messages": [tool]})
                     assert "resident-browser-proof" in reply and "only-in-file" not in reply, reply[-2000:]
-            assert len(requests) == 5
-            assert "Browser screenshot registered" in _message_texts(requests[4]), _message_texts(requests[4])[-2000:]
+            if finish == "screenshot":
+                assert len(requests) == 5
+                assert "Browser screenshot registered" in _message_texts(requests[4]), _message_texts(requests[4])[-2000:]
+            else:
+                assert len(requests) == 4
             assert all(r["tools"] == requests[0]["tools"] for r in requests)
             captures = list((root / "data/result-snapshots").glob("*.txt"))
             assert sum("only-in-file" in p.read_text() for p in captures) == 2
+            journal = open_resident_journal(root, read_only=True).read()
+            inventory = journal["modules"]["execution"]["payload"]["result_snapshots"]["refs"]
+            assert len(inventory) == len(captures) == 4
+            assert {item["path"] for item in inventory} == {str(p) for p in captures}
+            assert {item["origin_call_id"] for item in inventory} == {"read1", "read3"}
+            assert "snapshot_refs" not in json.dumps(requests)
+            if finish in {"compact", "reset"}:
+                unrelated = captures[0].with_name("f" * 32 + ".txt")
+                with unrelated.open("x") as stream:
+                    stream.write("unowned")
+                with installed_services(root, url, "web_fetch", "artifact", restart=True):
+                    if finish == "reset":
+                        _confirmed_reset(root / "pal.sock")
+                    else:
+                        frames = _send_socket_turn(root / "pal.sock", "/compact UTC", "req-compact")
+                        assert frames[-1]["type"] == "done", frames
+                assert unrelated.read_text() == "unowned"
+                assert len(requests) == (5 if finish == "compact" else 4)
+                assert all(not p.exists() for p in captures)
+                journal = open_resident_journal(root, read_only=True).read()
+                assert journal["modules"]["execution"]["payload"]["result_snapshots"]["refs"] == []
     finally:
         server.shutdown()
         server.server_close()

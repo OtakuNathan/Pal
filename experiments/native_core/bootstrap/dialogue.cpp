@@ -385,8 +385,22 @@ class DialogueOwner::Impl {
     if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
     return std::get<PassiveContributions>(std::move(captured));
   }
+  std::optional<DialogueFault> bind_turn_captures() {
+    if(!turn_ || turn_->captures.empty()) return {};
+    if(!passive_plan_ || !passive_modules_ || !memory_) return fault(DialogueCode::invariant);
+    auto key = memory_->read([&](ColdMemory const& state) {
+      auto table = state.records->identity();
+      auto turn = state.records->lookup(turn_->input.turn);
+      return std::pair{table.outcome ? table.table : 0, turn.outcome ? turn.token.value : 0};
+    });
+    if(!key.first || !key.second) return fault(DialogueCode::reference_owner);
+    if(auto failed = passive_plan_->bind_turn_captures(*passive_modules_, key.first, {turn_->input.turn, key.second, turn_->captures}))
+      return fault(DialogueCode::module_state, std::move(*failed));
+    return {};
+  }
   std::variant<PassiveCheckpointCapture, DialogueFault> capture_checkpoint_modules() {
     if(!passive_modules_) return fault(DialogueCode::invariant);
+    if(auto error = bind_turn_captures()) return std::move(*error);
     auto captured = passive_modules_->capture_checkpoint();
     if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
     return std::get<PassiveCheckpointCapture>(std::move(captured));
@@ -424,6 +438,7 @@ class DialogueOwner::Impl {
     std::size_t recorded_calls = 0;
     // Per expected call, the context its tool declared; published together once the batch is complete.
     std::vector<std::vector<h::ToolContextBody>> tool_contexts;
+    std::vector<ir::SnapshotRef> captures;
     std::string base_instructions;
     // The generated phase distinguishes Draft from ToolBatch and ClosingRecord.
     std::optional<DialogueTicket> completion;
@@ -613,6 +628,8 @@ class DialogueOwner::Impl {
     const bool last_of_batch = turn.recorded_calls + 1 == turn.expected_calls.size();
     const bool declared = last_of_batch && std::any_of(turn.tool_contexts.begin(), turn.tool_contexts.end(), [](auto const& group) { return !group.empty(); });
     auto msg_id = turn.input.turn + "-tool-" + std::to_string(turn.round) + "-" + std::to_string(turn.recorded_calls) + "-" + call_id;
+    auto captures = result.value.snapshot_refs;
+    if(!captures.empty() && !commit_delivery) return fault(DialogueCode::reference_owner);
     bool delivery_failed = false;
     auto outcome = memory_->write([&](ColdMemory& state) -> h::TableLookup {
       auto& table = *state.records;
@@ -647,6 +664,7 @@ class DialogueOwner::Impl {
       return delivery_failed ? fault(DialogueCode::storage) : history_fault(outcome.outcome);
     }
     turn.active = outcome.token;
+    for(auto& ref : captures) turn.captures.push_back(std::move(ref));
     if(declared) {
       // The context is a publication of its own. The table takes it once the batch's record is coherent
       // again, after the result's write: not beside a result, under a draft.
@@ -2028,6 +2046,7 @@ public:
   }
   DialogueStep start_compact(DialogueCompactInput input, pr::CompactProjection source) {
     if(!passive_modules_) return fault(DialogueCode::invariant);
+    if(auto error = bind_turn_captures()) return std::move(*error);
     if(input.hot_compact && passive_modules_->has_snapshot_records())
       return fault(DialogueCode::storage, MemoryCheckpointAdmission{MemoryCheckpointCode::reference_owner});
     // A strong ownership refusal is known locally. Do not spend a model

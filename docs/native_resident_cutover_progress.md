@@ -21818,3 +21818,21 @@ aborted screenshot and document delivery, and uncertain interaction
 receipts. 178 focused checks and 11 native CTests passed. No production
 activation. Long-term retirement of acknowledged files still requires
 the snapshot references to reach native history.
+
+### 2026-12-12 — Browser result custody through checkpoint and history cuts
+
+ABI 41 carries typed capture evidence for acknowledged browser results.
+The Execution checkpoint binding uses the current L1 table and turn token.
+The detached candidate rejects conflicting or stale bindings before
+installation. No change to generated transitions.
+
+Three independent installed scenarios read a local page twice. Each
+journal held four references with the two expected call IDs. The model
+received no capture inventory. After a restart, ordinary compact and
+confirmed reset each retired the four files and preserved an unrelated
+file under the same directory. Reset made no model call. The other
+scenario registered a screenshot. 180 focused tests passed with 15
+warnings and 11 native CTests passed. 50 history retirement and hot
+compact checks passed before adding the stale-token guard. Paid hot
+compact with referenced snapshots remains restricted. Generic native
+oversize delivery is a separate producer. No live activation.

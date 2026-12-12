@@ -269,7 +269,7 @@ def _facet_handler(
             contexts=tuple(FacetToolContext(
                 content=message.content, semantic_kind=message.semantic_kind, metadata=dict(message.metadata), artifact_ids=tuple(message.artifact_ids),
             ) for message in result.context_messages),
-            delivery=delivery,
+            delivery=delivery, captures=tuple(result.snapshot_refs),
         )
 
     return handler

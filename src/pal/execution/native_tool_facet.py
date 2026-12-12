@@ -28,11 +28,12 @@ from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 if TYPE_CHECKING:
     from pal.execution.contracts import CapabilityResult
     from pal.foundation.artifact import StoredArtifact
+    from pal.shared.result_snapshot import ResultSnapshotRef
 
 # Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
 # (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,
 #  stop_after_batch, finalization_required, stagnation_structured_json,
-#  stagnation_text, delivery_token, contexts, receipt)
+#  stagnation_text, delivery_token, contexts, receipt[, captures])
 # Each context is (content, semantic_kind, metadata_json, artifact_ids): what
 # the tool declared for the user's side of the conversation, in the order it
 # declared it.
@@ -40,10 +41,13 @@ FacetToolContextTuple = tuple[str, str, str, tuple[str, ...]]
 # Only a resident-owned result reader may supply a checkpoint acknowledgement.
 FacetContextWire = FacetToolContextTuple | tuple[str, str, str, tuple[str, ...], str]
 FacetReceiptTuple = tuple[str, str, str | None]
-ToolFacetReply = tuple[
+FacetCaptureWire = tuple[str, str, int, str]
+_BaseReply = tuple[
     bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None, tuple[FacetContextWire, ...],
     FacetReceiptTuple | None,
 ]
+
+ToolFacetReply = _BaseReply | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]]
 
 ToolFacetRequest = tuple[str, str, str, str, str, str, int, int, int]
 
@@ -131,6 +135,7 @@ class FacetToolOutcome:
     delivery: FacetDeliveryHandle | None = None
     contexts: tuple[FacetToolContext, ...] = ()
     receipt: FacetReceipt | None = None
+    captures: tuple[ResultSnapshotRef, ...] = ()
 
 
 FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
@@ -143,6 +148,7 @@ class _RegisteredTool:
     handler: FacetToolHandler
     approval_policy: FacetApprovalPolicy | None = None
     background_reader: bool = False
+    publishes_captures: bool = False
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
@@ -373,7 +379,8 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             entry == session.owned_provider == "pal.plugins_builtin.bunshin.native_tools"
             and alias == "read_bunshin_task_result" and descriptor.canonical == "op_bunshin_read_task_result"
         )
-        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader)
+        publishes = entry == "pal.plugins_builtin.web_fetch.native_tools" and entry in session.service_providers
+        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader, publishes)
 
 
 def open_tool_facet(root: str, owned_provider: str = "", service_providers: tuple[str, ...] = ()) -> int:
@@ -532,11 +539,25 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
                 text.encode("utf-8")
         receipt = outcome.receipt.as_tuple(outcome.ok) if outcome.receipt is not None else None
         token = f"deliv-{uuid.uuid4().hex}" if delivery is not None else None
-        reply: ToolFacetReply = (
+        base: _BaseReply = (
             True, bool(outcome.ok), status, outcome.content, structured_json, provider_id, "",
             bool(outcome.stop_after_batch), bool(outcome.finalization_required),
             outcome.stagnation_structured_json, outcome.stagnation_text, token, contexts, receipt,
         )
+        reply: ToolFacetReply = base
+        if outcome.captures:
+            if not registered.publishes_captures or not token or not receipt or len(outcome.captures) > 64:
+                raise ValueError("invalid snapshot publisher")
+            captures = []
+            for ref in outcome.captures:
+                if (ref.origin_call_id != call_id or ref.path != str(session.root / "data/result-snapshots" / (ref.snapshot_id + ".txt"))
+                        or len(ref.snapshot_id) != 32 or len(ref.digest) != 64
+                        or any(c not in "0123456789abcdef" for c in ref.snapshot_id + ref.digest)
+                        or type(ref.size_bytes) is not int or not 0 <= ref.size_bytes < 2**63
+                        or len(ref.coverage.encode("utf-8")) > 4096):
+                    raise ValueError("invalid capture identity")
+                captures.append((ref.snapshot_id, ref.digest, ref.size_bytes, ref.coverage))
+            reply = (*base, tuple(captures))
         if token is None or delivery is None:
             return reply
         with _LOCK:

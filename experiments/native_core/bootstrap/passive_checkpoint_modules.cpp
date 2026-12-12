@@ -347,6 +347,47 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan:
   }
 }
 
+std::optional<PassiveModuleFault> PassiveCheckpointPlan::bind_turn_captures(PassiveCheckpointModules& current, std::uint64_t table,
+                                                                            SnapshotHistoryRecord incoming) {
+  if(impl_->thread != std::this_thread::get_id() || current.impl_->thread != impl_->thread || current.impl_->identities != impl_->identities)
+    return failure("execution", PassiveStage::prepare, tx::Code::wrong_owner);
+  auto slot = std::ranges::find(current.impl_->slots, "execution", &Slot::id);
+  if(slot == current.impl_->slots.end() || !slot->owner || !table || !incoming.token || incoming.turn.empty() || incoming.references.empty())
+    return failure("execution", PassiveStage::prepare, tx::Code::invalid);
+  auto previous = slot->owner->protected_snapshot_history();
+  if(previous.table && previous.table != table) return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
+  auto rows = slot->owner->snapshot_history_records();
+  auto prior = std::ranges::find(rows, incoming.turn, &SnapshotHistoryRecord::turn);
+  if(prior != rows.end() && (prior->references.size() > incoming.references.size() ||
+                             !std::equal(prior->references.begin(), prior->references.end(), incoming.references.begin(), same_snapshot_content)))
+    return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
+  if(prior != rows.end() && prior->token >= incoming.token) {
+    if(prior->token != incoming.token || prior->references.size() != incoming.references.size())
+      return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
+    return {};
+  }
+  // Already published IDs cannot be reassigned by a plugin. A later
+  // round in this same turn can only append new immutable captures.
+  std::set<std::string_view> seen;
+  for(std::size_t i = 0; i < incoming.references.size(); ++i) {
+    auto const& id = incoming.references[i].snapshot_id;
+    if(!seen.insert(id).second || ((prior == rows.end() || i >= prior->references.size()) && previous.references.contains(id)))
+      return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
+  }
+  if(prior != rows.end()) *prior = std::move(incoming);
+  else rows.push_back(std::move(incoming));
+  auto current_clock = slot->owner->capture();
+  if(auto* error = std::get_if<PassiveModuleFault>(&current_clock)) return std::move(*error);
+  auto prepared = prepare_clock(std::get<p::ModuleContribution>(std::move(current_clock)), {impl_->snapshot_root, table, {}, std::move(rows)});
+  if(auto* error = std::get_if<PassiveModuleFault>(&prepared)) return std::move(*error);
+  auto installed = std::get<std::unique_ptr<PreparedPort>>(prepared)->install();
+  if(auto* error = std::get_if<PassiveModuleFault>(&installed)) return std::move(*error);
+  auto candidate = std::get<std::unique_ptr<Port>>(std::move(installed));
+  if(auto error = candidate->finish_restore()) return error;
+  slot->owner = std::move(candidate);
+  return {};
+}
+
 PassiveOutcome<PassiveRetirementCandidate> PassiveCheckpointPlan::prepare_result_retirement(PassiveCheckpointModules& current, history::LogicalResultCut cut) {
   if(impl_->thread != std::this_thread::get_id() || current.impl_->thread != impl_->thread || current.impl_->identities != impl_->identities)
     return failure("execution", PassiveStage::prepare, tx::Code::wrong_owner);
