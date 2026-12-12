@@ -23034,3 +23034,18 @@ and five continuity CTests passed. Valgrind reported zero errors and no
 lost bytes, with 656 bytes still reachable. Native SHA-256
 a5c81ed510c74ebf4e164535c6820b42c3a9888d5e21079c45c4ccd972d01d14.
 Source gate no_known_blockers, release_ready=false. No activation.
+
+### Plugin text endpoint presentation (iso184)
+
+The catalogue facade and plugin text client share one receipt decoder.
+It converts public model facts only. The native driver exposed a fixture
+receipt for a portable DTO round trip including a 101-bit capability
+integer, direct projection and endpoint identity rejection. The installed
+plugin-only process independently matched the pinned 27874658 Dreaming
+fingerprint, cached result and changed model refusal using fixture
+receipts with imports of Python Core, LLM and the resident extension denied.
+
+The first test started before the new driver linked and missed the fixture
+line. After linking, all 18 focused tests and 22 boundary tests passed.
+Contract mypy passed for 151 files. Plugin transport, run lifetime,
+maintenance and scheduling still need integration. No activation.

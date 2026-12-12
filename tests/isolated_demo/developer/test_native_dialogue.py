@@ -2761,6 +2761,20 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                 print(result.stderr)
             return
         if mode == "isolated-text":
+            from pal.llm.contracts import LLMMetadata
+            from pal.shared.native_text_endpoint import text_endpoint_from_capture
+
+            payload, = [line.removeprefix("text-endpoint ") for line in result.stdout.splitlines()
+                        if line.startswith("text-endpoint ")]
+            endpoint = text_endpoint_from_capture("endpoint-b", payload)
+            assert endpoint.max_output_tokens == 64 and endpoint.thinking_levels == ("off", "low", "high")
+            config = json.loads(endpoint.configuration_json)
+            assert config["capabilities"] == {"wide": 2**100, "_pal_native_direct_projection": True}
+            assert config["context_window"] == 4096
+            assert endpoint.configuration_json == json.dumps(
+                LLMMetadata(**config).to_payload(), sort_keys=True, ensure_ascii=False)
+            with pytest.raises(ValueError, match="metadata receipt"):
+                text_endpoint_from_capture("endpoint-c", payload)
             assert len(seen) == 6 and bindings == ["first"] * 4 + ["second"] * 2
             assert seen[2] == seen[3]
             for index, (system, user, tokens) in enumerate([

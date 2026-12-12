@@ -67,3 +67,8 @@ configuration facts for cache keys. A caller supplies a system instruction,
 a user text, an isolated scope, purpose and limits. The contract carries
 no conversation state, tool surface or channel data. A transport failure
 must propagate separately from an input budget refusal.
+
+`native_text_endpoint.py` decodes the native catalogue's public presentation
+receipt into this contract. It preserves integer precision and the portable
+configuration format. It receives no private binding or transport handles
+and cannot perform selection or initiate a model request.

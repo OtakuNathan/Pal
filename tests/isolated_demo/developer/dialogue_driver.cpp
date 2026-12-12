@@ -860,6 +860,7 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
       using Op = b::TextOperation;
       auto active = capture({});
       check(active.code == m::HostCatalogCode::ok && active.endpoint && active.endpoint->binding.endpoint == "endpoint-b");
+      std::cout << "text-endpoint " << active.endpoint->public_metadata << '\n';
       auto facts = ir::Json::parse(active.endpoint->public_metadata, nullptr, false);
       check(facts.is_object() && facts["endpoint_id"] == "endpoint-b" && facts["max_output_tokens"] == "64" &&
             facts["thinking_levels"] == ir::Json::array({"off", "low", "high"}) &&

@@ -38,7 +38,8 @@ class Endpoints(ReviewingLLM):
     def _endpoint_facts(self, *, preferred_endpoint_id, **_):
         merge = preferred_endpoint_id == "merge"
         return dict(endpoint_id=preferred_endpoint_id, model_id="model-" + preferred_endpoint_id,
-                    max_output_tokens=8000 if merge else 12000,
+                    route_origin="offline", wire_shape="completion", replay_compatible_bindings=[],
+                    capabilities={"wide": 2**100}, max_output_tokens=8000 if merge else 12000,
                     thinking_levels=["high", "low"] if merge else ["high", "off"])
 
 responses = []
@@ -64,7 +65,8 @@ class Guard:
             raise AssertionError(fullname)
 sys.meta_path.insert(0, Guard())
 """ + INPUT + """
-from pal.shared.isolated_text import TextEndpoint, TextMeasurement, TextCompletion
+from pal.shared.isolated_text import TextMeasurement, TextCompletion
+from pal.shared.native_text_endpoint import text_endpoint_from_capture
 
 oracle = json.load(sys.stdin)
 class TextModel:
@@ -72,8 +74,13 @@ class TextModel:
         self.calls = []
         self.measured = []
     def capture(self, preferred=None):
-        facts = oracle["facts"][preferred]
-        return TextEndpoint(preferred, facts["max_output_tokens"], tuple(facts["thinking_levels"]), json.dumps(facts))
+        facts = dict(oracle["facts"][preferred])
+        facts["capabilities_wire"] = json.dumps(facts.pop("capabilities"))
+        facts["direct_projection"] = False
+        for name in ("context_window", "max_output_tokens", "max_output_tokens_upper_limit"):
+            if facts[name] is not None:
+                facts[name] = str(facts[name])
+        return text_endpoint_from_capture(preferred, json.dumps(facts))
     async def measure(self, request):
         self.measured.append(request)
         return TextMeasurement(True, 300)

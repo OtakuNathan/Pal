@@ -34,6 +34,7 @@ from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement, NativeKeepaliveToken
+from pal.shared.native_text_endpoint import PUBLIC_INSTRUCTION_FACTS, decode_public_metadata
 from pal.shared.tool_protocol import NativeFrozenTools, ToolCallIR
 
 
@@ -440,14 +441,6 @@ CatalogueViewWireEntry = tuple[str, str, str, str | None]
 CatalogueViewReceipt = tuple[int, int, str | None, str | None, tuple[CatalogueViewWireEntry, ...]]
 CatalogueCacheReceipt = tuple[int, int, str]
 CatalogueMetadataReceipt = tuple[int, int, str | None, str | None]
-PUBLIC_INSTRUCTION_FACTS = (
-    "supports_request_instructions", "supports_response_instructions",
-    "supports_suffix_instructions", "supports_turn_scoped_instructions",
-    "supports_interaction_instructions",
-)
-
-
-
 def decode_catalogue_cache_snapshot(payload: str, generation: int) -> dict[str, Any]:
     """Convert only the already committed owner receipt to a value DTO."""
     try:
@@ -3977,51 +3970,9 @@ class NativeModelHost:
         if payload is None:
             return selected, None
         try:
-            facts = json.loads(payload)
-        except (TypeError, ValueError) as error:
-            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata receipt") from error
-        if (not isinstance(facts, dict)
-                or facts.get("endpoint_id") != (preferred or selected)
-                or any(type(facts.get(name)) is not str or not facts[name] for name in ("endpoint_id", "model_id", "wire_shape", "route_origin"))
-                or any(type(facts.get(name)) is not bool for name in (*PUBLIC_INSTRUCTION_FACTS, "supports_effort_updates"))
-                or not isinstance(facts.get("replay_compatible_bindings"), list)
-                or any(not isinstance(row, list) or len(row) != 3 or any(type(item) is not str for item in row)
-                       for row in facts["replay_compatible_bindings"])):
-            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata receipt")
-        if "effort_append_from" in facts:
-            relation = facts["effort_append_from"]
-            if (not isinstance(relation, dict) or any(not isinstance(levels, list) or any(type(level) is not str for level in levels)
-                    for levels in relation.values())):
-                raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata effort receipt")
-            facts["effort_append_from"] = {key: tuple(levels) for key, levels in relation.items()}
-        for field in ("context_window", "max_output_tokens", "max_output_tokens_upper_limit"):
-            if field not in facts:
-                raise NativeBudgetError(BudgetCode.INVALID, "missing native model presentation limit")
-            raw = facts[field]
-            if raw is not None:
-                if type(raw) is not str or not raw or raw[0] not in "123456789" or not raw.isascii() or not raw.isdecimal():
-                    raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation limit")
-                try:
-                    facts[field] = int(raw)
-                except ValueError as error:
-                    raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation limit") from error
-        if (any(type(facts.get(field)) is not bool for field in (
-                "supports_streaming", "supports_tools", "supports_vision", "direct_projection"))
-                or any(not isinstance(facts.get(field), list) or any(type(item) is not str for item in facts[field])
-                       for field in ("input_modalities", "output_modalities", "thinking_levels"))
-                or "default_thinking_level" not in facts
-                or (facts["default_thinking_level"] is not None and type(facts["default_thinking_level"]) is not str)):
-            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation facts")
-        try:
-            capabilities = json.loads(facts.pop("capabilities_wire"))
-        except (KeyError, TypeError, ValueError) as error:
-            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation capabilities") from error
-        if not isinstance(capabilities, dict):
-            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation capabilities")
-        if facts.pop("direct_projection"):
-            capabilities["_pal_native_direct_projection"] = True
-        facts["capabilities"] = capabilities
-        return selected, facts
+            return selected, decode_public_metadata(payload, preferred or selected)
+        except ValueError as error:
+            raise NativeBudgetError(BudgetCode.INVALID, str(error)) from error
 
     def catalogue_facts_input(self, spec: LLMEndpointSpec, policy: NativeBindingPolicy, *,
                                 digest: str, origin: str, bindings: ReplayBindings, aliases: tuple[str, ...],
