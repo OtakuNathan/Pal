@@ -1,5 +1,6 @@
 #include "queued_human_transport.hpp"
 #include "dialogue_ingress.hpp"
+#include "../control/command_lexer.hpp"
 #include <deque>
 #include <map>
 #include <limits>
@@ -318,6 +319,39 @@ public:
   }
   bool reserved() const noexcept override { return !active_.empty(); }
   std::size_t buffered_messages() const noexcept override { return input_.size(); }
+  std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port, std::size_t credits) noexcept override {
+    auto active = active_.find(route.request);
+    if(!opened_ || closing_ || failure_ || active == active_.end() || active->second.route != route || active->second.terminal) return {};
+    std::vector<std::string> texts;
+    std::size_t room = history::human_text_limit;
+    for(auto const& value : input_) {
+      auto* text = std::get_if<std::string>(&value.body);
+      if(value.actor != active->second.actor || value.interaction || !text || text->empty() || text->size() > room || text->find('\0') != text->npos ||
+         !ir::valid_utf8(*text) || control::slash_candidate(*text, false) || texts.size() >= credits || pending_.size() + texts.size() + 1 >= limit ||
+         active_.size() + texts.size() >= limit || !next_request_ || !next_ticket_ || next_request_ + texts.size() < next_request_ ||
+         next_ticket_ + texts.size() + 1 < next_ticket_)
+        break;
+      room -= text->size();
+      texts.push_back(*text);
+    }
+    auto count = texts.size();
+    if(!count || !port->publish(std::move(texts))) return {};
+    std::vector<LocalDeliveryAdmission> results;
+    for(std::size_t n = 0; n < count; ++n) {
+      auto input = std::move(input_.front());
+      input_.pop_front();
+      if(failure_) continue;
+      auto message = accept(std::move(input));
+      if(!message) {
+        fault();
+        continue;
+      }
+      results.push_back(deliver(message->envelope.route, std::move(message->request_id),
+                                {channel::TextDelta{interjection_ack}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}));
+      if(!results.back().accepted() && !failure_) fault();
+    }
+    return results;
+  }
   LocalSocketInput take() noexcept override {
     if(failure_) return report_failure();
     if(!opened_ || closing_) return LocalSocketError::stopped;

@@ -16,6 +16,7 @@ import subprocess
 import socket
 import sys
 import tempfile
+import threading
 import time
 from uuid import uuid4
 
@@ -122,7 +123,7 @@ async def run_matrix_session(root, actions, *, native, installed=False):
         await writer.wait_closed()
 
 
-def run_host(args, env, root, messages, *, native, tag, expected_failure=None):
+def run_host(args, env, root, messages, *, native, tag, expected_failure=None, session=None):
     installed = native and len(args) == 1
     def command(mode):
         return [*args, mode, "--runtime-root", str(root)] if installed else [*args, mode]
@@ -149,7 +150,9 @@ def run_host(args, env, root, messages, *, native, tag, expected_failure=None):
                     except OSError:
                         pass
                 time.sleep(0.02)
-            if any(isinstance(action, tuple) for action in messages):
+            if session is not None:
+                output = asyncio.run(session(root))
+            elif any(isinstance(action, tuple) for action in messages):
                 try:
                     output = asyncio.run(run_matrix_session(root, messages, native=native, installed=installed))
                 except Exception as exc:
@@ -425,3 +428,123 @@ def test_independent_installed_provider_failure_recovery(legacy_root, fault):
     assert observations[0] == observations[1] == [
         ["ORACLE_GOOD"], good, recovered, [*recovered, "opaque-fixture-3", "fixture reply 3", "ORACLE_RESTART"],
     ]
+
+
+@pytest.mark.parametrize("mode", ["interrupt", "interject", "same_socket"])
+def test_independent_installed_tool_round_boundary(legacy_root, mode):
+    """Exercise the real channel while the model has the first request."""
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.tty.session import SocketSession
+
+    if not (prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")):
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    assert cli.is_file() and cli.with_name("pal-native").is_file()
+
+    async def exercise(root):
+        sessions = []
+
+        async def connect():
+            reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
+            peer = SocketSession(reader, writer, read_socket_message, uuid4)
+            sessions.append(peer)
+            return peer
+
+        async def receive(peer, request):
+            return [frame async for frame in peer.stream_response(request)]
+
+        try:
+            async with asyncio.timeout(25):
+                first = await connect()
+                observer = await connect()
+                request = await first.send("ORACLE_FIRST")
+                assert await asyncio.to_thread(entered.wait, 10)
+                if mode == "interrupt":
+                    receipt = await receive(observer, await observer.send("/interrupt"))
+                    assert "interrupt" in str(receipt).lower() and receipt[-1]["type"] == "done", receipt
+                else:
+                    other = first if mode == "same_socket" else await connect()
+                    followups = [await other.send("ORACLE_LATE"), await other.send("ORACLE_EXTRA")]
+                    queued = 2
+                    if mode == "same_socket":
+                        barrier = await other.send("/status")
+                        after = await other.send("ORACLE_AFTER")
+                        queued += 1
+                    # Join actual ingress on both implementations before releasing the model.
+                    while True:
+                        status = await receive(observer, await observer.send("/status"))
+                        text = "".join(frame.get("text", "") for frame in status)
+                        if (json.loads(text)["queued_messages"] == queued if native else "**Queued messages**: 2" in text):
+                            break
+                        await asyncio.sleep(.02)
+                assert len(fixture.requests) == 1
+                release.set()
+                reply = await receive(first, request)
+                if mode == "interrupt":
+                    assert reply[-1]["finish_reason"] == "interrupted", reply
+                    assert "fixture reply" not in str(reply)
+                else:
+                    assert reply[-1]["finish_reason"] == "stop" and "fixture reply 2" in str(reply), reply
+                    for item in followups:
+                        ack = await receive(other, item)
+                        assert ack[-1]["type"] == "done" and "active conversation" in str(ack), ack
+                        assert "fixture reply" not in str(ack)
+                    if mode == "same_socket":
+                        status = await receive(other, barrier)
+                        assert "queued_messages" in str(status) and status[-1]["type"] == "done", status
+                        assert "fixture reply 3" in str(await receive(other, after))
+        finally:
+            release.set()
+            for peer in sessions:
+                await peer.aclose()
+
+    # The legacy single-connection client leaves merged request IDs unanswered.
+    # Native must also terminate each of those requests.
+    for native in ((True,) if mode == "same_socket" else (True, False)):
+        entered, release = threading.Event(), threading.Event()
+        fixture = OperatorProvider(first_tool="list_proactive_tasks", first_gate=(entered, release))
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-round-oracle-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, cli if native else None, fixture, root)
+                if native:
+                    (root / "config").mkdir(exist_ok=True)
+                    with (root / "config/native_tool_providers.json").open("x") as file:
+                        json.dump({"modules": ["pal.plugins_builtin.proactive.native_tools"]}, file)
+                run_host(args, env, root, (), native=native, tag=mode, session=exercise)
+                restored, = run_host(args, env, root, ["ORACLE_RESTART"], native=native, tag="restart")
+                count = {"interrupt": 2, "interject": 3, "same_socket": 4}[mode]
+                assert len(fixture.requests) == count and f"fixture reply {count}" in restored
+                for index, (path, body) in enumerate(fixture.requests):
+                    assert path.endswith("/responses")
+                    items = body["input"]
+                    wire = json.dumps(items)
+                    assert wire.count("ORACLE_FIRST") == 1
+                    assert ("ORACLE_RESTART" in wire) == (index == count - 1)
+                    if not index or mode == "interrupt":
+                        assert "call_inventory" not in wire and "opaque-fixture-1" not in wire
+                        assert "ORACLE_LATE" not in wire
+                        continue
+                    assert wire.count("ORACLE_LATE") == wire.count("ORACLE_EXTRA") == 1
+                    merged, = [item for item in items if "ORACLE_LATE" in json.dumps(item)]
+                    assert merged["role"] == "user" and "ORACLE_EXTRA" in json.dumps(merged)
+                    assert wire.index("function_call_output") < wire.index("ORACLE_LATE") < wire.index("ORACLE_EXTRA")
+                    assert "Message added to the active conversation" not in wire
+                    assert "-interject-" not in wire and "/status" not in wire
+                    assert wire.count("ORACLE_AFTER") == int(mode == "same_socket" and index >= 2)
+                if native and mode == "interject":
+                    run_host(args, env, root, ["/compact"], native=True, tag="archive")
+                    rows = [
+                        row for path in sorted((root / "data/conversation-history").glob("*.jsonl"))
+                        for line in path.read_text().splitlines()
+                        if (row := json.loads(line)).get("role") == "user"
+                    ]
+                    assert [row["text"] for row in rows] == [
+                        "ORACLE_FIRST", "ORACLE_LATE", "ORACLE_EXTRA", "ORACLE_RESTART"
+                    ], rows
+                    assert len({row["message_id"] for row in rows}) == 4
+                    assert len({row["turn_id"] for row in rows[:3]}) == 1
+                    assert all(row["timestamp"] for row in rows)
+        finally:
+            release.set()
+            fixture.close()

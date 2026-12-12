@@ -1,4 +1,5 @@
 #pragma once
+#include "human_interjection.hpp"
 #include "dialogue.hpp"
 #include "tool_execution_port.hpp"
 #include "cache_notice_projection.hpp"
@@ -61,6 +62,7 @@ class DialogueTextSink {
 public:
   virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
   virtual OpeningContext take_opening_context(std::string_view, std::string_view) noexcept { return {}; }
+  virtual void interject(std::string_view, std::string_view, InterjectionAccess) noexcept {}
   virtual void preview(DialogueTextDelivery) noexcept {}
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}

@@ -23875,3 +23875,43 @@ and the physical language image SHA-256 was
 fa7ada4fe1d509d15c7fa2eb1c85d96493713dac25dec61e9ef94d81c0894e90.
 The scoped runs do not supersede the open strict differential or
 whole-process memory gates.
+
+### Stage 6 — queued human input at sealed tool rounds
+
+The installed CLI comparison held a local Responses provider at the
+first request while the public socket accepted two more user messages.
+On iso235 the two interjection cases failed and interruption passed.
+The resident deferred those messages to another turn. On iso236 the
+native dialogue effects borrow a publication port on the owner lane.
+The active transport contributes only a bounded plain-text prefix.
+The existing history transaction publishes before consumption and
+before the next budget measurement. No new phase, Python business
+owner, language ABI change or provider-specific route was required.
+
+An initial archive replay found a second discrepancy. The merged
+request had lost its individual sources at Compact. The sealed round
+now retains source identities and the batch acceptance timestamp in
+owner records. Restart followed by Compact produced separate user
+rows with distinct IDs in the opening turn. Neither the generated
+IDs nor acknowledgements appeared in the model input.
+
+The private iso236 prefix uses the iso235 wheel and dependencies with
+the rebuilt NativeBootstrap component. The independent 27874658 and
+installed native CLI runs exercised cross-connection input and stop
+during the first generation. The same-connection case is native-only
+because the legacy client leaves the joined request IDs unanswered.
+It also checks a queued status command followed by a separate turn.
+A physical plugin test verified actor isolation and five deliveries.
+The provider was a local fixture. No live endpoint was contacted.
+
+Under build/cutover-ci-659cf5c3/check-c4c46a5e the three CLI cases
+passed in post-interjection.log, 71 channel and management cases
+passed in channels236.log and eight selected dialogue and prompt
+cases passed in focused236.log. The dependent drivers rebuilt and
+native_local_hub_test passed. The four local formal checks in
+formal236 produced 73 passing safety reports and 276 expected
+counterexamples for dialogue, local socket group, turn program and
+channel delivery. These checks cover existing relations. Queue
+eligibility and archive projection are runtime test obligations.
+The 13 strict demo differences and the whole-process memory gate
+remain open. No activation or new full-suite run.

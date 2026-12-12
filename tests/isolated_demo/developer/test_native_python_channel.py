@@ -989,3 +989,81 @@ def test_missing_required_queue_port_refuses_before_open(tmp_path, provider, mod
     assert "Portal language operation refused" in result.stderr
     assert not seen and not (root / "physical-lifecycle.jsonl").exists()
     assert all(json.loads(line)["event"] != "ready" for line in result.stdout.splitlines())
+
+
+def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
+    import shutil
+    from pal.foundation import PalV2Database
+    from pal.proactive import ProactiveRepository
+    from tests.test_native_proactive_tools import _role_schema
+    from tempfile import TemporaryDirectory
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _message_texts, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+
+    if not (prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")):
+        pytest.skip("requires an isolated installation")
+    prefix = Path(prefix).resolve()
+    python = prefix / "bin/python"
+    site = Path(subprocess.check_output(
+        [python, "-I", "-c", "import pal; print(pal.__path__[0])"], cwd=tmp_path, text=True,
+    ).strip()).resolve().parent
+    assert site.is_relative_to(prefix)
+    requests = []
+
+    def respond(body):
+        requests.append(body)
+        if len(requests) == 1:
+            return _tool_calls_reply("first", [("inventory", "list_proactive_tasks", {})])
+        return _text_reply(f"reply{len(requests)}", f"Answer {len(requests)}.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with sqlite3.connect(_seed(root, url)) as connection:
+                _external_row(connection, root, socket=True)
+                connection.execute("UPDATE llm_endpoints SET context_window=65536")
+                _role_schema(root, connection)
+            owner = PalV2Database(root / "pal.sqlite3")
+            try:
+                repo = ProactiveRepository(owner=owner)
+                owner.peewee_db.create_tables([repo.definitions, repo.runs])
+            finally:
+                owner.close()
+            (root / "config").mkdir()
+            (root / "config/native_tool_providers.json").write_text(json.dumps({
+                "modules": ["pal.plugins_builtin.proactive.native_tools"],
+            }))
+            manifest = root / "plugins/_builtin/proactive/plugin.toml"
+            manifest.parent.mkdir(parents=True)
+            shutil.copyfile(site / "pal/plugins_builtin/proactive/plugin.toml", manifest)
+            folder = _runtime_provider_manifest(root, module="pal.channel.native_installed_provider").parent
+            shutil.copyfile(Path(__file__).with_name("python_channel_fixture.py"), folder / "physical_impl.py")
+            (folder / "native_physical.py").write_text(
+                'from .physical_impl import Provider, PhysicalRegistration\n'
+                'def native_registration():\n'
+                '    return PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider)\n'
+            )
+            env = _edge_environment("interjection")
+            env.pop("PYTHONPATH", None)
+            result = subprocess.run(
+                [prefix / "bin/pal-native", "run", "--runtime-root", root, "--installed-language-python",
+                 python, "--installed-language-path", site], cwd=root, capture_output=True, text=True, env=env, timeout=30,
+            )
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            replies = {item["request"]: item["text"] for item in events if item["event"] == "python_reply"}
+            assert len(requests) == 3, replies
+            assert replies["python-private-0"] == "Answer 2."
+            assert all("active conversation" in replies[f"python-private-{i}"] for i in (1, 2))
+            assert replies["python-private-3"] == "Answer 3."
+            assert "Closing native dialogue" in replies["python-private-4"]
+            assert events[-1]["delivered"] == 5 and events[-1]["delivery_failed"] == 0
+            second = _message_texts(requests[1])
+            assert second.index("same actor addition one") < second.index("same actor addition two")
+            assert "other actor question" not in second and "other actor question" in _message_texts(requests[2])
+            assert "private-fixture-peer" not in json.dumps(requests)
+    finally:
+        server.shutdown()
+        server.server_close()

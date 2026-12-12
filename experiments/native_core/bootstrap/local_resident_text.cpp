@@ -1176,6 +1176,13 @@ public:
     if(opening.route && socket_) opening.destinations = socket_->task_destinations(true);
     return opening;
   }
+  void interject(std::string_view binding, std::string_view message, InterjectionAccess port) noexcept {
+    if(!on_owner() || !socket_ || phase_.state() != S::Serving || !pending_ || pending_->terminal || pending_->binding != binding ||
+       pending_->message != message || route_write_ || side_route_ || control_route_)
+      return;
+    collect_deliveries();
+    for(auto receipt : socket_->interject(pending_->route, std::move(port))) admission(receipt);
+  }
   void preview(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || value.text.empty()) return;
     auto* target = pending_ && pending_->message == value.message && pending_->binding == value.binding ? &*pending_
@@ -1424,6 +1431,9 @@ int LocalResidentTextChannel::change_events(std::unique_ptr<TaskEventSource> sou
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
   return impl_->take_opening_context(binding, message);
+}
+void LocalResidentTextChannel::interject(std::string_view binding, std::string_view message, InterjectionAccess port) noexcept {
+  impl_->interject(binding, message, std::move(port));
 }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }

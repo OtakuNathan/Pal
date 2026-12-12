@@ -465,6 +465,7 @@ class LocalFramedSocket {
   std::size_t cursor_ = 0;
   std::uint64_t scope_ = 0, request_ = 0;
   std::optional<HumanReplyRoute> outstanding_;
+  WireBatch joined_ack_;
   std::string external_id_;
   std::optional<HumanReplyRoute> immediate_route_;
   std::string immediate_id_;
@@ -645,10 +646,14 @@ public:
   bool output_pending() const noexcept {
     return std::ranges::any_of(peers_, [](auto const& peer) { return peer && peer->outbox.pending(); });
   }
-  LocalDeliveryAdmission enqueue(Peer& peer, HumanReplyRoute route, std::string id, std::vector<Json> frames) {
+  LocalDeliveryAdmission enqueue(Peer& peer, HumanReplyRoute route, std::string id, std::vector<Json> frames, WireBatch joined = {}) {
     auto packed = encode_batch(profile_, std::move(id), std::move(frames));
     if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route};
     auto bytes = std::get<WireBatch>(std::move(packed));
+    if(!joined.empty()) {
+      if(bytes.size() > max_wire + 64 * 1024 - joined.size()) return {LocalDeliveryCode::frame_limit, route};
+      bytes.insert(bytes.begin(), joined.begin(), joined.end());
+    }
     if(peer.outbox.available()) return peer.outbox.begin(route, std::move(bytes));
     return peer.outbox.append_terminal(route, std::move(bytes));
   }
@@ -770,6 +775,69 @@ public:
       }
     }
     return {};
+  }
+  std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port, std::size_t credits) {
+    // A private local endpoint is one conversation. Peer scopes retain
+    // separate reply handles. Inspect only complete, contiguous user frames.
+    if(profile_ != SocketProfile::human || outstanding_ != route || immediate_route_ || side_route_) return {};
+    struct Prefix {
+      std::size_t peer, frames = 0;
+      WireBatch ack;
+    };
+    std::vector<Prefix> prefixes;
+    std::vector<std::string> texts;
+    std::size_t room = history::human_text_limit;
+    for(std::size_t i = 0; i < max_peers && texts.size() < 64; ++i) {
+      auto index = (cursor_ + i) % max_peers;
+      auto const& peer = peers_[index];
+      if(!peer || peer->retire_after_output) continue;
+      bool original = peer->scope == route.scope;
+      if(!original && (!credits || !peer->outbox.available())) continue;
+      Prefix prefix{index, 0, {}};
+      auto collect = [&](Parsed const& parsed) {
+        auto* value = std::get_if<Request>(&parsed);
+        if(!value || value->interaction || value->text.empty() || value->text.size() > room || texts.size() >= 64 ||
+           value->text.find('\0') != std::string::npos || !utf8::valid_utf8(value->text) || control::slash_candidate(value->text, false) ||
+           (original && value->id == external_id_))
+          return false;
+        auto ack = encode_batch(profile_, value->id, {{{"type", "text_delta"}, {"text", interjection_ack}}, {{"type", "done"}, {"finish_reason", "stop"}}});
+        auto* bytes = std::get_if<WireBatch>(&ack);
+        if(!bytes || (original ? joined_ack_.size() : 0) + prefix.ack.size() + bytes->size() > max_preview) return false;
+        prefix.ack.insert(prefix.ack.end(), bytes->begin(), bytes->end());
+        room -= value->text.size();
+        texts.push_back(value->text);
+        return true;
+      };
+      if(peer->deferred && !collect(*peer->deferred)) continue;
+      for(auto& bytes : peer->ingress.buffered_frames()) {
+        auto parsed = parse_human_frame(std::move(bytes));
+        if(!std::holds_alternative<SessionReady>(parsed) && !collect(parsed)) break;
+        ++prefix.frames;
+      }
+      if(prefix.ack.empty()) continue;
+      if(!original) --credits;
+      prefixes.push_back(std::move(prefix));
+    }
+    if(texts.empty() || request_ > std::numeric_limits<std::uint64_t>::max() - prefixes.size() || !port->publish(std::move(texts))) return {};
+    // Publication and consumption are synchronous on this lane. A failed
+    // physical receipt cannot undo the append or submit the input again.
+    std::vector<LocalDeliveryAdmission> results;
+    for(auto& prefix : prefixes) {
+      auto& peer = peers_[prefix.peer];
+      peer->deferred.reset();
+      peer->deferred_control.reset();
+      for(std::size_t n = 0; n < prefix.frames; ++n)
+        if(!std::holds_alternative<std::string>(peer->ingress.take_frame())) {
+          fail();
+          return results;
+        }
+      if(peer->scope == route.scope) {
+        // The original peer can have an in-flight preview. Its acknowledgements
+        // share its terminal write and physical receipt, with distinct IDs.
+        joined_ack_.insert(joined_ack_.end(), prefix.ack.begin(), prefix.ack.end());
+      } else results.push_back(peer->outbox.begin({peer->scope, ++request_}, std::move(prefix.ack)));
+    }
+    return results;
   }
   std::size_t buffered_messages() const {
     auto ordinary = [](Parsed const& parsed) {
@@ -907,10 +975,11 @@ public:
     if(!outstanding_ || route != *outstanding_ || id != external_id_) return {LocalDeliveryCode::wrong_route, route};
     outstanding_.reset();
     external_id_.clear();
+    auto joined = std::exchange(joined_ack_, {});
     for(std::size_t index = 0; index < max_peers; ++index) {
       auto& peer = peers_[index];
       if(!peer || peer->scope != route.scope) continue;
-      auto admitted = enqueue(*peer, route, std::move(id), std::move(frames));
+      auto admitted = enqueue(*peer, route, std::move(id), std::move(frames), std::move(joined));
       if(!admitted.accepted()) {
         // A previously accepted preview still owns its exact receipt.
         // Retire after that output settles rather than dropping it.
@@ -1015,6 +1084,9 @@ public:
   bool ready() const noexcept override { return transport_.ready(); }
   bool reserved() const noexcept override { return transport_.reserved(); }
   std::size_t buffered_messages() const noexcept override { return transport_.buffered_messages(); }
+  std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port, std::size_t credits) noexcept override {
+    return transport_.interject(route, std::move(port), credits);
+  }
   LocalSocketInput take() noexcept override {
     return std::visit(
         [](auto value) -> LocalSocketInput {
@@ -1626,6 +1698,18 @@ std::size_t LocalHumanSocket::buffered_messages() const {
   for(auto const& slot : impl_->slots_)
     if(slot->admitted(impl_->directory_)) result += slot->transport->buffered_messages();
   return result;
+}
+std::vector<LocalDeliveryAdmission> LocalHumanSocket::interject(HumanReplyRoute route, InterjectionAccess port) {
+  auto* slot = impl_->select(route);
+  if(!slot || !slot->transport || slot->credits.size() >= 63) return {};
+  auto results = slot->transport->interject(route, std::move(port), 63 - slot->credits.size());
+  for(auto& result : results) {
+    if(impl_->select(result.route) != slot || result.kind != LocalDeliveryKind::terminal || !slot->record(result)) {
+      impl_->transport_fault_ = true;
+      result.code = LocalDeliveryCode::wrong_route;
+    }
+  }
+  return results;
 }
 std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver const& resolver) {
   return impl_->take_immediate(interrupt_allowed, side_allowed, resolver);

@@ -229,6 +229,31 @@ class DialogueTextEffects::Impl {
   struct NoRecord {};
   using Boundary = std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared, DialogueDraft, DialogueAcceptedBatch, DialogueToolRecorded,
                                 DialogueCloseReady, DialogueTurn, DialogueNeedsCompact>;
+  struct RoundInput final : HumanInterjection {
+    lease::access::exclusive_access<DialogueOwner> owner;
+    DialogueTicket ticket;
+    std::string prefix;
+    std::optional<Fault> refusal;
+    std::optional<DialogueFault> evidence;
+    RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point, std::string key)
+        : owner(std::move(access)), ticket(point), prefix(std::move(key)) {}
+    bool publish(std::vector<std::string> messages) noexcept override {
+      auto now = dialogue_timestamp();
+      if(!now || messages.empty() || messages.size() > 64) {
+        refusal = Fault{FaultKind::schema, Extent::not_applied, "invalid native interjection batch"};
+        return false;
+      }
+      std::vector<DialogueClarification> values;
+      values.reserve(messages.size());
+      for(auto& text : messages) values.push_back({prefix + std::to_string(values.size()), std::move(text), *now});
+      auto outcome = owner->clarify(ticket, std::move(values), std::move(*now));
+      if(auto* error = std::get_if<DialogueFault>(&outcome)) {
+        refusal = failure(*error, Extent::not_applied);
+        evidence.emplace(std::move(*error));
+      } else if(!std::get<DialogueClarified>(outcome).changed) refusal = Fault{FaultKind::stale, Extent::not_applied, "native interjection was not appended"};
+      return !refusal;
+    }
+  };
   struct ActiveBatch {
     std::uint64_t batch_id = 0;
     ir::ResponseRef response;
@@ -1256,6 +1281,12 @@ public:
       if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) consume(owner_->preflight(opened->ticket, finalizing));
       else if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) consume(owner_->preflight(prepared->ticket, finalizing));
       else if(auto* settled = std::get_if<DialogueCloseReady>(&active_->boundary); settled && settled->batch_round && settled->round_point) {
+        if(!active_->stop_latched && !finalizing) {
+          RoundInput input(lease::access::make_rw(*owner_), settled->ticket, active_->message + "-interject-" + std::to_string(active_->round_index) + "-");
+          sink_->interject(active_->binding, active_->message, lease::access::make_rw(static_cast<HumanInterjection&>(input)));
+          if(input.evidence) diagnose(*input.evidence);
+          if(input.refusal) return fault_pending(std::move(*input.refusal)), Enqueue::queued;
+        }
         ++active_->round_index;
         consume(owner_->preflight(settled->ticket, finalizing));
       } else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native opening or sealed batch"});

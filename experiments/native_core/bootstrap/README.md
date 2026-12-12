@@ -1984,6 +1984,22 @@ one admitted operation and its actual domain credit. The common
 TurnProgram and the generated DialoguePhase remain the only lifecycle
 authorities; the adapter holds their immutable receipt values.
 
+At a sealed tool round, before the next measurement, the active text
+binding may lend the channel a synchronous publication capability.
+The channel offers a bounded prefix of plain user text from the same
+physical endpoint and actor. Private local socket peers share the
+conversation and keep separate reply IDs. A control, interaction or
+non-text body ends that queue's prefix. Stop and finalization skip
+collection. No provider handle crosses the history boundary.
+
+The owner appends one user item after the tool results. Source IDs,
+text and the batch acceptance time stay with the conversation records
+for archive projection. Only publication consumes the queued input.
+Each request gets an acknowledgement. On the opening socket those
+frames share the terminal write so they cannot collide with a preview.
+A delivery failure cannot replay a published batch. The opening route
+still owns the model response.
+
 Reply consumes the actual pinned response after the round point and
 hands only an owning text value to the local sink on the original
 opening binding. The sink's outbox acceptance is independent of

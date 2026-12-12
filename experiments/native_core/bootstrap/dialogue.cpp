@@ -2433,7 +2433,7 @@ public:
        !turn_ || turn_->stop)
       return fault(DialogueCode::busy);
     if(values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp)) return fault(DialogueCode::invalid);
-    h::InterjectionAppend input{{}, false, std::move(timestamp), turn_->input.turn};
+    h::InterjectionAppend input{{}, round_settled, std::move(timestamp), turn_->input.turn};
     input.members.reserve(values.size());
     for(auto& value : values) {
       if(!valid_identity(value.message) || !ir::valid_utf8(value.text) || !ir::valid_utf8(value.timestamp)) return fault(DialogueCode::invalid);

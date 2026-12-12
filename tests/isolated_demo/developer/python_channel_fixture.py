@@ -69,9 +69,14 @@ class Provider(NativeEndpointAdapter):
             bodies = ("/control",)
         if self.mode == "cache-notice-native":
             bodies = ("first cache question", "second cache question")
+        if self.mode == "interjection":
+            bodies = ("first actor question", "same actor addition one", "same actor addition two", "other actor question", "/quit")
         for i, body in enumerate(bodies):
+            payload = {"body": body, "opaque_provider_metadata": "private-fixture-peer"}
+            if self.mode == "interjection" and i == 3:
+                payload["actor"] = "other-actor"
             self.endpoint.accept_raw(
-                {"body": body, "opaque_provider_metadata": "private-fixture-peer"},
+                payload,
                 event_kind=EventKind.USER_MESSAGE,
                 correlation_id=f"python-private-{i}",
                 reply_target={"opaque_peer": "private-fixture-peer", "request": f"python-private-{i}"},

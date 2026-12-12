@@ -1,4 +1,5 @@
 #pragma once
+#include "human_interjection.hpp"
 #include "plugin_change.hpp"
 #include "dialogue_host.hpp"
 #include "task_event.hpp"
@@ -83,6 +84,7 @@ public:
   virtual IngressFence fence(bool) noexcept { return IngressFence::unsupported; }
   virtual bool reserved() const noexcept = 0;
   virtual std::size_t buffered_messages() const noexcept = 0;
+  virtual std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute, InterjectionAccess, std::size_t) noexcept { return {}; }
   virtual LocalSocketInput take() noexcept = 0;
   virtual std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver) noexcept = 0;
   virtual LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request, channel::HumanFrames) noexcept = 0;
@@ -157,6 +159,7 @@ public:
   [[nodiscard]] bool ready() const noexcept;
   // Explicit human controls and one independent side question may use
   // separate peer reply routes. Ordinary FIFO input remains deferred.
+  [[nodiscard]] std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute, InterjectionAccess);
   [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed = false,
                                                                     HumanImmediateResolver const& resolver = {});
   [[nodiscard]] std::size_t buffered_messages() const;
