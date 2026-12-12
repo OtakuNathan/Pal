@@ -21,6 +21,7 @@ public:
   // ---- controls -----------------------------------------------------------
   // When set, the named operation holds until the test opens the latch.
   bool hold_generate = false;
+  bool no_draft = false;
   // When true, open() reaches the model_stream_open fixture gate.
   bool open_reaches_gate = false;
   Point open_point{Persistence::saved};
@@ -124,6 +125,7 @@ public:
     started_cv.notify_all();
     wait_if_held();
     std::lock_guard<std::mutex> lock(mutex);
+    if(no_draft) return NeedsCompaction{};
     return DraftRef{next_draft++};
   }
 

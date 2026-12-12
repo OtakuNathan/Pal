@@ -325,6 +325,3 @@ class ProductionPorts:
 
     def seal_round(self, turn: str, round_number: int) -> dict[str, Any]:
         return {"point": self._round_host().seal_round(turn, round_number)}
-
-    def cancel_generation(self, generation: int) -> None:
-        self._abandon_draft()

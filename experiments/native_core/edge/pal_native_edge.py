@@ -173,7 +173,6 @@ class Ports(Protocol):
     def queue_reply(self, turn: str, text: str, kind: str) -> str: ...
     def dispatch_delivery(self, reply_id: str, response: Mapping[str, Any]) -> None: ...
     def close_turn(self, turn: str, exit_kind: str, reason: str) -> str: ...
-    def cancel_generation(self, generation: int) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -242,7 +241,7 @@ def _validate_schema() -> None:
 class _Handle:
     value: str
     generation: int
-    kind: str = "other"  # batch | mid_text | terminal
+    kind: str = "other"  # draft | batch | mid_text | terminal
 
 
 @dataclass
@@ -591,7 +590,7 @@ class Session:
     def _register(self, value: Any, generation: int, kind: str = "other") -> str:
         handle = str(value)
         if not handle.isdigit() or int(handle) <= 0:
-            raise SessionFault("schema", "not_applied", "session handle is not a positive id")
+            raise SessionFault("schema", "applied" if self._progress == "crossed" else "not_applied", "session handle is not a positive id")
         self._handles[handle] = _Handle(value=handle, generation=generation, kind=kind)
         return handle
 
@@ -611,10 +610,10 @@ class Session:
         for value, handle in list(self._handles.items()):
             if handle.generation == generation:
                 del self._handles[value]
-        try:
-            self.ports.cancel_generation(generation)
-        except Exception:  # noqa: BLE001 - abandonment is best effort
-            pass
+                if handle.kind == "batch":
+                    self._batches.pop(value, None)
+                elif handle.kind == "draft":
+                    self.ports.abandon(value)
 
     # -------------------------------------------------------------- operations
 
@@ -684,7 +683,9 @@ class Session:
         expected = ("body", "prefix", "tools", "replay", "route")
         missing = [key for key in expected if key not in draft]
         if missing:
-            raise SessionFault("schema", "not_applied", f"generation evidence is missing {missing}")
+            self.ports.abandon(str(draft["handle"]))
+            raise SessionFault("schema", "applied", f"generation evidence is missing {missing}")
+        handle = self._register(str(draft["handle"]), generation, "draft")
         self._emit(
             "provider",
             lambda: self.writer.provider(
@@ -697,7 +698,6 @@ class Session:
                 (),
             ),
         )
-        handle = self._register(str(draft["handle"]), generation)
         return {"status": "ok", "draft": handle}
 
     def _op_accept(self, values: Mapping[str, Any]) -> dict[str, Any]:
@@ -705,6 +705,8 @@ class Session:
         generation = int(values["generation"])
         round_number = int(values["round"])
         draft = self._require(values["draft"], generation, "draft")
+        if draft.kind != "draft":
+            raise SessionFault("stale", "not_applied", "handle is not a generation draft")
         staged = self.ports.accept(draft.value, turn, round_number)
         # Accept's boundary is "staged assistant contribution published as canonical L1".
         self._progress = "crossed"
@@ -713,7 +715,7 @@ class Session:
         if kind == "batch":
             calls = staged.get("calls")
             if not isinstance(calls, list) or not calls or not all(isinstance(c, str) and c for c in calls):
-                raise SessionFault("schema", "not_applied", "accepted batch has no ordered calls")
+                raise SessionFault("schema", "applied", "accepted batch has no ordered calls")
             handle = self._register(str(staged["handle"]), generation, "batch")
             self._batches[handle] = [str(call) for call in calls]
             mid_text = staged.get("mid_text")
@@ -725,7 +727,7 @@ class Session:
         if kind == "answer":
             text_handle = self._register(str(staged["text"]), generation, "terminal")
             return {"status": "ok", "kind": "answer", "text": text_handle}
-        raise SessionFault("schema", "not_applied", f"unknown accepted contribution {kind!r}")
+        raise SessionFault("schema", "applied", f"unknown accepted contribution {kind!r}")
 
     def _op_invoke(self, values: Mapping[str, Any]) -> dict[str, Any]:
         turn = str(values["turn"])

@@ -360,9 +360,10 @@ void test_cancel_before_issue() {
   CHECK(close.unresolved.empty());
 }
 
-void test_cancel_during_execution() {
+void test_cancel_during_execution(bool no_draft) {
   Workspace workspace("cancel-running");
   auto probe = std::make_unique<FakeOwner>();
+  probe->no_draft = no_draft;
   FakeOwner& fake = *probe;
   fake.hold_generate = true;
   auto session = edge::open_session_with_owner(workspace.config(4), std::move(probe));
@@ -381,14 +382,19 @@ void test_cancel_during_execution() {
   CHECK(fault != nullptr);
   if(fault != nullptr) {
     CHECK(fault->kind == FaultKind::cancelled);
-    CHECK(fault->extent == Extent::uncertain);
+    CHECK(fault->extent == (no_draft ? Extent::uncertain : Extent::applied));
   }
   CHECK(fake.await_cancellations(1));
 
   EdgeClose const close = session->close_and_join();
+  if(!no_draft) {
+    CHECK(close.unresolved.empty());
+    CHECK(!fake.saw("accept"));
+    return;
+  }
   // An uncertain cancellation stays diagnosable after teardown.
   CHECK(close.unresolved.size() == 1);
-  CHECK(close.unresolved.front().kind == FaultKind::cancelled);
+  if(!close.unresolved.empty()) CHECK(close.unresolved.front().kind == FaultKind::cancelled);
 }
 
 void test_fixture_gate_rendezvous() {
@@ -528,7 +534,8 @@ int main() {
   test_continuing_text_is_presented_once();
   test_bounded_capacity();
   test_cancel_before_issue();
-  test_cancel_during_execution();
+  test_cancel_during_execution(true);
+  test_cancel_during_execution(false);
   test_fixture_gate_rendezvous();
   test_close_receipt_stages_and_unresolved();
   test_skipped_checkpoint_is_not_a_failed_save();

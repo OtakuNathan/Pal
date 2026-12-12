@@ -129,6 +129,21 @@ exception whose crossing cannot be disproved reports `uncertain`, and only a fai
 provably before the boundary reports `not_applied`. `unsupported` is reserved for a
 production surface that is genuinely unavailable, never for an internal fault.
 
+The isolated edge decides whether a generated handle may be registered
+under the same lock that fences its generation. A queued cancellation
+prevents issue. A completed private draft proves submission even when
+cancellation wins publication. The terminal then carries
+`cancelled/applied` without exposing the draft. A successful result
+without a draft cannot by itself establish submission and remains
+uncertain on abandonment. A typed owner fault retains its own extent.
+
+The Python session drops exactly the matching generation's handles
+and asks the port to discard the staged draft by its handle. The
+existing Portal exception boundary reports a failed disposal separately
+in `EdgeClose.unresolved`. Mandatory turn settlement still runs.
+These are rules for the standalone comparison adapter. The installed
+resident has a separate native dialogue owner.
+
 ## Checks
 
 ```

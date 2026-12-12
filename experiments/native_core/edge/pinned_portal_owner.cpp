@@ -208,8 +208,8 @@ public:
   Reply::Result reply(Reply const& op, Ticket const& t) override { return call_effect(op, t); }
   CloseReceipt close_turn(CloseTurn const& op, Ticket const& t) override { return call_effect(op, t); }
 
-  void cancel_generation(Lease const& lease) noexcept override {
-    best_effort(Method::cancel, [&] { session_->cancel_generation(GenerationId{lease.generation}); });
+  void cancel_generation(Lease const& lease) override {
+    session_call(Method::cancel, [&] { session_->cancel_generation(GenerationId{lease.generation}); });
   }
   void observe_resident(std::string const& fields) override {
     session_call(Method::observe, [&] { session_->observe_resident(fields); });

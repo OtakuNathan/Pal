@@ -23938,3 +23938,36 @@ build/cutover-ci-659cf5c3/check-c4c46a5e/observable237. This replay covers
 the saved evidence, not a newly generated production workload. It cannot
 settle raw causal trace differences or the isolated stop_before_accept
 effect reported unresolved on shutdown. No runtime behavior changed.
+
+### Stage 6 — distinguish provider submission from draft acceptance
+
+The isolated demo adapter replaced every Generate completion racing a
+stop with an uncertain fault. A returned private draft actually proves
+submission. The session now checks cancellation at handle registration,
+preserves typed owner faults, and returns cancelled/applied for a
+submitted, abandoned draft without granting Accept. Without evidence
+the interrupted operation remains uncertain. Disposal is scoped to
+the draft handle and a Portal cleanup failure reaches the shutdown
+report. The external Portal schema and state topology are unchanged.
+This legacy demo binding still uses its existing exception boundary.
+
+Before the change two C++ assertions and two Python cases failed.
+The native edge developer program and independent C++ verifier passed,
+as did 38 Python developer and 19 Python verifier cases. Memcheck on
+the edge developer program freed all 4,605 allocations with zero errors
+and only standard descriptors. This executable uses a test owner.
+The installed iso236 CLI and independent legacy interruption case also
+passed using a local provider. No installed resident code was changed.
+
+The rebuilt demo ran all 13 comparisons against 27874658, verified in
+14 child stderr logs including both restart processes. Before acceptance
+both sides issued one provider request, recorded no tool or outbox
+events and saved the interrupted turn. The native generation terminal
+was cancelled/applied. After acceptance both recorded four tool events,
+no outbox events and an interrupted, closed and saved turn. No run
+reported an unresolved shutdown effect. Raw and projected comparisons
+still exited 1 on every case. The projected differences remain the same
+48 Completion and 35 Messages prompt and prefix pairs without truncation.
+Long-history idle and peak tree PSS were unavailable. See
+build/cutover-ci-659cf5c3/check-c4c46a5e/edge238/final and edge238/edge.valgrind.
+The default plugin graph memory gate remains open. No deployment.

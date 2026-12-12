@@ -187,9 +187,6 @@ class FakePorts:
             raise RuntimeError("settlement failed")
         return self.memory
 
-    def cancel_generation(self, generation):
-        pass
-
 
 class FakeGates:
     def __init__(self, allow=True):
@@ -316,6 +313,50 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(len(provider), 1)
         payload = provider[0][1]
         self.assertEqual(len(payload), 7)  # subject, body, prefix, tools, replay, route, causes
+
+    def test_cancel_only_discards_the_matching_unaccepted_draft(self):
+        session, ports, _, _ = make_session({"provider_frames": [
+            {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+        ]})
+        with patch.object(ports, "abandon") as abandon:
+            draft = call(session, "generate", "turn:1", 1, 1, 1)["draft"]
+            session.cancel_generation(2)
+            abandon.assert_not_called()
+            session.cancel_generation(1)
+            session.cancel_generation(1)
+            abandon.assert_called_once_with(draft)
+            self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, draft)["kind"], "cancelled")
+
+    def test_missing_evidence_after_generate_preserves_submission(self):
+        session, ports, _, _ = make_session({"provider_frames": [
+            {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+        ]})
+        with patch.object(ports, "generate", return_value={"handle": "2"}), patch.object(ports, "abandon") as abandon:
+            fault = call(session, "generate", "turn:1", 1, 1, 1)
+            abandon.assert_called_once_with("2")
+        self.assertEqual((fault["kind"], fault["extent"]), ("schema", "applied"))
+        self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, "2")["kind"], "stale")
+
+    def test_failed_draft_disposal_is_visible_and_fences_accept(self):
+        session, ports, _, _ = make_session({"provider_frames": [
+            {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+        ]})
+        draft = call(session, "generate", "turn:1", 1, 1, 1)["draft"]
+        with patch.object(ports, "abandon", side_effect=RuntimeError("cleanup failed")):
+            with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+                session.cancel_generation(1)
+        self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, draft)["kind"], "cancelled")
+
+    def test_accept_requires_draft_and_preserves_crossed_boundary(self):
+        session, ports, _, _ = make_session()
+        session._register("3", 1, "terminal")
+        with patch.object(ports, "accept") as accept:
+            self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, "3")["kind"], "stale")
+            accept.assert_not_called()
+        session._register("4", 1, "draft")
+        ports.accepted = {"kind": "batch", "calls": []}
+        fault = call(session, "accept", "turn:1", 1, 2, 1, "4")
+        self.assertEqual((fault["kind"], fault["extent"]), ("schema", "applied"))
 
     def test_provider_frame_ordinal_must_match_the_actual_send(self):
         streams = {

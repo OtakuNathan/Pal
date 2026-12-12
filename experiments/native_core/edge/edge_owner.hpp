@@ -83,7 +83,8 @@ public:
 
   // Abandon this unaccepted generation. Never a claim that executing work stopped
   // and never permission to issue another request before it settles.
-  virtual void cancel_generation(Lease const&) noexcept = 0;
+  // The Portal boundary reports failed draft disposal to the edge worker.
+  virtual void cancel_generation(Lease const&) = 0;
 
   // Canonical post-hook native observation, already projected by project_resident.
   // Called only from the owner thread, never from the resident loop.
