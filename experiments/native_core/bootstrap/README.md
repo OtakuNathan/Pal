@@ -3376,7 +3376,10 @@ installed run test covers real dialogue, human control and clean shutdown.
 The ABI 52 live provider path uses the same exclusive management call
 and the same resident loop. Bootstrap grants the channel port only for
 configured installed providers. An ambiguous tool/provider name refuses
-startup. The default socket and passive sinks have no management entry.
+startup. The default socket has no management entry. An eligible passive
+endpoint receives one only from its admitted first-party declaration.
+Its physical join is immediate because there is no listener or ingress.
+The following asynchronous path handles external channel transports.
 The loop acquires an ingress fence for every affected queue, observes
 physical closure through the existing libuv wake and joins the exact
 generation before remounting. It does not run a nested event loop.
@@ -3396,7 +3399,7 @@ command menu. Dynamic plugin controls require independent publication.
 
 ### Installed channel startup preferences
 
-For configured installed providers the cold selector reads
+For configured external providers the cold selector reads
 `plugin_bundles.enabled` in the endpoint inventory transaction. A disabled
 provider keeps detached hub pins for eligible endpoints. No physical
 registration is created and the endpoints are absent from the ready list.

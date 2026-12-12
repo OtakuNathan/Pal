@@ -14,9 +14,12 @@ struct ToolPluginReceipt {
 };
 
 using PluginChangeDone = std::function<void(ToolPluginReceipt)>;
+enum class ChannelOrigin { external, builtin };
 struct ChannelProvider {
   std::string version;
   bool enabled;
+  ChannelOrigin origin = ChannelOrigin::external;
+  bool default_enabled = true;
 };
 struct ChannelPluginPort {
   std::map<std::string, ChannelProvider> providers;

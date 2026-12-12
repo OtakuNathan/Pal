@@ -257,8 +257,8 @@ roster together with the built-in passive `null` declaration, without
 initializing a Python plugin host. The cold configuration projection
 uses the exact endpoint identity, the canonical discard binding
 `/dev/null`, and the native first-party preference reader inside the same
-SQLite read transaction. An explicitly disabled null provider is not
-mounted and is counted as unmounted; malformed preferences are refused.
+SQLite read transaction. An explicitly disabled null provider stays
+unpublished and is counted as unmounted; malformed preferences are refused.
 The built-in preference default is enabled. There must still be a human
 socket, and unsupported active provider kinds remain explicit refusals.
 No endpoint or plugin preference is written by configured startup.
@@ -274,6 +274,17 @@ against group capacity and cannot satisfy the ingress requirement.
 Without the installed declaration the persisted-only behavior is unchanged.
 This default exists in the live directory only. A database-only reader
 will see no new row, unlike the original Python plugin's startup upsert.
+
+With the management facet installed, the same channel owner handles
+`manage_plugin` for that declaration. A disabled plugin retains an
+unpublished directory pin for a valid default or configured endpoint.
+An individually disabled or detached endpoint has no management slot.
+A temporary detach withdraws publication while retaining the pin.
+Attach and reload reuse it through the Hub reconnect and publish actions.
+Neither operation changes persistent settings. Enable and disable use
+the first-party `plugin.enabled:null_channel` setting. The receipt exposes
+the live mount separately from the preference if the write fails.
+No socket is fenced to perform a passive change.
 
 `PhysicalHubMount` owns the common mount pin and joined trace through the
 existing Jacquard HubOwner. The local physical group holds one exclusive

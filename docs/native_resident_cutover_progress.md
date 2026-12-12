@@ -22664,3 +22664,28 @@ Both installed composition regressions passed again. Local socket group
 and channel hub relation and TLC scripts passed including expected mutant
 counterexamples. Cold declaration predicates are exercised by tests.
 Source probe no_known_blockers, release_ready=false. No activation.
+
+### 2026-12-12 — Stage 5 passive provider management
+
+Installed null_channel uses the existing channel change port, first-party
+preference lane and generated Hub detach/reconnect actions. Management is
+available for the default or an eligible persisted sink. Individually
+disabled or detached endpoint rows stay out of management. The mandatory
+socket remains independent. No new state machine, Python provider or
+endpoint database write. Default endpoint persistence and proactive sends
+remain open.
+
+iso158 passed 67 installed language, channel and plugin regressions.
+After moving duplicate detection ahead of sink declaration consumption,
+iso159 passed 17 channel and composition tests including duplicate refusal,
+default and custom endpoints, two restarts each and rejected preference
+writes. Both runs reported three jieba warnings. The local hub driver
+observed the published set and stable pins during a live socket request.
+Local hub and tool execution CTests passed. Plugin management, local
+socket group and channel hub generated relations, TLC runs and expected
+counterexamples passed. Unsuppressed local hub driver Memcheck found
+zero errors and zero definite, indirect or possible loss, with 200 bytes
+reachable in two Lease access allocations. Resident Memcheck remains open.
+
+iso159 binary c19eceaaf4a67209696fdd836e3737c716db2acaf397ae92fbc9ced9a02088ad.
+Source probe no_known_blockers, release_ready=false. No activation.

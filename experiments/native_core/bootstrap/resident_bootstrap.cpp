@@ -1361,6 +1361,7 @@ public:
     std::vector<std::string> channel_ids, sink_ids;
     for(auto const& declaration : declarations.sockets) channel_ids.push_back(declaration.endpoint);
     for(auto const& declaration : declarations.sinks) {
+      if(!declaration.enabled) continue;
       channel_ids.push_back(declaration.endpoint);
       sink_ids.push_back(declaration.endpoint);
     }
@@ -1400,6 +1401,10 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});
           return false;
         }
+        for(auto const& sink : declarations.sinks)
+          if(!sink.installed_version.empty())
+            tool_options.channel_plugins.providers.try_emplace(
+                std::string(sink.provider), ChannelProvider{sink.installed_version, sink.enabled, ChannelOrigin::builtin, sink.default_enabled});
         for(auto const& binding : declarations.external) {
           auto& ids = tool_options.channel_plugins.providers;
           if(std::ranges::any_of(external_factory_.kinds,

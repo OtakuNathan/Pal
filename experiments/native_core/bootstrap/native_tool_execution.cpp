@@ -1177,7 +1177,16 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
       registry.controls.emplace(id, Management::State::Grant{published.mount, host->generation()});
     }
     for(auto const& [id, info] : host->management_->state->channels.providers)
-      host->management_->state->entries.try_emplace(id, Management::Registration{info.enabled, info.enabled, {}, true, {}, {}, info.version});
+      host->management_->state->entries.try_emplace(
+          id, Management::Registration{info.enabled,
+                                       info.enabled,
+                                       {},
+                                       info.default_enabled,
+                                       {},
+                                       {},
+                                       info.version,
+                                       1,
+                                       info.origin == ChannelOrigin::builtin ? pm::Source::first_party : pm::Source::third_party});
   }
   return host;
 }

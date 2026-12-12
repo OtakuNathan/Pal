@@ -368,7 +368,7 @@ void multiple_hubs() {
   auto second = root.path() + "/second.sock";
   {
     b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
-    assert(!owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{"discard"}}}));
+    assert(!owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{"discard", "1.0.0"}}}));
     auto published = owner.hub_view();
     assert(published.code == c::HubCode::ok && published.rows.size() == 3);
     auto sink = std::ranges::find_if(published.rows, [](auto const& row) { return row.identity.endpoint == "discard"; });
@@ -377,6 +377,28 @@ void multiple_hubs() {
     auto fd1 = send_human(root.socket());
     auto one = opening(&loop.loop, owner);
     assert(owner.endpoint(one.envelope.route) == "first");
+    auto check_sink = [&](b::ToolPluginAction action, bool attached, bool changed, std::uint64_t revision) {
+      std::optional<b::ToolPluginReceipt> receipt;
+      owner.change_provider("null_channel", action, [&](b::ToolPluginReceipt result) {
+        assert(!receipt);
+        receipt.emplace(std::move(result));
+      });
+      assert(receipt && receipt->ok && receipt->attached == attached && receipt->changed == changed && receipt->generation == revision);
+      auto view = owner.hub_view();
+      assert(view.code == c::HubCode::ok && view.rows.size() == (attached ? 3u : 2u));
+      assert((std::ranges::find(view.rows, sink->pin, &c::HubDirectoryRow::pin) != view.rows.end()) == attached);
+      for(auto const& row : view.rows) {
+        auto prior = std::ranges::find(published.rows, row.pin, &c::HubDirectoryRow::pin);
+        assert(prior != published.rows.end());
+        assert(row.lifecycle.value.published && row.lifecycle.value.transport);
+        assert(row.lifecycle.value.state == c::HubState::Attached);
+      }
+      assert(owner.endpoint(one.envelope.route) == "first");
+    };
+    check_sink(b::ToolPluginAction::detach, false, true, 2);
+    check_sink(b::ToolPluginAction::detach, false, false, 2);
+    check_sink(b::ToolPluginAction::attach, true, true, 3);
+    check_sink(b::ToolPluginAction::reload, true, true, 4);
     auto invalid = one.envelope.route;
     invalid.scope = std::numeric_limits<std::uint64_t>::max();
     assert(!owner.endpoint(invalid));

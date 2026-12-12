@@ -30,6 +30,7 @@ struct NativeToolExecutionHost::Management {
     std::set<std::string> suspended_by{};
     std::string channel_version{};
     std::uint64_t channel_revision = 1;
+    pm::Source source = pm::Source::first_party;
   };
   struct Transaction {
     std::string id, target;
@@ -210,8 +211,9 @@ struct NativeToolExecutionHost::Management {
   }
   void submit_preference(std::optional<bool> desired) const {
     auto& tx = *state->current;
+    auto const& entry = state->entries.find(tx.id)->second;
     auto code = state->host->submit_lane<Preference, PreferenceReply>(
-        {state->database, tx.id, desired, state->entries.find(tx.id)->second.default_enabled, state->entries.find(tx.id)->second.channel_version},
+        {state->database, tx.id, desired, entry.default_enabled, entry.source == pm::Source::third_party ? entry.channel_version : std::string{}},
         [port = continuation](PreferenceReply reply) { port->preference_result(std::move(reply)); });
     if(code != Enqueue::queued) preference_result({{pd::Code::unavailable}, {}, SQLITE_ABORT});
   }
@@ -566,8 +568,7 @@ struct NativeToolExecutionHost::Management {
                                   : action == ToolPluginAction::disable ? pm::Mode::disable
                                                                         : pm::Mode::reload,
                                   tx.id,
-                                  {channel ? pm::Source::third_party : pm::Source::first_party, false, entry.enabled, entry.attached, entry.attached, false,
-                                   !entry.enabled, channel}}));
+                                  {entry.source, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled, channel}}));
     return Enqueue::queued;
   }
 };

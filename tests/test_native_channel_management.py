@@ -246,12 +246,18 @@ def test_channel_cannot_retire_own_reply_and_sibling_ingress_resumes():
 @pytest.mark.parametrize("case,expected", [
     ("absent", []), ("default", ["null"]), ("plugin_disabled", []),
     ("disabled", []), ("detached", []), ("custom", ["previous-sink"]),
-    ("collision", None), ("wrong_port", None), ("capacity", None),
+    ("collision", None), ("wrong_port", None), ("capacity", None), ("duplicate", None),
 ])
 def test_installed_passive_channel_defaults(case, expected):
     def configure(root, conn):
         if case == "plugin_disabled":
             conn.execute("INSERT INTO pal_runtime_settings VALUES('plugin.enabled:null_channel','false','fixture')")
+        if case == "duplicate":
+            conn.execute("INSERT INTO pal_runtime_settings VALUES('plugin.enabled:null_channel','false','fixture')")
+            for name, target in (("null", "/dev/null"), ("other", "/dev/other")):
+                conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    name, "null", target, 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None,
+                ))
         if case == "capacity":
             for index in range(63):
                 conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
@@ -281,7 +287,7 @@ def test_installed_passive_channel_defaults(case, expected):
             package_fixture=broken if case == "wrong_port" else None,
         )
         if expected is None:
-            code = {"collision": 4, "wrong_port": 5, "capacity": 3}[case]
+            code = {"collision": 4, "wrong_port": 5, "capacity": 3, "duplicate": 3}[case]
             with pytest.raises(AssertionError, match=rf"pal-native startup error: .*'channel_code': {code}\b"):
                 with service:
                     pytest.fail("Invalid passive declaration mounted")
@@ -291,3 +297,80 @@ def test_installed_passive_channel_defaults(case, expected):
                 assert event["channel_endpoints"] == ["fixture-socket", *expected]
         with sqlite3.connect(root / "pal.sqlite3") as conn:
             assert list(conn.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id")) == before
+
+
+@pytest.mark.parametrize("endpoint", ["null", "custom-sink"])
+def test_installed_passive_channel_management(endpoint):
+    pending = []
+    requests = []
+
+    def configure(root, conn):
+        if endpoint != "null":
+            conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                endpoint, "null", "/dev/null", 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None,
+            ))
+
+    def respond(req):
+        n = len(requests)
+        requests.append(req)
+        if pending:
+            return _tool_calls_reply(f"op{n}", [(f"call{n}", "call_tool", {
+                "alias": "manage_plugin", "arguments": {"name": "null_channel", "operation": pending.pop()},
+            })])
+        return _text_reply(f"done{n}", "Checked.")
+
+    def manage(operation, attached, generation, *, ok=True):
+        n = len(requests)
+        pending.append(operation)
+        frames = _send_socket_turn(root / "pal.sock", "Manage passive channel", f"passive-{n}")
+        assert "Checked." in str(frames), frames
+        result = next(m for m in requests[n+1]["messages"] if m.get("tool_call_id") == f"call{n}")
+        text = _message_texts({"messages": [result]})
+        assert ('"status":"ok"' if ok else '"status":"error"') in text, text
+        assert f'"attached":{json.dumps(attached)}' in text, text
+        assert f'"generation":{generation}' in text, text
+        return text
+
+    def preference():
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            assert conn.execute("SELECT endpoint_id FROM channel_endpoints WHERE channel_kind='null'").fetchall() == (
+                [] if endpoint == "null" else [(endpoint,)])
+            return conn.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='plugin.enabled:null_channel'").fetchone()
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            event = {}
+            with installed_services(root, url, management=True, passive_plugins=("null_channel",),
+                                    channel_fixture=configure, ready_event=event):
+                assert event["passive_channel_endpoints"] == [endpoint]
+                manage("attach", True, 1)
+                assert '"logical_unload_committed":true' in manage("reload", True, 2)
+                manage("detach", False, 3)
+                manage("detach", False, 3)
+                manage("attach", True, 4)
+                assert preference() is None
+                assert '"enabled":false' in manage("disable", False, 5)
+                assert preference() == ("false",)
+            with installed_services(root, url, restart=True, ready_event=event):
+                assert event["passive_channel_endpoints"] == []
+                assert "disabled" in manage("attach", False, 1, ok=False)
+                assert '"enabled":true' in manage("enable", True, 2)
+                assert preference() == ("true",)
+            with installed_services(root, url, restart=True, ready_event=event):
+                assert event["passive_channel_endpoints"] == [endpoint]
+                manage("reload", True, 2)
+                with sqlite3.connect(root / "pal.sqlite3") as conn:
+                    conn.execute("""CREATE TRIGGER refuse BEFORE INSERT ON pal_runtime_settings
+                                    WHEN NEW.setting_key='plugin.enabled:null_channel'
+                                    BEGIN SELECT RAISE(ABORT, 'private diagnostic'); END""")
+                failure = manage("disable", False, 3, ok=False)
+                assert "preference write failed" in failure and "private diagnostic" not in failure
+                assert '"logical_unload_committed":true' in failure
+                assert preference() == ("true",)
+                manage("attach", True, 4)
+            assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()

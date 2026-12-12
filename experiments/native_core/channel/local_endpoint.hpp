@@ -22,6 +22,9 @@ using LocalSocketPlan = std::vector<LocalSocketDeclaration>;
 // Detached cold declarations, before any adapter acquires authority.
 struct NullSinkDeclaration {
   std::string endpoint;
+  static constexpr std::string_view provider = "null_channel";
+  std::string installed_version{};
+  bool enabled = true, default_enabled = true;
 };
 // An explicitly supplied adapter declaration, not a discovered network target.
 struct ExternalChannelKind {

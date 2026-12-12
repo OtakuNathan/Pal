@@ -32,6 +32,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
   std::optional<bool> sink_enabled;
   namespace plugins = config::plugins;
   bool default_sink = false;
+  NullSinkDeclaration sink{"null"};
   if(installed) {
     for(auto const& item : (*installed)->rows) {
       auto const& plugin = item.manifest;
@@ -45,7 +46,10 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
       if(auto* failure = std::get_if<plugins::Fault>(&preference)) return LocalSelectionFailure{C::storage, failure->sqlite_code};
       sink_enabled = !item.removal_pending && std::get<plugins::Preference>(preference).enabled.value_or(plugin.enabled_default);
       if(*sink_enabled != (item.enabled && !item.removal_pending)) return LocalSelectionFailure{C::provider_registration};
-      if(!*sink_enabled) continue;
+      if(item.removal_pending) continue;
+      sink.installed_version = plugin.version;
+      sink.enabled = *sink_enabled;
+      sink.default_enabled = plugin.enabled_default;
       // A persisted declaration, including a detached or disabled one, always wins.
       // Never alias a different endpoint occupying the reserved identity.
       default_sink = true;
@@ -135,6 +139,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
       continue;
     }
     if(row.kind == "null") {
+      if(!selected.sinks.empty()) return LocalSelectionFailure{C::ambiguous};
       // The built-in provider's declared default is enabled. Read the
       // existing exact first-party preference in this same transaction.
       if(!sink_enabled.has_value()) {
@@ -144,7 +149,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
       }
       if(!*sink_enabled) {
         ++selected.unmounted;
-        continue;
+        if(sink.installed_version.empty()) continue;
       }
     }
     if(selected.sockets.size() + selected.sinks.size() + selected.external.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
@@ -160,15 +165,18 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
       if(!bindings.insert(*binding.value).second) return LocalSelectionFailure{C::ambiguous};
     }
     if(row.kind == "null" && *binding.value != "/dev/null") return LocalSelectionFailure{C::binding};
-    if(row.kind == "null" && !selected.sinks.empty()) return LocalSelectionFailure{C::ambiguous};
     if((code = sqlite3_step(statement)) != SQLITE_DONE) return LocalSelectionFailure{C::storage, code};
     if((code = sqlite3_finalize(query.release())) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
     if(row.kind == "socket") selected.sockets.push_back({root, std::move(row.id), std::move(*binding.value), 0});
-    else selected.sinks.push_back({std::move(row.id)});
+    else {
+      sink.endpoint = std::move(row.id);
+      selected.sinks.push_back(std::move(sink));
+    }
   }
   if(default_sink) {
     if(selected.sockets.size() + selected.external.size() >= max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
-    selected.sinks.push_back({"null"});
+    if(!sink.enabled) ++selected.unmounted;
+    selected.sinks.push_back(std::move(sink));
   }
   if(selected.sockets.empty() && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::enabled)) return LocalSelectionFailure{C::missing};
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};

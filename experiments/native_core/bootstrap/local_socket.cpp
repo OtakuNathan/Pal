@@ -1130,8 +1130,17 @@ class LocalHumanSocket::Impl {
   // handle. Its immediate physical receipts use the same mount contract.
   struct NullSlot {
     channel::PhysicalHubMount hub;
+    bool manageable = false;
+    [[nodiscard]] bool settled(Directory const& directory) const noexcept {
+      if(hub.admitted(directory)) return true;
+      auto facts = hub.lifecycle(directory);
+      return manageable && facts.code == C::ok && !facts.ticket && facts.value.state == channel::HubState::Detached && !facts.value.published &&
+             !facts.value.transport;
+    }
     [[nodiscard]] std::optional<LocalHubFailure> start(Directory& directory, channel::NullSinkDeclaration declaration) {
-      if(auto fault = hub.begin(directory, {std::move(declaration.endpoint), "null_channel", "null", "/dev/null"}, true)) return fault;
+      manageable = !declaration.installed_version.empty();
+      if(auto fault = hub.begin(directory, {std::move(declaration.endpoint), std::string(declaration.provider), "null", "/dev/null"}, true)) return fault;
+      if(!declaration.enabled) return hub.detach(directory, true);
       return hub.publish(directory, true);
     }
     [[nodiscard]] LocalHubCloseReceipt close(Directory& directory) {
@@ -1172,7 +1181,7 @@ class LocalHumanSocket::Impl {
   [[nodiscard]] bool admitted() const noexcept {
     return on_owner() && !factory_retired_ && !transport_fault_ && !slots_.empty() &&
            std::ranges::all_of(slots_, [&](auto const& slot) { return !slot->transport || slot->admitted(directory_); }) &&
-           std::ranges::all_of(sinks_, [&](auto const& sink) { return sink->hub.admitted(directory_); });
+           std::ranges::all_of(sinks_, [&](auto const& sink) { return sink->settled(directory_); });
   }
   [[nodiscard]] Slot* select(HumanReplyRoute route) const noexcept {
     auto index = route.scope >> human_scope_bits;
@@ -1442,6 +1451,32 @@ public:
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone done) {
     if(!done) return;
     if(!on_owner()) return done({false, false, false, false, 0, "Channel provider requires its owner loop"});
+    if(id == channel::NullSinkDeclaration::provider && !sinks_.empty() && sinks_.front()->manageable) {
+      auto& hub = sinks_.front()->hub;
+      auto& revision = revisions_.try_emplace(id, 1).first->second;
+      const bool active = hub.admitted(directory_);
+      if(changing_ || !admitted() || cleanup_failed_.contains(id) || action == ToolPluginAction::enable || action == ToolPluginAction::disable)
+        return done({false, false, false, active, revision, "Passive channel unavailable"});
+      if((active && action == ToolPluginAction::attach) || (!active && action == ToolPluginAction::detach))
+        return done({true, false, false, active, revision, {}});
+      // No listener, routes or outstanding deliveries. Only the Hub owns publication.
+      if(active) {
+        hub.begin_close(directory_, true);
+        if(hub.detach(directory_, true)) {
+          cleanup_failed_.insert(id);
+          const bool attached = hub.admitted(directory_);
+          if(!attached) ++revision;
+          return done({false, !attached, !attached, attached, revision, "Passive channel withdrawal failed"});
+        }
+      }
+      bool attach = action != ToolPluginAction::detach;
+      if(attach && (hub.reconnect(directory_) || hub.publish(directory_, true))) {
+        cleanup_failed_.insert(id);
+        if(active) ++revision;
+        return done({false, active, active, false, revision, "Passive channel publication failed"});
+      }
+      return done({true, true, active, attach, ++revision, {}});
+    }
     std::vector<std::size_t> members;
     for(std::size_t i = 0; i < slots_.size(); ++i)
       if(slots_[i]->declaration && slots_[i]->declaration->provider == id) members.push_back(i);
