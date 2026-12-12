@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
-from functools import partial
+from dataclasses import dataclass, field, replace
+from copy import deepcopy
 import asyncio
 import importlib
 import inspect
 import json
+import logging
 from pathlib import Path
 import stat
 import threading
@@ -128,10 +129,11 @@ FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
 FacetApprovalPolicy = Callable[[FacetToolDescriptor, dict[str, Any], dict[str, Any]], bool]
 
 
-@dataclass
+@dataclass(frozen=True)
 class _RegisteredTool:
     descriptor: FacetToolDescriptor
     handler: FacetToolHandler
+    approval_policy: FacetApprovalPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -153,7 +155,6 @@ class _RootToolSession:
     generation: int = 1
     expose_discovery_builtins: bool = False
     tools: dict[str, _RegisteredTool] = field(default_factory=dict)
-    approval_policy: FacetApprovalPolicy | None = None
     lifecycle_events: deque[tuple[int, str]] = field(default_factory=lambda: deque(maxlen=256))
     deliveries: dict[str, FacetDeliveryHandle] = field(default_factory=dict)
     # The turns this facet has begun and not ended, and the scope it files a turn's data under.
@@ -200,21 +201,6 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     if not isinstance(modules, list):
         raise ValueError("native_tool_providers.json 'modules' must be a list")
 
-    def register(entry: str, descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
-        if descriptor.mode not in {"direct", "indirect"}:
-            raise ValueError("invalid tool visibility")
-        if descriptor.inspect_registry and (
-            entry != "pal.execution.native_tools" or descriptor.requires_approval
-            or descriptor.provider_id != "builtin:execution" or descriptor.mode != "indirect"
-        ):
-            raise ValueError("invalid native registry inspection owner")
-        if descriptor.alias in session.tools:
-            raise ValueError(f"duplicate tool alias: {descriptor.alias}")
-        session.tools[descriptor.alias] = _RegisteredTool(descriptor=descriptor, handler=handler)
-
-    def set_approval_policy(policy: FacetApprovalPolicy) -> None:
-        session.approval_policy = policy
-
     for entry in modules:
         if not isinstance(entry, str) or not entry.strip():
             raise ValueError("invalid provider module name in native_tool_providers.json")
@@ -222,17 +208,63 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         fn = getattr(mod, "register_native_tools", None)
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} missing register_native_tools")
-        result = fn(partial(register, entry.strip()), session.root, set_approval_policy)
-        closer = result.close if isinstance(result, FacetToolSession) else result
-        if callable(closer):
-            session.close_callbacks.append(closer)
-        if isinstance(result, FacetToolSession):
-            for alias, record in result.search_records.items():
-                if alias not in session.tools:
-                    raise ValueError(f"search record for an unregistered tool: {alias}")
-                if alias in session.search_records:
-                    raise ValueError(f"duplicate search record: {alias}")
-                session.search_records[alias] = dict(record)
+        _mount_provider(session, entry.strip(), fn)
+
+
+def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any]) -> None:
+    owner = threading.get_ident()
+    active = True
+    pending: dict[str, tuple[FacetToolDescriptor, FacetToolHandler]] = {}
+    policy: FacetApprovalPolicy | None = None
+
+    def check_scope() -> None:
+        if not active or threading.get_ident() != owner:
+            raise RuntimeError("outside provider registration scope")
+
+    def register(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+        check_scope()
+        if type(descriptor) is not FacetToolDescriptor or not callable(handler):
+            raise ValueError("invalid tool registration")
+        if type(descriptor.requires_approval) is not bool or type(descriptor.inspect_registry) is not bool:
+            raise ValueError("invalid tool authority flags")
+        if descriptor.mode not in {"direct", "indirect"}:
+            raise ValueError("invalid tool visibility")
+        if descriptor.inspect_registry and (
+            entry != "pal.execution.native_tools" or descriptor.requires_approval
+            or descriptor.provider_id != "builtin:execution" or descriptor.mode != "indirect"
+        ):
+            raise ValueError("invalid native registry inspection owner")
+        if descriptor.alias in pending:
+            raise ValueError(f"duplicate tool alias: {descriptor.alias}")
+        snapshot = replace(
+            descriptor, input_schema=json.loads(json.dumps(descriptor.input_schema, allow_nan=False)),
+            tags=tuple(descriptor.tags),
+        )
+        pending[descriptor.alias] = (snapshot, handler)
+
+    def set_approval_policy(value: FacetApprovalPolicy) -> None:
+        nonlocal policy
+        check_scope()
+        if not callable(value) or policy is not None:
+            raise ValueError("invalid or duplicate approval policy")
+        policy = value
+
+    try:
+        result = fn(register, session.root, set_approval_policy)
+    finally:
+        active = False
+    closer = result.close if isinstance(result, FacetToolSession) else result
+    if callable(closer):
+        session.close_callbacks.append(closer)
+    if pending.keys() & session.tools.keys():
+        raise ValueError("duplicate tool alias across providers")
+    if isinstance(result, FacetToolSession):
+        for alias, record in result.search_records.items():
+            if alias not in pending:
+                raise ValueError(f"search record outside provider: {alias}")
+            session.search_records[alias] = json.loads(json.dumps(dict(record)))
+    for alias, (descriptor, handler) in pending.items():
+        session.tools[alias] = _RegisteredTool(descriptor, handler, policy)
 
 
 def open_tool_facet(root: str) -> int:
@@ -243,12 +275,13 @@ def open_tool_facet(root: str) -> int:
         session = _RootToolSession(root=Path(key))
         try:
             _load_declared_providers(session)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).error("Native tool registration failed (%s)", type(exc).__name__)
             for closer in reversed(session.close_callbacks):
                 try:
                     closer()
-                except Exception:
-                    pass
+                except Exception as cleanup:
+                    logging.getLogger(__name__).error("Native tool rollback failed (%s)", type(cleanup).__name__)
             return 1
         _SESSIONS[key] = session
         return 0
@@ -330,9 +363,9 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     # Preserve existing authorization & approval boundary before executing handler!
     if registered.descriptor.requires_approval:
         approved = False
-        if session.approval_policy is not None:
+        if registered.approval_policy is not None:
             try:
-                approved = bool(session.approval_policy(registered.descriptor, parsed_args, context))
+                approved = registered.approval_policy(deepcopy(registered.descriptor), deepcopy(parsed_args), dict(context)) is True
             except Exception:
                 approved = False
         if not approved:

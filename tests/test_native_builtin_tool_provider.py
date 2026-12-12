@@ -358,3 +358,81 @@ def test_invalid_provider_manifest_never_becomes_an_empty_or_expanded_surface(tm
         path.write_text('{"expose_discovery_builtins":"false"}', encoding="utf-8")
     assert facet.open_tool_facet(str(tmp_path)) == 1
     assert json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"] is False
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_registration_scope_and_approval_are_provider_local(tmp_path, monkeypatch, reverse):
+    from types import ModuleType
+
+    calls = []
+    callbacks = {}
+    policies = {"deny": False, "absent": None, "truthy": "no", "allow": True}
+
+    def provider(name, decision):
+        module = ModuleType(name)
+
+        def mount(register, root, set_policy):
+            descriptor = FacetToolDescriptor(name, name, name, {"type": "object"}, requires_approval=True)
+
+            def invoke(args, context):
+                calls.append((name, args))
+                return facet.FacetToolOutcome(True, "approved")
+
+            def policy(desc, args, context):
+                args["nested"].clear()
+                return decision
+
+            register(descriptor, invoke)
+            if decision is not None:
+                set_policy(policy)
+            callbacks[name] = (register, set_policy, descriptor, invoke)
+
+        module.register_native_tools = mount
+        return module
+
+    for name, decision in policies.items():
+        monkeypatch.setitem(sys.modules, name, provider(name, decision))
+    modules = list(policies)
+    if reverse:
+        modules.reverse()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
+    root = str(tmp_path)
+    assert facet.open_tool_facet(root) == 0
+    try:
+        register, set_policy, descriptor, invoke = callbacks["absent"]
+        with pytest.raises(RuntimeError):
+            register(descriptor, invoke)
+        with pytest.raises(RuntimeError):
+            set_policy(lambda *_: True)
+        for name in modules:
+            reply = facet.invoke_tool_facet(root, ("turn", name, name, name, '{"nested":[1]}', "direct", 0, 0, 1))
+            if name == "allow":
+                assert reply[1]
+            else:
+                assert reply[-1] == ("rejected", "not_started", "do_not_retry")
+        assert calls == [("allow", {"nested": [1]})]
+    finally:
+        facet.close_tool_facet(root)
+
+
+def test_foreign_search_record_rolls_back_both_mounts(tmp_path, monkeypatch):
+    from types import ModuleType
+
+    closed = []
+    first = ModuleType("first_mount")
+    second = ModuleType("second_mount")
+
+    def mount(register, root, set_policy):
+        register(FacetToolDescriptor("one", "one", "one", {}), lambda *_: None)
+        return lambda: closed.append("first")
+
+    first.register_native_tools = mount
+    second.register_native_tools = lambda *_: facet.FacetToolSession(lambda: closed.append("second"), {"one": {}})
+    for module in (first, second):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": ["first_mount", "second_mount"]}))
+    assert facet.open_tool_facet(str(tmp_path)) == 1
+    assert closed == ["second", "first"]
+    assert not json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"]
