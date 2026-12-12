@@ -19,7 +19,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar, cast
 from uuid import uuid4
 
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION
@@ -44,6 +44,7 @@ from pal.plugins_builtin.native_tool_support import mount_native_tool_provider
 from pal.shared import (
     INTROSPECTION_NAMESPACE,
     OPERATION_NAMESPACE,
+    CapabilityActionBlueprint,
     IntrospectionCall,
     IntrospectionResult,
     capability_node,
@@ -191,10 +192,17 @@ def _workspace_write_guard(workspace: Mapping[str, Any] | None, file_path: str) 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 
-def _inherit_action(source: Any) -> Callable[[_F], _F]:
+class _DeclaredAction(Protocol):
+    __capability_action_blueprints__: list[CapabilityActionBlueprint]
+
+
+def _inherit_action(source: Callable[..., Any]) -> Callable[[_F], _F]:
     """Copy @capability_action blueprints onto a thin override without changing its type."""
     def decorate(fn: _F) -> _F:
-        setattr(fn, "__capability_action_blueprints__", list(getattr(source, "__capability_action_blueprints__", ())))
+        declared = cast(_DeclaredAction, source).__capability_action_blueprints__
+        if not declared:
+            raise ValueError("native override requires a declared capability action")
+        cast(_DeclaredAction, fn).__capability_action_blueprints__ = list(declared)
         return fn
 
     return decorate

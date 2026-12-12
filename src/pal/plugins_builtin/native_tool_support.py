@@ -206,7 +206,7 @@ def _facet_handler(
                 result = run_async(result)
         except ToolRejectedError as exc:
             hint, _ = resolve_failure_guidance(
-                handler_recovery_hint=str(getattr(exc, "recovery_hint", "") or ""),
+                handler_recovery_hint=exc.recovery_hint,
                 handler_affordances=list(exc.affordances),
                 declared_failure_next_steps=record.guidance.failure_next_steps,
             )

@@ -97,7 +97,7 @@ def _outcome_from_result(result: ToolExecutionResult) -> FacetToolOutcome:
     structured = dict(result.structured) if isinstance(result.structured, Mapping) else None
     if not content and structured is not None:
         content = json.dumps(structured, ensure_ascii=False, sort_keys=True)
-    status = "ok" if result.ok else str(getattr(result.status, "value", result.status) or "error")
+    status = "ok" if result.ok else (result.status or "error")
     return FacetToolOutcome(
         ok=bool(result.ok),
         content=content or ("ok" if result.ok else "role tool failed"),
@@ -142,9 +142,8 @@ def _dispatch_role_tool(
         )
     if inspect.isawaitable(result):
         if run_async is None:
-            close = getattr(result, "close", None)
-            if callable(close):
-                close()
+            if inspect.iscoroutine(result):
+                result.close()
             return FacetToolOutcome(
                 ok=False,
                 status="error",
