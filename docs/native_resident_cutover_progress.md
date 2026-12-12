@@ -21751,3 +21751,45 @@ was being replaced and 10 socket length refusals under a long TMPDIR.
 The Manager fixtures now allocate short private directories explicitly
 and retain the separate excessive-path rejection case. 26 tests passed
 with a deliberately long TMPDIR. No production path limit changed.
+
+### 2026-12-12 — Installed image evidence and test fixtures
+
+The Linux workload now checks actual mapped images after the turns,
+including filesystem identity and hashes. Four text turns issued four
+requests. Four read-file turns issued eight requests and exercised twelve
+tool calls. Checkpoint round trips in both directions and interrupted
+publication and shutdown checks passed. Unsuppressed Memcheck still exits
+91 on the decorated tool path with the previously isolated Pydantic losses.
+The bare Portal receipt no longer imports Pydantic. This is a narrower
+import boundary only.
+
+The four-batch snapshot at 659cf5c3 exposed missing model test images
+and a role fixture that assumed a particular build location. Core A
+had 4,945 passes, four skips and three failures. Core B had 4,105 passes,
+five skips and three failures. With the missing fixtures built, focused
+runs passed 424 and 100 checks. The clean out-of-tree role run passed
+44 after the language binding fix. The Portal fixture aggregate includes
+the transitional extension and test-only images. Bunshin A had 2,575 passes
+and 99 skips. Repeating prompt IR and stagnation checks with the standalone
+drivers passed 106 checks without skips. The original batch results stand.
+Bunshin B passed 2,173 with 16 skips, including the separate sink and
+performance gates. Total across this snapshot was 13,798 passed, six
+failed and 124 skipped.
+
+### 2026-12-12 — Independent LSP service attachment
+
+The installed ABI 40 executable resolved the enabled LSP declaration
+through the service-only Portal mount. A private socket turn inspected
+status and rescanned through one child Manager with unchanged direct
+tool declarations. The model peer was offline. The service has no
+Bunshin event producer or reply reader. Borrowers cannot replace an
+existing Manager. A failed later registration unwinds the child.
+A malformed server configuration stayed diagnosable and could be fixed
+without reopening the service. A mismatched rescan PID produced an
+unknown effect requiring reconciliation.
+
+11 focused native CTests passed. The rebuilt isolated wheel passed 183
+focused LSP, Bunshin, tool and boundary checks with three dependency
+warnings. The source inventory found no known blockers. This does not
+cover a real language server workspace, external activation, or the
+full release gates.

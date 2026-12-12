@@ -174,6 +174,7 @@ class FacetToolSession:
 class _RootToolSession:
     root: Path
     owned_provider: str = ""
+    service_providers: tuple[str, ...] = ()
     generation: int = 1
     expose_discovery_builtins: bool = False
     tools: dict[str, _RegisteredTool] = field(default_factory=dict)
@@ -226,16 +227,24 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     if not isinstance(modules, list):
         raise ValueError("native_tool_providers.json 'modules' must be a list")
 
+    if any(not isinstance(entry, str) or not entry.strip() for entry in modules):
+        raise ValueError("invalid provider module name in native_tool_providers.json")
+    modules = [entry.strip() for entry in modules]
+    if len(set(modules)) != len(modules):
+        raise ValueError("duplicate provider module")
     for entry in modules:
-        if not isinstance(entry, str) or not entry.strip():
-            raise ValueError("invalid provider module name in native_tool_providers.json")
-        mod = importlib.import_module(entry.strip())
+        mod = importlib.import_module(entry)
         # Only the exact installed provider selected by bootstrap can own
         # its runtime. Evaluation and ordinary discovery borrow existing ports.
-        fn = mod.register_owned_native_tools if entry.strip() == session.owned_provider else mod.register_native_tools
+        if entry == session.owned_provider:
+            fn = mod.register_owned_native_tools
+        elif entry in session.service_providers:
+            fn = mod.register_service_native_tools
+        else:
+            fn = mod.register_native_tools
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} has an invalid registration function")
-        _mount_provider(session, entry.strip(), fn)
+        _mount_provider(session, entry, fn)
 
 
 def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any]) -> None:
@@ -343,12 +352,17 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader)
 
 
-def open_tool_facet(root: str, owned_provider: str = "") -> int:
+def open_tool_facet(root: str, owned_provider: str = "", service_providers: tuple[str, ...] = ()) -> int:
+    if (type(service_providers) is not tuple
+            or any(type(name) is not str or not name or name != name.strip() for name in service_providers)
+            or len(set(service_providers)) != len(service_providers) or owned_provider in service_providers):
+        return 1
     key = _canonical_root(root)
     with _LOCK:
         if key in _SESSIONS:
-            return 0 if _SESSIONS[key].owned_provider == owned_provider else 1
-        session = _RootToolSession(root=Path(key), owned_provider=owned_provider)
+            current = _SESSIONS[key]
+            return 0 if (current.owned_provider, current.service_providers) == (owned_provider, service_providers) else 1
+        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, service_providers=service_providers)
         try:
             _load_declared_providers(session)
         except Exception as exc:

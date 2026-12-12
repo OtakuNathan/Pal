@@ -115,6 +115,7 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<DialogueTextSink> retired_sink_;
   bool review_active_ = false;
   bool bunshin_declared_ = false;
+  ToolServiceProviders tool_services_;
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
   std::function<View()> resident_view_;
@@ -1205,6 +1206,12 @@ public:
                m.version == "0.1.0" && m.requires_plugins.empty() && m.requires_ports == std::vector<std::string>{"core:control"} && m.channel_types.empty() &&
                !m.native_memory;
       });
+      for(auto const& row : owners->declarations.rows) {
+        auto const& m = row.manifest;
+        if(row.enabled && !row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "lsp" && m.module == "lsp" &&
+           m.version == "0.1.0" && m.requires_plugins.empty() && m.requires_ports.empty() && m.channel_types.empty() && !m.native_memory)
+          tool_services_.modules.emplace_back("pal.plugins_builtin.lsp.native_tools");
+      }
       if(ready.language) {
         language_.emplace(std::move(*ready.language));
         external_factory_.kinds = std::move(language_->kinds);
@@ -1392,7 +1399,8 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_unavailable"}});
           return false;
         }
-        auto scope = ports->create_tool_facet(root_, ToolFacetMount{bunshin_declared_ ? "pal.plugins_builtin.bunshin.native_tools" : ""});
+        auto scope =
+            ports->create_tool_facet(root_, ToolFacetMount{bunshin_declared_ ? "pal.plugins_builtin.bunshin.native_tools" : "", std::move(tool_services_)});
         if(!scope.facet || !scope.retirement) {
           report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
           return false;

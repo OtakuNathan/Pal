@@ -3080,3 +3080,25 @@ at submission. A stale source leaves the human decision recorded with no
 provider write. The Telegram deployment tests use a private preloaded
 Manager outbox, a real isolated executable, the offline SDK and an
 independent legacy handler for the source hash and normalized content.
+
+### Service attachments and LSP
+
+Physical language ABI 40 passes a tuple of eligible service modules to
+`open_tool_facet` alongside the separate Bunshin delivery owner. Service
+registration takes only the ordinary registration, root and approval
+arguments. It cannot publish a task event source or capture the reply route.
+
+To mount LSP, enable its installed first-party plugin and include
+`pal.plugins_builtin.lsp.native_tools` in the `modules` list in
+`config/native_tool_providers.json`. This requires a matched executable
+and language image. The resident attachment starts a separate LSP Manager.
+All ten aliases use indirect discovery and invocation. Ordinary discovery
+can borrow eight query aliases from an existing Manager. It cannot rescan,
+prepare a workspace, launch or replace the Manager. An occupied endpoint
+blocks ownership, including stale endpoint entries. Check the existing
+Manager before recovering a stale entry.
+
+The installed regression in `tests/test_native_lsp_tools.py` uses
+`PAL_NATIVE_RELEASE_TEST_PREFIX`, a private root, a local socket and an
+offline model peer. It verifies that the same Manager handles the turn
+and that its endpoint disappears on shutdown.

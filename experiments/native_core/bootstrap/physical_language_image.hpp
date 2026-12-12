@@ -18,8 +18,13 @@ struct EmbeddingScope {
   std::unique_ptr<memory::embedding_resume::Facet> facet;
   std::unique_ptr<EmbeddingRetirement> retirement;
 };
+// A service owner has no turn delivery or task-event authority.
+struct ToolServiceProviders {
+  std::vector<std::string> modules;
+};
 struct ToolFacetMount {
   std::string owned_provider;
+  ToolServiceProviders services{};
 };
 class LanguagePortFactory {
 public:
@@ -35,7 +40,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 39;
+inline constexpr std::uint32_t physical_language_abi = 40;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

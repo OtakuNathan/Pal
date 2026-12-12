@@ -20,6 +20,16 @@ namespace portal {
 namespace {
 using Backend = py_backend;
 using Ref = Backend::object_ref;
+PyObject* string_tuple(Backend::context_t& ctx, std::vector<std::string> values) {
+  Ref items(PyTuple_New(static_cast<Py_ssize_t>(values.size())), Backend::ref_policy::owned);
+  if(!items) return nullptr;
+  for(std::size_t i = 0; i < values.size(); ++i) {
+    auto* item = Backend::converter<std::string>::to(ctx, std::move(values[i]));
+    if(!item) return nullptr;
+    PyTuple_SET_ITEM(items.get(), static_cast<Py_ssize_t>(i), item);
+  }
+  return items.release();
+}
 std::optional<std::string> string_value(Backend::context_t& ctx, PyObject* item) {
   auto result = Backend::converter<std::string>::from(ctx, item);
   if(!result) return {};
@@ -143,16 +153,7 @@ template <> struct py_backend::converter<mutation::Reply> {
 template <> struct py_backend::converter<recall::Query> {
   static PyObject* to(context_t& ctx, recall::Query value) {
     auto text = [&](std::string field) { return converter<std::string>::to(ctx, std::move(field)); };
-    auto strings = [&](std::vector<std::string> values) -> PyObject* {
-      Ref items(PyTuple_New(static_cast<Py_ssize_t>(values.size())), Backend::ref_policy::owned);
-      if(!items) return nullptr;
-      for(std::size_t i = 0; i < values.size(); ++i) {
-        auto* item = text(std::move(values[i]));
-        if(!item) return nullptr;
-        PyTuple_SET_ITEM(items.get(), static_cast<Py_ssize_t>(i), item);
-      }
-      return items.release();
-    };
+    auto strings = [&](std::vector<std::string> values) { return string_tuple(ctx, std::move(values)); };
     return Py_BuildValue("(NNNNNNNNNi)", text(std::move(value.provider)), text(std::move(value.mem_ref)), text(std::move(value.level)),
                          text(std::move(value.task_id)), text(std::move(value.view)), text(std::move(value.scope)), strings(std::move(value.queries)),
                          strings(std::move(value.topic_scope)), value.kind ? text(std::move(*value.kind)) : Py_NewRef(Py_None), value.limit);
@@ -614,6 +615,9 @@ template <> struct py_backend::converter<b::QueueRouteKey> {
       return Py_BuildValue("(NKO)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token), Py_True);
     return Py_BuildValue("(NK)", Backend::converter<std::string>::to(ctx, std::move(value.request)), static_cast<unsigned long long>(value.token));
   }
+};
+template <> struct py_backend::converter<b::ToolServiceProviders> {
+  static PyObject* to(context_t& ctx, b::ToolServiceProviders services) { return string_tuple(ctx, std::move(services.modules)); }
 };
 template <> struct py_backend::converter<c::TaskDestinations> {
   static PyObject* to(context_t&, c::TaskDestinations value) {
@@ -1414,7 +1418,7 @@ public:
       (void)lifecycle;
       (void)settle;
       (void)close;
-      return portal::call_open_tool_facet(open, root, mount.owned_provider) == 0;
+      return portal::call_open_tool_facet(open, root, mount.owned_provider, std::move(mount.services)) == 0;
     });
     if(!opened) {
       cleanup_ok_ = false;
