@@ -21352,3 +21352,27 @@ loaded both guards, rejected malformed inputs and exited with zero errors,
 zero definite/indirect/possible loss and no suppressions. This probe does
 not cover whole-resident lifetime or resolve the Pydantic findings.
 Public resident workflow submission and delivery still need integration.
+
+### 2026-12-12 — Public Bunshin queries on the resident tool facet
+
+The main plugin can declare four indirect queries using the public Python
+facade and existing Manager contracts. This mount borrows an already
+attached native Manager. It has no process ownership, event ACKs or role
+authority. The native Manager and query facet share a health check.
+No change to the default provider manifest or model-visible direct tools.
+
+Linux private bundle a3a8a61a51abd9ed725a7f633030e00b1043a5475fafd6961f3d821ed504fdc5
+passed the installed socket regression. An independent plugin owner
+created two tasks for different actors. Five offline model rounds on the
+installed executable used call_tool for catalog, search, status and async
+result. The active task remained nonterminal and the other actor's task
+was absent. The Manager PID survived resident shutdown. The fixture
+owner then detached it. 189 focused checks passed including public
+Bunshin, ownership, import and contract checks. The rebuilt historical
+extension separately passed 141 regressions with the installation-only
+test skipped in that development profile.
+
+Remaining integration includes lifecycle composition in the resident,
+immutable turn delivery bindings, non-idempotent effects, event delivery
+and control. The query fixture uses an external owner and does not prove
+the resident can submit or complete a workflow.

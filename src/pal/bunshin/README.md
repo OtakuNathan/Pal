@@ -822,3 +822,20 @@ reads `op_web_search` and `op_browser_read` from the plugins' decorated
 contracts. It has no execution registry or resident. The browser provider
 retains its own sidecar. The broker forwards the run scope, validates input
 strictly and joins pending workers before closing the browser and database.
+
+### Native resident queries
+
+The public provider is `pal.plugins_builtin.bunshin.native_tools`. Declare it
+in the main root's `config/native_tool_providers.json` only after the plugin
+owner has attached a native Manager. The provider checks the plugin setting,
+removal record and Manager health at mount. A disabled plugin, a role root,
+or a missing or incompatible Manager rejects the explicit declaration.
+It never attaches, retires, wakes or acknowledges events for the Manager.
+
+The four indirect aliases are `read_bunshin_catalog`, `search_bunshin_tasks`,
+`read_bunshin_task_status` and `read_bunshin_task_result`. The existing
+public provider owns selectors, task ledger queries and result projection.
+Catalog and status use Manager RPC. Role workers retain their separate
+`pal.bunshin.native_tools` assignment-scoped provider. Workflow writes
+require a turn-bound reply route and delivery settlement and are not
+published by this query module.

@@ -670,8 +670,13 @@ class BunshinManagerProvider:
             return health
 
     def _validate_service(self, health: dict[str, Any]) -> dict[str, Any]:
-        checked = self._validate_health(health)
-        if self.native_model_service and (
+        return self.validate_manager_health(health, native=self.native_model_service)
+
+    @classmethod
+    def validate_manager_health(cls, health: dict[str, Any], *, native: bool) -> dict[str, Any]:
+        """Check a Manager receipt independently of process ownership."""
+        checked = cls._validate_health(health)
+        if native and (
             checked.get("llm_model_service") != NATIVE_ROLE_MODEL_SERVICE
             or checked.get("native_memory_checks") is not True
         ):
