@@ -123,3 +123,46 @@ def test_java_standard_module_extraction_is_private_to_each_case(tmp_path, monke
         assert result["status"] == "passed"
     assert len(set(directories)) == 2
     assert all(not directory.exists() for directory in directories)
+
+
+def test_native_tlc_inventory_requires_success_even_when_mutant_uses_same_config(tmp_path):
+    from scripts.run_native_tlc import FILE_EMITTERS, coverage
+
+    spec = tmp_path / "spec"
+    out = tmp_path / "reports"
+    spec.mkdir()
+    out.mkdir()
+    for suite in FILE_EMITTERS:
+        (out / f"file-{suite}.log").touch()
+    (spec / "Receipt.cfg").touch()
+    report = {"kind": "mutant", "passed": True, "exit_code": 12,
+              "expected_invariant": "ReceiptBound", "observed_invariant": "ReceiptBound",
+              "config": "Receipt.cfg"}
+    (out / "report.json").write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="Missing .*Receipt.cfg"):
+        coverage(spec, out)
+
+    positive = out / "positive"
+    positive.mkdir()
+    (positive / "report.json").write_text(json.dumps(
+        {"kind": "safety", "passed": True, "exit_code": 0, "config": "Receipt.cfg"}
+    ))
+    assert coverage(spec, out)["configs"] == ["Receipt.cfg"]
+    report["observed_invariant"] = "Unrelated"
+    (out / "report.json").write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="Unexpected verdict"):
+        coverage(spec, out)
+
+
+def test_native_tlc_file_counterexample_cannot_count_as_success(tmp_path):
+    from scripts.run_native_tlc import FILE_EMITTERS, coverage
+
+    for suite in FILE_EMITTERS:
+        (tmp_path / f"file-{suite}.log").touch()
+    (tmp_path / "FileCommitUnsafe.cfg").touch()
+    log = tmp_path / "file-commit.log"
+    log.write_text("FileCommitUnsafe verified\n")
+    with pytest.raises(ValueError, match="Unexpected file model verdict"):
+        coverage(tmp_path, tmp_path)
+    log.write_text("FileCommitUnsafe expected counterexample\n")
+    assert coverage(tmp_path, tmp_path)["configs"] == ["FileCommitUnsafe.cfg"]

@@ -137,3 +137,25 @@ durable receipts. See each model's contract map and the original audit report.
 prefix; its fixed-anchor mutant and `CooperativeToolBatch`'s premature-close
 mutant are active inventory cases. Transport receipt identity remains separate
 from marker selection.
+
+## Native model suite
+
+The independent native models live under `experiments/native_core/spec`.
+Run these in addition to the repository inventory above. Use a new output
+directory, a local Jacquard checkout matching the CMake pin, the pinned
+TLC jar and a Native build with the conformance drivers enabled.
+
+```sh
+cmake --build "$PAL_NATIVE_MODEL_BUILD" --target native_memory_swap_store_driver native_embedding_journal_driver native_plugin_registration_driver
+python scripts/run_native_tlc.py --jacquard "$JACQUARD_ROOT" --jar "$TLA2TOOLS_JAR" \
+    --build "$PAL_NATIVE_MODEL_BUILD" --jobs 3 --output build/native-tlc-results
+```
+
+The runner executes the native check scripts, the separately selected
+dialogue tool-batch and compact-proposal models, the resident phase and
+the file workflow suites. The file scripts compare emitted relations and
+require the expected invariant violation for deliberate faults. The final
+inventory checks committed configuration names against completed safety
+runs and named file checks. A generated mutant sharing the original
+configuration name cannot substitute for its positive check. The result
+is in `summary.json` with per-suite logs and Jacquard reports alongside it.
