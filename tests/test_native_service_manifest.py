@@ -274,3 +274,25 @@ reload_modules=["{prefix}"]
     monkeypatch.setattr(facet, "files", lambda _: package.parent)
     monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: pytest.fail("imported")))
     assert facet.open_installed_tool_facet(str(tmp_path), "", (("sample", "1"),)) == 1
+
+
+@pytest.mark.parametrize("fault", ["missing", "unrequested", "reordered", "mismatch", "disabled", "invalid"])
+def test_dependency_refusal_precedes_import(tmp_path, monkeypatch, fault):
+    for name, deps in (("alpha", []), ("leaf", ["alpha"])):
+        folder = tmp_path / "package" / name
+        folder.mkdir(parents=True)
+        (folder / "plugin.toml").write_text(
+            f'plugin_id="{name}"\nmodule_id="{name}"\nversion="1"\n'
+            f'lifecycle_protocol="raii.v1"\nrequires_plugins={json.dumps(deps)}\n'
+        )
+    monkeypatch.setattr(facet, "files", lambda _: tmp_path / "package")
+    monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: pytest.fail("imported")))
+    _configure(tmp_path, *(("leaf",) if fault == "unrequested" else ("alpha", "leaf")))
+    deps = {"mismatch": (), "invalid": ("",)}.get(fault, ("alpha",))
+    candidates = (("alpha", "1", fault != "disabled", ()), ("leaf", "1", True, deps))
+    if fault == "missing":
+        candidates = candidates[1:]
+    elif fault == "reordered":
+        candidates = candidates[::-1]
+    assert facet.open_installed_tool_facet(str(tmp_path), "", candidates) == 1
+    assert not json.loads(facet.describe_tool_facet(str(tmp_path)))["ok"]

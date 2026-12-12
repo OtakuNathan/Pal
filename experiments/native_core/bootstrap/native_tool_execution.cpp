@@ -1077,6 +1077,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     if(std::ranges::find(installed, id) == installed.end()) return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin management target"};
   auto disabled = std::move(options.disabled_tool_plugins);
   auto defaults = std::move(options.default_disabled_tool_plugins);
+  auto dependencies = std::move(options.tool_dependencies);
   auto database = std::move(options.preference_database);
   std::unordered_map<std::string, std::string> reserved;
   for(auto& slot : merged.dormant) {
@@ -1114,10 +1115,13 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     for(auto& id : installed) {
       bool active = std::ranges::find(disabled, id) == disabled.end();
       bool default_enabled = std::ranges::find(defaults, id) == defaults.end();
+      auto required = std::move(dependencies[id]);
       if(id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != id.npos ||
-         !host->management_->state->entries.try_emplace(std::move(id), Management::Registration{active, active, {}, default_enabled}).second)
+         !host->management_->state->entries.try_emplace(std::move(id), Management::Registration{active, active, {}, default_enabled, std::move(required)})
+              .second)
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
     }
+    if(!host->management_->configure_dependencies()) return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool dependency graph"};
   }
   return host;
 }
@@ -1422,7 +1426,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   // All validation precedes libuv publication. No other callback can
   // enter this loop before the matching dispatch table is installed.
   if(events) {
-    if(!management_ || !management_->state->current || management_->state->current->id != management_->state->task_events.plugin ||
+    if(!management_ || !management_->state->current || management_->state->current->target != management_->state->task_events.plugin ||
        management_->state->current->candidate != next->generation_ || !management_->state->task_events.sink)
       return ToolHostError{ToolHostCode::invalid_manifest, "unbound task event publication"};
     if(auto rc = management_->state->task_events.sink->change(std::move(*events)))

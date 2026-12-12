@@ -245,7 +245,7 @@ class _RootToolSession:
     root: Path
     owned_provider: str = ""
     service_providers: dict[str, _InstalledService] = field(default_factory=dict)
-    installed_candidates: tuple[tuple[str, str], ...] = ()
+    installed_candidates: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     disabled_modules: frozenset[str] = frozenset()
     dormant: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     reload_scopes: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -291,7 +291,7 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
     """
     services: dict[str, _InstalledService] = {}
     seen: set[str] = set()
-    for plugin_id, version in owner.installed_candidates:
+    for plugin_id, version, dependencies in owner.installed_candidates:
         if not plugin_id or plugin_id in seen or not version:
             raise ValueError("invalid installed plugin identity")
         seen.add(plugin_id)
@@ -306,9 +306,18 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
         producer = module == owner.owned_provider == "pal.plugins_builtin.bunshin.native_tools"
         if (record.get("plugin_id") != plugin_id or record.get("module_id") != plugin_id
                 or record.get("version") != version or record.get("lifecycle_protocol") != "raii.v1"
-                or record.get("requires_plugins") or record.get("requires_ports", []) != (["core:control"] if producer else [])
+                or record.get("requires_plugins", []) != list(dependencies)
+                or record.get("requires_ports", []) != (["core:control"] if producer else [])
                 or "channel" in record or "native_memory" in record):
             raise ValueError("incompatible installed tool service")
+        # The resident supplies dependency order. Never add a missing
+        # module or trust a runtime manifest to select extra imports.
+        for dep in dependencies:
+            required = f"pal.plugins_builtin.{dep}.native_tools"
+            if required not in owner.reload_scopes or (
+                required in owner.disabled_modules and module not in owner.disabled_modules
+            ):
+                raise ValueError("missing or unordered installed tool dependency")
         scope = record.get("reload_modules", [])
         package = f"pal.plugins_builtin.{plugin_id}"
         owned = (package, f"pal.{plugin_id}")
@@ -374,6 +383,9 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         session.service_providers = _installed_services(session, set(modules))
         if session.owned_provider in session.service_providers:
             raise ValueError("conflicting tool service owners")
+        if any(deps for _, _, deps in session.installed_candidates):
+            ordered = iter(session.reload_scopes)
+            modules = [next(ordered) if entry in session.reload_scopes else entry for entry in modules]
     for entry in modules:
         if entry in session.disabled_modules:
             # A disabled provider is never imported. Its packaged declarations
@@ -564,22 +576,24 @@ def open_tool_facet(root: str, owned_provider: str = "") -> int:
 
 
 def open_installed_tool_facet(
-    root: str, owned_provider: str, candidates: tuple[tuple[str, str] | tuple[str, str, bool], ...],
+    root: str, owned_provider: str, candidates: tuple[tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, tuple[str, ...]], ...],
 ) -> int:
     if (type(candidates) is not tuple or any(
-            type(row) is not tuple or len(row) not in (2, 3) or type(row[0]) is not str or type(row[1]) is not str
-            or (len(row) == 3 and type(row[2]) is not bool) for row in candidates)):
+            type(row) is not tuple or len(row) not in (2, 3, 4) or type(row[0]) is not str or type(row[1]) is not str
+            or (len(row) >= 3 and type(row[2]) is not bool)
+            or (len(row) == 4 and (type(row[3]) is not tuple or any(type(dep) is not str or not dep for dep in row[3])))
+            for row in candidates)):
         return 1
-    pairs = tuple((row[0], row[1]) for row in candidates)
-    disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) == 3 and not row[2])
+    declarations = tuple((row[0], row[1], row[3] if len(row) == 4 else ()) for row in candidates)
+    disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) >= 3 and not row[2])
     key = _canonical_root(root)
     with _LOCK:
         if key in _SESSIONS:
             current = _SESSIONS[key]
-            if (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, pairs, disabled):
+            if (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, declarations, disabled):
                 return 1
             return 0
-        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=pairs, disabled_modules=disabled)
+        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=declarations, disabled_modules=disabled)
         try:
             _load_declared_providers(session)
         except Exception as exc:

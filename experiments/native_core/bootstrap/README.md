@@ -3083,10 +3083,11 @@ independent legacy handler for the source hash and normalized content.
 
 ### Service attachments and LSP
 
-Physical language ABI 45 passes enabled first-party candidate IDs and
-versions to `open_installed_tool_facet` alongside the separate Bunshin
-delivery owner. Candidates must have matching module IDs, no outstanding
-removal, no dependencies or ports and no channel or native memory role.
+Physical language ABI 50 passes first-party candidate IDs, versions,
+mount permission and ordered plugin requirements to
+`open_installed_tool_facet` alongside the separate Bunshin delivery owner.
+Ordinary candidates must have matching module IDs, no outstanding
+removal, no required ports and no channel or native memory role.
 The adapter intersects those candidates with explicitly configured modules
 of the form `pal.plugins_builtin.<id>.native_tools`. It reads the installed
 package's `plugin.toml` before any provider import. Only that package can
@@ -3275,7 +3276,22 @@ waits for the last old receipt, then releases the old registration and
 imports the replacement. The transaction reports committed withdrawal
 even if cleanup or import fails. A rejected candidate is released and
 its ID cannot be reused. Cleanup failure blocks reattachment until
-reconciled. General dependency ordering still needs separate coordination.
+reconciled.
+
+For hard dependencies between managed tools, the roster supplies dependency
+order. The installed manifest must agree with the declared requirements and
+each upstream must be explicitly configured. The adapter checks this before
+import. The native owner keeps persisted enablement separate from current
+mount permission. Batch withdrawal retires attached dependents first.
+If a dependent fails cleanup, its upstream stays mounted. The receipt
+reports whether the requested root itself was withdrawn.
+
+Attachment can mount enabled prerequisites. When restoring a suspended
+dependent, the owner rechecks its immediate requirements. A second upstream
+may have disappeared while the dependent was already down. In that case the
+owner records the remaining blockers and waits for their attachment. A
+disabled dependent stays down. This graph covers managed tool providers.
+Channel, control and native memory roles have their own lifecycle owners.
 
 Artifact can be withdrawn while Browser stays mounted. During staging,
 the adapter binds screenshot import and delivery custody to the same
@@ -3284,9 +3300,7 @@ screenshot handler, which reports missing storage. Old deliveries retain
 their original callbacks until retirement. Publication leaves the browser
 service and frozen model declarations intact.
 
-For enabled and disabled independent tool providers the resident sends
-the installed ID, version and effective enabled flag. The adapter skips
-disabled imports. Packaged `native_direct.json` declarations reserve
+The adapter skips imports for disabled and suspended providers. Packaged `native_direct.json` declarations reserve
 the same frozen tool slots without creating handlers, catalogue entries,
 services or sidecars. A disabled plugin with no packaged declarations
 cannot be reactivated through this route. Regenerate direct schemas with

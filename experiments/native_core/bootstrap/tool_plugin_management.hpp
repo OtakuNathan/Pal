@@ -1,6 +1,7 @@
 #pragma once
 #include "native_tool_execution.hpp"
 #include "../config/plugin_management.hpp"
+#include "../config/plugin_batch.hpp"
 #include "../config/plugin_data.hpp"
 #include "../config/plugin_preferences.hpp"
 #include "../config/plugin_retirement.hpp"
@@ -8,6 +9,8 @@
 
 namespace pal::native_v1::bootstrap {
 namespace pd = config::plugin_data;
+namespace pb = config::plugin_batch;
+namespace graph = config::plugin_dependency;
 namespace pm = config::plugin_management;
 namespace pa = config::plugin_attach;
 namespace pr = config::plugin_retirement;
@@ -23,10 +26,20 @@ struct NativeToolExecutionHost::Management {
     bool attached = true, enabled = true;
     std::string cleanup_error{};
     bool default_enabled = true;
+    std::vector<std::string> dependencies{};
+    std::set<std::string> suspended_by{};
   };
   struct Transaction {
-    std::string id;
+    std::string id, target;
     Finish finish;
+    pb::Owner batch;
+    std::optional<pb::Step> detaching{};
+    struct Frame {
+      std::string id;
+      pa::Step step;
+    };
+    std::vector<Frame> path{};
+    std::uint64_t correlation{};
     bool changed = false, unloaded = false, enabling = false;
     bool write_unknown = false, reconciliation_only = false;
     std::string error{};
@@ -35,7 +48,7 @@ struct NativeToolExecutionHost::Management {
     pa::Owner attachment;
     std::optional<pm::Step> parent{};
     std::optional<pr::Step> retiring{};
-    std::optional<pa::Step> mounting{};
+
     std::optional<ToolFacetManifest> staged{};
     std::optional<std::unique_ptr<TaskEventSource>> events{};
     std::uint64_t candidate{};
@@ -48,12 +61,35 @@ struct NativeToolExecutionHost::Management {
     TaskEventPort task_events{};
     std::string database{};
     std::map<std::string, Transaction> unconfirmed{};
+    std::vector<std::string> order{};
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
   explicit Management(lease::access::exclusive_access<NativeToolExecutionHost> host, std::uint64_t generation)
       : state(new(std::nothrow) State{std::move(host), {}, generation, {}}) {}
 
+  std::vector<graph::Node> nodes() const {
+    std::vector<graph::Node> values;
+    for(auto const& [id, e] : state->entries) values.push_back({id, e.dependencies, {}, e.attached || !e.cleanup_error.empty()});
+    return values;
+  }
+  bool configure_dependencies() const {
+    auto order = graph::plan({nodes(), graph::Topological{}});
+    if(order.code != graph::Code::ok || !order.missing.empty()) return false;
+    state->order = std::move(order.values);
+    for(auto const& id : state->order) {
+      auto& entry = state->entries.find(id)->second;
+      if(!entry.enabled) continue;
+      for(auto const& dependency : entry.dependencies)
+        if(!state->entries.find(dependency)->second.attached) entry.suspended_by.insert(dependency);
+      entry.attached = entry.suspended_by.empty();
+    }
+    return true;
+  }
+  bool available(std::string id) const {
+    auto it = state->entries.find(id);
+    return it != state->entries.end() && it->second.cleanup_error.empty() && !state->unconfirmed.contains(id);
+  }
   void finish(bool ok) const {
     auto tx = std::move(*state->current);
     state->current.reset();
@@ -143,32 +179,120 @@ struct NativeToolExecutionHost::Management {
     case pm::Action::detach:
       return withdraw();
     case pm::Action::attach:
-      return mount(tx.attachment.begin({1, tx.id, false, false, true, {}}));
+      return mount(start_mount(tx.id));
     default:
       return failure("unexpected plugin preference operation");
     }
   }
+  pa::Step start_mount(std::string id) const {
+    auto& tx = *state->current;
+    auto& entry = state->entries.find(id)->second;
+    tx.path.push_back({id, {}});
+    return tx.attachment.begin({++tx.correlation, std::move(id), false, false, true, entry.dependencies});
+  }
+  pa::Step mount_receipt(pa::Payload payload) const {
+    auto& tx = *state->current;
+    auto step = std::move(tx.path.back().step);
+    return tx.attachment.settle({step.ticket, step.sequence, step.action, std::move(step.target), std::move(payload)});
+  }
+  // Each frame is an existing Jacquard attachment attempt. Only a
+  // physical publication suspends this traversal on the FF lane.
   void mount(pa::Step step) const {
     auto& tx = *state->current;
-    if(step.code != Code::ok) return failure("plugin attachment receipt rejected");
-    tx.mounting = step;
-    switch(step.action) {
-    case pa::Action::blockers:
-    case pa::Action::list_restore:
-      return mount(tx.attachment.settle({step.ticket, step.sequence, step.action, std::move(step.target), pa::Names{}}));
-    case pa::Action::attach_self:
-      return stage(true);
-    case pa::Action::done:
-      if(tx.attachment.close(step.ticket) != Code::ok) return failure("plugin attachment close rejected");
-      return child_done(step.status);
-    default:
-      return failure("unexpected plugin dependency");
+    for(;;) {
+      if(step.code != Code::ok || tx.path.empty()) return failure("plugin attachment receipt rejected");
+      auto& frame = tx.path.back();
+      frame.step = step;
+      auto found = state->entries.find(step.target);
+      switch(step.action) {
+      case pa::Action::probe_dependency: {
+        bool allowed = available(step.target);
+        bool enabled = allowed && (found->second.enabled || (step.target == tx.id && tx.enabling));
+        step = mount_receipt(pa::DependencyFacts{allowed, enabled, allowed && found->second.attached, false});
+        break;
+      }
+      case pa::Action::attach_dependency:
+      case pa::Action::attach_restore:
+        if(!available(step.target)) {
+          step = mount_receipt(pa::CallbackReceipt{Status::error, "Dependent requires reconciliation: " + step.target});
+          break;
+        }
+        step = start_mount(std::move(step.target));
+        break;
+      case pa::Action::blockers: {
+        pa::Names missing;
+        for(auto const& dep : found->second.dependencies)
+          if(!available(dep) || !state->entries.find(dep)->second.attached) missing.values.push_back(dep);
+        step = mount_receipt(std::move(missing));
+        break;
+      }
+      case pa::Action::attach_self:
+        tx.target = frame.id;
+        tx.error.clear();
+        return stage(true);
+      case pa::Action::list_restore: {
+        pa::Names names;
+        for(auto const& id : state->order)
+          if(state->entries.find(id)->second.suspended_by.contains(frame.id)) names.values.push_back(id);
+        step = mount_receipt(std::move(names));
+        break;
+      }
+      case pa::Action::probe_restore:
+        step = mount_receipt(pa::RestoreFacts{found != state->entries.end(), found != state->entries.end() && found->second.enabled});
+        break;
+      case pa::Action::clear_suspension: {
+        auto& entry = found->second;
+        // A second upstream can disappear while this member is already suspended.
+        bool ready = entry.suspended_by.erase(frame.id) && entry.suspended_by.empty() && !entry.attached;
+        if(ready) {
+          for(auto const& dep : entry.dependencies)
+            if(!state->entries.find(dep)->second.attached) entry.suspended_by.insert(dep);
+          ready = entry.suspended_by.empty() && !std::ranges::any_of(tx.path, [&](auto const& parent) { return parent.id == step.target; });
+          if(ready && !available(step.target)) entry.suspended_by.insert(frame.id);
+        }
+        step = mount_receipt(pa::Cleared{ready});
+        break;
+      }
+      case pa::Action::done: {
+        if(step.ticket && tx.attachment.close(step.ticket) != Code::ok) return failure("plugin attachment close rejected");
+        auto detail = step.diagnostic.empty() ? std::move(tx.error) : std::move(step.diagnostic);
+        tx.path.pop_back();
+        if(tx.path.empty()) {
+          tx.error = std::move(detail);
+          return child_done(step.status);
+        }
+        tx.error.clear();
+        step = mount_receipt(pa::CallbackReceipt{step.status, std::move(detail)});
+        break;
+      }
+      }
     }
   }
   void withdraw() const {
     auto& tx = *state->current;
-    bool active = state->entries.find(tx.id)->second.attached;
-    retire(tx.retirement.begin({1, tx.id, active ? pr::Member::generation : pr::Member::vacant, active ? state->host->generation() : 0, true, false}));
+    batch(tx.batch.begin({1, pb::Mode::detach, tx.id, true, nodes()}));
+  }
+  void batch(pb::Step step) const {
+    auto& tx = *state->current;
+    if(step.code != pb::Code::ok) return failure("plugin retirement order rejected");
+    if(step.action == pb::Action::suspend) {
+      if(available(step.target)) state->entries.find(step.target)->second.suspended_by.insert(tx.id);
+      step = tx.batch.settle({step.ticket, step.sequence, step.action, std::move(step.target), pb::Completed{}});
+    }
+    if(step.code != pb::Code::ok) return failure("plugin suspension receipt rejected");
+    if(step.action == pb::Action::done) {
+      if(tx.batch.close(step.ticket) != pb::Code::ok) return failure("plugin retirement batch close rejected");
+      if(!step.blocked_by.empty()) tx.error = "Blocked by " + step.blocked_by + ": " + step.diagnostic;
+      return child_done(step.status);
+    }
+    if(step.action != pb::Action::detach) return failure("unexpected plugin retirement operation");
+    if(!available(step.target))
+      return batch(tx.batch.settle(
+          {step.ticket, step.sequence, step.action, std::move(step.target), pa::CallbackReceipt{Status::error, "Plugin requires reconciliation"}}));
+    tx.target = step.target;
+    tx.detaching.emplace(std::move(step));
+    bool active = state->entries.find(tx.target)->second.attached;
+    retire(tx.retirement.begin({1, tx.target, active ? pr::Member::generation : pr::Member::vacant, active ? state->host->generation() : 0, true, false}));
   }
   void retired(pr::Payload payload) const {
     auto& tx = *state->current;
@@ -178,7 +302,7 @@ struct NativeToolExecutionHost::Management {
   void retire(pr::Step step) const {
     if(step.code != Code::ok) return failure("plugin retirement receipt rejected");
     auto& tx = *state->current;
-    auto& entry = state->entries.find(tx.id)->second;
+    auto& entry = state->entries.find(tx.target)->second;
     tx.retiring = step;
     switch(step.action) {
     case pr::Action::preflight:
@@ -201,7 +325,9 @@ struct NativeToolExecutionHost::Management {
       break;
     case pr::Action::done:
       if(tx.retirement.close(step.ticket) != Code::ok) return failure("plugin retirement close rejected");
-      return child_done(step.status);
+      if(entry.attached) entry.suspended_by.erase(tx.id);
+      return batch(
+          tx.batch.settle({tx.detaching->ticket, tx.detaching->sequence, tx.detaching->action, tx.target, pa::CallbackReceipt{step.status, tx.error}}));
     }
     retired(pa::CallbackReceipt{Status::ok, {}});
   }
@@ -209,11 +335,11 @@ struct NativeToolExecutionHost::Management {
     auto& tx = *state->current;
     pa::CallbackReceipt receipt{status, tx.error};
     if(!attach) return retired(std::move(receipt));
-    auto step = std::move(*tx.mounting);
-    mount(tx.attachment.settle({step.ticket, step.sequence, step.action, std::move(step.target), std::move(receipt)}));
+    mount(mount_receipt(std::move(receipt)));
   }
   void stage(bool attach) const {
     auto& tx = *state->current;
+    tx.events.reset();
     auto base = state->host->generation();
     state->issued = std::max(state->issued, base);
     if(state->issued == std::numeric_limits<std::uint64_t>::max()) {
@@ -221,9 +347,9 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     tx.candidate = ++state->issued;
-    auto code =
-        state->host->submit_binding(ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.id + ".native_tools", attach, attach && tx.enabling},
-                                    [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
+    auto code = state->host->submit_binding(
+        ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.target + ".native_tools", attach, attach && tx.enabling && tx.id == tx.target},
+        [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
     if(code != Enqueue::queued) on_stage(attach, base, std::string("plugin staging not submitted"));
   }
   void on_stage(bool attach, std::uint64_t base, ToolBindingOutcome result) const {
@@ -234,11 +360,11 @@ struct NativeToolExecutionHost::Management {
     }
     auto* candidate = std::get_if<ToolFacetManifest>(&result);
     auto* binding = std::get_if<TaskBinding>(&result);
-    if(binding && state->task_events.plugin == tx.id && state->task_events.sink && bool(binding->source) == attach) {
+    if(binding && state->task_events.plugin == tx.target && state->task_events.sink && bool(binding->source) == attach) {
       candidate = &binding->manifest;
       tx.events.emplace(std::move(binding->source));
     }
-    if(!candidate || (state->task_events.plugin == tx.id && !tx.events) || candidate->generation != tx.candidate || state->host->generation() != base) {
+    if(!candidate || (state->task_events.plugin == tx.target && !tx.events) || candidate->generation != tx.candidate || state->host->generation() != base) {
       tx.error = "plugin staging generation mismatch";
       return release(tx.candidate, attach, true);
     }
@@ -260,10 +386,12 @@ struct NativeToolExecutionHost::Management {
     auto& tx = *state->current;
     tx.changed = true;
     if(!attach) {
-      tx.unloaded = true;
+      tx.unloaded = tx.id == tx.target;
       return staged(false, Status::ok);
     }
-    state->entries.find(tx.id)->second.attached = true;
+    auto& entry = state->entries.find(tx.target)->second;
+    entry.attached = true;
+    entry.suspended_by.clear();
     release(old, true, false);
   }
   void release(std::uint64_t id, bool attach, bool rollback) const {
@@ -280,7 +408,7 @@ struct NativeToolExecutionHost::Management {
       if(!tx.error.empty()) tx.error += "; ";
       auto* error = std::get_if<std::string>(&result);
       tx.error += error ? *error : "plugin cleanup receipt mismatch";
-      state->entries.find(tx.id)->second.cleanup_error = tx.error;
+      state->entries.find(tx.target)->second.cleanup_error = tx.error;
     }
     if(attach || rollback) return staged(attach, ok && !rollback ? Status::ok : Status::error);
     pr::Errors errors;

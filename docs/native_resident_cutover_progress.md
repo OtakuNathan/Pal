@@ -22083,7 +22083,7 @@ release gates remain open.
 
 <a id="cutover-status-20261212"></a>
 
-### 2026-12-12 — Stage reconciliation through 52a36141
+### 2026-12-12 — Stage reconciliation through physical language ABI 50
 
 The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
 still apply. This updates the earlier registration checkpoint. The
@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement now has installed evidence below. Preference recovery is covered below. Complete dependent suspension and restoration. Verify control and channel replacement with in-flight replies |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Verify control and channel replacement with in-flight replies and remaining non-tool lifecycles |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22218,3 +22218,38 @@ unreadable storage advancing the ticket. No generated topology change.
 The source probe found no known blockers and release_ready=false.
 Dependency restoration, remaining channel and control integration and
 the full release gates remain open. No activation.
+
+### 2026-12-12 — Stage 5, managed tool dependency restoration
+
+Physical language ABI 50 carries installed requirements and current mount
+permission. C++ retains the enabled preference, dependency order, suspended
+members and per-target generation changes. The Python facet checks package
+identity and explicit configuration before registration. No new lifecycle
+topology. Existing batch, retirement, attachment and management owners
+drive the transaction. This covers managed tools with hard plugin edges.
+Optional Artifact ports, native memory and channel/control lifetimes remain
+separate.
+
+Private Linux iso119 pal-native executable SHA-256
+a3c9b8cd137447dfcc4214672ed14bf39be19a6a52d9c21b8dc3a2127a983c99.
+115 focused pytest cases passed without skips across management, service
+manifests, public Bunshin tools and import boundaries. Three installed
+socket scenarios used synthetic providers in a private package copy and
+an offline model. They checked reverse withdrawal, prerequisite attachment,
+disable across restart, two upstreams disappearing in succession, opposite
+restoration order, rejected registration and cleanup failure. Rechecking
+immediate dependencies on resume prevents early activation when another
+upstream went away while the dependent was suspended.
+
+11 focused CTests passed. The four relation checks and all 41 TLC reports
+in mgmt-tlc-NjasCl passed including expected mutant counterexamples. Scoped
+mypy with skipped imports passed for native_tool_facet.py. Unsuppressed
+native_tool_execution_driver Memcheck reported zero errors and zero
+definite, indirect or possible loss, with 912 bytes reachable. This
+driver does not exercise the complete interpreter lifecycle.
+
+The source probe reported no known blockers and release_ready=false.
+Next verify channel and control generation replacement during a live
+reply on the installed entry, including stale callbacks and failed
+replacement. The remaining stage and release gates above still apply.
+No production activation.

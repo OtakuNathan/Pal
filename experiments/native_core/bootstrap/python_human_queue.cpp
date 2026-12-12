@@ -682,8 +682,9 @@ template <> struct py_backend::converter<b::ToolServiceProviders> {
     if(!items) return nullptr;
     Py_ssize_t index = 0;
     for(auto& candidate : services.candidates) {
-      auto* item = Py_BuildValue("(NNO)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
-                                 Backend::converter<std::string>::to(ctx, std::move(candidate.version)), candidate.enabled ? Py_True : Py_False);
+      auto* item = Py_BuildValue("(NNON)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
+                                 Backend::converter<std::string>::to(ctx, std::move(candidate.version)), candidate.enabled ? Py_True : Py_False,
+                                 string_tuple(ctx, std::move(candidate.dependencies)));
       if(!item) return nullptr;
       PyTuple_SET_ITEM(items.get(), index++, item);
     }

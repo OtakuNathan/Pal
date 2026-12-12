@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -14,7 +15,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 
 @contextmanager
-def installed_services(root, url, *plugins, restart=False, management=False):
+def installed_services(root, url, *plugins, restart=False, management=False, package_fixture=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -26,6 +27,12 @@ def installed_services(root, url, *plugins, restart=False, management=False):
     assert site.is_relative_to(prefix)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PAL_NATIVE_") and k not in {"PYTHONPATH", "PYTHONHOME"}}
     env.update(PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
+    package_site = site
+    if package_fixture:
+        package_site = root / "fixture-site"
+        if not restart:
+            shutil.copytree(site / "pal", package_site / "pal")
+            package_fixture(package_site / "pal/plugins_builtin")
     if not restart:
         with sqlite3.connect(_seed(root, url)) as conn:
             if "web_search" in plugins:
@@ -45,9 +52,11 @@ def installed_services(root, url, *plugins, restart=False, management=False):
         for name in plugins:
             manifest = root / f"plugins/_builtin/{name}/plugin.toml"
             manifest.parent.mkdir(parents=True)
-            manifest.write_bytes((site / f"pal/plugins_builtin/{name}/plugin.toml").read_bytes())
+            manifest.write_bytes((package_site / f"pal/plugins_builtin/{name}/plugin.toml").read_bytes())
     cmd = [prefix / "bin/pal-native", "run", "--runtime-root", root,
            "--installed-language-python", python, "--installed-language-path", site]
+    if package_fixture:
+        cmd[-1:] = [package_site, "--installed-language-path", site]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
     try:
         _read_ready_event(proc)

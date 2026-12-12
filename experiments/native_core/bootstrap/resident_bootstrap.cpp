@@ -5,6 +5,7 @@
 #include "installed_language_plan.hpp"
 #include "cache_reminder_owner.hpp"
 #include <filesystem>
+#include <set>
 #include "../history/l3_directory.hpp"
 #include "local_resident_text.hpp"
 #include "memory_review_control.hpp"
@@ -1212,11 +1213,14 @@ public:
           tool_services_.candidates.push_back({m.id, m.version, row.enabled});
           continue;
         }
-        if(row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_plugins.empty() ||
-           !m.requires_ports.empty() || !m.channel_types.empty() || m.native_memory)
+        if(row.removal_pending || m.source != config::plugins::Source::first_party || m.id != m.module || !m.requires_ports.empty() ||
+           !m.channel_types.empty() || m.native_memory)
           continue;
-        tool_services_.candidates.push_back({m.id, m.version, row.enabled});
+        tool_services_.candidates.push_back({m.id, m.version, row.enabled, m.requires_plugins});
       }
+      // The roster already validated cycles and produced a dependency-first order.
+      auto const& order = owners->declarations.dependency_order;
+      std::ranges::sort(tool_services_.candidates, {}, [&](auto const& c) { return std::ranges::find(order, c.id) - order.begin(); });
       if(ready.language) {
         language_.emplace(std::move(*ready.language));
         external_factory_.kinds = std::move(language_->kinds);
@@ -1406,9 +1410,15 @@ public:
         }
         tool_options.preference_database = (std::filesystem::path(root_) / "pal.sqlite3").string();
         tool_options.default_disabled_tool_plugins = std::move(default_disabled_tool_plugins_);
-        for(auto const& candidate : tool_services_.candidates) {
+        std::set<std::string> available;
+        for(auto& candidate : tool_services_.candidates) {
           tool_options.installed_tool_plugins.push_back(candidate.id);
           if(!candidate.enabled) tool_options.disabled_tool_plugins.push_back(candidate.id);
+          tool_options.tool_dependencies.emplace(candidate.id, candidate.dependencies);
+          // The adapter gets mount permission only. Keep the actual setting
+          // separate so a suspended dependent can be restored automatically.
+          candidate.enabled = candidate.enabled && std::ranges::all_of(candidate.dependencies, [&](auto const& id) { return available.contains(id); });
+          if(candidate.enabled) available.insert(candidate.id);
         }
         if(bunshin_installed_) {
           struct EventSink final : TaskEventSink {

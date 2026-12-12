@@ -4,6 +4,7 @@
 #include "tool_facet.hpp"
 #include "../history/memory_recall_facet.hpp"
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -50,6 +51,7 @@ struct NativeToolHostOptions {
   std::string snapshot_root;
   bool expose_snapshot_reader = false;
   std::vector<std::string> installed_tool_plugins{};
+  std::map<std::string, std::vector<std::string>> tool_dependencies{};
   std::vector<std::string> disabled_tool_plugins{};
   std::vector<std::string> default_disabled_tool_plugins{};
   std::string preference_database{};

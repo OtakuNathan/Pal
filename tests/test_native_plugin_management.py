@@ -217,3 +217,151 @@ def test_installed_service_reactivation(plugin):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _install_dependency_fixture(builtin, declarations):
+    # Only the copied package and the synthetic runtime know this chain.
+    for name, required in declarations:
+        folder = builtin / name
+        folder.mkdir()
+        (folder / "__init__.py").touch()
+        (folder / "native_direct.json").write_text("[]")
+        (folder / "plugin.toml").write_text(f'''plugin_id = "{name}"
+entrypoint = "pal.plugins_builtin.{name}.native_tools"
+version = "1.0.0"
+enabled_by_default = true
+lifecycle_protocol = "raii.v1"
+module_id = "{name}"
+requires_plugins = {json.dumps(required)}
+requires_ports = []
+''')
+        (folder / "native_tools.py").write_text('''from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolSession
+
+def register_native_tools(add, root, policy):
+    name = __name__.split(".")[-2]
+    def record(action):
+        with (root / "order.txt").open("a") as f:
+            print(action + name, file=f)
+    if (root / ("reject-" + name)).exists():
+        raise ValueError("fixture registration rejected")
+    record("+")
+    add(FacetToolDescriptor("read_" + name, "op_read_" + name, "Read " + name, {"type":"object"},
+                            mode="indirect", domain="system", module_id=name), lambda *_: (True, name))
+    def close():
+        record("-")
+        if (root / ("fail-close-" + name)).exists():
+            raise RuntimeError("cleanup refused")
+    return FacetToolSession(close=close, search_records={"read_" + name: {"domain":"system", "purpose":"Read " + name}})
+''')
+
+
+@pytest.mark.parametrize("scenario", ["chain", "two_parents", "cleanup"])
+def test_installed_dependency_order_and_restore(scenario):
+    declarations = (("base", []), ("middle", ["base"]), ("leaf", ["middle"]))
+    if scenario == "two_parents":
+        declarations = (("alpha", []), ("beta", []), ("leaf", ["alpha", "beta"]))
+    requests = []
+    pending = []
+
+    def respond(req):
+        n = len(requests)
+        requests.append(req)
+        if pending:
+            return _tool_calls_reply(f"op{n}", [(f"call{n}", "call_tool", {
+                "alias": "manage_plugin", "arguments": pending.pop(),
+            })])
+        return _text_reply(f"done{n}", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            order = root / "order.txt"
+
+            def service(restart=False):
+                return installed_services(
+                    root, url, *(name for name, _ in reversed(declarations)), management=True,
+                    restart=restart, package_fixture=lambda folder: _install_dependency_fixture(folder, declarations),
+                )
+
+            def manage(name, operation, *, ok=True):
+                n = len(requests)
+                pending.append(dict(name=name, operation=operation))
+                frames = _send_socket_turn(root / "pal.sock", f"Stage {n}", f"stage-{n}")
+                assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
+                msg = next(m for m in requests[-1]["messages"] if m.get("tool_call_id") == f"call{n}")
+                result = _message_texts({"messages": [msg]})
+                assert ('"status":"ok"' if ok else '"status":"error"') in result, result
+                return result
+
+            def expect(*rows):
+                assert order.read_text().splitlines() == list(rows)
+                order.write_text("")
+
+            if scenario == "two_parents":
+                with service():
+                    expect("+alpha", "+beta", "+leaf")
+                    manage("alpha", "disable")
+                    manage("beta", "disable")
+                    expect("-leaf", "-alpha", "-beta")
+                    manage("alpha", "enable")
+                    expect("+alpha")
+                    manage("beta", "enable")
+                    expect("+beta", "+leaf")
+                    manage("alpha", "disable")
+                    manage("beta", "disable")
+                    expect("-leaf", "-alpha", "-beta")
+                with service(restart=True):
+                    expect()
+                    manage("beta", "enable")
+                    expect("+beta")
+                    manage("alpha", "enable")
+                    expect("+alpha", "+leaf")
+                expect("-leaf", "-alpha", "-beta")
+                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+                return
+            if scenario == "cleanup":
+                with service():
+                    expect("+base", "+middle", "+leaf")
+                    flag = root / "fail-close-middle"
+                    flag.touch()
+                    receipt = manage("base", "detach", ok=False)
+                    assert "Blocked by middle" in receipt and '"attached":true' in receipt, receipt
+                    assert '"logical_unload_committed":false' in receipt, receipt
+                    expect("-leaf", "-middle")
+                    assert "Blocked by middle" in manage("base", "detach", ok=False)
+                    expect()
+                    flag.unlink()
+                return
+            with service():
+                expect("+base", "+middle", "+leaf")
+                manage("base", "reload")
+                expect("-leaf", "-middle", "-base", "+base", "+middle", "+leaf")
+                manage("base", "detach")
+                expect("-leaf", "-middle", "-base")
+                manage("leaf", "attach")
+                expect("+base", "+middle", "+leaf")
+                manage("leaf", "disable")
+                manage("base", "reload")
+                expect("-leaf", "-middle", "-base", "+base", "+middle")
+                manage("leaf", "enable")
+                manage("base", "disable")
+                expect("+leaf", "-leaf", "-middle", "-base")
+                assert "dependency disabled" in manage("middle", "attach", ok=False)
+                expect()
+            with service(restart=True):
+                expect()
+                manage("base", "enable")
+                expect("+base", "+middle", "+leaf")
+                (root / "reject-leaf").touch()
+                receipt = manage("base", "reload", ok=False)
+                assert "Dependent restoration failed" in receipt and '"attached":true' in receipt, receipt
+                expect("-leaf", "-middle", "-base", "+base", "+middle")
+                (root / "reject-leaf").unlink()
+                manage("leaf", "attach")
+                expect("+leaf")
+            expect("-leaf", "-middle", "-base")
+            assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
