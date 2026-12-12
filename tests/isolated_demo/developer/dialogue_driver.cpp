@@ -825,20 +825,22 @@ void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_
   check(port.attach(loop, std::move(owner), generation, {}, std::make_unique<PrivateSink>()));
   unsigned calls = 0;
   check(port.capture_text_endpoint({}, {}) == n::Enqueue::invalid);
+  std::optional<b::IsolatedText> captured;
   auto accepted = port.capture_text_endpoint({}, [&](b::TextCaptureResult value) {
     auto receipt = take<m::HostTextEndpointReceipt>(std::move(value));
     check(receipt.code == m::HostCatalogCode::ok && receipt.endpoint && receipt.endpoint->binding.endpoint == "endpoint-c");
     ++calls;
     b::IsolatedText request{
         "review", "memory:dreaming:fixture", "Private instructions", "Only this", std::move(receipt.endpoint->binding), 32, ir::Thinking::off, 3000};
+    captured = request;
     auto measured = port.isolated_text(request, b::TextOperation::measure, [&, request](b::TextRunResult result) {
-      auto report = take<b::DialogueTurn>(std::move(result));
-      check(report.measured_input && !report.response && report.extent == m::Extent::not_submitted && !report.failure);
+      auto report = take<b::TextMeasurement>(std::move(result));
+      check(report.ready && report.estimated_input_tokens > 0);
       ++calls;
       auto submitted = port.isolated_text(request, b::TextOperation::generate, [&](b::TextRunResult answer) {
-        auto turn = take<b::DialogueTurn>(std::move(answer));
-        check(turn.transient && turn.joined && !turn.failure && !turn.history_opened && !turn.checkpoint && turn.response);
-        check(std::get<ir::Text>(turn.response->message.parts.front()).text == "private plugin result");
+        auto completion = take<b::TextCompletion>(std::move(answer));
+        check(completion.finish == ir::Finish::stop && completion.text == "private plugin result");
+        check(completion.input_tokens == 20 && completion.output_tokens == 4 && completion.cost == 0);
         ++calls;
       });
       check(submitted == n::Enqueue::queued);
@@ -849,7 +851,28 @@ void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_
   });
   check(accepted == n::Enqueue::queued && calls == 0);
   check(!port.detach().closed);
-  check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && calls == 3);
+  check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && calls == 3 && captured);
+  auto invoke = [&](b::IsolatedText input, b::TextOperation operation) {
+    std::optional<b::TextRunResult> result;
+    check(port.isolated_text(std::move(input), operation, [&](b::TextRunResult value) {
+      check(!result);
+      result.emplace(std::move(value));
+    }) == n::Enqueue::queued);
+    check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && result);
+    return std::move(*result);
+  };
+  auto stale = *captured;
+  ++stale.binding.generation;
+  auto refused = take<b::TextFailure>(invoke(std::move(stale), b::TextOperation::measure));
+  check(refused.primary && refused.submission == m::Extent::not_submitted);
+  auto huge = *captured;
+  huge.user.assign(64000, 'x');
+  auto full = take<b::TextMeasurement>(invoke(std::move(huge), b::TextOperation::measure));
+  check(!full.ready && full.estimated_input_tokens > 4096);
+  auto partial = take<b::TextCompletion>(invoke(*captured, b::TextOperation::generate));
+  check(partial.finish == ir::Finish::length && partial.text == "partial plugin result" && partial.output_tokens == 4);
+  auto failure = take<b::TextFailure>(invoke(*captured, b::TextOperation::generate));
+  check(failure.submission == m::Extent::submitted && failure.primary && failure.primary->http_status == 429 && failure.primary->model_kind);
   bool joined = false;
   check(port.capture_text_endpoint({"missing"}, [&](b::TextCaptureResult value) {
     check(!joined && take<m::HostTextEndpointReceipt>(std::move(value)).code == m::HostCatalogCode::invalid);

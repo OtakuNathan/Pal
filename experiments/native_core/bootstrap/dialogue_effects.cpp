@@ -7,6 +7,7 @@
 #include <openssl/crypto.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <new>
 #include <thread>
 #include <uv.h>
@@ -177,6 +178,52 @@ std::optional<AcceptedText> answer(ir::ResponseRef value) {
     }
   return AcceptedText{std::move(value), count};
 }
+TextRunResult detach_text(TextOperation operation, DialogueTurn turn) {
+  TextFailure error{turn.extent};
+  error.cancelled = turn.cancelled;
+  error.outstanding = turn.outstanding_stream.has_value();
+  error.accounting = turn.accounting_failure;
+  if(turn.cleanup) error.cleanup = diagnostic(*turn.cleanup);
+  if(turn.persistence) error.persistence = diagnostic(*turn.persistence);
+  const bool clean = !error.cancelled && !error.outstanding && !error.accounting && !error.cleanup && !error.persistence && turn.transient &&
+                     !turn.memory_closed && !turn.history_opened && !turn.history_accepted && !turn.checkpoint;
+  if(turn.failure) {
+    error.primary = diagnostic(*turn.failure);
+    if(auto* receipt = std::get_if<model::HostCataloguePrepared>(&turn.failure->evidence)) {
+      error.catalogue = receipt->admission.code;
+      error.policy = receipt->admission.result.decision.code;
+      if(receipt->failure) error.primary = diagnostic(DialogueFault{DialogueCode::model, std::move(*receipt->failure)});
+      if(receipt->prepared) {
+        auto const& plan = receipt->prepared->budget.count.plan;
+        error.budget = plan.measured.code;
+        // Only a valid, locally measured capacity refusal permits a smaller batch.
+        if(clean && operation == TextOperation::measure && turn.extent == model::Extent::not_submitted && !turn.response && !turn.joined &&
+           turn.failure->code == DialogueCode::model && !receipt->failure && error.catalogue == model::HostCatalogCode::ok && receipt->admission.storage &&
+           error.policy == model::policy::Code::ok && plan.measured && plan.policy.count == model::budget::CountAction::local && plan.policy.admission &&
+           plan.policy.admission->compact_required)
+          return TextMeasurement{false, plan.measured.estimate};
+      }
+    }
+    return error;
+  }
+  if(clean && operation == TextOperation::measure && turn.measured_input && !turn.response && !turn.joined && turn.extent == model::Extent::not_submitted)
+    return TextMeasurement{true, *turn.measured_input};
+  if(clean && operation == TextOperation::generate && !turn.measured_input && turn.response && turn.joined && turn.extent == model::Extent::submitted) {
+    auto const& usage = turn.response->usage;
+    auto finish = turn.response->finish_reason;
+    if((finish == ir::Finish::stop || finish == ir::Finish::length) && usage.input_tokens >= 0 && usage.output_tokens >= 0 && std::isfinite(usage.cost) &&
+       usage.cost >= 0) {
+      // DialogueOwner has validated the part set. Return only visible text, in order.
+      std::string visible;
+      for(auto const& part : turn.response->message.parts)
+        if(auto* text = std::get_if<ir::Text>(&part)) visible += text->text;
+      return TextCompletion{std::move(visible), finish, usage.input_tokens, usage.output_tokens, usage.cost};
+    }
+  }
+  if(!turn.cancelled && !error.cleanup && !error.persistence && !error.accounting) error.primary = diagnostic(DialogueFault{DialogueCode::invariant});
+  return error;
+}
+
 }
 class DialogueTextEffects::Impl {
   struct NoRecord {};
@@ -1100,13 +1147,13 @@ public:
     if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
     side_.emplace(Side{{},
                        {},
-                       [done = std::move(done)](DialogueSideReceipt receipt) {
+                       [operation, done = std::move(done)](DialogueSideReceipt receipt) {
                          if(auto* fault = std::get_if<Fault>(&receipt)) return done(std::move(*fault));
                          if(auto* step = std::get_if<DialogueStep>(&receipt)) {
-                           if(auto* error = std::get_if<DialogueFault>(step)) return done(std::move(*error));
-                           if(auto* turn = std::get_if<DialogueTurn>(step)) return done(std::move(*turn));
+                           if(auto* error = std::get_if<DialogueFault>(step)) return done(TextFailure{model::Extent::not_submitted, diagnostic(*error)});
+                           if(auto* turn = std::get_if<DialogueTurn>(step)) return done(detach_text(operation, std::move(*turn)));
                          }
-                         done(DialogueFault{DialogueCode::invariant});
+                         done(TextFailure{model::Extent::unknown, diagnostic(DialogueFault{DialogueCode::invariant})});
                        },
                        {},
                        true});

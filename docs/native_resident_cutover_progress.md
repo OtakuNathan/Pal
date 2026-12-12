@@ -23073,3 +23073,22 @@ Source gate no_known_blockers, release_ready=false. No activation.
 
 These are resident callbacks. The plugin still needs a run-bound Portal
 exchange, detached result conversion and installed maintenance wiring.
+
+### Detached isolated model results (iso186)
+
+DialogueTextEffects consumes the model response on the owner loop before
+the continuation. The value callback receives a measurement, visible
+completion with usage, detached failure, or effect transport fault.
+A clean local over-budget measurement is distinct from stale binding,
+policy refusal and provider failure. No lifecycle topology changed.
+
+The restored-session fixture exercised the native HTTP completion shape.
+A 64,000 character input exceeded the budget without submission. A stale
+catalogue generation failed separately. Explicit generations observed
+stop with usage, length with partial text and HTTP 429 with submitted
+extent. The server checked the exact number of requests. 10 focused
+dialogue tests passed, and isolated-text Memcheck reported zero errors
+and no lost bytes, with 656 bytes reachable. Native SHA-256
+b3fe24529943717ceb779d9ab5db60a202e3415043147fca59cf1a9dc0af14fd.
+Source gate no_known_blockers, release_ready=false. No activation.
+Run-bound plugin exchange and installed service composition remain open.

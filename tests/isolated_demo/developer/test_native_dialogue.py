@@ -148,7 +148,8 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                           4: "durable undeliverable reply", 5: "x" * (512 * 1024)}[number]
             if mode == "isolated-text":
                 answer = {1: "private first answer", 2: "merge answer", 3: "truncated", 4: "review answer",
-                          5: "private second answer", 6: "private third answer", 7: "private plugin result"}[number]
+                          5: "private second answer", 6: "private third answer", 7: "private plugin result",
+                          8: "partial plugin result", 9: ""}[number]
             if mode == "controls":
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "cli-compact":
@@ -208,7 +209,8 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                 }), 4: "private third answer"}[number]
             stream = mode == "stream" or ((mode.startswith("cli-common") or mode in ("cli-socket", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-common-config")) and body.get("stream"))
             preview_split = 0
-            if (mode == "failures" and number == 1) or (mode in ("cli", "resident-effects", "cli-common-resident") and number == 3):
+            if ((mode == "failures" and number == 1) or (mode == "isolated-text" and number == 9)
+                    or (mode in ("cli", "resident-effects", "cli-common-resident") and number == 3)):
                 status = 429
                 data = json.dumps({"error": {"code": "fixture_limit", "message": "fixture refusal"}}).encode()
             elif mode == "failures" and number == 2:
@@ -246,7 +248,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
             else:
                 data = json.dumps({"id": f"provider-{number}", "model": body["model"], "choices": [
                     {"index": 0, "message": {"role": "assistant", "content": answer},
-                     "finish_reason": "length" if mode == "isolated-text" and number == 3 else "stop"}],
+                     "finish_reason": "length" if mode == "isolated-text" and number in (3, 8) else "stop"}],
                     "usage": {"prompt_tokens": 20, "completion_tokens": 4}}).encode()
             self.send_response(status)
             self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
@@ -2775,9 +2777,10 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                 LLMMetadata(**config).to_payload(), sort_keys=True, ensure_ascii=False)
             with pytest.raises(ValueError, match="metadata receipt"):
                 text_endpoint_from_capture("endpoint-c", payload)
-            assert len(seen) == 7 and bindings == ["first"] * 4 + ["second"] * 3
-            path, plugin = seen.pop()
-            bindings.pop()
+            assert len(seen) == 9 and bindings == ["first"] * 4 + ["second"] * 5
+            assert seen[6] == seen[7] == seen[8]
+            path, plugin = seen[6]
+            del seen[6:], bindings[6:]
             assert path == "/v1/chat/completions" and plugin["model"] == "offline-b"
             assert not plugin.get("tools") and not plugin.get("stream")
             assert [message["role"] for message in plugin["messages"]] == ["system", "user"]

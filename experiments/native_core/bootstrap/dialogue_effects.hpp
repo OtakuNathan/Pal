@@ -85,7 +85,27 @@ using DialogueSideReceipt = std::variant<DialogueStep, Fault, DialogueSideNoMode
 // Resident-only receipts. The binding and model-owned response never cross the plugin boundary.
 using TextCaptureResult = std::variant<model::HostTextEndpointReceipt, DialogueFault, Fault>;
 using TextCaptureDone = std::function<void(TextCaptureResult)>;
-using TextRunResult = std::variant<DialogueTurn, DialogueFault, Fault>;
+// Owned values only. No replay, provider payload, reasoning or model image pin.
+struct TextMeasurement {
+  bool ready;
+  std::uint64_t estimated_input_tokens;
+};
+struct TextCompletion {
+  std::string text;
+  ir::Finish finish;
+  std::int64_t input_tokens, output_tokens;
+  double cost;
+};
+struct TextFailure {
+  model::Extent submission;
+  std::optional<DialogueTextDiagnostic> primary{}, cleanup{}, persistence{};
+  std::optional<model::HostCatalogCode> catalogue{};
+  std::optional<model::policy::Code> policy{};
+  std::optional<model::budget::Code> budget{};
+  std::optional<model::usage::Code> accounting{};
+  bool cancelled = false, outstanding = false;
+};
+using TextRunResult = std::variant<TextMeasurement, TextCompletion, TextFailure, Fault>;
 using TextRunDone = std::function<void(TextRunResult)>;
 using DialogueSideDone = std::function<void(DialogueSideReceipt)>;
 // The common Resident drives each effect on its actual FF/libuv owner.

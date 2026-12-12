@@ -3592,3 +3592,11 @@ or accepts a human side-question interrupt. A queued operation owns its
 callback through completion. During shutdown, quiesce joins the active
 watch before detach. The callback consumes the native receipt on that loop.
 Do not export a DialogueTurn, response pin or binding to a language facet.
+
+TextRunResult is detached before invoking the client. TextMeasurement
+reports ready=false only for an explicit local over-budget admission
+during measurement. Catalogue, policy and provider errors retain their
+own evidence. TextCompletion contains visible text, stop or length,
+input and output usage and cost. TextFailure keeps submission extent,
+primary and secondary diagnostics, cancellation and accounting evidence.
+No provider response or reasoning block belongs to the plugin receipt.
