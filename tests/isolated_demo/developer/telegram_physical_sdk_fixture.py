@@ -156,6 +156,19 @@ class App:
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
+        if mode == "task-memory-invalid":
+            return
+        if mode == "task-memory":
+            for serial, label in enumerate(("Accept", "Submit accepted items")):
+                kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)
+                assert kind == "keyboard" and label in buttons, (kind, buttons)
+                await asyncio.sleep(.12)
+                async def selected(text):
+                    _event("telegram_task_review_callback", text=text)
+                query = SimpleNamespace(id=f"task-memory-{serial}", from_user=SimpleNamespace(id=200),
+                                        message=message("", identity), answer=selected, data=buttons[label])
+                await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
+            return
         if mode in ("task-notice", "task-notice-lost", "task-card"):
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Prepare a note.", 11)), None)
             if mode == "task-card":

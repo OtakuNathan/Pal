@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import socket
@@ -12,7 +13,7 @@ from uuid import uuid4
 from pal.bunshin.capabilities import BunshinManagerProvider
 from pal.bunshin.event_contracts import delivery_payload, terminal_has_user_actions, terminal_is_control_only
 from pal.bunshin.task_cards import REQUESTS, TaskCard, card_id, task_card
-from pal.execution.native_tool_facet import FacetTaskEvents, TaskAttachment, TaskCardPacket, TaskEventPacket, TaskSelection
+from pal.execution.native_tool_facet import FacetTaskEvents, TaskAttachment, TaskCardPacket, TaskEventPacket, TaskProposalPacket, TaskSelection
 
 
 # Portal task_event.hpp values. Admission alone is never an accepted disposition.
@@ -20,10 +21,33 @@ EMPTY, ADVANCED, RETRY, FAILED = range(4)
 ACCEPTED, REFUSED, UNCERTAIN = range(1, 4)
 
 
+def _proposal(event: dict[str, Any]) -> TaskProposalPacket:
+    # Preserve the producer's stable identity and canonical source bytes.
+    # Only the native review owner normalizes drafts or stages a batch.
+    def encode(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+
+    invocation = event.get("invocation_id") or event.get("run_id")
+    candidates = event["memory_candidates"]
+    workflow = event["workflow_id"]
+    if not workflow or not event["task_id"] or not isinstance(candidates, list):
+        raise ValueError("missing task proposal identity")
+    identity = encode({"invocation": invocation, "workflow": workflow, "candidates": candidates})
+    batch = "bunshin:" + hashlib.sha256(identity.encode()).hexdigest()
+    source = {key: event[key] for key in ("task_id", "workflow_id", "invocation_id", "memory_generation_id",
+                                         "memory_refs", "normalization_diagnostics") if key in event}
+    source.update(source_kind="bunshin", source_label="Bunshin", source_ref=str(invocation or workflow),
+                  source_dependencies=event.get("source_dependencies", {}))
+    packet = batch, encode(candidates), encode(source)
+    if any(len(part.encode()) > 16 * 1024 * 1024 for part in packet):
+        raise ValueError("task proposal exceeds Portal limit")
+    return packet
+
+
 def _eligible(event: dict[str, Any]) -> bool:
     body = event.get("payload") or {}
     kind = event.get("event_kind")
-    if not event.get("delivery_id") or body.get("memory_candidates"):
+    if not event.get("delivery_id") or (body.get("memory_candidates") and kind not in {"terminal", "workflow_terminal"}):
         return False
     if terminal_is_control_only(kind, body) and not terminal_has_user_actions(body):
         return True
@@ -148,7 +172,7 @@ class NativeTaskEvents:
                 raise ValueError("invalid notification fields")
             parts: deque[tuple[str, TaskEventPacket]] = deque()
 
-            def append(key: str, content: str | TaskAttachment | TaskCardPacket) -> None:
+            def append(key: str, content: str | TaskAttachment | TaskCardPacket | TaskProposalPacket) -> None:
                 if isinstance(content, tuple) and len(content) == 2 and len(content[1].encode()) > 1024 * 1024:
                     raise ValueError("oversize task card")
                 parts.append((key, (uuid4().hex, common[0], content, common[1], common[2], common[3], common[4])))
@@ -205,6 +229,8 @@ class NativeTaskEvents:
                 if "\0" in text or len(text.encode()) > 16 * 1024 * 1024:
                     raise ValueError("invalid task summary")
                 append("primary", text)
+            if event.get("memory_candidates") and "memory_proposals" not in completed:
+                append("memory_proposals", _proposal(event))
             if not parts:
                 return ADVANCED if self.owner.settle_event(event, accepted=True) else RETRY
             if not control_only and event.get("background_handoff") and not self.owner.begin_background_delivery(event):

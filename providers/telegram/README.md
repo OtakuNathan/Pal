@@ -250,3 +250,12 @@ consumed locally and cannot become a new user turn.
 A callback acknowledgement only confirms local admission. Wait for the
 resident's decision receipt. If the receipt is unknown, check task status
 before taking another action. Card handles are local to the current mount.
+
+### Task Memory review (0.3.18)
+
+Physical image ABI 38 adds a separate task presentation for an already
+staged native Memory review. The initial card goes to the task's bound
+topic. Follow-up actions use the ordinary Memory review interaction path.
+A successful channel receipt only confirms presentation. Long-term writes
+require the separate human submission and producer validation. If no
+candidate survives normalization, the channel receives only the diagnostic.

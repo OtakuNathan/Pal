@@ -76,16 +76,24 @@ template <> struct py_backend::converter<b::TaskRead> {
       if(!value || value->size() > 16 * 1024 * 1024 || value->find('\0') != value->npos) return {};
       return value;
     };
-    b::TaskContent content;
+    std::variant<b::TaskContent, b::TaskProposal> content;
     std::array<std::string, 7> fields;
     for(Py_ssize_t i = 0; i < 7; ++i) {
       auto* item = PyTuple_GET_ITEM(row, i);
       if(i == 2 && PyTuple_CheckExact(item)) {
+        if(PyTuple_GET_SIZE(item) == 3) {
+          auto batch = field(PyTuple_GET_ITEM(item, 0));
+          auto candidates = field(PyTuple_GET_ITEM(item, 1));
+          auto source = field(PyTuple_GET_ITEM(item, 2));
+          if(!batch || !candidates || !source || !batch->starts_with("bunshin:")) return {};
+          content = b::TaskProposal{std::move(*batch), std::move(*candidates), std::move(*source)};
+          continue;
+        }
         if(PyTuple_GET_SIZE(item) == 2) {
           auto mode = field(PyTuple_GET_ITEM(item, 0));
           auto projection = field(PyTuple_GET_ITEM(item, 1));
           if(!mode || (*mode != "open" && *mode != "resolve") || !projection) return {};
-          content = b::TaskCard{*mode == "resolve", std::move(*projection)};
+          content = b::TaskCard{*mode == "resolve" ? b::TaskCardMode::resolve : b::TaskCardMode::open, std::move(*projection)};
           continue;
         }
         if(PyTuple_GET_SIZE(item) != 5) return {};
@@ -545,7 +553,11 @@ template <> struct py_backend::converter<b::QueuedTaskNotice> {
         [&](auto item) -> PyObject* {
           if constexpr(std::is_same_v<decltype(item), std::string>) return text(std::move(item));
           else if constexpr(std::is_same_v<decltype(item), b::TaskCard>)
-            return Py_BuildValue("(sN)", item.resolve ? "resolve" : "open", text(std::move(item.projection)));
+            return Py_BuildValue("(sN)",
+                                 item.mode == b::TaskCardMode::memory    ? "memory"
+                                 : item.mode == b::TaskCardMode::resolve ? "resolve"
+                                                                         : "open",
+                                 text(std::move(item.projection)));
           else
             return Py_BuildValue("(NNNNN)", text(std::move(item.path)), text(std::move(item.name)), text(std::move(item.mime)), text(std::move(item.caption)),
                                  text(std::move(item.sha256)));

@@ -26,7 +26,7 @@ from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.17"
+_VERSION = "0.3.18"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -273,10 +273,10 @@ class TelegramPhysical(NativeEndpointAdapter):
                 return
             if kind == "task_card":
                 mode, projection = frames[0][3:]
-                if mode not in ("open", "resolve"):
+                if mode not in ("open", "resolve", "memory"):
                     raise TaskRouteRefused("telegram_task_mode_invalid")
-                card = parse_projection(mode, projection)
-                if not card.kind.startswith("bunshin_"):
+                card = parse_projection("open" if mode == "memory" else mode, projection)
+                if not (card.kind == "memory_candidate_approval" if mode == "memory" else card.kind.startswith("bunshin_")):
                     raise TaskRouteRefused("telegram_task_kind_invalid")
                 await self._telegram.memory_cards.render(self._telegram, handle, card)
                 return

@@ -269,7 +269,7 @@ class NativePhysicalQueue:
                 or not all(isinstance(v, str) and v and "\0" not in v for v in (scope, target))):
             return -1
         if isinstance(content, tuple) and len(content) == 2:
-            if (not self._task_card or content[0] not in ("open", "resolve") or not isinstance(content[1], str)
+            if (not self._task_card or content[0] not in ("open", "resolve", "memory") or not isinstance(content[1], str)
                     or not content[1] or "\0" in content[1] or len(content[1].encode()) > 1024 * 1024):
                 return -1
         elif isinstance(content, tuple):

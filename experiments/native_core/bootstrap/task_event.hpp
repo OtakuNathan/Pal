@@ -11,9 +11,13 @@ namespace pal::native_v1::bootstrap {
 struct TaskAttachment {
   std::string path, name, mime, caption, sha256;
 };
+enum class TaskCardMode { open, resolve, memory };
 struct TaskCard {
-  bool resolve;
+  TaskCardMode mode;
   std::string projection;
+};
+struct TaskProposal {
+  std::string batch, candidates, source;
 };
 struct TaskSelection {
   std::string id, token;
@@ -24,7 +28,7 @@ enum class TaskDecision : unsigned { accepted = 1, refused, uncertain };
 using TaskContent = std::variant<std::string, TaskAttachment, TaskCard>;
 struct TaskNotice {
   std::string claim, id;
-  TaskContent content;
+  std::variant<TaskContent, TaskProposal> content;
   channel::UserRoute route;
 };
 enum class TaskPoll : unsigned { empty, advanced, retry, failed };

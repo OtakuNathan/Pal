@@ -302,7 +302,99 @@ def _deliver_external_note(root, client, *, file=False, card=False):
             return frames
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
+_TASK_MEMORY_ORACLE = """
+import asyncio, json, sys
+from types import SimpleNamespace
+from unittest.mock import Mock, AsyncMock
+from pal.bunshin.source import BunshinControlEventHandler
+from pal.foundation import EventEnvelope
+from pal.memory.review import MemoryReviewService
+from pal.shared import EventKind, SourceKind
+
+reviews = MemoryReviewService(SimpleNamespace(l3_selector=SimpleNamespace(active_provider_id="sqlite_vec_l3")))
+memory = SimpleNamespace(stage_memory_proposal=reviews.stage_payload)
+provider = Mock()
+provider.delivered_event_parts.return_value = set()
+handler = BunshinControlEventHandler(provider, SimpleNamespace(deliver=AsyncMock(return_value=True)))
+event = EventEnvelope(event_kind=EventKind.BUNSHIN_TERMINAL, source_kind=SourceKind.BUNSHIN, payload=json.load(sys.stdin))
+asyncio.run(handler.handle(event, SimpleNamespace(port_registry=SimpleNamespace(optional=lambda key: memory))))
+assert provider.settle_event.call_args.kwargs["accepted"]
+with reviews.connection() as db:
+    digest, state = db.execute("SELECT source_hash,state_json FROM memory_reviews").fetchone()
+print(json.dumps([digest, json.loads(state)]))
+"""
+
+
+def _pending_task_memory(root, site, *, stale, invalid):
+    from pal.bunshin.service import BunshinWorkflowService
+    from tests.test_native_role_memory_source import seed, source, update
+    from tests.isolated_demo.developer.test_native_compact_proposals import INITIALIZE, RAW_CANDIDATES, _legacy
+
+    assert _legacy(root, INITIALIZE, None) == "initial"
+    manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes((site / "pal/plugins_builtin/sqlite_vec_l3/plugin.toml").read_bytes())
+    service = BunshinWorkflowService(root)
+    service.create_task({
+        "task_id": "task", "title": "Review", "objective": "Check proposals", "profile": "general.generic",
+        "workspace": {"kind": "managed_git"}, "actor": "pal", "source_channel": "telegram",
+        "delivery_binding": {"channel_id": "telegram-fixture", "channel_kind": "telegram",
+                             "control_scope_key": "telegram-fixture:100:7:200",
+                             "reply_target": {"chat_id": "100", "user_id": "200", "thread_id": "7", "message_id": "11",
+                                              "control_scope_key": "telegram:telegram-fixture:100:7"}},
+    })
+    seed(service.repository)
+    if stale:
+        update(service.repository, "dag_node_run", state="SUPERSEDED")
+    candidates = RAW_CANDIDATES[1:] if invalid else RAW_CANDIDATES
+    service.repository.deliveries.enqueue_task_delivery(
+        task_id="task", workflow_id="workflow", event_kind="terminal", dedup_key="task-memory",
+        payload={"invocation_id": "invocation", "payload": {"memory_candidates": candidates,
+                 "source_dependencies": source()["source_dependencies"], "summary": "not for presentation"}},
+    )
+    return service.repository.deliveries
+
+
+def _check_task_memory(root, store, *, stale, invalid=False):
+    from tests.isolated_demo.developer.test_native_compact_proposals import _states, _provider_rows
+
+    deadline = time.monotonic() + 12
+    while True:
+        states = _states(root)
+        row = store.latest_task_delivery(task_id="task", workflow_id="workflow", event_kind="terminal")
+        if row["status"] == "delivered" and states and next(iter(states.values()))["status"] == ("authorized" if stale else "completed"):
+            break
+        assert time.monotonic() < deadline, (row["status"], [s["status"] for s in states.values()])
+        time.sleep(.05)
+    state, = states.values()
+    assert state["source"]["source_kind"] == "bunshin" and state["source"]["source_ref"] == "invocation"
+    assert state["source"]["task_id"] == "task" and state["source"]["workflow_id"] == "workflow"
+    assert state["source"]["source_dependencies"]["node_run_id"] == "node"
+    assert row["status"] == "delivered"
+    assert store.delivered_task_delivery_parts(row["delivery_id"]) == ("memory_proposals",)
+    assert len(_provider_rows(root)["receipts"]) == int(not stale and not invalid)
+    from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+    digest, expected = _legacy(root, _TASK_MEMORY_ORACLE, {
+        **row["payload"]["payload"], "event_kind": "terminal", "task_id": "task", "workflow_id": "workflow",
+        "invocation_id": "invocation", "route": state["route"],
+    })
+    with sqlite3.connect(root / "memory/archive.sqlite3") as db:
+        assert db.execute("SELECT source_hash FROM memory_reviews").fetchall() == [(digest,)]
+    for key in ("batch_id", "source", "diagnostics", "provider_id"):
+        assert state[key] == expected[key]
+    facts = _provider_rows(root)["facts"]
+    if stale or invalid:
+        assert not facts
+        assert [d["content"] for d in state["drafts"]] == [d["content"] for d in expected["drafts"]]
+    else:
+        # Successful submission erases the draft in both implementations.
+        assert state["drafts"] == []
+        assert [fact[:3] for fact in facts] == [
+            tuple(d["content"][key] for key in ("title", "summary", "search_text")) for d in expected["drafts"]
+        ]
+
+
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -320,6 +412,9 @@ def test_installed_resident_owns_declared_manager(scenario):
         env.pop(name, None)
     requests = []
     telegram = scenario.startswith("telegram")
+    memory = scenario.startswith("telegram_memory")
+    stale = scenario.endswith("_stale")
+    invalid = scenario.endswith("_invalid")
     file = "_file" in scenario
     lost = scenario.endswith("_lost")
     submission = telegram or scenario in {"submit", "notify", "notify_card", "notify_file"}
@@ -373,6 +468,9 @@ def test_installed_resident_owns_declared_manager(scenario):
                 cmd[-1:] = [sdk.parent, "--installed-language-path", site]
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = ("task-card" if scenario == "telegram_card" else
                                                            "task-notice-lost" if lost else "task-notice")
+            if memory:
+                env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-memory-invalid" if invalid else "task-memory"
+                store = _pending_task_memory(root, site, stale=stale, invalid=invalid)
             if scenario == "rollback":
                 (root / "config/native_tool_providers.json").write_text(json.dumps({
                     "modules": ["pal.plugins_builtin.bunshin.native_tools", "missing_after_bunshin"],
@@ -392,7 +490,10 @@ def test_installed_resident_owns_declared_manager(scenario):
                 client = BunshinManagerClient(root, request_timeout_seconds=5)
                 health = client.health_sync()
                 assert health["native_memory_checks"] is True and health["manager_pid"] != proc.pid
-                if telegram:
+                if memory:
+                    _check_task_memory(root, store, stale=stale, invalid=invalid)
+                    assert not requests
+                elif telegram:
                     deadline = time.monotonic() + 15
                     while len(requests) < 2:
                         assert time.monotonic() < deadline, len(requests)
@@ -418,7 +519,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                     frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
                     assert "Catalog complete." in "".join(f.get("text") or "" for f in frames), frames
                 assert client.health_sync()["manager_pid"] == health["manager_pid"]
-                if submission:
+                if submission and not memory:
                     from pal.bunshin.service import BunshinWorkflowService
 
                     service = BunshinWorkflowService(root)
@@ -440,7 +541,15 @@ def test_installed_resident_owns_declared_manager(scenario):
             if telegram:
                 messages = [json.loads(line) for line in out.splitlines()]
                 sent = [m for m in messages if m["event"] == "telegram_send" and m["text"] == "Observation complete"]
-                if scenario == "telegram_card":
+                if memory:
+                    assert len([m for m in messages if m["event"] == "telegram_task_review_callback"]) == (0 if invalid else 2)
+                    if invalid:
+                        assert "Extraction normalized or skipped" in out and "telegram_keyboard" not in out
+                    assert "not for presentation" not in out
+                    if stale:
+                        assert "source is invalid" in out, messages
+                        _check_task_memory(root, store, stale=True)
+                elif scenario == "telegram_card":
                     assert [m["text"] for m in messages if m["event"] == "telegram_task_callback"] == ["Selection received."], messages
                     assert len([m for m in messages if m["event"] == "telegram_keyboard_revoked"]) == 1, messages
                 else:

@@ -680,7 +680,7 @@ public:
         auto* projection = std::get_if<Json>(&parsed);
         if(!projection || !projection->is_object()) return {LocalDeliveryCode::invalid_frame, {}};
         return enqueue(*peer, {peer->scope, ++request_}, std::move(request),
-                       {{{"type", card->resolve ? "interactive_resolve" : "interactive_open"}, {"interaction", std::move(*projection)}}});
+                       {{{"type", card->mode == TaskCardMode::resolve ? "interactive_resolve" : "interactive_open"}, {"interaction", std::move(*projection)}}});
       }
       if(auto* file = std::get_if<TaskAttachment>(&content))
         return enqueue(*peer, {peer->scope, ++request_}, std::move(request),

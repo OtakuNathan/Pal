@@ -112,8 +112,19 @@ OpenResult open_review(OpenJob job) {
                      std::move(job.timestamp),
                      job.route.correlation.value_or("native-review-open"),
                      opening};
-  if(job.request.stage) {
-    auto proposal = std::move(*job.request.stage);
+  if(job.request.stage && std::holds_alternative<TaskProposal>(*job.request.stage)) {
+    auto proposal = std::get<TaskProposal>(std::move(*job.request.stage));
+    auto source = s::parsed(proposal.source);
+    if(proposal.batch != command.batch || stage_provider.empty() || !source || !source->is_object() || source->value("source_kind", Json{}) != "bunshin" ||
+       !s::field(*source, "source_dependencies", Json::value_t::object) || !s::field(*source, "task_id", Json::value_t::string) ||
+       !s::field(*source, "workflow_id", Json::value_t::string) || source->at("task_id") == "" || source->at("workflow_id") == "")
+      return {OpenCode::malformed, "Task memory proposal source unavailable."};
+    command.provider = std::move(stage_provider);
+    command.candidates = std::move(proposal.candidates);
+    command.source = std::move(proposal.source);
+    command.flag = false;
+  } else if(job.request.stage) {
+    auto proposal = std::get<CompactProposalDraft>(std::move(*job.request.stage));
     auto diagnostics = s::parsed(proposal.diagnostics);
     if(proposal.batch != command.batch || stage_provider.empty() || !diagnostics || !diagnostics->is_array())
       return {OpenCode::malformed, "Native memory proposal source unavailable."};

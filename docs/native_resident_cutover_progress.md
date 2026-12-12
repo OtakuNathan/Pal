@@ -21605,3 +21605,26 @@ Physical buttons and the bounded private choice table are mount-local.
 A restart can require recovery from the durable task. Scheduled frozen
 bindings do not acquire fresh interaction authority. Memory proposals
 still require separate native review staging and part receipts.
+
+### 2026-12-12 — Native staging of task Memory candidates
+
+Physical ABI 38 and Telegram 0.3.18 add the last ordered proposal part.
+Task source records retain the Manager task, workflow, invocation and
+dependency facts. Only native review staging can turn them into a card.
+The FF staging receipt blocks neither the loop nor unrelated channel
+work. Closing waits for the loan. The existing human review owner handles
+edits and final approval. A delivery receipt cannot authorize a commit.
+
+A private installed Linux fixture replayed real pending Manager rows.
+An accepted candidate led to one provider receipt and one stored fact.
+A superseded node refused submission after human authorization. An
+invalid-only batch delivered diagnostics without a keyboard or a write.
+All three ran without a model call. The independent legacy handler at
+27874658 matched batch ID, source hash, source, provider, normalization
+diagnostics and candidate content (persisted fields after submission).
+The 269-case focused run passed 268 with 16 unrelated cases deselected.
+The offline SDK mistakenly waited for an invalid-only keyboard at cleanup.
+After correcting that expectation, all three installed Memory cases passed.
+11 native checks, 27 actual delivery TLC checks and contract mypy passed.
+No live service, provider or production data was used. The fixture starts
+from the outbox and does not exercise extraction by a live role model.

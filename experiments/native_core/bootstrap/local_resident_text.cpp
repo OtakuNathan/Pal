@@ -236,6 +236,7 @@ class LocalResidentTextChannel::Impl {
   struct BoundReview {
     std::uint64_t scope;
     ReviewBinding binding;
+    std::optional<channel::UserRoute> task_route{};
   };
   std::vector<BoundReview> review_bindings_;
   std::optional<std::pair<channel::UserRoute, HumanReplyRoute>> cache_authority_;
@@ -269,6 +270,8 @@ class LocalResidentTextChannel::Impl {
     std::string claim;
   };
   std::optional<NoticeCredit> notice_;
+  std::optional<TaskNotice> staging_notice_;
+  std::optional<ReviewBinding> staged_review_;
   struct NoticeBinding {
     std::string id;
     channel::UserRoute route;
@@ -295,6 +298,43 @@ class LocalResidentTextChannel::Impl {
     });
     if(rc) event_error(rc);
   }
+  void send_notice(TaskNotice notice) noexcept {
+    auto sent = socket_->task_notice(std::move(notice.route), std::move(notice.id), std::get<TaskContent>(std::move(notice.content)));
+    if(sent.accepted()) {
+      notice_.emplace(NoticeCredit{sent.route, std::move(notice.claim)});
+      admission(sent);
+    } else {
+      staged_review_.reset();
+      event_work(std::move(notice.claim), sent.code == LocalDeliveryCode::cleanup ? TaskDisposition::uncertain : TaskDisposition::refused);
+    }
+  }
+  void stage_join(ReviewResponse result) noexcept {
+    auto pending = std::exchange(staging_notice_, {});
+    if(result.ok && result.binding && result.frames.size() == 2 && std::holds_alternative<channel::Completed>(result.frames.back()) &&
+       phase_.state() == S::Serving) {
+      auto& frame = result.frames.front();
+      if(auto* card = std::get_if<channel::InteractiveCard>(&frame); card && card->mode == channel::InteractionMode::open) {
+        staged_review_ = std::move(result.binding);
+        pending->content = TaskCard{TaskCardMode::memory, std::move(card->projection)};
+      } else if(auto* text = std::get_if<channel::TextDelta>(&frame); text && result.binding->actions.empty()) {
+        // An entirely rejected batch or a completed replay has no buttons.
+        pending->content = std::move(text->text);
+      }
+      if(std::holds_alternative<TaskContent>(pending->content)) {
+        send_notice(std::move(*pending));
+        return wake();
+      }
+    }
+    ++report_.proposal_stage_failed;
+    event_work(std::move(pending->claim), TaskDisposition::refused);
+  }
+  void stage_notice(TaskNotice notice) noexcept {
+    auto proposal = std::get<TaskProposal>(std::move(notice.content));
+    ReviewRequest request{proposal.batch, {}, true, std::move(proposal)};
+    staging_notice_.emplace(std::move(notice));
+    if(!review_ || review_(std::move(request), staging_notice_->route, [this](ReviewResponse result) { stage_join(std::move(result)); }) != Enqueue::queued)
+      stage_join({});
+  }
   void event_join(EventAwaitable::async_result_type result) noexcept {
     event_job_ = false;
     wake();
@@ -313,12 +353,8 @@ class LocalResidentTextChannel::Impl {
       if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) return event_error(UV_EPROTO);
       if(phase_.state() != S::Serving) return event_work(std::move(notice->claim), TaskDisposition::refused);
       if(!notice_binding_) notice_binding_.emplace(NoticeBinding{notice->id, notice->route});
-      auto sent = socket_->task_notice(std::move(notice->route), std::move(notice->id), std::move(notice->content));
-      if(sent.accepted()) {
-        notice_.emplace(NoticeCredit{sent.route, std::move(notice->claim)});
-        admission(sent);
-      } else event_work(std::move(notice->claim), sent.code == LocalDeliveryCode::cleanup ? TaskDisposition::uncertain : TaskDisposition::refused);
-      return;
+      if(std::holds_alternative<TaskProposal>(notice->content)) return stage_notice(std::move(*notice));
+      return send_notice(std::move(*notice));
     }
     notice_binding_.reset();
     auto code = std::get<TaskPoll>(reply.result);
@@ -349,7 +385,7 @@ class LocalResidentTextChannel::Impl {
   // channel check callback, and can only post into its reserved slot.
   EventReceiver::Mailbox event_mailbox_;
   void event_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
-    if(event_job_ || !events_ || notice_) return event_error(UV_EPROTO);
+    if(event_job_ || !events_ || notice_ || staging_notice_) return event_error(UV_EPROTO);
     event_job_ = true;
     static constexpr auto blueprint =
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
@@ -363,6 +399,8 @@ class LocalResidentTextChannel::Impl {
   void delivery(LocalDeliveryReceipt receipt) noexcept {
     if(notice_ && notice_->route == receipt.route) {
       auto credit = std::exchange(notice_, {});
+      if(auto binding = std::exchange(staged_review_, {}); binding && receipt.code == LocalDeliveryCode::ok)
+        publish_binding(credit->route, std::move(*binding), true, notice_binding_->route);
       event_work(std::move(credit->claim), receipt.code == LocalDeliveryCode::ok                             ? TaskDisposition::accepted
                                            : (receipt.written || receipt.code == LocalDeliveryCode::cleanup) ? TaskDisposition::uncertain
                                                                                                              : TaskDisposition::refused);
@@ -524,13 +562,13 @@ class LocalResidentTextChannel::Impl {
     auto frames = request.command == HumanImmediateControl::interrupt ? (claim ? interrupt(std::move(claim)) : control_reply("No active turn.")) : status();
     admission(socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), std::move(frames)));
   }
-  void publish_binding(HumanReplyRoute route, ReviewBinding binding, bool admitted) {
+  void publish_binding(HumanReplyRoute route, ReviewBinding binding, bool admitted, std::optional<channel::UserRoute> task_route = {}) {
     // The durable revision remains authoritative; a bounded recent-card
     // table resolves only issued physical selections.
     std::erase_if(review_bindings_, [&](auto const& entry) { return entry.binding.batch == binding.batch; });
     if(admitted && !binding.actions.empty()) {
       if(review_bindings_.size() == review_binding_limit) review_bindings_.erase(review_bindings_.begin());
-      review_bindings_.push_back({route.scope, std::move(binding)});
+      review_bindings_.push_back({route.scope, std::move(binding), std::move(task_route)});
     }
   }
   static ReviewResponse proposal_warning(std::string text) {
@@ -718,7 +756,7 @@ class LocalResidentTextChannel::Impl {
       control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
       auto selection = std::move(*value.interaction);
       task_selection_.emplace(TaskSelection{std::move(selection.id), std::move(selection.token), std::move(selection.input), std::move(*authority)});
-      if(event_job_ || notice_) return;
+      if(event_job_ || notice_ || staging_notice_) return;
       if(int rc = uv_poll_stop(event_poll_)) return event_error(rc);
       if(int rc = uv_timer_stop(retry_timer_)) return event_error(rc);
       return event_work();
@@ -728,7 +766,15 @@ class LocalResidentTextChannel::Impl {
   void select_review(LocalSocketMessage value) {
     auto selection = std::move(*value.interaction);
     auto route = value.envelope.route;
-    auto found = std::ranges::find_if(review_bindings_, [&](auto const& entry) { return entry.scope == route.scope && entry.binding.batch == selection.id; });
+    auto found = std::ranges::find_if(review_bindings_, [&](auto const& entry) {
+      if(entry.binding.batch != selection.id) return false;
+      if(!entry.task_route) return entry.scope == route.scope;
+      // A detached queue ticket has a different transport scope from
+      // subsequent ingress. Compare the physical owner's authenticated actor.
+      auto actual = socket_->user_route(route, value.request_id, session_);
+      return actual && entry.task_route->endpoint == actual->endpoint && entry.task_route->channel == actual->channel &&
+             entry.task_route->scope == actual->scope;
+    });
     if(socket_->interaction_capable(route) && found != review_bindings_.end()) {
       auto action = std::ranges::find_if(found->binding.actions, [&](auto const& entry) { return entry.first == selection.token; });
       if(action != found->binding.actions.end() && action->second.input_required == selection.input.has_value()) {
@@ -939,8 +985,8 @@ class LocalResidentTextChannel::Impl {
     }
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
-      if(event_job_ || notice_ || route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ || socket_->output_pending() ||
-         (configuration_ && configuration_->output_pending()))
+      if(event_job_ || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ ||
+         socket_->output_pending() || (configuration_ && configuration_->output_pending()))
         return;
       advance<E::Close>();
       if(configuration_) configuration_->begin_close();

@@ -34,6 +34,21 @@ JoinRead ==
         /\ lateAdmission' = (state # "Serving")
         /\ UNCHANGED <<receipt, extent, success, disposition, premature>>
 
+\* The review service joins before a task memory card may acquire a ticket.
+\* While it holds the loan, neither selection dispatch nor close is legal.
+Stage ==
+  /\ state = "Serving"
+  /\ (job = "read" \/ (job = "settle" /\ disposition = "accepted"))
+  /\ Reset("stage", "none")
+
+JoinStage ==
+  /\ job = "stage"
+  /\ \/ Reset("settle", "refused")
+     \/ /\ state = "Serving" /\ job' = "none"
+        /\ pending' \in 1..2
+        /\ lateAdmission' = (state # "Serving")
+        /\ UNCHANGED <<receipt, extent, success, disposition, premature>>
+
 Written ==
   /\ pending # 0 /\ job = "none"
   /\ receipt' \in 1..2 /\ receipt' = pending
@@ -83,7 +98,7 @@ NoticeNext ==
   \/ /\ UNCHANGED <<state, event>>
      /\ \/ Select \/ Dispatch
         \/ /\ UNCHANGED <<queued, overlap>>
-           /\ ((Read /\ ~queued) \/ JoinRead \/ Written \/ JoinSettlement \/ Continue \/ JoinSelection)
+           /\ ((Read /\ ~queued) \/ JoinRead \/ Stage \/ JoinStage \/ Written \/ JoinSettlement \/ Continue \/ JoinSelection)
 NoticeSpec == NoticeInit /\ [][NoticeNext]_<<state, event, payload, queued, overlap>>
 OneEventOwner == ~overlap /\ (queued => state = "Serving")
 ExactNoticeRoute == receipt = 0 \/ receipt = pending

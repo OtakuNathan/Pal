@@ -89,6 +89,7 @@ def main() -> int:
         check(notice, "task_notice", True)
         source = notice.read_text()
         for name, before, after, invariant in (
+            ("notice_stage_stop", "state = \"Serving\" /\\ job' = \"none\"", "job' = \"none\"", "NoNewNoticeAfterStop"),
             ("notice_overlap", r"queued /\ Idle", "queued", "OneEventOwner"),
             ("notice_route", r"/\ receipt' = pending", "", "ExactNoticeRoute"),
             ("notice_partial", "IF success' THEN", "IF extent' > 0 THEN", "NoPartialAck"),

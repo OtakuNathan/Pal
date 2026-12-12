@@ -143,8 +143,9 @@ class _RegisteredTool:
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
 TaskCardPacket = tuple[str, str]  # open or resolve, public projection JSON
+TaskProposalPacket = tuple[str, str, str]  # stable batch, candidate JSON, source JSON
 TaskSelection = tuple[str, str, str | None, str, str, str]
-TaskEventPacket = tuple[str, str, str | TaskAttachment | TaskCardPacket, str, str, str, str]
+TaskEventPacket = tuple[str, str, str | TaskAttachment | TaskCardPacket | TaskProposalPacket, str, str, str, str]
 
 
 @dataclass(frozen=True)

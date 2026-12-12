@@ -3057,3 +3057,22 @@ prefix. They exercise a paused role, rebind replay, channel response,
 durable Manager answer and card closure. The Telegram SDK is offline.
 The TaskNoticeSafety model checks serialization, close and receipt
 invariants. Task binding and action validity are runtime obligations.
+
+### Memory proposals on task notifications
+
+The producer borrows one ordered part named `memory_proposals`. Its stable
+batch, candidate list and source record cross Portal as a typed proposal.
+It cannot be submitted to a physical channel. The review port chooses
+the configured provider and stages the batch through the same FF worker
+and durable coordinator used by Compact. The task loan remains outstanding
+until staging joins, the public card or completed diagnostic is delivered
+and the part is acknowledged. Closing waits for already admitted work.
+
+A detached notification ticket is distinct from the next incoming human
+route. The resident binds the returned review actions to the authenticated
+endpoint, channel and actor scope on successful presentation. Further
+actions follow the normal durable review path. Producer verification runs
+at submission. A stale source leaves the human decision recorded with no
+provider write. The Telegram deployment tests use a private preloaded
+Manager outbox, a real isolated executable, the offline SDK and an
+independent legacy handler for the source hash and normalized content.

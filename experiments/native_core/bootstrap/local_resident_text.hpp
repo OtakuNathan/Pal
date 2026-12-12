@@ -33,7 +33,7 @@ struct ReviewRequest {
   std::string batch;
   std::optional<ReviewAction> action;
   bool interactive = false;
-  std::optional<CompactProposalDraft> stage;
+  std::optional<std::variant<CompactProposalDraft, TaskProposal>> stage;
 };
 struct ReviewBinding {
   std::string batch;
