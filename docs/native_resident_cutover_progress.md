@@ -22989,3 +22989,32 @@ remain outstanding.
 
 138 focused tests passed with 21 warnings, including the architecture
 checks. Contract mypy passed on 150 files. No activation.
+
+### Native isolated measurement and generation (iso182)
+
+DialogueOwner now accepts isolated text through the same ModelHost
+catalogue lane and generated side lifecycle. The dedicated projection
+accepts only system and user text, uses explicit endpoint binding and
+effort, and carries no ordinary cache turn. Measurement returns after
+binding without opening a stream. The TLC transient model now checks
+NoSubmissionOnMeasure and the deliberately removed guard produced a
+counterexample. The full dialogue relation/TLC script passed in
+isolated-text-tlc-8Z93MQ.
+
+The independent native driver interleaved a high-effort ordinary
+conversation, low-effort proposal and separate off-effort review endpoint
+with a local completion HTTP peer. It exercised stale generation,
+concurrent refusal, measured-only completion, length reporting and
+an explicit retry. The following ordinary turn, model switch and restart
+preserved the expected conversation and settings. 90 focused pytest
+cases passed with three warnings and five CTests passed. Valgrind
+reported zero errors and zero definitely, indirectly or possibly lost
+bytes. 656 bytes remained reachable in Lease registry allocations.
+Native SHA-256 e77bf51a60d3a0c56fdf2c126b6ea261f1d7e025101df3af2f7f6243e444b742.
+Source gate no_known_blockers, release_ready=false. No activation.
+
+The driver supplies a known binding. Production plugin endpoint capture,
+typed request and receipt delivery to the facet loop, and installed
+Dreaming scheduling and maintenance still need composition. The isolated
+test covers the completion shape only. The other shapes ran ordinary
+dialogue stream regressions.
