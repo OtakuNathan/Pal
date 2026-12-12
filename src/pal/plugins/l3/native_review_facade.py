@@ -14,8 +14,9 @@ import stat
 from typing import Any
 import logging
 
-from pal.memory.contracts import L2Entry, L3BatchCommitRequest, L3CommitRequest, L3MutationResult
+from pal.memory.contracts import L2Entry, L3BatchCommitRequest, L3CommitRequest, L3MutationResult, L3RecallView, MemoryQuery
 from pal.memory.embedding import build_ollama_embedding_provider_from_config
+from pal.memory.native_proposals import encode_json_value
 from pal.memory.review_presentation import _batch_failure_notice
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.sqlite_vec import ForgottenReviewSource, SQLiteVecL3Plugin
@@ -62,6 +63,63 @@ def _reply(code: int, *, digest: str = "", refs: str = "", result: str = "",
     return code, digest, refs, result, status, diagnostic
 
 
+def _published_files(storage: MemoryStorage, generation: str) -> bool:
+    path = storage.path(generation)
+    return (
+        stat.S_ISREG(path.lstat().st_mode)
+        and stat.S_ISREG((path.parent / "readers.lock").lstat().st_mode)
+        and stat.S_ISDIR(path.parent.lstat().st_mode)
+        and stat.S_ISDIR(path.parent.parent.lstat().st_mode)
+        and stat.S_ISDIR(storage.root.lstat().st_mode)
+    )
+
+
+RecallQuery = tuple[str, str, str, str, str, str, tuple[str, ...], tuple[str, ...], str | None, int]
+RecallReply = tuple[bool, str, str, str, str]
+
+
+def recall_facet(root: str, generation: str, request: RecallQuery, embedding_values: EmbeddingValues,
+                 *, _expected_provider: str = "sqlite_vec_l3") -> RecallReply:
+    """Execute a prepared query on exactly the published read-only generation."""
+    provider_id, ref, level, task, view, scope, queries, topics, kind, limit = request
+    refused = (False, provider_id, "", "", "Memory recall binding unavailable")
+    if not generation or provider_id != _expected_provider:
+        return refused
+    try:
+        storage = MemoryStorage(Path(root), read_only=True)
+        binding = (generation, provider_id)
+        if storage.committed_binding() != binding or not _published_files(storage, generation):
+            return refused
+        query = MemoryQuery(
+            mem_ref=ref or None, level=level, task_id=task or None, view=L3RecallView(view),
+            scope=scope or None, queries=list(queries), topic_scope=list(topics), kind=kind, limit=limit,
+        )
+        embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
+        repository = storage.open(generation, read_only=True)
+        provider = None
+        try:
+            if repository.generation_id != generation or storage.committed_binding() != binding:
+                return refused
+            provider = SQLiteVecL3Plugin(
+                service=_ProjectionWithoutL2(), repository=repository, provider_id=provider_id,
+                embedding_provider=embedding, use_default_embedding=False, read_only=True,
+            )
+            result = provider.recall(query)
+            hits = encode_json_value(result.hits)
+            metadata = encode_json_value(result.metadata)
+        finally:
+            if provider is None:
+                repository.close()
+            else:
+                provider.close()
+        if storage.committed_binding() != binding:
+            return refused
+        return True, provider_id, hits, metadata, ""
+    except Exception as error:
+        logging.getLogger(__name__).error("Native memory recall refused (%s)", type(error).__name__)
+        return False, provider_id, "", "", "Memory recall could not be confirmed"
+
+
 def review_binding_facet(root: str, provider_id: str, generation: str, *, _expected_provider: str = "sqlite_vec_l3") -> tuple[int, str, str, str, bool, str]:
     """Read-only proof of the actual repository mounted by this facet.
 
@@ -81,12 +139,7 @@ def review_binding_facet(root: str, provider_id: str, generation: str, *, _expec
             return 0, provider_id, "", "", False, ""
         if storage.committed_binding() != (generation, provider_id):
             return refused
-        path = storage.path(generation)
-        if (not stat.S_ISREG(path.lstat().st_mode)
-                or not stat.S_ISREG((path.parent / "readers.lock").lstat().st_mode)
-                or not stat.S_ISDIR(path.parent.lstat().st_mode)
-                or not stat.S_ISDIR(path.parent.parent.lstat().st_mode)
-                or not stat.S_ISDIR(storage.root.lstat().st_mode)):
+        if not _published_files(storage, generation):
             return refused
         repository = storage.open(generation, read_only=True)
         try:
