@@ -93,3 +93,33 @@ def test_download_is_verified_before_installing_jar(tmp_path, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(payload))
     ensure_jar(jar, pin, download=True)
     assert jar.read_bytes() == payload
+
+
+def test_java_standard_module_extraction_is_private_to_each_case(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    from scripts import run_tlc
+
+    monkeypatch.setattr(run_tlc, "ROOT", tmp_path)
+    folder = tmp_path / "spec/core"
+    folder.mkdir(parents=True)
+    (folder / "Example.tla").write_text("---- MODULE Example ----\n====\n")
+    directories = []
+
+    def fake_java(command, *, stdout, **kwargs):
+        directory = Path(command[command.index("-metadir") + 1])
+        assert directory.is_dir()
+        assert f"-Djava.io.tmpdir={directory}" in command[:command.index("-jar")]
+        directories.append(directory)
+        stdout.write(SUCCESS + "\n1 states generated, 1 distinct states found, 0 states left on queue.\nFinished in 1s\n")
+        return CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_tlc.subprocess, "run", fake_java)
+    for name in ("First", "Second"):
+        config = f"spec/core/{name}.cfg"
+        (tmp_path / config).write_text("INIT Init\nNEXT Next\n")
+        case = {"config": config, "module": "spec/core/Example.tla", "kind": "positive"}
+        result = run_tlc.run_case(case, jar=tmp_path / "tlc.jar", out=tmp_path, timeout=1, heap="1g", workers=1)
+        assert result["status"] == "passed"
+    assert len(set(directories)) == 2
+    assert all(not directory.exists() for directory in directories)

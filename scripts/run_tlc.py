@@ -179,7 +179,10 @@ def run_case(case: dict, *, jar: Path, out: Path, timeout: int, heap: str, worke
     result_path.write_text(json.dumps(result, indent=2) + "\n")
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pal-tlc-") as metadata:
-        command = ["java", f"-Xmx{heap}", "-XX:+UseParallelGC", "-jar", str(jar),
+        # TLC extracts standard modules such as Naturals.tla under java.io.tmpdir.
+        # Concurrent shards must not overwrite or unlink one another's imports.
+        command = ["java", f"-Xmx{heap}", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={metadata}",
+                   "-jar", str(jar),
                    "-workers", str(workers), "-seed", "1", "-metadir", metadata,
                    "-config", config.name, module.name]
         result["command"] = command
