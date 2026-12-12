@@ -21431,3 +21431,35 @@ succeeded. An ordinary tool delivery commit precedes that checkpoint.
 The stored background_handoff_ids must cover a crash between checkpoint
 and inbox ACK. Both automatic insertion on the next ordinary chat and
 an explicit result read during a tool batch need this behavior.
+
+### 2026-12-12 — Durable background result handoff
+
+The resident reads the legacy producer's SQLite inbox on the FF route
+worker for ordinary chat. It preserves publication order and skips role
+roots and commands. The opening publishes the user contexts and stages
+background_handoff_ids together. Explicit reads from the owned Bunshin
+reader carry the ID separately in physical language ABI 33. The ledger
+changes only with publication of the complete tool context batch. An
+ordinary provider's context metadata cannot request an acknowledgement.
+
+After the journal save succeeds, a separate SQLite transaction acknowledges
+the checkpoint's IDs. A failed transaction leaves durable retry debt.
+Restart can retry the acknowledgement without appending the context again.
+A result read before publication stores the same consumed placeholder as
+the Python producer. When a final journal save itself fails the existing
+Faulted phase permits close only. A new opening now returns the stored
+persistence failure instead of busy. Recovery requires fixing storage and
+opening a fresh resident. No lifecycle topology changes.
+
+Linux focused CTests passed 10/10. Process fixtures exercise a refused
+second SQLite update, abrupt exit after publication, restart, invalid rows,
+role isolation and refused journal publication. The crash fixture removes
+both private socket files after reaping its child. It does not establish
+automatic stale-socket cleanup by the service supervisor. The explicit
+read contract has separate facade and native driver coverage. Live owned
+Manager workflow execution and unsolicited channel delivery remain open.
+
+Candidate bundle 4cdb1d6abb891b2e661848437d677fb92329d1d369c24414962af082e38b1725
+passed the focused 293-case suite with the private installation selected.
+Providers used local fixtures. No live service activation or full release
+gate was attempted for this increment.

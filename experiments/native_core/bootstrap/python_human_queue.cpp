@@ -305,7 +305,13 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
       if(!PyTuple_CheckExact(declared)) return {};
       for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(declared); ++i) {
         auto* body = PyTuple_GET_ITEM(declared, i);
-        if(!PyTuple_CheckExact(body) || PyTuple_GET_SIZE(body) != 4) return {};
+        if(!PyTuple_CheckExact(body) || (PyTuple_GET_SIZE(body) != 4 && PyTuple_GET_SIZE(body) != 5)) return {};
+        std::string background_id;
+        if(PyTuple_GET_SIZE(body) == 5) {
+          auto id = string_value(ctx, PyTuple_GET_ITEM(body, 4));
+          if(!out.ok || !id || id->empty() || id->find('\0') != id->npos) return {};
+          background_id = std::move(*id);
+        }
         auto content = string_value(ctx, PyTuple_GET_ITEM(body, 0));
         auto kind = string_value(ctx, PyTuple_GET_ITEM(body, 1));
         auto metadata = string_value(ctx, PyTuple_GET_ITEM(body, 2));
@@ -319,7 +325,7 @@ template <> struct py_backend::converter<b::ToolFacetInvokeReply> {
           if(!id || id->empty() || id->size() > 4096) return {};
           ids.push_back(std::move(*id));
         }
-        out.contexts.push_back({std::move(*content), std::move(*kind), std::move(*metadata), std::move(ids)});
+        out.contexts.push_back({std::move(*content), std::move(*kind), std::move(*metadata), std::move(ids), std::move(background_id)});
       }
     }
     return out;

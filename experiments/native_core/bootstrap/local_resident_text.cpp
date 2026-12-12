@@ -5,6 +5,8 @@
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <array>
+#include <cerrno>
+#include <sys/stat.h>
 #include <new>
 #include <thread>
 #define SM_DEF "local_resident_text_phase.inc"
@@ -15,6 +17,11 @@ struct UserRouteWriteJob {
   uv_loop_t* loop;
   std::string root;
   channel::UserRoute route;
+  bool ordinary;
+};
+struct RouteWriteResult {
+  channel::UserRouteReceipt saved;
+  background::Pending inbox{};
 };
 struct UserRouteWriteError {
   int system;
@@ -35,14 +42,23 @@ namespace pal::native_v1::bootstrap {
 namespace {
 // The exclusive runtime-root loan and the single reserved route attempt
 // serialize this file Owner. Its worker sees values only, not the channel.
-class UserRouteWriteAwaitable final : public flux_foundry::fast_awaitable_base<UserRouteWriteAwaitable, channel::UserRouteReceipt, UserRouteWriteError> {
+class UserRouteWriteAwaitable final : public flux_foundry::fast_awaitable_base<UserRouteWriteAwaitable, RouteWriteResult, UserRouteWriteError> {
   std::optional<UserRouteWriteJob> job_;
-  std::optional<channel::UserRouteReceipt> result_;
+  std::optional<RouteWriteResult> result_;
   uv_work_t work_{};
   static void work(uv_work_t* request) noexcept {
     auto* self = static_cast<UserRouteWriteAwaitable*>(request->data);
-    channel::UserRouteOwner owner(std::move(self->job_->root));
-    self->result_.emplace(owner.save(std::move(self->job_->route)));
+    channel::UserRouteOwner owner(self->job_->root);
+    self->result_.emplace(RouteWriteResult{owner.save(std::move(self->job_->route))});
+    if(self->job_->ordinary && self->result_->saved.failure.ok()) {
+      // A role workspace cannot receive the resident's background results.
+      auto marker = self->job_->root + "/role_pack.json";
+      struct stat st{};
+      if(::lstat(marker.c_str(), &st) != 0) {
+        if(errno == ENOENT) self->result_->inbox = background::read(std::move(self->job_->root));
+        else self->result_->inbox.status.system = errno;
+      }
+    }
     OPENSSL_thread_stop();
   }
   static void joined(uv_work_t* request, int status) noexcept {
@@ -53,7 +69,7 @@ class UserRouteWriteAwaitable final : public flux_foundry::fast_awaitable_base<U
   }
 
 public:
-  using async_result_type = flux_foundry::result_t<channel::UserRouteReceipt, UserRouteWriteError>;
+  using async_result_type = flux_foundry::result_t<RouteWriteResult, UserRouteWriteError>;
   explicit UserRouteWriteAwaitable(flux_foundry::result_t<UserRouteWriteJob, UserRouteWriteError>&& input) noexcept {
     if(input.has_value()) job_.emplace(std::move(input.value()));
   }
@@ -146,7 +162,7 @@ class LocalResidentTextChannel::Impl {
     std::vector<FailedProposal> failed_proposals;
     std::optional<channel::UserRoute> cache_route{};
     bool cache_hot_capable = false;
-    std::optional<channel::UserRoute> opening_route{};
+    OpeningContext opening{};
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -588,7 +604,7 @@ class LocalResidentTextChannel::Impl {
     auto cache_route = cache_.settled && socket_->cache_notice_capable(route) ? socket_->user_route(route, value.request_id, session_) : std::nullopt;
     pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
     pending_->cache_route = std::move(cache_route);
-    pending_->opening_route = std::move(value.opening_route);
+    pending_->opening = {std::move(value.opening_route), std::move(value.handoffs)};
     pending_->cache_hot_capable = socket_->cache_hot_result_capable(route);
     auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
     if(offered == Enqueue::queued) ++report_.offered;
@@ -640,9 +656,10 @@ class LocalResidentTextChannel::Impl {
     if(immediate) admission(socket_->deliver_immediate(route, std::move(value.request_id), error_reply(std::move(reason))));
     else admission(socket_->deliver(route, std::move(value.request_id), error_reply(std::move(reason))));
   }
-  void route_joined(HumanReplyRoute expected, channel::UserRouteReceipt receipt) {
+  void route_joined(HumanReplyRoute expected, RouteWriteResult result) {
     if(!on_owner() || !route_write_ || route_message(*route_write_).envelope.route != expected) std::terminate(); // internal exact receipt invariant
     auto input = std::exchange(route_write_, {});
+    auto receipt = std::move(result.saved);
     auto failure = receipt.failure;
     if(failure.extent == persistence::Extent::committed) ++report_.route_committed;
     if(!failure.ok() || receipt.value || failure.extent != persistence::Extent::committed) {
@@ -652,7 +669,14 @@ class LocalResidentTextChannel::Impl {
                     ", cleanup=" + std::to_string(failure.cleanup) + ").";
       refuse_route(std::move(*input), std::move(reason));
     } else if(phase_.state() != S::Serving) refuse_route(std::move(*input), "Native resident stopped before human admission.");
-    else dispatch_route(std::move(*input));
+    else if(!result.inbox.status.ok()) {
+      auto status = result.inbox.status;
+      refuse_route(std::move(*input), "Background inbox read failed (sqlite=" + std::to_string(status.sqlite) + ", system=" + std::to_string(status.system) +
+                                          ", cleanup=" + std::to_string(status.cleanup) + ").");
+    } else {
+      if(auto* ordinary = std::get_if<LocalSocketMessage>(&*input)) ordinary->handoffs = std::move(result.inbox.items);
+      dispatch_route(std::move(*input));
+    }
     wake();
   }
   struct RouteReceiver {
@@ -661,7 +685,7 @@ class LocalResidentTextChannel::Impl {
     HumanReplyRoute expected;
     void emplace(value_type&& result) noexcept {
       if(result.has_value()) owner->route_joined(expected, std::move(result.value()));
-      else owner->route_joined(expected, {{persistence::Code::unavailable, result.error().system}});
+      else owner->route_joined(expected, {{{persistence::Code::unavailable, result.error().system}}});
     }
   };
   void remember_route(RouteInput input) {
@@ -680,13 +704,15 @@ class LocalResidentTextChannel::Impl {
     // Copy the exact admitted route before the persistence worker consumes it.
     // An immediate command or later channel activity cannot replace this value.
     if(auto* ordinary = std::get_if<LocalSocketMessage>(&input)) ordinary->opening_route = *value;
+    auto* text = std::get_if<std::string>(&message.envelope.input);
+    bool ordinary_turn = std::holds_alternative<LocalSocketMessage>(input) && !message.interaction && (!text || !control::slash_candidate(*text, false));
     route_write_.emplace(std::move(input));
     ++report_.route_writes;
     static constexpr auto blueprint =
         flux_foundry::make_blueprint<UserRouteWriteJob, UserRouteWriteError>() | ff_static::await_inline<UserRouteWriteAwaitable>() | flux_foundry::end();
     RouteReceiver receiver{this, route};
     auto runner = flux_foundry::make_runner_view(blueprint, receiver);
-    if(!runner(UserRouteWriteJob{loop_, root_, std::move(*value)}))
+    if(!runner(UserRouteWriteJob{loop_, root_, std::move(*value), ordinary_turn}))
       receiver.emplace(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
   }
   void finish_shutdown(LocalHubCloseReceipt receipt) noexcept {
@@ -881,9 +907,9 @@ public:
     advance<E::Start>();
     return true;
   }
-  std::optional<channel::UserRoute> take_opening_route(std::string_view binding, std::string_view message) noexcept {
+  OpeningContext take_opening_context(std::string_view binding, std::string_view message) noexcept {
     if(!on_owner() || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message) return {};
-    return std::exchange(pending_->opening_route, {});
+    return std::exchange(pending_->opening, {});
   }
   void preview(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || value.text.empty()) return;
@@ -1124,8 +1150,8 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
-std::optional<channel::UserRoute> LocalResidentTextChannel::take_opening_route(std::string_view binding, std::string_view message) noexcept {
-  return impl_->take_opening_route(binding, message);
+OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
+  return impl_->take_opening_context(binding, message);
 }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }

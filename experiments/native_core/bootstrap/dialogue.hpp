@@ -314,6 +314,7 @@ struct DialogueInput {
   std::optional<history::HumanBody> human_body{};
   ir::ToolBatch frozen_tools{};
   bool tools_enabled = false;
+  std::vector<background::Item> handoffs{};
 };
 struct DialogueClarification {
   std::string message, text, timestamp;

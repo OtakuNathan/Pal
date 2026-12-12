@@ -179,6 +179,18 @@ public:
       return journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
     });
   }
+  using InboxCommit = background::Acknowledgement (*)(std::string, std::vector<std::string>) noexcept;
+  [[nodiscard]] Admission submit_history_metadata(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase,
+                                                  InboxCommit commit = nullptr) noexcept {
+    return submit([this, shell = std::move(shell), history = std::move(history), metadata = std::move(metadata), rebase, commit](Journal& journal) mutable {
+      auto ids = commit ? metadata.background_ids : std::vector<std::string>{};
+      auto reply = journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
+      // Keep the checkpoint receipt intact. A failed inbox ACK leaves retry
+      // debt in that exact durable snapshot and must never resubmit the save.
+      if(reply.failure.ok() && !ids.empty()) reply.inbox = commit(archive_root_, std::move(ids));
+      return reply;
+    });
+  }
   [[nodiscard]] Admission submit_reset(PackedValue value) noexcept {
     return submit([value = std::move(value)](Journal& journal) mutable { return journal.reset(std::move(value)); });
   }

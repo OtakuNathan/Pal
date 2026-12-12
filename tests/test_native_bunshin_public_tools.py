@@ -318,3 +318,35 @@ def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
             assert facet.close_tool_facet(root) == 0
         with pytest.raises(RuntimeError, match="unavailable"):
             capture("reused")
+
+
+@pytest.mark.parametrize("owned,ok,workflow", [
+    (True, True, "w-private"), (False, True, "w-private"),
+    (True, False, "w-private"), (True, True, "bad\0id"),
+])
+def test_result_checkpoint_identity_requires_successful_owned_reader(tmp_path, monkeypatch, owned, ok, workflow):
+    from pal.plugins_builtin.bunshin import native_tools
+
+    _declare(tmp_path)
+    module = native_tools.__name__
+    alias, canonical = "read_bunshin_task_result", "op_bunshin_read_task_result"
+
+    def register(add, *_):
+        def read(_args, _context):
+            body = facet.FacetToolContext("read", "runtime_context", {"background_workflow_id": workflow})
+            return facet.FacetToolOutcome(ok, "result", contexts=(body,))
+        add(facet.FacetToolDescriptor(alias, canonical, "read", {}, mode="indirect"), read)
+
+    monkeypatch.setattr(native_tools, "register_owned_native_tools" if owned else "register_native_tools", register)
+    root = str(tmp_path)
+    assert facet.open_tool_facet(root, module if owned else "") == 0
+    try:
+        response = facet.invoke_tool_facet(root, ("turn", "c", alias, canonical, "{}", "indirect", 0, 0, 1))
+        if "\0" in workflow:
+            assert not response[0] and not response[12]
+        elif owned and ok:
+            assert response[12] == (("read", "runtime_context", "{}", (), workflow),)
+        else:
+            assert response[0] and len(response[12][0]) == 4
+    finally:
+        assert facet.close_tool_facet(root) == 0

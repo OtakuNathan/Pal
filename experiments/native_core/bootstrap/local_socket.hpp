@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue_host.hpp"
+#include "../persistence/background_inbox.hpp"
 #include "cache_notice_projection.hpp"
 #include "../channel/recovery_endpoint.hpp"
 #include "../channel/hub_mount.hpp"
@@ -26,6 +27,7 @@ struct LocalSocketMessage {
   std::string request_id;
   std::optional<HumanInteractionSelection> interaction{};
   std::optional<channel::UserRoute> opening_route{};
+  std::vector<background::Item> handoffs{};
 };
 struct LocalImmediateRequest {
   LocalSocketMessage message;

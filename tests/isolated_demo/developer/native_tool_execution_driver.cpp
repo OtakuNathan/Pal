@@ -1,4 +1,5 @@
 #include <fcntl.h>
+#include <sqlite3.h>
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
 #include "../../../experiments/native_core/bootstrap/native_tool_execution.hpp"
@@ -470,6 +471,7 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
     ++round;
     if(round == 1) return completion_calls("cmpl-1", {{"c1", "native_manual", R"({"name":"deploy-checks"})"}, {"c2", "native_ping", R"({"msg":"hello"})"}});
     if(round == 2) {
+      check(body.find("fixture-background-id") == std::string::npos);
       // On the user's side, after every result of its batch, before anything the model says next.
       auto parsed = ir::parse_json(body);
       check(std::holds_alternative<ir::Json>(parsed));
@@ -500,7 +502,7 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
            r.result.value.ok = true;
            r.result.value.status = "ok";
            r.provider_id = "native.skill";
-           r.contexts.push_back({"MANUAL-BODY-7f3a: run the deploy checks.", "skill_manual", R"({"skill_id":"deploy-checks"})", {}});
+           r.contexts.push_back({"MANUAL-BODY-7f3a: run the deploy checks.", "skill_manual", R"({"skill_id":"deploy-checks"})", {}, "fixture-background-id"});
            return b::ToolCallOutcome{std::move(r)};
          }});
     ir::ToolDefinition ping_def{"native_ping", "Ping directly", {{"type", "object"}, {"properties", {{"msg", {{"type", "string"}}}}}}};
@@ -518,6 +520,14 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
   });
 
   check(round == 2 && followed);
+  // A result read before producer publication leaves a consumed placeholder.
+  sqlite3* inbox{};
+  check(sqlite3_open_v2((dir + "/data/background-inbox.sqlite3").c_str(), &inbox, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* receipt{};
+  check(sqlite3_prepare_v2(inbox, "SELECT consumed FROM results WHERE workflow_id='fixture-background-id' AND payload='{}'", -1, &receipt, nullptr) ==
+        SQLITE_OK);
+  check(sqlite3_step(receipt) == SQLITE_ROW && sqlite3_column_int(receipt, 0) == 1);
+  check(sqlite3_finalize(receipt) == SQLITE_OK && sqlite3_close(inbox) == SQLITE_OK);
   check(out.outbox.size() == 1 && out.outbox[0].text == "Manual read.");
   check(out.settlements.size() == 1 && out.settlements[0].kind == n::ExitKind::completed);
   // It is in the record: one message for the one body, the accepted call its source, the tool's own metadata kept.

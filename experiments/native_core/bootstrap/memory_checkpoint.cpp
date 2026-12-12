@@ -297,7 +297,8 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(ColdMemory& memo
   SnapshotShellQuery shell{{restore_.descriptors.host, restore_.descriptors.host, std::move(stage), *sequence_ + 1, 1, manifest_.digest},
                            std::move(contributions)};
   if(!stored_spec_.empty() && stored_spec_ != manifest_.digest) rebase = true;
-  auto receipt = lane_->submit_history_metadata(HistoryShellValue(std::move(shell)), {std::move(capture.payload)}, std::move(*metadata.value), rebase);
+  auto receipt = lane_->submit_history_metadata(HistoryShellValue(std::move(shell)), {std::move(capture.payload)}, std::move(*metadata.value), rebase,
+                                                background::acknowledge);
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);
   pending_.emplace(Pending{Operation::save, receipt.ticket.value, std::move(capture.cursor), {}, stamp});
   admitted.ticket = receipt.ticket.value;

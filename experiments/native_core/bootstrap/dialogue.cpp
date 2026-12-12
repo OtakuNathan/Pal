@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <ctime>
+#include <cstdio>
 #include <limits>
 #define SM_DEF "dialogue_phase.inc"
 #include "jacquard/machine.hpp"
@@ -429,6 +430,7 @@ class DialogueOwner::Impl {
     std::string round_response_id() const { return round == 0 ? input.response_id : input.response_id + "-r" + std::to_string(round); }
   };
   std::optional<Current> turn_;
+  std::optional<DialogueFault> terminal_storage_fault_;
   struct CompactCurrent {
     DialogueCompactInput input;
     DialogueCompactReport report;
@@ -505,6 +507,7 @@ class DialogueOwner::Impl {
     if(pending_ || !turn_) return fault(DialogueCode::invariant);
     bool moved = healthy ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>();
     if(!moved) return fault(DialogueCode::invariant);
+    if(!healthy && turn_->report.persistence) terminal_storage_fault_ = turn_->report.persistence;
     turn_->report.outstanding_stream = turn_->stream;
     auto report = std::move(turn_->report);
     turn_.reset();
@@ -649,6 +652,19 @@ class DialogueOwner::Impl {
       // again, after the result's write: not beside a result, under a draft.
       auto context = memory_->write([&](ColdMemory& state) -> h::TableLookup {
         auto& table = *state.records;
+        std::unique_ptr<p::memory_metadata::Owner> ledger;
+        std::vector<std::string> ids;
+        for(auto const& batch : turn.tool_contexts)
+          for(auto const& body : batch)
+            if(!body.background_id.empty()) ids.push_back(body.background_id);
+        if(!ids.empty()) {
+          auto before = state.metadata->read();
+          if(before.code != p::memory_metadata::Code::ok) return {{h::TableCode::stale, "background ledger unreadable"}, {}};
+          ids.insert(ids.end(), before.background_ids.begin(), before.background_ids.end());
+          ledger = std::make_unique<p::memory_metadata::Owner>();
+          auto ready = ledger->replace({before.context_epoch, std::move(ids), std::move(before.receipts), {}});
+          if(ready.code != p::memory_metadata::Code::ok) return {{h::TableCode::schema, "invalid background ledger"}, {}};
+        }
         h::ToolContexts input{turn.accepted, turn.tool_contexts};
         auto prepared = table.prepare_tool_contexts(turn.input.turn, std::move(input), false);
         if(!prepared.outcome) return {prepared.outcome, {}};
@@ -658,6 +674,7 @@ class DialogueOwner::Impl {
           if(!aborted) turn.report.cleanup = history_fault(aborted);
           return {pushed, {}};
         }
+        if(ledger) state.metadata = std::move(ledger);
         return {{}, prepared.token};
       });
       if(!context.outcome) return history_fault(context.outcome);
@@ -1655,6 +1672,21 @@ class DialogueOwner::Impl {
         [&](ColdMemory& state) { return journal_->begin_save(state, std::move(stage), std::move(captured.values), false, std::move(captured.snapshots)); });
     return storage_operation<Event>(operation, receipt);
   }
+  MemorySaveJoin take_checkpoint(std::uint64_t ticket) {
+    auto joined = journal_->take_save(ticket);
+    auto& ack = joined.reply.inbox;
+    if(!joined.ready || ack.ids.empty()) return joined;
+    if(!ack.status.ok()) {
+      std::fprintf(stderr, "Native background inbox ACK deferred (sqlite=%d system=%d cleanup=%d)\n", ack.status.sqlite, ack.status.system, ack.status.cleanup);
+      return joined;
+    }
+    auto cleared = memory_->write([ids = std::move(ack.ids)](ColdMemory& memory) mutable {
+      return memory.metadata->apply({p::memory_metadata::MutationKind::subtract_background, {0, std::move(ids), {}, {}}, {}});
+    });
+    if(cleared.code != p::memory_metadata::Code::ok)
+      std::fprintf(stderr, "Native background inbox ACK retirement deferred (metadata=%d)\n", static_cast<int>(cleared.code));
+    return joined;
+  }
   static DialoguePersistencePoint persistence_point(MemorySaveJoin value) {
     if(!value.transport.ok() || !value.reply.failure.ok()) return fault(DialogueCode::storage, value.transport.ok() ? value.reply.failure : value.transport);
     return DialogueCheckpoint{value.reply.sequence, value.reply.changed};
@@ -1785,6 +1817,7 @@ public:
   }
   std::variant<pr::EpochObservation, DialogueFault> epoch() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() == S::Faulted && terminal_storage_fault_) return *terminal_storage_fault_;
     if(phase_.state() != S::Ready || pending_ || paid_cancel_) return fault(DialogueCode::busy);
     auto value = memory_->read([](ColdMemory const& memory) { return pr::observe_epoch(*memory.records, *memory.cut); });
     if(auto* error = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *error);
@@ -2092,6 +2125,7 @@ public:
   }
   DialogueStep begin(DialogueInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() == S::Faulted && terminal_storage_fault_) return *terminal_storage_fault_;
     if(input.transient) return begin_side(std::move(input));
     if(side_.faulted() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_) return fault(DialogueCode::busy);
     reset_offer_.reset();
@@ -2139,6 +2173,25 @@ public:
                                          std::move(sources),
                                          r.updates};
       }
+      // Stage the inbox ledger before publishing either side. A restored
+      // checkpoint can still owe an ACK for an already-present context.
+      std::unique_ptr<p::memory_metadata::Owner> ledger;
+      if(!turn.input.handoffs.empty()) {
+        auto before = state.metadata->read();
+        if(before.code != p::memory_metadata::Code::ok) return h::TableContextPrepared{{h::TableCode::stale, "background ledger unreadable"}};
+        auto ids = std::move(before.background_ids);
+        auto retained = ids.size();
+        for(auto& item : turn.input.handoffs) {
+          if(std::binary_search(ids.begin(), ids.begin() + retained, item.id)) continue;
+          ids.push_back(item.id);
+          opening.handoffs.push_back(std::move(item));
+        }
+        if(!opening.handoffs.empty()) {
+          ledger = std::make_unique<p::memory_metadata::Owner>();
+          auto ready = ledger->replace({before.context_epoch, std::move(ids), std::move(before.receipts), {}});
+          if(ready.code != p::memory_metadata::Code::ok) return h::TableContextPrepared{{h::TableCode::schema, "invalid background ledger"}};
+        }
+      }
       auto prepared = table.prepare_opening(turn.input.turn, std::move(opening), false);
       if(prepared.outcome && !prepared.changed) prepared.outcome = {h::TableCode::duplicate, "dialogue opening already exists"};
       if(prepared.outcome) {
@@ -2148,6 +2201,7 @@ public:
           if(!aborted) turn.report.cleanup = history_fault(aborted);
         }
       }
+      if(prepared.outcome && ledger) state.metadata = std::move(ledger);
       return prepared;
     });
     if(!opening.outcome) return fail_before_stream(history_fault(opening.outcome));
@@ -2659,7 +2713,7 @@ public:
         return restored(std::move(value));
       }
       if(ticket.operation == DialogueOperation::restore_save) {
-        auto value = journal_->take_save(*local);
+        auto value = take_checkpoint(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
         pending_.reset();
         return restored_active_saved(std::move(value));
@@ -2677,7 +2731,7 @@ public:
         return compact_archived(std::move(value));
       }
       if(ticket.operation == DialogueOperation::compact_save) {
-        auto value = journal_->take_save(*local);
+        auto value = take_checkpoint(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
         pending_.reset();
         return compact_saved(std::move(value));
@@ -2689,19 +2743,19 @@ public:
         return compact_reconciled(std::move(value));
       }
       if(ticket.operation == DialogueOperation::save_opening) {
-        auto value = journal_->take_save(*local);
+        auto value = take_checkpoint(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
         pending_.reset();
         return opening_saved(std::move(value));
       }
       if(ticket.operation == DialogueOperation::save_round) {
-        auto value = journal_->take_save(*local);
+        auto value = take_checkpoint(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
         pending_.reset();
         return round_saved(std::move(value));
       }
       if(ticket.operation == DialogueOperation::save) {
-        auto value = journal_->take_save(*local);
+        auto value = take_checkpoint(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
         pending_.reset();
         return saved(std::move(value));

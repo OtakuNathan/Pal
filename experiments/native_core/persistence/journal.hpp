@@ -1,5 +1,6 @@
 #pragma once
 #include "io.hpp"
+#include "background_inbox.hpp"
 #include "history_patch.hpp"
 #include "memory_checkpoint_value.hpp"
 #include <variant>
@@ -92,6 +93,7 @@ struct Reply {
   std::string runtime_spec_hash{};
   bool changed = false;
   Bytes snapshot{};
+  background::Acknowledgement inbox{};
 };
 template <class Sync = HeadSync> class JournalOwner {
   std::string root_;

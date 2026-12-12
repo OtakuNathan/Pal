@@ -1190,7 +1190,7 @@ if(PAL_NATIVE_BUILD_IR)
         target_link_libraries(pal_native_prompt_owner PUBLIC pal_native_ir
             PRIVATE pal_native_model_compile_mode OpenSSL::Crypto)
         find_package(SQLite3 3.24 REQUIRED)
-        add_library(pal_native_cold_restore STATIC bootstrap/cold_restore.cpp bootstrap/memory_checkpoint.cpp persistence/snapshot_cleanup_journal.cpp)
+        add_library(pal_native_cold_restore STATIC persistence/background_inbox.cpp bootstrap/cold_restore.cpp bootstrap/memory_checkpoint.cpp persistence/snapshot_cleanup_journal.cpp)
         set_target_properties(pal_native_cold_restore PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_include_directories(pal_native_cold_restore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
             PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/execution)
@@ -2062,7 +2062,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
             add_executable(native_tool_execution_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/native_tool_execution_driver.cpp)
             target_include_directories(native_tool_execution_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${PAL_NATIVE_FF_INCLUDE_DIR})
-            target_link_libraries(native_tool_execution_driver PRIVATE pal_native_dialogue pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            target_link_libraries(native_tool_execution_driver PRIVATE SQLite::SQLite3 pal_native_dialogue pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
             add_dependencies(native_tool_execution_driver pal_model_openai_completion pal_model_openai_response pal_model_anthropic_messages
                 pal_model_gemini_interactions pal_model_default_assembly pal_model_common_strategies)
             add_test(NAME native_tool_execution_test COMMAND native_tool_execution_driver $<TARGET_FILE_DIR:pal_model_openai_completion>)

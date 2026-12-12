@@ -33,9 +33,11 @@ from pal.shared.tool_protocol import EffectOutcome, RetryDirective
 # the tool declared for the user's side of the conversation, in the order it
 # declared it.
 FacetToolContextTuple = tuple[str, str, str, tuple[str, ...]]
+# Only a resident-owned result reader may supply a checkpoint acknowledgement.
+FacetContextWire = FacetToolContextTuple | tuple[str, str, str, tuple[str, ...], str]
 FacetReceiptTuple = tuple[str, str, str | None]
 ToolFacetReply = tuple[
-    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None, tuple[FacetToolContextTuple, ...],
+    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None, tuple[FacetContextWire, ...],
     FacetReceiptTuple | None,
 ]
 
@@ -136,6 +138,7 @@ class _RegisteredTool:
     descriptor: FacetToolDescriptor
     handler: FacetToolHandler
     approval_policy: FacetApprovalPolicy | None = None
+    background_reader: bool = False
 
 
 @dataclass(frozen=True)
@@ -307,7 +310,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
                 raise ValueError(f"search record outside provider: {alias}")
             session.search_records[alias] = json.loads(json.dumps(dict(record)))
     for alias, (descriptor, handler) in pending.items():
-        session.tools[alias] = _RegisteredTool(descriptor, handler, policy)
+        background_reader = (
+            entry == session.owned_provider == "pal.plugins_builtin.bunshin.native_tools"
+            and alias == "read_bunshin_task_result" and descriptor.canonical == "op_bunshin_read_task_result"
+        )
+        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader)
 
 
 def open_tool_facet(root: str, owned_provider: str = "") -> int:
@@ -436,7 +443,18 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     diagnostic = "tool facet reply encoding failed"
     try:
         structured_json = json.dumps(outcome.structured, allow_nan=False, ensure_ascii=False) if outcome.structured is not None else ""
-        contexts = tuple(context.as_tuple() for context in outcome.contexts)
+        encoded: list[FacetContextWire] = []
+        for body in outcome.contexts:
+            if registered.background_reader and outcome.ok and "background_workflow_id" in body.metadata:
+                metadata_map = dict(body.metadata)
+                workflow_id = metadata_map.pop("background_workflow_id")
+                if not isinstance(workflow_id, str) or not workflow_id or "\0" in workflow_id or body.semantic_kind != "runtime_context":
+                    raise ValueError("invalid background result identity")
+                workflow_id.encode("utf-8")
+                encoded.append((*replace(body, metadata=metadata_map).as_tuple(), workflow_id))
+            else:
+                encoded.append(body.as_tuple())
+        contexts = tuple(encoded)
         status = outcome.status or ("ok" if outcome.ok else "error")
         provider_id = outcome.provider_id or registered.descriptor.provider_id
         for field_value in (status, outcome.content, structured_json, provider_id):
@@ -444,7 +462,8 @@ def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
         for optional in (outcome.stagnation_structured_json, outcome.stagnation_text):
             if optional is not None:
                 optional.encode("utf-8")
-        for content, semantic_kind, metadata, artifacts in contexts:
+        for wire in contexts:
+            content, semantic_kind, metadata, artifacts = wire[:4]
             for text in (content, semantic_kind, metadata, *artifacts):
                 text.encode("utf-8")
         receipt = outcome.receipt.as_tuple(outcome.ok) if outcome.receipt is not None else None

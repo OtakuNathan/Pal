@@ -52,10 +52,14 @@ struct DialogueTextSettlement {
   std::optional<DialogueTurn> terminal;
 };
 // Local acceptance is a separate owner effect, not proof of transmission.
+struct OpeningContext {
+  std::optional<channel::UserRoute> route;
+  std::vector<background::Item> handoffs;
+};
 class DialogueTextSink {
 public:
   virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
-  virtual std::optional<channel::UserRoute> take_opening_route(std::string_view, std::string_view) noexcept { return {}; }
+  virtual OpeningContext take_opening_context(std::string_view, std::string_view) noexcept { return {}; }
   virtual void preview(DialogueTextDelivery) noexcept {}
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}

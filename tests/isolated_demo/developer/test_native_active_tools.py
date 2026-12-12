@@ -94,7 +94,7 @@ def _text_reply(cid: str, text: str):
     }
 
 
-def _send_socket_turn(sock_path: Path, text: str) -> list[dict]:
+def _send_socket_turn(sock_path: Path, text: str, request_id: str = "req-1") -> list[dict]:
     frames: list[dict] = []
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(20.0)
@@ -102,7 +102,7 @@ def _send_socket_turn(sock_path: Path, text: str) -> list[dict]:
         with conn.makefile("rb") as stream:
             conn.sendall(pack_sidecar_message({
                 "type": "user_message",
-                "request_id": "req-1",
+                "request_id": request_id,
                 "text": text,
                 "attachments": [],
             }))

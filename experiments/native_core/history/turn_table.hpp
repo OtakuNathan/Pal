@@ -1,5 +1,6 @@
 #pragma once
 #include "result_retirement.hpp"
+#include "../persistence/background_inbox.hpp"
 #include "visibility.hpp"
 #include "owner_stamp.hpp"
 #include "pal_native/batch_series.hpp"
@@ -302,6 +303,7 @@ struct OpeningInput {
   std::variant<std::monostate, IngressMessage, RegisteredOpening> source;
   std::optional<std::string> timestamp;
   std::variant<std::string, EffortPolicy> effort;
+  std::vector<background::Item> handoffs{};
 };
 struct TurnInputs {
   std::vector<std::string> payloads;
@@ -327,6 +329,7 @@ struct ToolResultPublicationInput {
 struct ToolContextBody {
   std::string content, semantic_kind, metadata_payload;
   std::vector<std::string> artifacts;
+  std::string background_id{}; // checkpoint sideband, never serialized into the message
 };
 struct ToolContexts {
   ir::ResponseRef accepted;
@@ -4112,6 +4115,14 @@ public:
       }
       messages.emplace_back(std::move(message));
     } else if(policy || !update_payload->empty()) return {{TableCode::schema, "effort update requires an opening message"}};
+    for(auto& item : input.handoffs) {
+      if(messages.empty() || item.id.empty() || item.text.empty()) return {{TableCode::schema, "invalid background handoff"}};
+      ir::Message context;
+      context.message_id = "background-result:" + item.id;
+      context.semantic_kind = "runtime_context";
+      context.parts.emplace_back(ir::Text{std::move(item.text)});
+      messages.emplace_back(std::move(context));
+    }
     auto sealed = ir::NativeValues::seal_messages(std::move(messages));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
     auto prepared = prepare_owned_value({id, TurnState::active, 0, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))}, {}, include_refs,

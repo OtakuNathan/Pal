@@ -723,9 +723,12 @@ class DialogueTextEffects::Impl {
     }
     auto now = dialogue_timestamp();
     auto epoch = owner_->epoch();
-    if(!now || !std::holds_alternative<prompt::EpochObservation>(epoch) || bool(user.text) == bool(user.human_body) || user.body || user.binding.empty() ||
-       request.ticket.owner.kind != TurnKind::chat || lease.turn_id != user.message_id) {
-      if(auto* error = std::get_if<DialogueFault>(&epoch)) diagnose(*error);
+    if(auto* error = std::get_if<DialogueFault>(&epoch)) {
+      diagnose(*error);
+      return complete<Open>(failure(*error, Extent::not_applied));
+    }
+    if(!now || bool(user.text) == bool(user.human_body) || user.body || user.binding.empty() || request.ticket.owner.kind != TurnKind::chat ||
+       lease.turn_id != user.message_id) {
       return complete<Open>(Fault{FaultKind::schema, Extent::not_applied, "invalid native human opening"});
     }
     if(user.human_body) {
@@ -748,16 +751,33 @@ class DialogueTextEffects::Impl {
       frozen_tools = tool_port_->frozen_tools();
       surface.policy.tool_choice = tool_port_->tool_choice();
     }
-    if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, sink_->take_opening_route(user.binding, user.message_id)))
+    auto opening = sink_->take_opening_context(user.binding, user.message_id);
+    if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route)))
       return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
     auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
     active_->boundary = std::monostate{};
     auto turn = lease.turn_id;
     auto response = turn + "-assistant";
-    consume(owner_->begin({std::move(turn), std::move(user.message_id), user.text ? std::move(*user.text) : std::string{}, std::move(*now), std::move(response),
-                           "resident-human-text", std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy),
-                           std::move(surface), recipe_->limits, recipe_->timeout_ms, recipe_->stream, false, bool(auto_profile_), std::move(user.human_body),
-                           std::move(frozen_tools), tools_enabled}));
+    consume(owner_->begin({std::move(turn),
+                           std::move(user.message_id),
+                           user.text ? std::move(*user.text) : std::string{},
+                           std::move(*now),
+                           std::move(response),
+                           "resident-human-text",
+                           std::move(observed),
+                           std::move(contributions),
+                           prompt::RuntimePlacement::history,
+                           std::move(policy),
+                           std::move(surface),
+                           recipe_->limits,
+                           recipe_->timeout_ms,
+                           recipe_->stream,
+                           false,
+                           bool(auto_profile_),
+                           std::move(user.human_body),
+                           std::move(frozen_tools),
+                           tools_enabled,
+                           std::move(opening.handoffs)}));
   }
   void finish_invoke(Ticket ticket, std::string call_id, std::string tool_name, std::size_t part_index, ToolCallOutcome outcome) {
     if(!on_owner()) return;
