@@ -121,7 +121,7 @@ def _confirmed_reset(path):
             send("confirm", confirm)
 
 
-@pytest.mark.parametrize("finish", ["screenshot", "compact", "reset"])
+@pytest.mark.parametrize("finish", ["screenshot", "compact", "reset", "artifact_reload"])
 def test_installed_browser_turns(finish):
     from pal.memory.persistence.journal import open_resident_journal
 
@@ -155,6 +155,11 @@ def test_installed_browser_turns(finish):
                 "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
                 "retained_result_refs": [],
             }))
+        if finish == "artifact_reload" and 4 <= n <= 10:
+            op = {5: "detach", 7: "attach", 9: "reload"}.get(n)
+            action = ({"alias": "manage_plugin", "arguments": {"name": "artifact", "operation": op}}
+                      if op else {"alias": "capture_browser_screenshot", "arguments": {}})
+            return _tool_calls_reply(f"action{n}", [(f"action{n}", "call_tool", action)])
         if n == 4 and finish == "screenshot":
             return _tool_calls_reply("capture", [("shot", "call_tool", {"alias": "capture_browser_screenshot", "arguments": {}})])
         return _text_reply(f"done{n}", "Browser checked.")
@@ -165,7 +170,7 @@ def test_installed_browser_turns(finish):
             root = Path(directory)
             for subdir in ("tooling/current", "browsers"):
                 shutil.copytree(Path(assets) / subdir, root / "data/web_fetch" / subdir, symlinks=True)
-            with installed_services(root, url, "web_fetch", "artifact"):
+            with installed_services(root, url, "web_fetch", "artifact", management=finish == "artifact_reload"):
                 for i in (1, 2):
                     frames = _send_socket_turn(root / "pal.sock", f"Inspect page {i}", f"req-{i}")
                     assert "Browser checked." in "".join(f.get("text") or "" for f in frames), frames
@@ -174,7 +179,19 @@ def test_installed_browser_turns(finish):
                              if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
                     reply = _message_texts({"messages": [tool]})
                     assert "resident-browser-proof" in reply and "only-in-file" not in reply, reply[-2000:]
-            if finish == "screenshot":
+            if finish == "artifact_reload":
+                assert len(requests) == 11
+                for n in range(4, 11):
+                    tool = next(m for m in requests[n]["messages"] if m.get("tool_call_id") == f"action{n}")
+                    reply = _message_texts({"messages": [tool]})
+                    if n % 2:
+                        assert '"status":"ok"' in reply, reply
+                        assert ('"attached":false' if n == 5 else '"attached":true') in reply, reply
+                    elif n == 6:
+                        assert "artifact owner is unavailable" in reply, reply
+                    else:
+                        assert "Browser screenshot registered" in reply, reply
+            elif finish == "screenshot":
                 assert len(requests) == 5
                 assert "Browser screenshot registered" in _message_texts(requests[4]), _message_texts(requests[4])[-2000:]
             else:
@@ -247,5 +264,47 @@ def test_screenshot_uses_only_mounted_owner_and_retires_on_abort(tmp_path, monke
         assert facet.settle_tool_delivery_facet(root, shot[11], 2) == 0
         gone = invoke("inspect_artifact_info", {"artifact_id": saved["artifact_id"]})
         assert not gone[1] and json.loads(gone[4])["reason"] == "artifact_handler_retired"
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+def test_staging_artifact_withdrawal_does_not_rebind_old_browser_calls(tmp_path, monkeypatch, native_module):
+    def screenshot(self, *, action, **kwargs):
+        assert action == "screenshot"
+        png = Path(__file__).resolve().parents[1] / "docs/assets/pal-avatar.png"
+        return {"png_base64": base64.b64encode(png.read_bytes()).decode(), "page": {"url": "https://example.com/"}}
+
+    _declare(tmp_path)
+    root = str(tmp_path)
+    artifact = "pal.plugins_builtin.artifact.native_tools"
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [MODULE, artifact]}))
+    monkeypatch.setattr(BrowserServiceManager, "execute", screenshot)
+    assert facet.open_installed_tool_facet(root, "", (("web_fetch", "0.2.0"), ("artifact", "1.0.0"))) == 0
+    try:
+        assert facet.lifecycle_tool_facet(root, 1, "turn") == 0
+        tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(root))["tools"]}
+
+        def shot(generation, call):
+            alias = "capture_browser_screenshot"
+            result = facet.invoke_tool_generation(root, generation, (
+                "turn", call, alias, tools[alias]["canonical"], "{}", "indirect", 0, 0, 1,
+            ))
+            assert result[:3] == (True, True, "ok"), result
+            return json.loads(result[4])["registration"], result[11]
+
+        assert json.loads(facet.stage_tool_generation(root, 1, 2, artifact, False))["ok"]
+        assert shot(2, "candidate") == ("unavailable", None)
+        status, delivery = shot(1, "published")
+        assert status == "registered" and delivery
+        assert facet.release_tool_generation(root, 2) == 0
+        assert facet.settle_tool_delivery_facet(root, delivery, 2) == 0
+        status, delivery = shot(1, "after-rollback")
+        assert status == "registered" and delivery
+        assert json.loads(facet.stage_tool_generation(root, 1, 3, artifact, False))["ok"]
+        assert shot(3, "withdrawn") == ("unavailable", None)
+        assert not json.loads(facet.stage_tool_generation(root, 3, 4, artifact, True))["ok"]
+        assert facet.settle_tool_delivery_facet(root, delivery, 2) == 0
+        assert facet.release_tool_generation(root, 1) == 0
+        assert shot(3, "drained") == ("unavailable", None)
     finally:
         assert facet.close_tool_facet(root) == 0

@@ -39,3 +39,10 @@ references and lifecycle semantics. It does not replace file processing,
 live Native human attachment ingestion/protection, or the rest of the
 Resident composition. No model tool registration or execution authorization
 is provided by the metadata owners.
+
+The installed tool facet publishes the Artifact port per registration
+generation. Browser borrows that port for screenshot import and custody.
+A rejected candidate cannot change a live callback. Reload refreshes
+the plugin implementation while retaining shared repository and DTO
+identities. See the [resident binding contract](../../../experiments/native_core/bootstrap/README.md)
+and the installed Chromium case in `tests/test_native_browser_tools.py`.

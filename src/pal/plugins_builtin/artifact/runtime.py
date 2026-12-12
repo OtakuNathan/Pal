@@ -1,19 +1,27 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, cast
+from typing import TYPE_CHECKING, Callable, cast
 
-from pal.artifact import ArtifactManager, ArtifactRepository, register_with_core
+from pal.artifact.capabilities import register_with_core
+from pal.artifact.repository import ArtifactRepository
+from pal.artifact.service import ArtifactManager
 from pal.plugins.contracts import PluginBuildContext
+
+if TYPE_CHECKING:
+    from pal.core.module_registry import ModuleHandle
+    from pal.plugins.lifecycle import PluginScope
 
 
 @dataclass
 class ArtifactPlugin:
-    runtime_root: object
+    runtime_root: Path
     plugin_id: str = "artifact"
     version: str = "1.0.0"
     repository: ArtifactRepository | None = None
 
-    def start(self, scope):
+    def start(self, scope: PluginScope) -> ModuleHandle:
         repository = self.repository if self.repository is not None else ArtifactRepository()
         service = ArtifactManager(runtime_root=self.runtime_root, repository=repository)
         service.recover_lifecycle()

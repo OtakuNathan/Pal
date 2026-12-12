@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from pal.execution import native_tool_facet as facet
 from pal.execution.contracts import CapabilityResult
 from pal.execution.result_snapshots import SnapshotFileEffects
 from pal.plugins_builtin.native_service_guard import check_service_root
-from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, mount_native_tool_provider
+from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, bind_indirect_handler, mount_native_tool_provider
 from pal.shared import IntrospectionCall, RuntimeStatus
 from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.shared.tool_outcomes import EffectOutcome
@@ -52,8 +53,14 @@ class _Browser(WebFetchIntrospectionProvider):
         self.captures = _Captures(root)
         self.artifacts: facet.FacetArtifactPort | None = None
 
-    def bind_artifacts(self, port: facet.FacetArtifactPort) -> None:
-        self.artifacts = port
+    def bind_artifacts(self, port: facet.FacetArtifactPort, descriptor: facet.FacetToolDescriptor) -> facet.FacetToolHandler:
+        # This view borrows the mounted browser service and capture ledger.
+        # Import and delivery custody must always see the same Artifact port.
+        view = copy(self)
+        view.artifacts = port
+        return bind_indirect_handler(
+            view, descriptor, lifecycle_scope=MODULE_TIER_DETACHABLE, custody=view.screenshot_custody,
+        )
 
     def _lifetime(self, call: IntrospectionCall) -> str:
         lifetime = facet.turn_scope(self.root, call.meta.get("turn_id"))
@@ -124,4 +131,4 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
             finally:
                 provider.captures.discard(tuple(provider.captures.pending))
 
-    return replace(session, close=close, bind_artifacts=provider.bind_artifacts)
+    return replace(session, close=close, artifact_consumer=("capture_browser_screenshot", provider.bind_artifacts))

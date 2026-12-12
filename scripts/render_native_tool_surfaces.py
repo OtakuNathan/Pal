@@ -32,7 +32,7 @@ def surfaces():
             tool = facet_descriptor(record, registry)
             rows.append(dict(alias=alias, canonical=tool.canonical, description=tool.description, input_schema=tool.input_schema))
         yield name, rows
-    for name in ("lsp", "skill"):
+    for name in ("artifact", "lsp", "skill"):
         yield name, []
 
 

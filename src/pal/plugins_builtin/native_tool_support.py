@@ -298,6 +298,20 @@ def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGenerat
     )
 
 
+def bind_indirect_handler(
+    provider: Any, descriptor: FacetToolDescriptor, *, lifecycle_scope: str, custody: FacetCustodyFactory,
+) -> FacetToolHandler:
+    """Compile a callback for a new dependency without changing its published contract."""
+    module = descriptor.module_id
+    subtree = compile_provider_subtree(provider, module_id=module, lifecycle_scope=lifecycle_scope, detachable=True)
+    generation = compile_registry_generation(generation_id=1, mounted_subtrees={module: subtree})
+    record = generation.indirect_aliases[descriptor.alias]
+    if record.binding.target_id != SINGLETON_TARGET or facet_descriptor(record, generation) != descriptor:
+        raise NativeToolMountError("dependency binding changed the tool contract")
+    _refuse_unsettled(record, custody=True)
+    return _facet_handler(record, generation, custody)
+
+
 def mount_native_tool_provider(
     register: FacetRegister,
     provider: Any,

@@ -82,7 +82,7 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
 
 
 @pytest.mark.parametrize("name,version", [
-    ("checklist", "1.0.0"), ("skill", "1.0.0"), ("web_search", "0.1.0"),
+    ("artifact", "1.0.0"), ("checklist", "1.0.0"), ("skill", "1.0.0"), ("web_search", "0.1.0"),
     ("web_fetch", "0.2.0"), ("lsp", "0.1.0"),
 ])
 def test_disabled_startup_never_imports_the_provider(tmp_path, monkeypatch, name, version):
@@ -179,7 +179,7 @@ def test_preference_persistence_and_failure_receipts(reject):
         server.server_close()
 
 
-@pytest.mark.parametrize("plugin", ["skill", "web_fetch", "lsp", "web_search"])
+@pytest.mark.parametrize("plugin", ["skill", "web_fetch", "lsp", "web_search", "artifact"])
 def test_installed_service_reactivation(plugin):
     requests = []
     operations = iter(("disable", None, "enable", None, "reload", None))

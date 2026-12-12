@@ -157,6 +157,15 @@ class _TransformBinding:
     temperature: float
 
 
+_ARTIFACT_PROVIDER = "pal.plugins_builtin.artifact.native_tools"
+
+
+@dataclass(frozen=True)
+class _ArtifactConsumer:
+    unbound: FacetToolHandler
+    bind: Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]
+
+
 @dataclass(frozen=True)
 class _RegisteredTool:
     descriptor: FacetToolDescriptor
@@ -165,6 +174,7 @@ class _RegisteredTool:
     background_reader: bool = False
     publishes_captures: bool = False
     transform: _TransformBinding | None = None
+    artifact_consumer: _ArtifactConsumer | None = None
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
@@ -201,7 +211,7 @@ class FacetToolSession:
     search_records: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     events: FacetTaskEvents | None = None
     artifacts: FacetArtifactPort | None = None
-    bind_artifacts: Callable[[FacetArtifactPort], None] | None = None
+    artifact_consumer: tuple[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] | None = None
 
 
 @dataclass(frozen=True)
@@ -219,6 +229,7 @@ class _ToolBindings:
     expose_discovery_builtins: bool
     manageable: tuple[str, ...]
     dormant: tuple[dict[str, Any], ...]
+    artifacts: FacetArtifactPort | None
 
 
 @dataclass
@@ -241,7 +252,6 @@ class _RootToolSession:
     delivery_reader: bool = False
     events: FacetTaskEvents | None = None
     artifacts: FacetArtifactPort | None = None
-    bind_artifacts: Callable[[FacetArtifactPort], None] | None = None
     scope: str = field(default_factory=lambda: f"facet-{uuid.uuid4().hex}")
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
     loop: asyncio.AbstractEventLoop | None = None
@@ -251,7 +261,6 @@ class _RootToolSession:
     bindings: dict[int, _ToolBindings] = field(default_factory=dict)
     detachable: frozenset[str] = frozenset()
     original_direct: dict[str, frozenset[str]] = field(default_factory=dict)
-    artifact_provider: str = ""
     issued: int = 1
     pending_cleanup: dict[str, Callable[[], None]] = field(default_factory=dict)
     search_records: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -380,8 +389,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} has an invalid registration function")
         _mount_provider(session, entry, fn)
-    if session.bind_artifacts is not None and session.artifacts is not None:
-        session.bind_artifacts(session.artifacts)
+    _bind_artifact_consumers(session)
 
 
 def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any]) -> None:
@@ -479,16 +487,19 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         session.close_callbacks[entry] = closer
     if pending.keys() & session.tools.keys():
         raise ValueError("duplicate tool alias across providers")
+    consumer = None
     if isinstance(result, FacetToolSession):
-        if result.bind_artifacts is not None:
-            if entry not in session.service_providers or session.bind_artifacts is not None:
-                raise ValueError("invalid artifact consumer attachment")
-            session.bind_artifacts = result.bind_artifacts
+        consumer = result.artifact_consumer
+        if consumer is not None and (
+            entry not in session.service_providers or consumer[0] not in pending or not callable(consumer[1])
+        ):
+            raise ValueError("invalid artifact consumer attachment")
         if result.artifacts is not None:
-            if entry != "pal.plugins_builtin.artifact.native_tools" or session.artifacts is not None:
+            if (entry != _ARTIFACT_PROVIDER or session.artifacts is not None
+                    or not isinstance(result.artifacts, FacetArtifactPort)
+                    or not callable(result.artifacts.import_stored) or not callable(result.artifacts.custody)):
                 raise ValueError("invalid artifact owner attachment")
             session.artifacts = result.artifacts
-            session.artifact_provider = entry
         if result.events is not None:
             if entry != session.owned_provider or session.events is not None or result.events.descriptor < 0:
                 raise ValueError("invalid event producer attachment")
@@ -509,7 +520,23 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             and alias == "read_bunshin_task_result" and descriptor.canonical == "op_bunshin_read_task_result"
         )
         transform = service.transform if service.transform and service.transform.alias == alias else None
-        session.tools[alias] = _RegisteredTool(descriptor, handler, policy, background_reader, service.publish_captures, transform)
+        session.tools[alias] = _RegisteredTool(
+            descriptor, handler, policy, background_reader, service.publish_captures, transform,
+            _ArtifactConsumer(handler, consumer[1]) if consumer and consumer[0] == alias else None,
+        )
+
+
+def _bind_artifact_consumers(session: _RootToolSession) -> None:
+    # Replace only the staged callbacks. Old calls and their delivery receipts
+    # keep their exact producer while the resident drains that generation.
+    for alias, tool in session.tools.items():
+        consumer = tool.artifact_consumer
+        if consumer is None:
+            continue
+        handler = consumer.bind(session.artifacts, deepcopy(tool.descriptor)) if session.artifacts else consumer.unbound
+        if not callable(handler):
+            raise ValueError("invalid artifact consumer handler")
+        session.tools[alias] = replace(tool, handler=handler)
 
 
 def open_tool_facet(root: str, owned_provider: str = "") -> int:
@@ -547,7 +574,6 @@ def open_installed_tool_facet(
             entry for entry, aliases in session.aliases.items()
             if entry != session.owned_provider and aliases
             and all(_detachable_tool(session.tools[alias]) for alias in aliases)
-            and entry != session.artifact_provider
         ) | frozenset(session.dormant)
         session.bindings[1] = _bindings(session)
         session.original_direct = {
@@ -557,7 +583,7 @@ def open_installed_tool_facet(
         session.original_direct.update({
             entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
         })
-        session.bind_artifacts = None  # The consumer holds the resolved port.
+        session.artifacts = None  # The generation owns the producer.
         _SESSIONS[key] = session
         return 0
 
@@ -571,7 +597,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
     return _ToolBindings(session.generation, session.tools, session.search_records, session.aliases,
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
-                         )), tuple(row for rows in session.dormant.values() for row in rows))
+                         )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts)
 
 
 def _refusal(reason: str) -> str:
@@ -664,7 +690,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             return _refusal("tool provider retirement pending")
         owner.issued = generation
     staged = _RootToolSession(
-        root=owner.root, generation=generation, tools=dict(previous.tools),
+        root=owner.root, generation=generation, tools=dict(previous.tools), artifacts=previous.artifacts,
         aliases=dict(previous.aliases), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
@@ -681,12 +707,18 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             direct = frozenset(alias for alias in aliases if staged.tools[alias].descriptor.mode == "direct")
             if not aliases or direct != owner.original_direct[entry] or any(not _detachable_tool(staged.tools[a]) for a in aliases):
                 raise ValueError("service registration changed scope")
-            if staged.bind_artifacts and owner.artifacts:
-                staged.bind_artifacts(owner.artifacts)
+            if entry == _ARTIFACT_PROVIDER and staged.artifacts is None:
+                raise ValueError("missing artifact producer")
         else:
+            if entry == _ARTIFACT_PROVIDER:
+                staged.artifacts = None
             for alias in staged.aliases.pop(entry):
                 staged.tools.pop(alias)
                 staged.search_records.pop(alias, None)
+        if staged.artifacts is not previous.artifacts or (
+            attach and any(staged.tools[a].artifact_consumer for a in staged.aliases[entry])
+        ):
+            _bind_artifact_consumers(staged)
         table = _bindings(staged)
         description = _describe(table)
         with _LOCK:

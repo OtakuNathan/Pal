@@ -3238,8 +3238,8 @@ publication leaves the caller responsible for disposing of its candidate.
 the facet's FF lane. Portal carries the original registration module,
 base generation, unused candidate ID and requested membership change.
 The callback adapter can withdraw a configured registration or create
-a fresh instance after its previous registration has drained. The first
-implementation keeps the task delivery owner, artifact producer and
+a fresh instance after its previous registration has drained. The
+implementation keeps the task delivery owner and
 resident service bindings outside this tool-only operation. A release
 only closes registrations absent from every other surviving table.
 A cleanup error prevents reattachment. Root close retries the failed
@@ -3265,7 +3265,7 @@ projects the existing indirect `manage_plugin` contract. The native host
 checks the installed roster and owns the management transaction.
 Role roots cannot register this declaration. Only a single-call batch
 can request the operation. The management declaration, Memory,
-registry inspection, task owner and artifact producer cannot be detached
+registry inspection and task owner cannot be detached
 through this path.
 
 `ToolPluginAction` covers temporary attach, detach and reload. C++ drives
@@ -3275,8 +3275,15 @@ waits for the last old receipt, then releases the old registration and
 imports the replacement. The transaction reports committed withdrawal
 even if cleanup or import fails. A rejected candidate is released and
 its ID cannot be reused. Cleanup failure blocks reattachment until
-reconciled. Dependent generations, event providers and artifact owners
-require their own lifetime coordination.
+reconciled. Task event providers and general dependency ordering
+still require separate lifetime coordination.
+
+Artifact can be withdrawn while Browser stays mounted. During staging,
+the adapter binds screenshot import and delivery custody to the same
+generation of the Artifact port. Withdrawal restores the unbound
+screenshot handler, which reports missing storage. Old deliveries retain
+their original callbacks until retirement. Publication leaves the browser
+service and frozen model declarations intact.
 
 For enabled and disabled independent tool providers the resident sends
 the installed ID, version and effective enabled flag. The adapter skips
