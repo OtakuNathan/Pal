@@ -22083,7 +22083,7 @@ release gates remain open.
 
 <a id="cutover-status-20261212"></a>
 
-### 2026-12-12 — Stage reconciliation through physical language ABI 54
+### 2026-12-12 — Stage reconciliation through physical language ABI 55
 
 The [original completion gates](native_resident_cutover_plan.md#4-施工顺序与逐阶段完成门)
 still apply. This updates the earlier registration checkpoint. The
@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers are wired. Verify remaining confirmation and input policies, non-tool lifecycles and general dependency retirement |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement, ambiguous preference recovery and managed tool dependencies have focused evidence below. Installed provider replacement, active-route refusal and persistent enable/disable now have public management coverage. Installed human commands, actions and live channel menus now have a socket fixture. Custom panel parsers and scoped plugin confirmations are wired. Verify remaining input policies, non-tool lifecycles and general dependency retirement |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22481,3 +22481,35 @@ under registry-tlc-0sPZq0. The state topology was unchanged. The source
 probe reported no_known_blockers and release_ready=false for SHA-256
 7974f9d6c0cb1c754d41bd05f2f6c62a0d9613656df460cb313bcdc22aaeaf45.
 No production activation.
+
+### 2026-12-12 — Stage 5, one-use plugin confirmation
+
+The independent Python baseline retained the two confirmation fields and
+implemented a dedicated reset flow. It had no generic plugin approval
+gate. ABI 55 adds one for installed human controls. A command policy or
+an action request can require explicit confirmation. The native resident
+uses the existing pending-control machine with a 60-second deadline and
+an opaque plugin-specific argument to /confirm. The original human scope
+must consume the pending token before a move-only permit can enter the
+execution lane. The original action payload is replayed through admission
+without invoking the parser again. A new ordinary input cancels it.
+The resident holds one such draft. Expiration is checked on use.
+
+The isolated socket fixture exercised a second connection, an intervening
+status command, wrong token, replay, changing parser data after the offer,
+and exactly one action under each policy. The private panel fixture tried
+the original and a different actor. Both used the installed Portal facet.
+No model requests were observed. The no-exception driver checked the
+deadline boundary, duplicate publication and replay. Unsuppressed
+Valgrind reported 290 allocations and frees, zero errors and zero bytes at
+exit on that driver. The existing generated pending-control relation and
+actual TLC passed under registry-tlc-8yIBpt. PendingControlSafety explored
+1,529 distinct states. These checks do not certify arbitrary callback code.
+
+Private iso147 passed 7 plugin control cases, 24 human, channel, reset and
+model confirmation cases, 47 plugin and contract cases, and 13 CTests.
+Domain mypy checked 148 files. Source probe no_known_blockers with
+release_ready=false for installed binary SHA-256
+a549e36a5ad09402a9e8461cc9dc2645569aa6d460f1d23a019d5f270e0ae56c.
+Free-form plugin interaction inputs, remaining non-tool lifecycles and
+final composition remain open. No production activation.

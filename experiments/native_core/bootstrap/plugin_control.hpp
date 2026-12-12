@@ -2,7 +2,9 @@
 #include "../execution/gate_contract.hpp"
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 namespace pal::native_v1::bootstrap {
@@ -19,12 +21,14 @@ struct PluginCommandDeclaration {
   std::vector<std::string> aliases;
   std::uint64_t slot;
   std::string panel_label{}, interaction_key{};
+  bool require_confirmation = false;
 };
 struct PluginActionDeclaration {
   std::string kind;
   std::uint64_t slot;
   execution::GateMode access = execution::GateMode::shared;
   bool allow_during_maintenance = false;
+  bool require_confirmation = false;
 };
 struct PluginCommands {
   std::string owner;
@@ -54,9 +58,27 @@ using PluginActionResolution = std::variant<execution::GateCode, PluginActionDec
 using PluginPublishBarrier = std::function<bool()>;
 using PublishPluginCommands = std::function<PluginCommandReceipt(PluginCommands, PluginPublishBarrier)>;
 using ResolvePluginAction = std::function<PluginActionResolution(PluginActionQuery)>;
+struct PluginPreparedAction {
+  PluginCommandCall source;
+  std::string wire;
+};
+// A parser receipt is not an execution permit. Only successful consumption
+// of the scoped pending entry can produce the move-only continuation.
+class ConfirmedPluginAction final {
+  friend class PluginConfirmation;
+  friend class NativeToolExecutionHost;
+  PluginPreparedAction payload_;
+  explicit ConfirmedPluginAction(PluginPreparedAction payload) : payload_(std::move(payload)) {}
+
+public:
+  ConfirmedPluginAction(ConfirmedPluginAction&&) noexcept = default;
+  ConfirmedPluginAction& operator=(ConfirmedPluginAction&&) noexcept = default;
+};
+using PluginControlInput = std::variant<PluginCommandCall, ConfirmedPluginAction>;
 struct PluginControlReply {
   bool ok = false;
   std::string text;
+  std::optional<PluginPreparedAction> draft{};
 };
 using PluginControlDone = std::function<void(PluginControlReply)>;
 }

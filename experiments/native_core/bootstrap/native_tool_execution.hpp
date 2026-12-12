@@ -58,7 +58,7 @@ struct NativeToolHostOptions {
 
 class NativeToolExecutionHost final : public ToolExecutionPort {
   struct Management;
-  [[nodiscard]] Enqueue submit_control(PluginCommandCall, std::string, PluginControlDone) const noexcept;
+  [[nodiscard]] Enqueue submit_control(PluginControlInput, std::string, PluginControlDone) const noexcept;
   [[nodiscard]] bool reserve_channel_change() noexcept;
   void settle_channel_change(PluginChangeDone, ToolPluginReceipt) noexcept;
   struct Impl;
@@ -72,7 +72,7 @@ public:
 
   [[nodiscard]] static CreateResult create(uv_loop_s* loop, NativeToolHostOptions options) noexcept;
   ~NativeToolExecutionHost() override;
-  [[nodiscard]] std::function<Enqueue(PluginCommandCall, std::string, PluginControlDone)> control_port() const;
+  [[nodiscard]] std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> control_port() const;
 
   NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;
   NativeToolExecutionHost& operator=(NativeToolExecutionHost const&) = delete;

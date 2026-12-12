@@ -46,7 +46,7 @@ struct ReviewResponse {
 };
 using LocalReviewDone = std::function<void(ReviewResponse)>;
 using LocalReviewPort = std::function<Enqueue(ReviewRequest, channel::UserRoute, LocalReviewDone)>;
-using LocalPluginControl = std::function<Enqueue(PluginCommandCall, std::string, PluginControlDone)>;
+using LocalPluginControl = std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)>;
 using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
 using LocalPanelResult = std::variant<HumanControlPlan, channel::HumanFrames>;
 using LocalPanelResolver = std::function<LocalPanelResult(HumanMenuChoice, std::uint64_t)>;

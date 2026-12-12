@@ -1241,15 +1241,16 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
       for(auto const& row : group["commands"]) {
         for(auto key : {"name", "usage", "description", "label", "interaction"})
           if(!row.contains(key) || !row[key].is_string()) return std::string("invalid plugin command");
-        if(!row.contains("public") || !row["public"].is_boolean() || !row.contains("aliases") || !row["aliases"].is_array() ||
-           !std::ranges::all_of(row["aliases"], [](auto const& alias) { return alias.is_string(); }))
+        if(!row.contains("confirm") || !row["confirm"].is_boolean() || !row.contains("public") || !row["public"].is_boolean() || !row.contains("aliases") ||
+           !row["aliases"].is_array() || !std::ranges::all_of(row["aliases"], [](auto const& alias) { return alias.is_string(); }))
           return std::string("invalid plugin command flags");
         controls.declarations.push_back(
             {{row["name"].get<std::string>(), row["usage"].get<std::string>(), row["description"].get<std::string>(), row["public"].get<bool>()},
              row["aliases"].get<std::vector<std::string>>(),
              controls.declarations.size() + 1,
              row["label"].get<std::string>(),
-             row["interaction"].get<std::string>()});
+             row["interaction"].get<std::string>(),
+             row["confirm"].get<bool>()});
       }
       for(auto const& row : group["actions"]) {
         if(!row.contains("kind") || !row["kind"].is_string() || !row.contains("maintenance") || !row["maintenance"].is_boolean() || !row.contains("access") ||

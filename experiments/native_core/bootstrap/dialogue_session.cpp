@@ -677,14 +677,20 @@ public:
     if(phase_.state() != S::Ready) return Code::wrong_phase;
     if(query.target_scope != query.source.owner) return Code::wrong_mount;
     auto mount = query.source.mount;
+    auto command_slot = query.source.slot;
     if(!admits_plugin_command(std::move(query.source))) return Code::withdrawn;
     auto pin = routes_.resolve({control::RouteKind::action, std::move(query.kind)});
     if(pin.code != Code::ok) return pin.code;
     if(pin.mount != mount) return Code::wrong_mount;
-    auto const& actions = plugin_commands_.find(mount)->second.actions;
+    auto const& group = plugin_commands_.find(mount)->second;
+    auto command = std::ranges::find(group.declarations, command_slot, &PluginCommandDeclaration::slot);
+    if(command == group.declarations.end()) return Code::invalid;
+    auto const& actions = group.actions;
     auto found = std::ranges::find(actions, pin.slot, &PluginActionDeclaration::slot);
     if(found == actions.end()) return Code::invalid;
-    return *found;
+    auto result = *found;
+    result.require_confirmation = command->require_confirmation;
+    return result;
   }
   bool admits_plugin_command(PluginCommandCall call) const {
     if(!on_owner() || phase_.state() != S::Ready) return false;

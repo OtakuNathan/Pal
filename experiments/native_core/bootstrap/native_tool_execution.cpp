@@ -1548,16 +1548,19 @@ void NativeToolExecutionHost::end_turn(std::string const& turn_id) noexcept {
   state->discard_transforms(turn_id);
 }
 
-std::function<Enqueue(PluginCommandCall, std::string, PluginControlDone)> NativeToolExecutionHost::control_port() const {
+std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> NativeToolExecutionHost::control_port() const {
   if(!management_) return {};
-  return [port = management_->continuation](PluginCommandCall call, std::string text, PluginControlDone done) {
+  return [port = management_->continuation](PluginControlInput call, std::string text, PluginControlDone done) {
     return port->state->host->submit_control(std::move(call), std::move(text), std::move(done));
   };
 }
-Enqueue NativeToolExecutionHost::submit_control(PluginCommandCall call, std::string text, PluginControlDone done) const noexcept {
+Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::string text, PluginControlDone done) const noexcept {
   auto caller = uv_thread_self();
   if(!management_ || !done || !uv_thread_equal(&caller, &impl_->owner_)) return Enqueue::invalid;
   auto& registry = *management_->state;
+  auto* permit = std::get_if<ConfirmedPluginAction>(&input);
+  auto* prepared = permit ? &permit->payload_ : nullptr;
+  auto call = prepared ? std::move(prepared->source) : std::get<PluginCommandCall>(std::move(input));
   auto grant = registry.controls.find(call.owner);
   if(grant == registry.controls.end() || grant->second.binding != call.binding_generation || grant->second.mount != call.mount || !call.slot)
     return Enqueue::invalid;
@@ -1566,6 +1569,10 @@ Enqueue NativeToolExecutionHost::submit_control(PluginCommandCall call, std::str
   if(registry.current || registry.control_done || std::ranges::any_of(impl_->shared_facet_->pins, [](auto const& row) { return row.second.count != 0; }))
     return Enqueue::full;
   registry.control_done = std::move(done);
+  if(prepared) {
+    management_->parsed_control(std::move(call), std::move(prepared->wire), true);
+    return Enqueue::queued;
+  }
   ir::Json request{{"operation", "parse"},
                    {"owner", call.owner},
                    {"binding", call.binding_generation},

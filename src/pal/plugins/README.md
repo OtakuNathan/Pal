@@ -355,8 +355,17 @@ with the panel identity, kind `control_panel`, the registered key and empty
 arguments. Return a module-scoped `ControlAction` as for the command parser.
 The callback receives no channel address or trusted actor. A typed command
 still runs the command parser. Use a unique key outside the built-in routes.
-Custom confirmation policies and free-form interaction inputs remain
-unsupported on this path.
+Set `confirm_policy="confirm"` on a command or return an action with
+`requires_user_confirmation=True` to require explicit human approval.
+Either setting is sufficient. Keep parsers free of effects. Only the action
+handler runs after approval. The resident replies with a one-use
+`/confirm plugin-<id>` valid for 60 seconds on the original human scope.
+Socket clients must reuse the connection. An intervening ordinary message
+or a wrong confirmation cancels the pending action. A confirmed action
+uses the original parsed arguments even if the plugin's data has since
+changed. Check mutable preconditions in the handler. The confirmation
+prompt names the command, module and action kind. It omits argument values.
+Free-form interaction inputs remain unsupported on this path.
 
 Public channel menus have at most 100 entries across all mounted owners.
 Canonical names use 1–32 lowercase ASCII letters, digits or underscores.

@@ -1781,7 +1781,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         if(TARGET pal_native_resident_owner)
             target_sources(pal_native_local_channel PRIVATE bootstrap/local_resident_text.cpp channel/recovery_endpoint.cpp)
             target_link_libraries(pal_native_local_channel PRIVATE OpenSSL::Crypto pal_native_channel_route_owner)
-            target_include_directories(pal_native_local_channel PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
+            target_include_directories(pal_native_local_channel PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/control)
         endif()
         target_include_directories(pal_native_local_channel PUBLIC ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/channel)

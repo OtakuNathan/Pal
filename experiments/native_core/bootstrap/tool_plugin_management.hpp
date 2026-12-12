@@ -86,14 +86,18 @@ struct NativeToolExecutionHost::Management {
     auto done = std::exchange(state->control_done, {});
     done(std::move(reply));
   }
-  void parsed_control(PluginCommandCall call, std::string wire) const {
+  void parsed_control(PluginCommandCall call, std::string wire, bool confirmed = false) const {
     auto action = ir::Json::parse(wire, nullptr, false);
     if(!action.is_object() || !action.contains("kind") || !action["kind"].is_string() || !action.contains("scope") || !action["scope"].is_string() ||
-       !action.contains("args") || !action["args"].is_object())
+       !action.contains("args") || !action["args"].is_object() || !action.contains("confirm") || !action["confirm"].is_boolean())
       return control_finish({false, "Plugin command parsing failed."});
     auto result = state->resolve_action({call, action["scope"].get<std::string>(), action["kind"].get<std::string>()});
     auto* grant = std::get_if<PluginActionDeclaration>(&result);
     if(!grant) return control_finish({false, "Plugin action admission refused."});
+    if(!confirmed && (grant->require_confirmation || action["confirm"].get<bool>())) {
+      auto prompt = "Confirm /" + call.name + " (" + call.owner + ", " + grant->kind + ")?";
+      return control_finish({true, std::move(prompt), PluginPreparedAction{std::move(call), std::move(wire)}});
+    }
     ir::Json request{
         {"operation", "execute"}, {"owner", call.owner}, {"binding", call.binding_generation}, {"slot", grant->slot}, {"action", std::move(action)}};
     auto admitted = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {

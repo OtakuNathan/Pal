@@ -53,10 +53,11 @@ class Callbacks:
         for spec in self.commands:
             if not isinstance(spec, ControlCommandSpec) or not callable(spec.handler):
                 raise ValueError("invalid command parser")
-            if spec.confirm_policy != "none":
+            if spec.confirm_policy not in ("none", "confirm"):
                 raise ValueError("unsupported plugin confirmation")
             key = spec.interaction_action_key.strip()
             commands.append({
+                "confirm": spec.confirm_policy == "confirm",
                 "name": spec.name, "aliases": spec.aliases, "usage": spec.usage,
                 "description": spec.description, "public": spec.show_in_panel,
                 "interaction": "" if key == "control.command.run" else key,
@@ -84,18 +85,18 @@ class Callbacks:
     @staticmethod
     def _encode_action(action: ControlAction | None) -> str:
         if not isinstance(action, ControlAction) or action.route is not None or action.delivery is not None or (
-            action.native_action_binding is not None or action.trusted_actor or action.requires_user_confirmation
+            action.native_action_binding is not None or action.trusted_actor or type(action.requires_user_confirmation) is not bool
         ):
             raise ValueError("unsupported plugin action")
         return json.dumps({"kind": action.action_kind, "scope": action.target_scope, "args": action.args,
-                           "target": action.target_id, "notes": action.notes}, allow_nan=False)
+                           "target": action.target_id, "notes": action.notes, "confirm": action.requires_user_confirmation}, allow_nan=False)
 
     async def execute(self, slot: int, payload: dict[str, Any]) -> str:
         kind, spec = self.actions[slot - 1]
         if kind != payload["kind"]:
             raise ValueError("action binding mismatch")
         action = ControlAction(kind, payload["scope"], target_id=payload["target"],
-                               args=payload["args"], notes=payload["notes"])
+                               args=payload["args"], notes=payload["notes"], requires_user_confirmation=payload["confirm"])
         delivery = _Delivery(action, [])
         token = _delivery.set(delivery)
         try:

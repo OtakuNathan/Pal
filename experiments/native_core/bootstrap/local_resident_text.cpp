@@ -1,4 +1,5 @@
 #include "local_resident_text.hpp"
+#include "plugin_confirmation.hpp"
 #include "task_event_watch.hpp"
 #include "../control/command_lexer.hpp"
 #include "../channel/user_route.hpp"
@@ -231,6 +232,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<std::pair<HumanReplyRoute, std::function<void(bool)>>> configuration_notice_;
   LocalCataloguePort catalogue_;
   LocalPluginControl plugin_control_;
+  PluginConfirmation plugin_confirmation_;
   LocalCacheReminderPort cache_;
   std::optional<channel::HumanFrames> catalogue_stage_;
   LocalReviewPort review_;
@@ -596,6 +598,7 @@ class LocalResidentTextChannel::Impl {
     auto exact = std::exchange(control_route_, {});
     auto bindings = append_proposals(frames, std::move(proposals));
     auto admitted = socket_->deliver(route, std::move(exact->external), std::move(frames));
+    if(!admitted.accepted() && !plugin_confirmation_.discard()) report_.system = UV_EINVAL;
     for(auto& binding : bindings) publish_binding(route, std::move(binding), admitted.accepted());
     admission(std::move(admitted));
     wake();
@@ -648,6 +651,23 @@ class LocalResidentTextChannel::Impl {
       catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
                                                                       : "Native catalogue control admission refused."));
   }
+  void begin_plugin_control(LocalSocketMessage value, PluginControlInput input, std::string text) {
+    auto route = value.envelope.route;
+    control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
+    if(!plugin_control_ || !retire_advice_(route.scope)) return catalogue_reply(route, error_reply("Plugin control unavailable."));
+    auto code = plugin_control_(std::move(input), std::move(text), [this, route](PluginControlReply reply) {
+      if(!reply.ok) return catalogue_reply(route, error_reply(std::move(reply.text)));
+      if(reply.draft) {
+        auto id = session_id();
+        if(!id || !plugin_confirmation_.publish(route.scope, *id, uv_hrtime() / 1000000, std::move(*reply.draft)))
+          return catalogue_reply(route, error_reply("Plugin confirmation unavailable."));
+        reply.text += "\nConfirm within 60 seconds on this connection. Any other message cancels.\n/confirm plugin-" + *id;
+      }
+      if(reply.text.empty()) return catalogue_reply(route, {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}});
+      catalogue_reply(route, control_reply(std::move(reply.text)));
+    });
+    if(code != Enqueue::queued) catalogue_reply(route, error_reply("Plugin command admission refused."));
+  }
   void dispatch_control(LocalSocketMessage value, HumanControlPlan command) {
     auto route = value.envelope.route;
     channel::HumanFrames frames;
@@ -672,17 +692,8 @@ class LocalResidentTextChannel::Impl {
     } else if(command.route == HumanControlRoute::review_open) {
       return begin_review(std::move(value), {std::move(command.text), {}});
     } else if(command.route == HumanControlRoute::plugin) {
-      if(!plugin_control_ || !command.plugin || !retire_advice_(route.scope)) frames = error_reply("Plugin control unavailable.");
-      else {
-        control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
-        auto code = plugin_control_(std::move(*command.plugin), std::move(command.text), [this, route](PluginControlReply reply) {
-          if(!reply.ok) return catalogue_reply(route, error_reply(std::move(reply.text)));
-          if(reply.text.empty()) return catalogue_reply(route, {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}});
-          catalogue_reply(route, control_reply(std::move(reply.text)));
-        });
-        if(code != Enqueue::queued) catalogue_reply(route, error_reply("Plugin command admission refused."));
-        return;
-      }
+      if(command.plugin) return begin_plugin_control(std::move(value), std::move(*command.plugin), std::move(command.text));
+      frames = error_reply("Plugin control unavailable.");
     } else if(command.route == HumanControlRoute::catalogue) {
       return begin_catalogue(std::move(value), HumanLine{std::move(command.text),
                                                          route.scope,
@@ -817,6 +828,24 @@ class LocalResidentTextChannel::Impl {
     }
   }
   void ordinary(LocalSocketMessage value) {
+    if(plugin_confirmation_.active()) {
+      auto route = value.envelope.route;
+      auto* raw = std::get_if<std::string>(&value.envelope.input);
+      if(!value.interaction && raw && raw->size() <= 1024 * 1024 && ir::valid_utf8(*raw) && raw->find('\0') == raw->npos &&
+         control::slash_candidate(*raw, false)) {
+        auto command = control::lex_command(*raw);
+        if(command.name == "confirm" && command.arguments.size() == 1 && command.arguments.front().starts_with("plugin-")) {
+          auto result = plugin_confirmation_.consume(route.scope, command.arguments.front().substr(7), uv_hrtime() / 1000000);
+          if(auto* action = std::get_if<ConfirmedPluginAction>(&result)) return begin_plugin_control(std::move(value), std::move(*action), {});
+          admission(socket_->deliver(route, std::move(value.request_id), error_reply("Plugin confirmation expired or invalid.")));
+          return;
+        }
+      }
+      if(!plugin_confirmation_.discard()) {
+        admission(socket_->deliver(route, std::move(value.request_id), error_reply("Plugin confirmation retirement failed.")));
+        return;
+      }
+    }
     if(value.interaction) return select_interaction(std::move(value));
     auto route = value.envelope.route;
     if(auto* body = std::get_if<history::HumanBody>(&value.envelope.input)) {
@@ -929,6 +958,7 @@ class LocalResidentTextChannel::Impl {
     if(human_close_->failure && !report_.failure) report_.failure = std::move(human_close_->failure);
     report_.configuration_closed = !configuration_ || *configuration_close_;
     if(hot_publication_) report_.system = UV_EBUSY;
+    if(!plugin_confirmation_.discard()) report_.system = UV_EINVAL;
     report_.closed = !report_.failure && !report_.system && report_.configuration_closed && !report_.configuration_failure;
     socket_.reset();
     configuration_.reset();

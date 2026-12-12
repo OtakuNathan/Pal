@@ -3,6 +3,8 @@
 #include "owner_event_refs.hpp"
 #include "panel_projection.hpp"
 #include "pending_control.hpp"
+#include "../../../experiments/native_core/bootstrap/plugin_confirmation.hpp"
+#include <type_traits>
 #include "route_registry.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -102,6 +104,22 @@ int main() {
   CHECK(panel.text == "# Pal Control Panel\n\n**Commands**\n- **/name &#60;x&#62;** —   Alpha &#91;a&#93; \\*b\\*  \n- **/empty** — No description\\.");
   CHECK(panel.menu.size() == 1 && panel.menu.front().name == "name" && panel.menu.front().description == "Alpha [a] *b*");
   CHECK(project_panel({}).text == "# Pal Control Panel\n\n**Commands**");
+
+  namespace b = pal::native_v1::bootstrap;
+  static_assert(!std::is_copy_constructible_v<b::ConfirmedPluginAction>);
+  static_assert(!std::is_constructible_v<b::PluginControlInput, b::PluginPreparedAction>);
+  b::PluginConfirmation confirmations;
+  auto prepare = [] { return b::PluginPreparedAction{{"demo", "ping", 1, 2, 3, {}}, "payload"}; };
+  CHECK(confirmations.publish(7, "test", 10, prepare()));
+  CHECK(!confirmations.publish(7, "new", 11, prepare()));
+  CHECK(std::get<PendingCode>(confirmations.consume(7, "test", 60010)) == PendingCode::expired);
+  CHECK(!confirmations.active());
+  CHECK(confirmations.publish(7, "test", 10, prepare()));
+  CHECK(std::get<PendingCode>(confirmations.consume(8, "test", 11)) == PendingCode::stale);
+  CHECK(!confirmations.active());
+  CHECK(confirmations.publish(7, "test", 10, prepare()));
+  CHECK(std::holds_alternative<b::ConfirmedPluginAction>(confirmations.consume(7, "test", 60009)));
+  CHECK(std::get<PendingCode>(confirmations.consume(7, "test", 60009)) == PendingCode::missing);
 
   PendingControls pending;
   auto draft = pending.publish({{"scope", "model_switch"}, "request", 100, true, PendingStage::confirm});

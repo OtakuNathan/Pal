@@ -3455,7 +3455,21 @@ Resolution rechecks the two slots, binding and action owner before execution.
 The language adapter receives the selected interaction identity and key
 without the choice token or routing information. Typed commands continue
 to use the command slot. Generic dispatch keys and the built-in interaction
-names remain reserved. Plugin confirmation requests are currently rejected.
+names remain reserved. Physical language ABI 55 adds the declaration confirmation policy.
+It must match the installed facade and loader. The native registry derives
+the requirement from the original command slot and also honors a parser's
+per-action request. Both text and panel requests use the same gate.
+
+The human ingress retains one detached payload and the exact command,
+mount and binding pins. The existing Jacquard PendingControlPhase admits
+a matching scope and identifier before the monotonic deadline. Retirement
+precedes execution. Only successful consumption creates a move-only
+ConfirmedPluginAction. The FF callback lane checks the mount, binding and
+action again before submitting the saved payload. No pending approval
+retains a callback, channel address or lease on plugin code. Expiration is
+checked on use. Intervening input, rejection and shutdown clear the draft.
+The bare model switch `/confirm` and reset confirmation keep their own
+domain handlers.
 
 Physical language ABI 53 adds live menu refresh. Rebuild the loader and
 image together. Startup projects the catalogue after plugin publication.
