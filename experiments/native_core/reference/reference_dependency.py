@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -20,6 +21,35 @@ _EXPERIMENT_ROOT = Path(__file__).resolve().parent.parent
 
 class ReferenceDependencyError(RuntimeError):
     """A required public dependency module is unavailable."""
+
+
+def select_legacy_source(root: Path) -> str:
+    """Load only an explicitly selected, clean reference checkout in the child."""
+    source = root.resolve() / "src"
+    if not (source / "pal/runtime_app.py").is_file():
+        raise ReferenceDependencyError("legacy reference checkout is missing runtime_app")
+    git = ["git", "-C", str(source.parent)]
+    try:
+        toplevel = subprocess.check_output([*git, "rev-parse", "--show-toplevel"], text=True).strip()
+        if Path(toplevel).resolve() != source.parent:
+            raise ReferenceDependencyError("legacy reference requires the checkout root")
+        revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        dirty = subprocess.check_output(
+            [*git, "status", "--porcelain", "--untracked-files=all", "--", "src"], text=True
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ReferenceDependencyError("cannot verify legacy reference checkout") from error
+    if revision not in {
+        "8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00",
+        "278746586f47da59a16db6e36b60e8378a3792bf",
+    } or dirty:
+        raise ReferenceDependencyError("legacy reference requires an unmodified pinned source tree")
+    sys.path.insert(0, str(source))
+    import pal
+
+    if Path(pal.__file__).resolve().parent != source / "pal":
+        raise ReferenceDependencyError("legacy reference loaded from another checkout")
+    return revision
 
 
 def _candidate_paths(module_name: str) -> list[Path]:

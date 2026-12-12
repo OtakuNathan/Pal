@@ -9,6 +9,7 @@ their actual gate occurrences, and records what the resident actually did.
 from __future__ import annotations
 
 import asyncio
+import os
 from concurrent.futures import Future
 import signal
 import threading
@@ -21,7 +22,7 @@ from pal.core.capabilities import register_with_core as register_core_capabiliti
 from pal.core.main_context import MainContext
 from pal.core.runtime import PalCore
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.runtime_state import RuntimeSnapshotCoordinator, interrupt_active_resident_turns, runtime_spec_hash
+from pal.core.runtime_state import RuntimeSnapshotCoordinator, runtime_spec_hash
 from pal.core.scheduling import (
     CoreTurnPhase,
     ResidentTurnKind,
@@ -226,6 +227,10 @@ class ReferenceSession:
         history.protect(snapshot)
         # Existing restore normalizes an in-flight resident turn to interrupted;
         # it never resumes that continuation.
+        if "PAL_NATIVE_SINK_REFERENCE_ROOT" in os.environ:
+            from pal.runtime_app import _interrupt_active_resident_turns as interrupt_active_resident_turns
+        else:
+            from pal.core.runtime_state import interrupt_active_resident_turns
         prepared = interrupt_active_resident_turns(snapshot)
         asyncio.run(
             RuntimeSnapshotCoordinator(self._context.module_registry).restore(prepared)
