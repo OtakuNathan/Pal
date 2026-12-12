@@ -117,6 +117,7 @@ class CommonTextService final : public LoopService {
   bool bunshin_declared_ = false;
   bool bunshin_installed_ = false;
   ToolServiceProviders tool_services_;
+  std::vector<std::string> default_disabled_tool_plugins_;
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
   std::function<View()> resident_view_;
@@ -1203,6 +1204,7 @@ public:
       // a live Manager. The read-only RPC independently proves its ABI.
       for(auto const& row : owners->declarations.rows) {
         auto const& m = row.manifest;
+        if(!m.enabled_default && m.source == config::plugins::Source::first_party) default_disabled_tool_plugins_.push_back(m.id);
         if(!row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "bunshin" && m.module == "bunshin" && m.version == "0.1.0" &&
            m.requires_plugins.empty() && m.requires_ports == std::vector<std::string>{"core:control"} && m.channel_types.empty() && !m.native_memory) {
           bunshin_installed_ = true;
@@ -1403,6 +1405,7 @@ public:
           return false;
         }
         tool_options.preference_database = (std::filesystem::path(root_) / "pal.sqlite3").string();
+        tool_options.default_disabled_tool_plugins = std::move(default_disabled_tool_plugins_);
         for(auto const& candidate : tool_services_.candidates) {
           tool_options.installed_tool_plugins.push_back(candidate.id);
           if(!candidate.enabled) tool_options.disabled_tool_plugins.push_back(candidate.id);

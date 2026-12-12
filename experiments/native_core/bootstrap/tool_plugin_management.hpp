@@ -2,6 +2,7 @@
 #include "native_tool_execution.hpp"
 #include "../config/plugin_management.hpp"
 #include "../config/plugin_data.hpp"
+#include "../config/plugin_preferences.hpp"
 #include "../config/plugin_retirement.hpp"
 #include <lease/lease.hpp>
 
@@ -21,11 +22,13 @@ struct NativeToolExecutionHost::Management {
   struct Registration {
     bool attached = true, enabled = true;
     std::string cleanup_error{};
+    bool default_enabled = true;
   };
   struct Transaction {
     std::string id;
     Finish finish;
     bool changed = false, unloaded = false, enabling = false;
+    bool write_unknown = false, reconciliation_only = false;
     std::string error{};
     pm::Owner management;
     pr::Owner retirement;
@@ -55,7 +58,8 @@ struct NativeToolExecutionHost::Management {
     auto tx = std::move(*state->current);
     state->current.reset();
     auto const& entry = state->entries.find(tx.id)->second;
-    tx.finish({ok, tx.changed, tx.unloaded, entry.attached, state->host->generation(), std::move(tx.error), entry.enabled});
+    tx.finish(
+        {ok, tx.changed, tx.unloaded, entry.attached, state->host->generation(), std::move(tx.error), entry.enabled, tx.write_unknown, tx.reconciliation_only});
   }
   void failure(std::string error) const {
     state->current->error = std::move(error);
@@ -67,31 +71,44 @@ struct NativeToolExecutionHost::Management {
     auto step = std::move(*tx.parent);
     manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pa::CallbackReceipt{status, tx.error}}));
   }
+  struct PreferenceReply {
+    pd::Status status{};
+    std::optional<bool> observed{};
+    int read_error = 0;
+  };
   struct Preference {
     std::string database, id;
-    bool enabled;
-    pd::Status apply() const;
+    std::optional<bool> desired;
+    bool default_enabled;
+    PreferenceReply apply() const;
   };
-  void preference_result(pd::Status status) const {
+  void preference_result(PreferenceReply reply) const {
     auto& tx = *state->current;
     auto& entry = state->entries.find(tx.id)->second;
-    auto step = std::move(*tx.parent);
-    if(status.extent == pd::Extent::unknown || (status.ok() && status.extent != pd::Extent::committed)) {
-      auto done = std::move(tx.finish);
-      ToolPluginReceipt receipt{false,
-                                tx.changed,
-                                tx.unloaded,
-                                entry.attached,
-                                state->host->generation(),
-                                "Plugin preference commit unconfirmed. Reconcile storage before retrying.",
-                                entry.enabled,
-                                true};
-      auto id = tx.id;
-      tx.parent = std::move(step);
-      state->unconfirmed.emplace(std::move(id), std::move(tx));
-      state->current.reset();
-      return done(std::move(receipt));
+    auto status = reply.status;
+    if(tx.reconciliation_only || status.extent == pd::Extent::unknown || (status.ok() && status.extent != pd::Extent::committed)) {
+      if(!tx.reconciliation_only)
+        tx.error = "Plugin preference commit unconfirmed (SQLite " + std::to_string(status.system) + ", cleanup " + std::to_string(status.cleanup) + ").";
+      if(!reply.observed) {
+        auto done = std::move(tx.finish);
+        auto diagnostic = tx.error + " Preference read failed (SQLite " + std::to_string(reply.read_error) + "). The next request will only recheck storage.";
+        ToolPluginReceipt receipt{false,         tx.changed, tx.unloaded,           entry.attached, state->host->generation(), std::move(diagnostic),
+                                  entry.enabled, true,       tx.reconciliation_only};
+        auto id = tx.id;
+        state->unconfirmed.emplace(std::move(id), std::move(tx));
+        state->current.reset();
+        return done(std::move(receipt));
+      }
+      auto step = std::move(*tx.parent);
+      auto settled = tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::WriteObserved{*reply.observed}});
+      if(settled.code != Code::ok || settled.detail.result != pm::Result::write_unconfirmed) return failure("Plugin preference observation rejected");
+      entry.enabled = *reply.observed;
+      tx.write_unknown = !tx.reconciliation_only;
+      tx.error += " " + settled.diagnostic;
+      if(tx.reconciliation_only) tx.error += " Requested action not submitted.";
+      return manage(std::move(settled));
     }
+    auto step = std::move(*tx.parent);
     if(!status.ok()) {
       tx.error = "Plugin preference write failed (SQLite " + std::to_string(status.system) + ", cleanup " + std::to_string(status.cleanup) + ").";
       return manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::WriteRejected{tx.error}}));
@@ -99,6 +116,13 @@ struct NativeToolExecutionHost::Management {
     entry.enabled = step.action == pm::Action::commit_enable;
     tx.changed = true;
     manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::Fact{true}}));
+  }
+  void submit_preference(std::optional<bool> desired) const {
+    auto& tx = *state->current;
+    auto code =
+        state->host->submit_lane<Preference, PreferenceReply>({state->database, tx.id, desired, state->entries.find(tx.id)->second.default_enabled},
+                                                              [port = continuation](PreferenceReply reply) { port->preference_result(std::move(reply)); });
+    if(code != Enqueue::queued) preference_result({{pd::Code::unavailable}, {}, SQLITE_ABORT});
   }
   void manage(pm::Step step) const {
     auto& tx = *state->current;
@@ -114,12 +138,8 @@ struct NativeToolExecutionHost::Management {
       tx.enabling = step.action == pm::Action::stage_enable;
       return manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::Fact{true}}));
     case pm::Action::commit_enable:
-    case pm::Action::disable_write: {
-      auto code = state->host->submit_lane<Preference, pd::Status>(Preference{state->database, tx.id, step.action == pm::Action::commit_enable},
-                                                                   [port = continuation](pd::Status status) { port->preference_result(status); });
-      if(code != Enqueue::queued) preference_result({pd::Code::unavailable});
-      return;
-    }
+    case pm::Action::disable_write:
+      return submit_preference(step.action == pm::Action::commit_enable);
     case pm::Action::detach:
       return withdraw();
     case pm::Action::attach:
@@ -276,8 +296,14 @@ struct NativeToolExecutionHost::Management {
     auto& tx = *state->current;
     tx.id = std::move(id);
     tx.finish = std::move(done);
-    if(state->unconfirmed.contains(tx.id)) failure("Unconfirmed plugin preference requires reconciliation.");
-    else if(!entry.cleanup_error.empty()) failure(entry.cleanup_error);
+    if(auto prior = state->unconfirmed.extract(tx.id); prior) {
+      auto next = std::move(tx.finish);
+      tx = std::move(prior.mapped());
+      tx.finish = std::move(next);
+      tx.changed = tx.unloaded = false;
+      tx.reconciliation_only = true;
+      submit_preference(std::nullopt);
+    } else if(!entry.cleanup_error.empty()) failure(entry.cleanup_error);
     else if(action == ToolPluginAction::detach) withdraw();
     else
       manage(tx.management.begin({1,

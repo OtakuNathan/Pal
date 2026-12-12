@@ -25,7 +25,8 @@ enum class Result {
   enabled,
   disabled_written,
   restore_failed,
-  write_rejected
+  write_rejected,
+  write_unconfirmed
 };
 struct Facts {
   Source source;
@@ -57,7 +58,10 @@ struct Fact {
 struct WriteRejected {
   std::string diagnostic;
 };
-using Payload = std::variant<Fact, plugin_attach::CallbackReceipt, WriteRejected>;
+struct WriteObserved {
+  bool enabled;
+};
+using Payload = std::variant<Fact, plugin_attach::CallbackReceipt, WriteRejected, WriteObserved>;
 struct Settle {
   std::uint64_t ticket, sequence;
   Action action;
@@ -142,9 +146,12 @@ public:
     auto& a = found->second;
     if(a.pending.sequence != value.sequence || a.pending.action != value.action || a.pending.target != value.target || a.phase == S::Done) return {Code::stale};
     if(a.pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
-    if(value.action == Action::commit_enable || value.action == Action::disable_write)
+    if(value.action == Action::commit_enable || value.action == Action::disable_write) {
+      if(auto* observation = std::get_if<WriteObserved>(&value.payload))
+        return finish(a, Status::error, Result::write_unconfirmed, observation->enabled ? "Current preference is enabled." : "Current preference is disabled.");
       if(auto* rejection = std::get_if<WriteRejected>(&value.payload))
         return finish(a, Status::error, Result::write_rejected, std::move(rejection->diagnostic));
+    }
     switch(value.action) {
     case Action::detach:
       if(auto* receipt = std::get_if<plugin_attach::CallbackReceipt>(&value.payload)) {

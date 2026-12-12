@@ -94,6 +94,23 @@ using PreferenceRead = std::variant<Preference, Fault>;
   return result;
 }
 
+// One fresh read transaction after an ambiguous COMMIT. Never infer
+// the historical outcome of that write from the current preference.
+[[nodiscard]] inline PreferenceRead observe_first_party(std::string path, std::string plugin_id) {
+  if(path.empty() || path.find('\0') != path.npos) return Fault{Stage::open, SQLITE_MISUSE};
+  sqlite3* raw = nullptr;
+  int rc = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
+  sqlite::Database db(raw);
+  if(rc != SQLITE_OK) return Fault{Stage::open, rc};
+  if((rc = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK) return Fault{Stage::begin, rc};
+  auto read = first_party_preference(raw, std::move(plugin_id));
+  auto* closing = db.release();
+  if((rc = sqlite3_close(closing)) != SQLITE_OK) {
+    sqlite3_close_v2(closing);
+    return Fault{Stage::close, rc};
+  }
+  return read;
+}
 // Reuse the same read projection inside the caller-owned SQLite snapshot.
 [[nodiscard]] inline Read read_snapshot(sqlite3* raw, bool observe_retained = false) {
   Snapshot result;

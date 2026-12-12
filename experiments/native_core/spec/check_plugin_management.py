@@ -60,6 +60,9 @@ def main() -> int:
             ("commit_without_attach", "attachOK'=TRUE", "attachOK'=FALSE", "CommitAfterSuccess"),
             ("false_commit", "success'=committed'", "success'=TRUE", "WriteReceipt"),
             ("false_disable", "success'=disabled'", "success'=TRUE", "WriteReceipt"),
+            ("read_as_commit", "success'=FALSE", "success'=TRUE", "ObservedIsNotCommit"),
+            ("unreadable_advances", "UNCHANGED <<state,event,seq,success>>",
+             r"seq'=seq+1 /\ UNCHANGED <<state,event,success>>", "UnreadableRetainsAttempt"),
             ("unknown_abort", "~closed /\\ ~Unconfirmed", "~closed", "NoUnknownAbort"),
         ):
             if before not in source:

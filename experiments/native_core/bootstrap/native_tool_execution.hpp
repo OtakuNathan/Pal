@@ -31,7 +31,7 @@ struct ToolPluginReceipt {
   bool ok, changed, logical_unload_committed, attached;
   std::uint64_t generation;
   std::string diagnostic;
-  bool enabled = true, preference_unknown = false;
+  bool enabled = true, preference_unknown = false, reconciliation_only = false;
 };
 
 struct TaskEventSink {
@@ -51,6 +51,7 @@ struct NativeToolHostOptions {
   bool expose_snapshot_reader = false;
   std::vector<std::string> installed_tool_plugins{};
   std::vector<std::string> disabled_tool_plugins{};
+  std::vector<std::string> default_disabled_tool_plugins{};
   std::string preference_database{};
   TaskEventPort task_events{};
   BindRecall bind_recall{};

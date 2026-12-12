@@ -1153,6 +1153,113 @@ void test_plugin_management() {
     check(uv_loop_close(&loop) == 0);
   }
 }
+// Inject at SQLite's actual commit boundary. The commit hook vetoes
+// before durability. A WAL hook can report failure after durability.
+enum class PreferenceFault { rollback, durable, unavailable };
+std::atomic<PreferenceFault> preference_fault{};
+std::atomic<unsigned> preference_writes{};
+int preference_extension(sqlite3* db, char**, const sqlite3_api_routines*) {
+  if(preference_fault == PreferenceFault::rollback) {
+    sqlite3_commit_hook(
+        db,
+        [](void*) -> int {
+          ++preference_writes;
+          return 1;
+        },
+        nullptr);
+  } else {
+    // SQLite installs its default WAL autocheckpoint after auto-extension
+    // initialization. Install the fault when this connection executes SQL.
+    sqlite3_trace_v2(
+        db, SQLITE_TRACE_STMT,
+        [](unsigned, void* context, void*, void*) -> int {
+          sqlite3_wal_hook(
+              static_cast<sqlite3*>(context),
+              [](void*, sqlite3*, const char*, int) -> int {
+                ++preference_writes;
+                return SQLITE_IOERR;
+              },
+              nullptr);
+          return 0;
+        },
+        db);
+  }
+  if(preference_fault == PreferenceFault::unavailable && preference_writes.load())
+    sqlite3_set_authorizer(
+        db, [](void*, int op, const char*, const char*, const char*, const char*) -> int { return op == SQLITE_READ ? SQLITE_DENY : SQLITE_OK; }, nullptr);
+  return SQLITE_OK;
+}
+void test_preference_observation() {
+  using Action = b::ToolPluginAction;
+  for(bool enabling : {false, true})
+    for(auto fault : {PreferenceFault::rollback, PreferenceFault::durable, PreferenceFault::unavailable}) {
+      auto dir = make_temp_dir("preference");
+      auto path = dir + "/settings.db";
+      sqlite3* db = nullptr;
+      check(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+      check(sqlite3_exec(db, "PRAGMA journal_mode=WAL;CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,setting_value TEXT,updated_at TEXT);",
+                         nullptr, nullptr, nullptr) == SQLITE_OK);
+      check(sqlite3_close(db) == SQLITE_OK);
+      uv_loop_t loop;
+      check(!uv_loop_init(&loop));
+      b::NativeToolHostOptions options;
+      options.preference_database = path;
+      options.installed_tool_plugins = {"weather"};
+      if(enabling) options.default_disabled_tool_plugins = {"weather"};
+      options.facet = std::make_unique<ManagedFacet>(ManagementFault::none);
+      auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+      auto request = [&](Action action) {
+        std::optional<b::ToolPluginReceipt> result;
+        check(host->manage_plugin("weather", action, [&](b::ToolPluginReceipt receipt) {
+          check(!result);
+          result.emplace(std::move(receipt));
+        }) == n::Enqueue::queued);
+        uv_run(&loop, UV_RUN_DEFAULT);
+        check(result.has_value());
+        return std::move(*result);
+      };
+      if(enabling) {
+        auto disabled = request(Action::disable);
+        check(disabled.ok && !disabled.attached && !disabled.enabled && disabled.generation == 2);
+        // The missing row must resolve through this manifest's disabled default.
+        check(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+        check(sqlite3_exec(db, "DELETE FROM pal_runtime_settings", nullptr, nullptr, nullptr) == SQLITE_OK);
+        check(sqlite3_close(db) == SQLITE_OK);
+      }
+      const auto generation = enabling ? 3u : 2u;
+      preference_fault = fault;
+      preference_writes = 0;
+      auto hook = reinterpret_cast<void (*)()>(preference_extension);
+      check(sqlite3_auto_extension(hook) == SQLITE_OK);
+      auto first = request(enabling ? Action::enable : Action::disable);
+      check(!first.ok && first.preference_unknown && !first.reconciliation_only && first.changed && first.logical_unload_committed != enabling &&
+            first.attached == enabling && first.generation == generation);
+      check(preference_writes == 1 && first.enabled == (fault == PreferenceFault::durable ? enabling : !enabling));
+      if(fault == PreferenceFault::unavailable) {
+        auto failed = request(Action::reload);
+        check(!failed.ok && failed.reconciliation_only && failed.preference_unknown && !failed.changed && !failed.logical_unload_committed &&
+              failed.generation == generation);
+        preference_fault = PreferenceFault::durable;
+        auto observed = request(enabling ? Action::disable : Action::enable);
+        check(!observed.ok && observed.reconciliation_only && !observed.preference_unknown && observed.enabled == enabling && !observed.changed &&
+              observed.attached == enabling && observed.generation == generation);
+        check(observed.diagnostic.find("not submitted") != std::string::npos);
+      }
+      check(preference_writes == 1 && sqlite3_cancel_auto_extension(hook) == 1);
+      auto attach = request(Action::attach);
+      check(attach.ok == (fault == PreferenceFault::rollback ? !enabling : enabling) && attach.attached == (enabling || attach.ok));
+      auto enabled = request(Action::enable);
+      check(enabled.ok && enabled.attached && enabled.enabled && enabled.generation == 3);
+      bool joined = false;
+      host->quiesce([&] { joined = true; });
+      check(joined);
+      host.reset();
+      check(!uv_loop_close(&loop));
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+      check(!ec);
+    }
+}
 void test_live_registry() {
   uv_loop_t loop;
   check(uv_loop_init(&loop) == 0);
@@ -1368,6 +1475,7 @@ int main(int argc, char** argv) {
   test_all_four_shapes_active_tool_roundtrip(lib_dir);
   test_live_registry();
   test_plugin_management();
+  test_preference_observation();
   test_transform_scope();
   test_facet_search_rank();
   std::cout << "native tool execution host passed (9/9 incl. 4 shapes + snapshot spill + facet search rank)\n";

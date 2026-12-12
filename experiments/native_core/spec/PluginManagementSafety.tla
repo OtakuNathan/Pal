@@ -52,6 +52,13 @@ Settle ==
   /\ receipt' \in 0..7 /\ receipt'=seq
   /\ (Detach \/ Stage \/ Attach \/ Restore \/ Commit \/ Disable)
   /\ seq'=seq+1 /\ last'="settle" /\ UNCHANGED closed
+\* A new snapshot can report current policy, never a prior COMMIT.
+Observe ==
+  /\ ~closed /\ state \in {"CommitEnable","DisableWrite"}
+  /\ receipt' = seq
+  /\ ( ( /\ Next /\ event'="Finish" /\ seq'=seq+1 /\ last'="observed" /\ success'=FALSE )
+       \/ ( /\ last'="unreadable" /\ UNCHANGED <<state,event,seq,success>> ) )
+  /\ UNCHANGED <<detached,staged,attachOK,attachFailed,restoreEvidence,committed,disabled,closed>>
 Refuse ==
   /\ state \notin {"Start","Done"} /\ receipt' \in 0..7 /\ receipt'#seq
   /\ last'="refuse"
@@ -63,7 +70,7 @@ Close ==
   /\ closed'=TRUE /\ last'="close"
   /\ UNCHANGED <<seq,receipt,detached,staged,attachOK,attachFailed,restoreEvidence,committed,disabled,success>>
 SafetyNext ==
-  /\ (Start \/ Settle \/ Refuse \/ Close) /\ UNCHANGED <<mode,first,existing,simple>>
+  /\ (Start \/ Settle \/ Observe \/ Refuse \/ Close) /\ UNCHANGED <<mode,first,existing,simple>>
   /\ priorState'=state /\ priorSeq'=seq /\ priorClosed'=closed
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 ExactReceipt == last="settle" => receipt=priorSeq /\ seq=priorSeq+1
@@ -74,6 +81,8 @@ StagedBeforeEnable == mode="enable" /\ state \in {"Attach","RestoreEnable","Comm
 RestoreAfterFailedAttach == mode="enable" /\ state="Done" /\ attachFailed => restoreEvidence>0 /\ ~success
 CommitAfterSuccess == committed => staged /\ first /\ (attachOK \/ simple) /\ ~attachFailed
 WriteReceipt == last="settle" => (priorState="CommitEnable" => success=committed) /\ (priorState="DisableWrite" => success=disabled)
+ObservedIsNotCommit == last="observed" => state="Done" /\ receipt=priorSeq /\ seq=priorSeq+1 /\ ~success /\ ~committed /\ ~disabled
+UnreadableRetainsAttempt == last="unreadable" => state=priorState /\ seq=priorSeq /\ ~closed
 NoUnknownAbort == closed => priorState \notin {"StageEnable","RestoreEnable","CommitEnable","DisableWrite"} /\ ~(mode="enable" /\ priorState="Attach")
 NoLateCallback == priorClosed => closed /\ state=priorState /\ seq=priorSeq
 ====

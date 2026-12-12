@@ -3302,9 +3302,23 @@ The FF lane runs the existing native plugin data owner against
 `pal_runtime_settings`. A definite write rejection returns the current
 attachment and preference separately. A failed enable write may leave
 the instance attached and a failed disable write may leave it detached.
-An unconfirmed commit retains its exact pending attempt and excludes
-further management of that plugin pending reconciliation. The lifecycle
-receipt reports a committed logical withdrawal even if persistence fails.
+Before COMMIT, the storage owner checks that exactly one row changed
+and verifies its key, value and timestamp. This catches an ignored write
+and a trigger that silently changes the stored preference.
+
+On an ambiguous COMMIT, the FF lane observes the key on a fresh read-only
+connection. Missing rows and JSON null use the installed manifest default.
+The original receipt remains an error with `preference_unknown=true`
+even when the observed value matches the request. The lifecycle receipt
+reports a committed logical withdrawal even if persistence fails.
+
+If the read fails, the resident retains the exact pending Jacquard attempt
+for that plugin. The next management request for that target only rechecks
+the setting and returns `reconciliation_only=true`. No requested action
+runs on this call. An unreadable setting keeps the attempt pending. A
+successful observation releases the attempt and updates the effective
+setting. A later explicit request can then change the plugin. Other
+plugins remain independently manageable.
 
 The ABI 49 task event binding resolves the descriptor and private
 registration ID together from the requested tool generation. The ID

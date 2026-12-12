@@ -239,10 +239,23 @@ public:
             else if constexpr(std::is_same_v<T, PreferenceSet>) {
               if(!text(value.timestamp) || !persistence::legacy_display::parse(value.value)) return {{Code::invalid}};
               return transaction(raw, [&]() -> Reply {
-                return {execute(raw,
-                                "INSERT INTO pal_runtime_settings(setting_key,setting_value,updated_at) VALUES(?1,?2,?3) "
-                                "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at",
-                                {std::move(value.key), std::move(value.value), std::move(value.timestamp)})};
+                auto written = execute(raw,
+                                       "INSERT INTO pal_runtime_settings(setting_key,setting_value,updated_at) VALUES(?1,?2,?3) "
+                                       "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at",
+                                       {value.key, value.value, value.timestamp});
+                if(!written.ok()) return {written};
+                // RAISE(IGNORE) returns SQLITE_DONE. AFTER triggers can also rewrite the row.
+                if(sqlite3_changes(raw) != 1) return {failure(SQLITE_CONSTRAINT)};
+                auto verified =
+                    prepare(raw, "SELECT 1 FROM pal_runtime_settings WHERE setting_key=?1 AND setting_value COLLATE BINARY=?2 AND updated_at COLLATE BINARY=?3",
+                            {std::move(value.key), std::move(value.value), std::move(value.timestamp)});
+                if(auto* error = std::get_if<Status>(&verified)) return {*error};
+                auto stmt = std::get<sqlite::Statement>(std::move(verified));
+                auto rc = sqlite3_step(stmt.get());
+                if(rc != SQLITE_ROW) return {failure(rc == SQLITE_DONE ? SQLITE_CONSTRAINT : rc)};
+                rc = sqlite3_step(stmt.get());
+                if(rc != SQLITE_DONE) return {failure(rc == SQLITE_ROW ? SQLITE_CONSTRAINT : rc)};
+                return {};
               });
             } else
               return transaction(raw,

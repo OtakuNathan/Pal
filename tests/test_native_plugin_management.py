@@ -104,7 +104,7 @@ def test_disabled_startup_never_imports_the_provider(tmp_path, monkeypatch, name
         assert facet.close_tool_facet(root) == 0
 
 
-@pytest.mark.parametrize("reject", [None, "disable", "enable"])
+@pytest.mark.parametrize("reject", [None, "disable", "enable", "ignore", "rewrite"])
 def test_preference_persistence_and_failure_receipts(reject):
     import sqlite3
 
@@ -145,12 +145,18 @@ def test_preference_persistence_and_failure_receipts(reject):
             with installed_services(root, url, "checklist", management=True):
                 if reject:
                     with sqlite3.connect(root / "pal.sqlite3") as conn:
-                        conn.execute("""CREATE TRIGGER reject_pref BEFORE INSERT ON pal_runtime_settings
-                            WHEN NEW.setting_key='plugin.enabled:checklist' AND NEW.setting_value='%s'
-                            BEGIN SELECT RAISE(ABORT, 'private diagnostic'); END""" % ("false" if reject == "disable" else "true"))
+                        when = "AFTER" if reject == "rewrite" else "BEFORE"
+                        effect = {
+                            "ignore": "SELECT RAISE(IGNORE)",
+                            "rewrite": "UPDATE pal_runtime_settings SET setting_value='true' WHERE setting_key=NEW.setting_key",
+                        }.get(reject, "SELECT RAISE(ABORT, 'private diagnostic')")
+                        value = "true" if reject == "enable" else "false"
+                        conn.execute(f"""CREATE TRIGGER reject_pref {when} INSERT ON pal_runtime_settings
+                            WHEN NEW.setting_key='plugin.enabled:checklist' AND NEW.setting_value='{value}'
+                            BEGIN {effect}; END""")
                 response = manage("disable")
                 assert '"logical_unload_committed":true' in response and '"attached":false' in response, response
-                if reject == "disable":
+                if reject in {"disable", "ignore", "rewrite"}:
                     assert "preference write failed" in response and "private diagnostic" not in response, response
                     assert saved() is None
                     assert '"attached":true' in manage("attach")

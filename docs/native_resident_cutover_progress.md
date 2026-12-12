@@ -22097,7 +22097,7 @@ The independent Python comparison baseline remains 27874658.
 | 2 | Native model service, shape fixtures and model/think control paths | Run the four-shape corpus, switch and failure sequences and legacy comparison on that candidate |
 | 3 | Public socket dialogue, prompt and tool turns | Exercise interruption, cancellation and recovery across consecutive turns |
 | 4 | Native storage, restore and configuration tests | Repeat old checkpoint handoff and crash boundaries across owners |
-| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement now has installed evidence below. Complete dependent suspension and restoration and reconcile unresolved writes. Verify control and channel replacement with in-flight replies |
+| 5 (active) | 08886562 connects public management, d85c32b2 persists preferences, 52a36141 rebinds Artifact without retiring Browser | Bunshin event retirement now has installed evidence below. Preference recovery is covered below. Complete dependent suspension and restoration. Verify control and channel replacement with in-flight replies |
 | 6 (partly integrated) | Public run and native role subprocess entry points exist | Verify plugin-free and plugin-enabled composition, loaded images, owner boundaries and absence of mixed dispatch on one installation |
 
 The subsequent ABI 49 entry covers task-event owner lifetime across a
@@ -22188,3 +22188,33 @@ release_ready=false. No production activation.
 With PAL_TEST_BROWSER_ASSETS configured, all four skipped Chromium
 cases, the installed card/reload sequence and the same-root reader
 revocation test passed together (six passed, 62 deselected).
+
+### 2026-12-12 — Reconcile ambiguous plugin preference receipts
+
+The native FF preference worker now checks the stored row inside the
+transaction and reads the current setting on an independent connection
+after an ambiguous COMMIT. A fresh observation settles the exact pending
+ticket through the existing Jacquard Finish edge as an error. A failed
+observation keeps the attempt. The next request for that plugin performs
+only reconciliation and describes its own lack of effects. Neither path
+replays attachment, withdrawal or a preference write.
+
+Linux iso117 pal-native SHA-256
+31afa630c8055b9b6873b96e22c4c9f655caf719129beb62d8ca7634479df341.
+20 selected tests passed with three warnings, 58 deselected. Installed
+socket tests covered ignored and trigger-rewritten preferences, explicit
+write rejections, cold service reactivation and Manager card replacement.
+Eight selected CTests passed. The native execution driver injected an
+actual commit veto, post-commit WAL error and denied follow-up reads for
+enable and disable. The first fixture installed its WAL hook too early.
+Installing it after connection initialization and asserting one callback
+verified the fault and absence of a second write. The final unsuppressed
+driver Memcheck reported zero errors, zero definite, indirect or possible
+loss and 912 reachable bytes.
+
+Management TLC in mgmt-tlc-7MON15 passed generated conformance, safety
+and expected counterexamples including observation as false success and
+unreadable storage advancing the ticket. No generated topology change.
+The source probe found no known blockers and release_ready=false.
+Dependency restoration, remaining channel and control integration and
+the full release gates remain open. No activation.

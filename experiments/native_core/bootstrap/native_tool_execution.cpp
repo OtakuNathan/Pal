@@ -990,6 +990,7 @@ struct NativeToolExecutionHost::Impl {
                                      {"generation", receipt.generation}};
                   auto out = receipt.ok ? make_ok_result(req, result, "builtin:plugins")
                                         : make_error_result(req, "plugin_management_failed", receipt.diagnostic, "reconcile_first", "builtin:plugins");
+                  if(receipt.reconciliation_only) result["reconciliation_only"] = true;
                   if(!receipt.ok) {
                     out.receipt->retry = execution::Retry::reconcile_first;
                     result["reason"] = receipt.diagnostic;
@@ -997,7 +998,7 @@ struct NativeToolExecutionHost::Impl {
                     out.result.value.content = *out.result.structured_json;
                   }
                   if(receipt.changed) out.result.value.effect = out.receipt->effect = ir::Effect::applied;
-                  else if(receipt.preference_unknown) out.result.value.effect = out.receipt->effect = ir::Effect::unknown;
+                  else if(receipt.preference_unknown && !receipt.reconciliation_only) out.result.value.effect = out.receipt->effect = ir::Effect::unknown;
                   finish(std::move(out));
                 });
                 if(code != Enqueue::queued) finish(make_error_result(req, "unavailable", "Plugin management is busy."));
@@ -1075,6 +1076,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   for(auto const& id : merged.manageable)
     if(std::ranges::find(installed, id) == installed.end()) return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin management target"};
   auto disabled = std::move(options.disabled_tool_plugins);
+  auto defaults = std::move(options.default_disabled_tool_plugins);
   auto database = std::move(options.preference_database);
   std::unordered_map<std::string, std::string> reserved;
   for(auto& slot : merged.dormant) {
@@ -1111,8 +1113,9 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     host->management_->state->database = std::move(database);
     for(auto& id : installed) {
       bool active = std::ranges::find(disabled, id) == disabled.end();
+      bool default_enabled = std::ranges::find(defaults, id) == defaults.end();
       if(id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != id.npos ||
-         !host->management_->state->entries.try_emplace(std::move(id), Management::Registration{active, active, {}}).second)
+         !host->management_->state->entries.try_emplace(std::move(id), Management::Registration{active, active, {}, default_enabled}).second)
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
     }
   }
@@ -1294,12 +1297,19 @@ Enqueue NativeToolExecutionHost::submit_binding(ToolBindingWork work, std::funct
   return submit_lane(std::move(work), std::move(finish));
 }
 
-pd::Status NativeToolExecutionHost::Management::Preference::apply() const {
-  auto now = dialogue_timestamp();
-  if(!now) return {pd::Code::unavailable};
-  pd::Owner storage;
-  if(auto status = storage.configure_preferences(database); !status.ok()) return status;
-  return storage.apply(pd::PreferenceSet{"plugin.enabled:" + id, std::move(*now), enabled ? "true" : "false"}).status;
+auto NativeToolExecutionHost::Management::Preference::apply() const -> PreferenceReply {
+  pd::Status status{pd::Code::unavailable};
+  if(desired) {
+    auto now = dialogue_timestamp();
+    if(!now) return {status};
+    pd::Owner storage;
+    if(auto configured = storage.configure_preferences(database); !configured.ok()) return {configured};
+    status = storage.apply(pd::PreferenceSet{"plugin.enabled:" + id, std::move(*now), *desired ? "true" : "false"}).status;
+    if(status.extent != pd::Extent::unknown && (!status.ok() || status.extent == pd::Extent::committed)) return {status};
+  }
+  auto read = config::plugins::observe_first_party(database, id);
+  if(auto* fault = std::get_if<config::plugins::Fault>(&read)) return {status, {}, fault->sqlite_code};
+  return {status, std::get<config::plugins::Preference>(read).enabled.value_or(default_enabled)};
 }
 
 template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane(Work work, std::function<void(Result)> finish) noexcept {
