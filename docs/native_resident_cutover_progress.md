@@ -24061,3 +24061,31 @@ inference. Both lists had 19 aliases. Native renames read_tool to man_tool,
 adds read_result_snapshot and still lacks show_emotion. Median re-encoded
 request sizes differed (66551 vs 52673 bytes). This measures the candidate
 configurations and cannot isolate language speedup or prove full parity.
+
+### Resident emotion coordinator and renderer lifecycle at e463da06
+
+The emotion service now publishes the same show_emotion action and result
+semantics as the legacy coordinator. The native declaration uses the
+no-device string schema for its entire lifetime. Current receivers decide
+support at dispatch. The plugin session binds publishers by generation.
+A publication alone now counts as a contribution on initial admission
+and on reattachment. The test renderer originally produced invalid_route
+for management and then failed reattachment until both checks agreed.
+
+The private iso243 wheel from e463da06 (SHA-256
+dc8e4d08be5efa4f64ebf3dc8a70dec752561c717b580fe409ebb8f7d9ce7550)
+passed pip check and 188 focused cases, with three jieba syntax warnings.
+The earlier dynamic-access failure was resolved in the legacy adapter
+without expanding the exception inventory. Generated direct surfaces
+passed the consistency check. The installed resident exercised a software
+panel, partial failure, unsupported input, reload, detach and reattach,
+and the public CLI exercised unavailable display across restart.
+Physical ST7789 and desktop adapters remain unverified. Existing roots
+keep their selected manifests. No runtime activation took place.
+
+A short pair with --with-local-tools --pairs 1 --turns 3 on iso243
+found 19 legacy and 20 resident direct names. After mapping read_tool to
+man_tool the only additional name was read_result_snapshot. This is
+an inventory check, not a timing claim or full semantic comparison.
+Evidence under build/cutover-ci-659cf5c3/check-c4c46a5e/iso243.
+The raw evidence, prompt comparison and whole-process memory gates remain open.
