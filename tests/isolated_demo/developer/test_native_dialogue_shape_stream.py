@@ -185,7 +185,11 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_quest
                     preview = await asyncio.wait_for(iterator.__anext__(), 30)
                     assert preview == {"type": "text_delta", "request_id": request,
                                        "text": f"answer-{number} "}, preview
-                    assert sent[number - 1].is_set() and not release[number - 1].is_set()
+                    # The peer may consume the prefix before the server
+                    # regains the GIL after flush(). Join that publication
+                    # while the remainder is still held behind release.
+                    assert await asyncio.to_thread(sent[number - 1].wait, 5)
+                    assert not release[number - 1].is_set()
                     maps = Path(f"/proc/{proc.pid}/maps")
                     if maps.is_file():
                         images = maps.read_text()
