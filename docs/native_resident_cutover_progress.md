@@ -23505,3 +23505,85 @@ the adapter starts but all 13 projections differ, including the first
 provider system message. This demo therefore does not count toward
 independent production parity. Logs under check-618c7963 include
 current-*.log, current-*.projection, raw8ad.log and raw278.log.
+
+### Stage 6 — existing catalogue rehearsal and Release builds through 3c106cdf
+
+The first-binding change in 6106391f admits an explicit native_model
+declaration on an existing row only when the key was absent. Other fields
+must survive unchanged, including discovery lists and opaque wide integers.
+The replacement gate checks the target images, affected aliases, retained
+history and role exclusions. A rejected binding cannot silently become
+an initial binding. The operator catalogue still has **0/22** persisted
+bindings. The wizard can propose 22/22. On disposable copies of the row
+structure with synthetic credential references, all 22 proposals passed
+check-replacement, replace and readback using iso216. No private histories
+were copied. This does not authorize or establish compatibility with
+live history. The earlier four-shape loopback result tests transport
+separately. No operator state changed.
+
+The endpoint tests passed 86 cases on Release, including a separate
+five-case first/unknown binding Memcheck run on the earlier checked
+relink. Both Release profiles passed 131/131 CTests after 3c106cdf
+kept assertions active on native_local_hub_driver only. Its libuv setup
+calls previously disappeared with NDEBUG. The bundled build checks
+Lease. The command inventory for pal-native showed 90/94 compile
+commands with -fno-exceptions. Forcing the flag on the four CPython
+edges still fails on three, including Portal Python conversion and
+explicit adapter exceptions. Full exception-disabled acceptance is open.
+
+Local batch snapshots before test corrections, under
+build/cutover-ci-659cf5c3/check-618c7963, are recorded below.
+
+| Batch | Passed | Failed | Errors | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| core-a | 5006 | 1 | 0 | 6 |
+| core-b | 4243 | 1 | 0 | 6 |
+| bunshin-a | 2394 | 13 | 0 | 2 |
+| bunshin-b | 2493 | 0 | 2 | 18 |
+
+f2bc7696 fixes stale IPC class identities in two tests after reload.
+The forced reload suite passed 29 cases. Four skipped Chromium cases
+passed with private browser assets. The clean mixed build with Python
+Portal converters passed all four independent legacy tests. The strict
+demo differences above remain open. In particular the Python boundary
+contract retains uncertain submission on in-flight cancellation.
+Changing the verifier to discard that evidence would hide the issue.
+
+Under Memcheck the isolated iso213 socket effort and handoff comparisons
+passed across four native processes with no errors or lost bytes. The
+installed iso210 Dreaming run had 240 bytes definitely lost and 1104
+possibly lost, reproduced separately with pydantic_core at matching
+extension offsets. No suppressions were applied. The socket result does
+not establish leak freedom of the installed plugin graph.
+
+### Stage 6 — installed public CLI ordinary dialogue benchmark
+
+Run test_native_dialogue_legacy_oracle.py with -k benchmark-installed
+on Linux with PAL_NATIVE_DIALOGUE_BENCHMARK=1, PAL_NATIVE_RELEASE_TEST_PREFIX
+set to the checked installation, PAL_NATIVE_MODEL_BUILD set to its build
+tree and PAL_NATIVE_CATALOGUE_LEGACY_ROOT pinned to 27874658. Set
+PAL_NATIVE_DIALOGUE_BENCHMARK_ORDER to native-first and legacy-first
+and use distinct PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT paths.
+
+The isolated iso216 installation used pal run with default facades and
+the legacy fixture database on a private socket. Both orders verified
+104 requests, visible dialogue history on every request, stable per-host
+tool definitions, terminal answers, settings, and authenticated native
+checkpoint sequence 312. Four warmups precede 100 timed samples.
+Values are socket send to terminal in milliseconds and median warm
+process memory in KiB. Reports are installed-bench-*.json.
+
+| Order | Host | p50 | p95 | p99 | RSS | PSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Native first | Native | 3.91 | 4.90 | 5.91 | 172436 | 155489 |
+| Native first | Legacy | 216.37 | 406.21 | 473.05 | 219216 | 200803 |
+| Legacy first | Native | 3.44 | 5.58 | 6.43 | 172332 | 155367 |
+| Legacy first | Legacy | 219.44 | 412.58 | 436.93 | 219526 | 201103 |
+
+Legacy includes its in-process socket client. Native uses an external
+client. Neither measurement sums child processes. The local Completion
+fixture performs no inference. Native exposed 12 direct tools and sent
+28555 to 43593 bytes per request. Legacy exposed 19 and sent 60622 to
+75660 bytes. The report records names and image digests. These are
+composition measurements with different prompt and tool surfaces.
+No claim about equal tool coverage or real provider speed follows.

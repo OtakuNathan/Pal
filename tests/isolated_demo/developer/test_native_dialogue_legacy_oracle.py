@@ -27,6 +27,12 @@ CONTROL_ORACLES = ("effort", "model", "handoff", "responses", "anthropic", "gemi
     *(pytest.param(control, False, id=control) for control in (*CONTROL_ORACLES, "migration")),
     *(pytest.param(control, True, id=f"{control}-common") for control in CONTROL_ORACLES),
     pytest.param("migration", True, id="migration-common-bundle"),
+    pytest.param("benchmark-installed", True, id="benchmark-installed",
+                 marks=pytest.mark.skipif(
+                     os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1"
+                     or not os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+                     or not sys.platform.startswith("linux"),
+                     reason="explicit Linux installed dialogue performance run requires a release prefix")),
     *(pytest.param("benchmark", common, id="benchmark-common-bundle" if common else "benchmark",
                    marks=pytest.mark.skipif(
                        os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1" or not sys.platform.startswith("linux"),
@@ -39,7 +45,12 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
     if not legacy or not build:
         pytest.skip("independent legacy checkout and native build not supplied")
     legacy, build = Path(legacy).resolve(), Path(build).resolve()
-    cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(build / "pal-native")))
+    installed = control == "benchmark-installed"
+    if installed:
+        prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"]).absolute()
+        cli = prefix / "bin/pal-native"
+    else:
+        cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(build / "pal-native")))
     assert cli.is_file() and (legacy / "src/pal/runtime_app.py").is_file()
     revision = subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip()
     assert revision == "278746586f47da59a16db6e36b60e8378a3792bf"
@@ -52,7 +63,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
         "anthropic": ("anthropic_messages", "offline-anthropic", "/messages"),
         "gemini": ("gemini_interactions", "offline-gemini", "/interactions"),
     }
-    benchmark = control == "benchmark"
+    benchmark = control == "benchmark" or installed
     if benchmark:
         from legacy_dialogue_oracle import benchmark_lines, process_memory
     cross = cross_shapes.get(control)
@@ -205,8 +216,27 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
 
     try:
         old("prepare", None, f"http://127.0.0.1:{server.server_port}/v1", *([cross[0]] if cross else []))
+        if installed:
+            # Provision the installed facades before importing the independent
+            # legacy database. Never let either socket bind the other's path.
+            new_root.chmod(0o700)
+            subprocess.run([prefix / "bin/python", "-I", "-c", """
+from pathlib import Path
+import sys
+from pal.wizard.runtime import WizardService
+root = Path(sys.argv[1])
+wizard = WizardService()
+wizard.initialize_new_resident(root)
+wizard.provision_runtime(display_name="Fixture", runtime_root=root,
+                         db_filename="pal.sqlite3", pal_entrypoint="pal")
+""", new_root], check=True, timeout=30, cwd=new_root,
+                           env={k: v for k, v in env.items() if k not in {"PYTHONPATH", "PAL_HOME"}})
         with sqlite3.connect(old_root / "pal.sqlite3") as source, sqlite3.connect(new_root / "pal.sqlite3") as destination:
             source.backup(destination)
+            if installed:
+                changed = destination.execute("UPDATE channel_endpoints SET binding_key=? WHERE channel_kind='socket'",
+                                              (str(new_root / "pal.sock"),))
+                assert changed.rowcount == 1
         config = "[llm]\nrequest_timeout_seconds=5\n[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n"
         for root in (old_root, new_root):
             (root / "config.toml").write_text(config)
@@ -260,6 +290,11 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
             else:
                 native_command.extend(["--deployment", str(manifest)])
 
+            if installed:
+                native_env.pop("PYTHONHOME")
+                native_env.pop("PYTHONPATH")
+                native_command = [str(prefix / "bin/pal"), "run", "--runtime-root", str(new_root)]
+
             async def native_measure():
                 proc = await asyncio.create_subprocess_exec(
                     *native_command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -276,7 +311,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                     numbers = count()
                     session = SocketSession(reader, writer, read_socket_message, lambda: str(next(numbers)))
                     ready_memory = process_memory(proc.pid)
-                    assert "libpython" not in Path(f"/proc/{proc.pid}/maps").read_text()
+                    assert ("libpython" in Path(f"/proc/{proc.pid}/maps").read_text()) == installed
                     for question, answer in answers.items():
                         start = time.perf_counter_ns()
                         request = await session.send(question)
@@ -288,7 +323,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                         assert "".join(frame.get("text", "") for frame in frames if frame["type"] == "text_delta") == answer
                         assert all(frame["request_id"] == request for frame in frames)
                         samples.append({"terminal_ns": terminal - start, **process_memory(proc.pid)})
-                    assert "libpython" not in Path(f"/proc/{proc.pid}/maps").read_text()
+                    assert ("libpython" in Path(f"/proc/{proc.pid}/maps").read_text()) == installed
                     request = await session.send("/quit")
                     frames = await asyncio.wait_for(collect(), 20)
                     assert frames[-1]["type"] == "done"
@@ -297,7 +332,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                     if common:
                         assert closed["configuration_closed"], closed
                     assert await asyncio.wait_for(proc.wait(), 30) == 0, (await errors).decode()
-                    return {"ready": ready_memory, "turns": samples, "libpython_loaded": False}
+                    return {"ready": ready_memory, "turns": samples, "libpython_loaded": installed}
                 finally:
                     if session:
                         await session.aclose()
@@ -354,7 +389,9 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                 expected.append(("user", list(answers)[i]))
                 assert transcript(old_body) == transcript(new_body) == expected
             assert all(body.get("tools") for body in wires["legacy"])
-            assert all(not body.get("tools") for body in wires["native"])
+            assert all(bool(body.get("tools")) == installed for body in wires["native"])
+            for bodies in wires.values():
+                assert all(body.get("tools") == bodies[0].get("tools") for body in bodies)
             assert settings(old_root) == settings(new_root) == expected_settings("fixture-offline", "off")
 
             def stats(name, measurement):
@@ -380,23 +417,31 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                     build_profile[key] = line.split("=", 1)[1]
             cpu = next(line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                        if line.startswith("model name"))
+            images = prefix / "lib/pal-native" if installed else build
             report = {"native_entry": native_command[1],
+                      "direct_tools": {name: sorted(tool["function"]["name"] for tool in bodies[0].get("tools", []))
+                                       for name, bodies in wires.items()},
                       "native_manifest": "installed-default" if common else "explicit-fixture",
                       "native_checkpoint_sequence": expected_sequence,
                       "legacy_revision": revision,
                       "native_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                       "native_executable_sha256": digest(cli),
-                      "native_model_host_sha256": digest(build / "libpal_native_model_host.so"),
-                      "native_ir_sha256": digest(build / "libpal_native_ir.so"),
-                      "shape_sha256": digest(build / "pal_model_openai_completion.so"),
-                      "assembly_sha256": digest(build / "pal_model_default_assembly.so"),
-                      "strategy_sha256": digest(build / "pal_model_common_strategies.so"),
+                      "native_model_host_sha256": digest(images / "libpal_native_model_host.so"),
+                      "native_ir_sha256": digest(images / "libpal_native_ir.so"),
+                      "shape_sha256": digest(images / "pal_model_openai_completion.so"),
+                      "assembly_sha256": digest(images / "pal_model_default_assembly.so"),
+                      "strategy_sha256": digest(images / "pal_model_common_strategies.so"),
                       "build_profile": build_profile, "cpu": cpu,
                       "python": sys.version, "platform": platform.platform(), "order": order,
                       "turn_count": len(answers), "warmup_turns": 4,
                       "measurements": measurements, "request_body_bytes": wire_sizes,
                       "summary": {name: stats(name, data) for name, data in measurements.items()}}
+            if installed:
+                assert {"call_tool", "search_tools", "man_tool", "start_bunshin_workflow",
+                        "recall_memory", "upsert_checklist"} <= set(report["direct_tools"]["native"])
             default_report = "common-bundle-dialogue-benchmark.json" if common else "ordinary-dialogue-benchmark.json"
+            if installed:
+                default_report = "installed-dialogue-benchmark.json"
             path = Path(os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT", str(build / default_report)))
             path.write_text(json.dumps(report, indent=2) + "\n")
             print(json.dumps(report["summary"], indent=2))
