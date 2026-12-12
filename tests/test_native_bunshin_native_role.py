@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
@@ -93,7 +92,7 @@ def _role_root(path: Path, url: str, *, endpoint: LLMEndpointSpec | None = None)
     return root, root / "role.sock"
 
 
-def test_a_role_is_the_resident_graph_with_another_channel(tmp_path):
+def test_a_role_is_the_resident_graph_with_another_channel(tmp_path, request):
     state = {"round": 0}
 
     def handle_model(req: dict):
@@ -111,6 +110,7 @@ def test_a_role_is_the_resident_graph_with_another_channel(tmp_path):
         root, socket_path = _role_root(tmp_path, url)
         command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
         role = NativeRoleProcess(command, environment=_edge_environment())
+        request.addfinalizer(role.close)
         ready = role.start()
         assert ready["event"] == "ready" and ready["channel_endpoint"] == "role" and ready["common_resident"] is True
         frames = role.submit("look up the deploy checks skill and use it", request_id="role-1")
@@ -182,7 +182,7 @@ class _Recording(NativeRoleProcess):
         return super()._turn(text, request_id=request_id, timeout_seconds=timeout_seconds)
 
 
-def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_path):
+def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_path, request):
     entered, release = threading.Event(), threading.Event()
 
     def handle_model(req: dict):
@@ -195,6 +195,7 @@ def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_p
         root, socket_path = _role_root(tmp_path, url)
         command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
         role = _Recording(command, environment=_edge_environment())
+        request.addfinalizer(role.close)
         role.start()
         with ThreadPoolExecutor(max_workers=1) as pool:
             submitting = pool.submit(role.submit, "take your time", request_id="role-1")
@@ -231,29 +232,36 @@ def test_cancel_stops_the_turn_over_the_channel_and_the_resident_serves_on(tmp_p
         server.server_close()
 
 
-def test_a_cancel_that_outruns_its_turn_is_asked_again_until_the_resident_has_it(tmp_path):
+def test_a_cancel_that_outruns_its_turn_is_asked_again_until_the_resident_has_it(tmp_path, request):
     release = threading.Event()
+    held, first_interrupt = threading.Event(), threading.Event()
 
     def handle_model(req: dict):
         release.wait(15)
         return _text_reply("late", "too late")
 
     class Outrun(NativeRoleProcess):
-        """The bridge holds the turn a second before the resident is told of it, as a descheduled send would."""
+        """The first interrupt reaches the resident before the delayed user message."""
 
         def _turn(self, text: str, *, request_id: str, timeout_seconds: float) -> list[dict]:
             if not text.startswith("/"):
-                time.sleep(1.0)
-            return super()._turn(text, request_id=request_id, timeout_seconds=timeout_seconds)
+                held.set()
+                assert first_interrupt.wait(10)
+            frames = super()._turn(text, request_id=request_id, timeout_seconds=timeout_seconds)
+            if text == "/interrupt":
+                first_interrupt.set()
+            return frames
 
     server, url = _start_model_server(handle_model)
     try:
         root, socket_path = _role_root(tmp_path, url)
         command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=socket_path)
         role = Outrun(command, environment=_edge_environment())
+        request.addfinalizer(role.close)
         role.start()
         with ThreadPoolExecutor(max_workers=2) as pool:
             submitting = pool.submit(role.submit, "take your time", request_id="role-1")
+            assert held.wait(5)  # submit owns the turn before the control can overtake its write
             # The first answer is "No active turn": not final while the bridge still holds the turn.
             asking = pool.submit(role.control, {"type": "cancel_requested", "payload": {"reason": "operator"}})
             assert asking.result(timeout=30) is True
@@ -367,7 +375,7 @@ def test_an_attempt_the_manager_owns_is_started_driven_cancelled_and_closed_from
     monkeypatch.setenv("PAL_BUNSHIN_SANDBOX", "1")
     monkeypatch.setenv("PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT", str(tmp_path / "scratch"))
     requests: list[dict] = []
-    held = threading.Event()
+    held, first_interrupt = threading.Event(), threading.Event()
 
     def handle_model(req: dict):
         requests.append(req)
