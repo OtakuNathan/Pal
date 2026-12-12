@@ -23714,3 +23714,62 @@ These runs used the fixture provider and explicit plugin roots. They
 do not establish clean shutdown for every plugin combination. See
 check-618c7963/vgch228.log and vgiso228.log. No custom suppressions,
 full CI rerun, TLC rerun or production activation in this slice.
+
+### Stage 6 — independent tool replay and local formal sweep
+
+The checked iso228 bundle and clean mixed build from c4c46a5e passed
+all five independent process comparisons against 27874658. These use
+separate CLI processes with private runtime roots and loopback providers.
+9214fabf adds a streamed Responses call to the real read-only
+list_proactive_tasks tool. The initial rejection with an empty tool
+surface exposed a provisioning requirement. An existing operator root
+can intentionally omit native_tool_providers.json. The test explicitly
+declares the installed proactive plugin on its own disposable copy.
+It checks the exact reasoning item, function call and successful empty
+inventory result across implementations, both in the continuation and
+after restart. The production provider selection did not change.
+
+f43cd6ea restores the legacy reference child's original restart helper
+when running from a verified legacy checkout. Each pinned revision
+8ad7788c and 27874658 passed 23 reference verifier cases. Both
+incarnations of the 27874658 restart run recorded the pinned revision.
+The original raw evidence gate and the observable projection each
+reported differences in all 13 demo cases against 27874658. Both
+verdicts stand. The first observable difference was the system prompt.
+A separate diagnostic compared 83 provider submissions from the
+first incarnations. The decoded bodies, prefixes, tools, replay and
+routes agreed after accounting for the new repository guidance
+paragraph, read_tool becoming man_tool in the contract guidance,
+the private archive path and generated request IDs. This diagnostic
+does not compare raw causal links, close or submission disposition.
+It cannot stand in for installed lifecycle tests.
+
+The repository TLC runner on c4c46a5e recorded 81 positive cases,
+82 expected counterexamples, 10 witnesses, seven retired cases and
+seven checked generated relations. It reported a dirty checkout
+with the separate File Core export work present. All three shards
+exited zero. The nightly conformance selection passed 851 tests.
+The separate Native suite used a clean detached c4c46a5e worktree,
+the pinned Jacquard emitter and checksum-pinned TLC jar. All 60
+check scripts and the extra tool-batch and compact-proposal modes
+passed. They emitted 347 safety and 1040 expected mutant reports,
+including repeated support checks. The eight additional file-model
+scripts reported 23 passes and 18 expected counterexamples. The
+standalone ResidentPhase relation matched its generator and passed
+TLC. The union covered all 367 committed Native configuration names.
+The evidence is bounded by each model's assumptions. Logs are under
+build/cutover-ci-659cf5c3/check-c4c46a5e.
+
+The fresh wizard default plugin graph was exercised separately under
+Memcheck with the installed iso228 pal-native run entry, explicit
+installed Python and package paths, and the loopback task inventory
+tool. It returned the expected result, delivered the answer and
+reported closed. Memcheck returned 99 with 240 definite bytes, zero
+indirect and 1104 possible bytes and only three standard descriptors.
+All four records originated in pydantic_core. The same interpreter
+running pydantic_memcheck_baseline.py under -I reproduced all four
+allocation stacks at a constant image relocation, plus an unrelated
+64 possible bytes and two uninitialized-value diagnostics in the
+baseline. No suppressions were added. The full plugin process remains
+red under the strict leak criterion. See vg-fresh.log, vg-fresh-test.log
+and vg-baseline.log. No live runtime changes.
