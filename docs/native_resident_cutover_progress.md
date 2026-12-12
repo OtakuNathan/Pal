@@ -22689,3 +22689,45 @@ reachable in two Lease access allocations. Resident Memcheck remains open.
 
 iso159 binary c19eceaaf4a67209696fdd836e3737c716db2acaf397ae92fbc9ced9a02088ad.
 Source probe no_known_blockers, release_ready=false. No activation.
+
+### 2026-12-12 — iso159 resident memory and paired loopback evidence
+
+Linux installation from d7458a80, binary
+c19eceaaf4a67209696fdd836e3737c716db2acaf397ae92fbc9ced9a02088ad.
+Ran benchmark_runtime.py with the installed interpreter in isolated mode,
+no build override, pinned Python checkout 27874658. Two runs per Memcheck
+workload with three messages plus warmup confirmed the same result before
+and after adding the independent allocation comparison. All four turns
+settled in the private checkpoint on each run.
+
+* SSE without plugins issued four requests. Valgrind 3.24 returned zero
+  errors, zero suppressed, zero definite, indirect or possible loss and
+  5,818 reachable bytes.
+* Read-file with native execution and memory tools issued eight requests.
+  Memcheck failed with exit 91, four errors, zero suppressed, 240 definite
+  bytes, zero indirect, 1,104 possible and 1,084,031 reachable. Isolated
+  Python 3.13.5 with Pydantic 2.14.4, pydantic_core 2.50.5, no Pal import,
+  reproduced the three 80-byte definite records and one possible record
+  with 7, 8, 7 and 14 matching contiguous frames. It had a separate 64
+  possible bytes. The new comparison preserves the failing verdict.
+  Evidence tests passed 5/5. Whole-process tool Memcheck remains open.
+
+The separate paired runs used --messages 50 --no-builtins --native-execution
+--memory-tools and the named workload. Each pair passed the settled history
+comparison including warmup. Times are milliseconds from the local client.
+Memory is settled KiB in the resident only. One run each, Python first.
+With 50 samples p99 is the largest observation.
+
+| Workload | Backend | Requests | Request bytes | Median | p95 | p99 | RSS | PSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SSE | Python | 51 | 2196064 | 82.64 | 143.77 | 186.03 | 206796 | 186945 |
+| SSE | Native | 51 | 1600639 | 2.63 | 4.65 | 5.44 | 86140 | 71017 |
+| read-file | Python | 102 | 5228229 | 329.14 | 664.62 | 690.78 | 211820 | 192024 |
+| read-file | Native | 102 | 4037379 | 6.09 | 8.53 | 9.04 | 87480 | 72362 |
+
+The peer streams fixture output. No inference time, external network,
+client memory or sidecar memory is included. Both paths expose the common
+execution and memory tools. Legacy exposes read_tool while Native exposes
+man_tool and read_result_snapshot. The system prompts and wire sizes differ.
+The values describe these two compositions and do not isolate language cost.
+No deployment or release claim.

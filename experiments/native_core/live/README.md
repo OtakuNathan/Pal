@@ -629,20 +629,21 @@ prefix. Run these scripts with the development interpreter.
   resident extension. A snapshot cannot prove what was loaded and
   unloaded earlier in the run.
 
-  To compare against the same interpreter and dependencies without Pal,
-  run the following from the same virtual environment.
+  The JSON includes loss totals in bytes, error counts and suppressions.
+  Missing or repeated summary fields invalidate the evidence. Reachable
+  allocations are reported separately. Any suppression, error or definite,
+  indirect or possible loss fails the resident check.
 
-  ```sh
-  valgrind --tool=memcheck --leak-check=full --default-suppressions=no \
-    --errors-for-leak-kinds=definite,indirect,possible --error-exitcode=91 \
-    --track-origins=yes --num-callers=32 python -I - <<'PYTHON'
-  from pydantic import BaseModel, Field
-  class Input(BaseModel):
-      file_path: str = Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_.]*$")
-  Input.model_validate({"file_path": "note.txt"})
-  Input.model_json_schema()
-  PYTHON
-  ```
+  When the executable maps Pydantic Core, the harness also runs an
+  independent isolated Python process with the same extension and the
+  same Valgrind options. It builds a constrained string model without
+  importing Pal. The installation path and extension hash must agree.
+  Inspect `native/pydantic-memcheck.log` and `pydantic_baseline` for the
+  comparison. Records match on loss kind, byte and block counts,
+  allocator, first frame offset within the page and all contiguous
+  relative extension frame offsets. Each baseline record can match at
+  most once. This identifies reproducible allocation patterns only.
+  Matching records remain in the original report and still fail the gate.
 - `check_roundtrip.py` and `check_roundtrip.py --first-native` alternate
   three processes. In the private root only, the fixture imports v1
   offline, stages the current SQLite memory declaration and exports to

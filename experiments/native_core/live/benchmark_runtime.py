@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -169,6 +171,85 @@ def verify_images(images: dict[str, str], binary: Path, tools: bool) -> None:
             raise AssertionError(f"Expected exactly one mapped {prefix}")
 
 
+def memcheck_command(report: Path) -> list[str]:
+    return [
+        "valgrind", "--tool=memcheck", "--leak-check=full", "--show-leak-kinds=all",
+        "--errors-for-leak-kinds=definite,indirect,possible", "--error-exitcode=91",
+        "--track-origins=yes", "--default-suppressions=no", "--num-callers=32",
+        f"--log-file={report}",
+    ]
+
+
+def memcheck_summary(report: str) -> dict[str, int]:
+    """Require a complete single-process result, even on a clean exit."""
+    def number(pattern: str) -> int:
+        matches = re.findall(pattern, report, re.MULTILINE)
+        if len(matches) != 1:
+            raise ValueError(f"Missing or ambiguous Memcheck field: {pattern}")
+        return int(matches[0].replace(",", ""))
+
+    freed = "All heap blocks were freed -- no leaks are possible" in report and "LEAK SUMMARY:" not in report
+    totals = {kind: 0 if freed else number(r"^==\d+==\s+" + kind + r": ([\d,]+) bytes in ")
+              for kind in ("definitely lost", "indirectly lost", "possibly lost", "still reachable", "suppressed")}
+    totals["errors"] = number(r"^==\d+== ERROR SUMMARY: ([\d,]+) errors from ")
+    totals["suppressed_errors"] = number(r"^==\d+== ERROR SUMMARY: .*\(suppressed: ([\d,]+) from ")
+    return totals
+
+
+def extension_losses(report: str, image: str) -> Counter:
+    """Match allocation stacks starting inside this exact extension, including multiplicity."""
+    records = Counter()
+    lines = report.splitlines()
+    for index, line in enumerate(lines):
+        loss = re.fullmatch(r"==\d+== ([\d,]+) bytes in ([\d,]+) blocks are "
+                            r"(definitely|indirectly|possibly) lost in loss record .*", line)
+        if not loss or index + 2 >= len(lines):
+            continue
+        allocator = re.match(r"==\d+==\s+at 0x[\da-fA-F]+: (\w+) \(vg_replace_malloc\.c:", lines[index + 1])
+        if not allocator:
+            continue
+        addresses = []
+        for frame in lines[index + 2:index + 33]:
+            match = re.match(r"==\d+==\s+by 0x([\da-fA-F]+): ", frame)
+            if not match or not frame.endswith(f"(in {image})"):
+                break
+            addresses.append(int(match[1], 16))
+        if len(addresses) >= 2:
+            offsets = tuple(address - addresses[0] for address in addresses)
+            records[loss[3], int(loss[1].replace(",", "")), int(loss[2].replace(",", "")),
+                    allocator[1], addresses[0] % os.sysconf("SC_PAGE_SIZE"), offsets] += 1
+    return records
+
+
+def compare_pydantic(root: Path, images: dict[str, str], resident: str) -> dict:
+    """Run the dependency alone. Matching losses never change the resident verdict."""
+    image, = [path for path in images if Path(path).name.startswith("_pydantic_core.")]
+    log = root / "pydantic-memcheck.log"
+    probe = """
+import sys
+from pathlib import Path
+from pydantic import Field, create_model
+import pydantic_core._pydantic_core as extension
+if Path(extension.__file__).resolve() != Path(sys.argv[1]):
+    raise RuntimeError("Different pydantic_core extension in baseline")
+create_model("Probe", text=(str | None, Field(None, min_length=1, pattern=r"\\S")))
+if "pal" in sys.modules:
+    raise RuntimeError("Dependency baseline imported Pal")
+"""
+    child = subprocess.run([*memcheck_command(log), sys.executable, "-I", "-c", probe, image], timeout=90)
+    if child.returncode not in (0, 91):
+        raise RuntimeError(f"Standalone Pydantic probe exited {child.returncode}")
+    with Path(image).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != images[image]:
+            raise RuntimeError("Pydantic extension changed during measurement")
+    baseline = log.read_text()
+    common = extension_losses(resident, image) & extension_losses(baseline, image)
+    return dict(report=str(log), extension_sha256=images[image], summary=memcheck_summary(baseline),
+                matching_records=[dict(kind=kind, size=size, blocks=blocks, allocator=allocator,
+                                       first_page_offset=page, frame_offsets=offsets, count=count)
+                                  for (kind, size, blocks, allocator, page, offsets), count in common.items()])
+
+
 async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str,
                   *, memcheck: bool = False, native_execution: bool = False, memory_tools: bool = False,
                   disabled_plugins: tuple[str, ...] = ()) -> dict:
@@ -207,12 +288,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
         command = resident_command(root, backend)
         executable = Path(command[0])
         if memcheck:
-            command = [
-                "valgrind", "--tool=memcheck", "--leak-check=full", "--show-leak-kinds=all",
-                "--errors-for-leak-kinds=definite,indirect,possible", "--error-exitcode=91",
-                "--track-origins=yes", "--default-suppressions=no", "--num-callers=32",
-                f"--log-file={root / 'memcheck.log'}", *command,
-            ]
+            command = [*memcheck_command(root / "memcheck.log"), *command]
         child = subprocess.Popen(command,
                                  stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
@@ -312,8 +388,14 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
     if memcheck:
         # Instrumented process metrics are meaningless as benchmark data.
         report = root / "memcheck.log"
-        return dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report),
-                    loaded_images=images, memcheck_passed=child.returncode == 0 and "ERROR SUMMARY: 0 errors" in report.read_text())
+        raw = report.read_text()
+        summary = memcheck_summary(raw)
+        passed = child.returncode == 0 and all(value == 0 for key, value in summary.items() if key != "still reachable")
+        result = dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report),
+                      loaded_images=images, memcheck_passed=passed, memcheck_summary=summary)
+        if any(Path(path).name.startswith("_pydantic_core.") for path in images):
+            result["pydantic_baseline"] = compare_pydantic(root, images, raw)
+        return result
     ordered = sorted(latencies)
     p95 = ordered[(95 * len(ordered) + 99) // 100 - 1]
     p99 = ordered[(99 * len(ordered) + 99) // 100 - 1]

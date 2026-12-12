@@ -54,3 +54,48 @@ def test_request_evidence_requires_tool_mounts_and_a_stable_surface():
         check_requests(rows[:-1], "native", 1, "read-file", True, False)
     with pytest.raises(AssertionError, match="changed"):
         check_requests([*rows[:-1], {"aliases": []}], "native", 1, "read-file", True, False)
+
+
+def test_memcheck_evidence_requires_complete_unsuppressed_totals():
+    from experiments.native_core.live.benchmark_runtime import memcheck_summary
+
+    raw = """==15== LEAK SUMMARY:
+==15==    definitely lost: 240 bytes in 3 blocks
+==15==    indirectly lost: 0 bytes in 0 blocks
+==15==      possibly lost: 1,104 bytes in 1 blocks
+==15==    still reachable: 1,084,031 bytes in 840 blocks
+==15==         suppressed: 0 bytes in 0 blocks
+==15== ERROR SUMMARY: 4 errors from 4 contexts (suppressed: 0 from 0)
+"""
+    assert memcheck_summary(raw) == {
+        "definitely lost": 240, "indirectly lost": 0, "possibly lost": 1104, "still reachable": 1084031,
+        "suppressed": 0, "errors": 4, "suppressed_errors": 0,
+    }
+    for invalid in (raw + raw, raw.partition("ERROR SUMMARY")[0], raw.replace("possibly lost", "truncated")):
+        with pytest.raises(ValueError):
+            memcheck_summary(invalid)
+    freed = """==35== All heap blocks were freed -- no leaks are possible
+==35== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 1 from 1)
+"""
+    assert memcheck_summary(freed)["suppressed_errors"] == 1
+
+
+def test_extension_loss_comparison_preserves_stack_identity_and_multiplicity():
+    from experiments.native_core.live.benchmark_runtime import extension_losses
+
+    image = "/installed package/_pydantic_core.so"
+    raw = f"""==10== 80 bytes in 1 blocks are definitely lost in loss record 1 of 3
+==10==    at 0x484BDD0: realloc (vg_replace_malloc.c:1801)
+==10==    by 0x5C2F358: ??? (in {image})
+==10==    by 0x5C2E033: ??? (in {image})
+==10==    by 0x59728F: PyModule_ExecDef (in /usr/bin/python3.13)
+"""
+    losses = extension_losses(raw * 2, image)
+    relocated = raw.replace("0x5C2", "0x6C2")
+    assert losses.total() == 2
+    assert (losses & extension_losses(relocated, image)).total() == 1
+    for other in (raw.replace("80 bytes", "81 bytes"), raw.replace("definitely", "possibly"),
+                  raw.replace("E033", "E034"), raw.replace("realloc", "malloc"),
+                  raw.replace(image, "/foreign/_pydantic_core.so"),
+                  raw.replace(image, "/pal-native", 1)):
+        assert not (losses & extension_losses(other, image))
