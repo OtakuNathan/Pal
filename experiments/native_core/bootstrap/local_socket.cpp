@@ -1690,6 +1690,31 @@ channel::HubDirectoryView LocalHumanSocket::hub_view() const {
   if(!impl_->on_owner()) return {channel::HubCode::foreign_owner};
   return impl_->directory_.borrow_ro()->list(true);
 }
+channel::HubObservation LocalHumanSocket::channel_inventory() const {
+  using C = channel::HubCode;
+  if(!impl_->on_owner()) return {C::foreign_owner};
+  if(impl_->factory_retired_ || impl_->transport_fault_) return {C::unavailable};
+  auto view = impl_->directory_.borrow_ro()->list(false);
+  if(view.code != C::ok) return {view.code};
+  channel::HubObservation result{C::ok};
+  for(auto& row : view.rows) {
+    const auto state = row.lifecycle.value;
+    auto& id = row.identity;
+    if(row.lifecycle.code != C::ok) return {row.lifecycle.code};
+    bool attached = state.transport && state.state == channel::HubState::Attached;
+    channel::EndpointObservation item{id.endpoint, id.provider, id.kind, attached, state.published};
+    if(id.kind == "socket" || id.kind == "null") {
+      item.paired = attached;
+      item.has_destination = attached && id.kind == "null";
+    } else if(attached) {
+      auto slot = std::ranges::find_if(impl_->slots_, [&](auto const& candidate) { return candidate->hub.endpoint() == id.endpoint; });
+      if(slot == impl_->slots_.end() || !(*slot)->transport) return {C::stale};
+      item.has_destination = (*slot)->transport->task_default().has_value();
+    }
+    result.rows.push_back(std::move(item));
+  }
+  return result;
+}
 bool LocalHumanSocket::ready() const noexcept { return impl_->ready(); }
 LocalSocketInput LocalHumanSocket::take() { return impl_->take(); }
 std::size_t LocalHumanSocket::buffered_messages() const {

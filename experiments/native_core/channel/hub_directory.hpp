@@ -29,6 +29,16 @@ struct HubDirectoryReceipt {
   std::optional<HubDirectoryRow> row{};
   bool created = false;
 };
+// Public inspection facts never include bindings, reply targets or provider settings.
+struct EndpointObservation {
+  std::string id, provider, kind;
+  bool attached{}, published{}, has_destination{};
+  std::optional<bool> paired{};
+};
+struct HubObservation {
+  HubCode code;
+  std::vector<EndpointObservation> rows{};
+};
 struct HubDirectoryView {
   HubCode code = HubCode::ok;
   std::vector<HubDirectoryRow> rows{};

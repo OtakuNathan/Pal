@@ -101,6 +101,7 @@ public:
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
   // A null source requests withdrawal at the route publication boundary.
+  [[nodiscard]] channel::HubObservation channel_inventory() const;
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
   void bind_plugin_control(LocalPluginControl);
   void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;

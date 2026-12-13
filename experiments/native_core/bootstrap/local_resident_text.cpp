@@ -1167,6 +1167,10 @@ public:
     }
     return opening;
   }
+  channel::HubObservation channel_inventory() const {
+    if(!on_owner() || !socket_) return {channel::HubCode::unavailable};
+    return socket_->channel_inventory();
+  }
   channel::TaskDestinations task_destinations() const noexcept { return socket_ ? socket_->task_destinations(true) : channel::TaskDestinations{}; }
   void bind_plugin_control(LocalPluginControl port) { plugin_control_ = std::move(port); }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) {
@@ -1524,6 +1528,7 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
+channel::HubObservation LocalResidentTextChannel::channel_inventory() const { return impl_->channel_inventory(); }
 channel::TaskDestinations LocalResidentTextChannel::task_destinations() const noexcept { return impl_->task_destinations(); }
 void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) { impl_->bind_plugin_control(std::move(port)); }
 void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) const {

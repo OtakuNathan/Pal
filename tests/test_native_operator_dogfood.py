@@ -32,7 +32,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 class OperatorProvider:
     def __init__(self, *, first_tool: str | None = None, second_fault: str | None = None,
-                 discovery_queries: tuple[dict, ...] = (),
+                 discovery_queries: tuple[dict, ...] = (), discovery_tool: str = "search_tools",
                  first_gate: tuple[threading.Event, threading.Event] | None = None):
         assert second_fault in {None, "reject", "disconnect"}
         self.requests: list[tuple[str, dict]] = []
@@ -80,7 +80,7 @@ class OperatorProvider:
                     if discovery_queries and number == 1:
                         response["output"] = [*reasoning, *(
                             {"type": "function_call", "id": f"fc_search_{i}", "call_id": f"call_search_{i}",
-                             "name": "search_tools", "arguments": json.dumps(query), "status": "completed"}
+                             "name": discovery_tool, "arguments": json.dumps(query), "status": "completed"}
                             for i, query in enumerate(discovery_queries)
                         )]
                     elif first_tool and number == 1:

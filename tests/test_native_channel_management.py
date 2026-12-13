@@ -12,6 +12,7 @@ from tests.isolated_demo.developer.test_native_active_tools import (
 )
 from tests.isolated_demo.developer.test_native_python_channel import _runtime_provider_manifest
 from tests.native_service_fixture import installed_services
+from tests.test_native_plugin_management import plugin_inspector  # noqa: F401
 
 
 def _providers(root, conn):
@@ -374,3 +375,57 @@ def test_installed_passive_channel_management(endpoint):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_installed_channel_inventory_tracks_publication_and_storage(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+    with installed_services(root, url, "checklist", management=True, passive_plugins=("null_channel",)):
+        def names():
+            rows = json.loads(invoke("list_channel_endpoints"))["items"]
+            assert all("binding_key" not in row and "reply_target" not in row for row in rows)
+            return [row["name"] for row in rows]
+
+        assert names() == ["null", "fixture-socket"]
+        assert "invalid_arguments" in invoke("inspect_channel_state", name="null")
+        assert "invalid_arguments" in invoke("list_channel_endpoints", limit=1)
+        assert '"status":"ok"' in invoke("manage_plugin", name="null_channel", operation="detach")
+        state = json.loads(invoke("inspect_channel_state"))
+        assert state["endpoint_count"] == 2 and state["published_endpoint_count"] == state["attached_count"] == 1
+        assert names() == ["fixture-socket"]
+        assert '"status":"ok"' in invoke("manage_plugin", name="null_channel", operation="attach")
+        assert names() == ["null", "fixture-socket"]
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            db.execute("UPDATE channel_endpoints SET enabled=7 WHERE endpoint_id='fixture-socket'")
+        try:
+            state = json.loads(invoke("inspect_channel_state"))
+            assert state["health"]["status"] == "degraded" and set(state["state_errors"]) == {"fixture-socket"}
+            error = invoke("list_channel_endpoints")
+            assert "channel_state_read_failed" in error and "fixture-socket" in error
+        finally:
+            with sqlite3.connect(root / "pal.sqlite3") as db:
+                db.execute("UPDATE channel_endpoints SET enabled=1 WHERE endpoint_id='fixture-socket'")
+        assert names() == ["null", "fixture-socket"]
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
+def test_installed_channel_inventory_does_not_guess_pairing(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist", management=True, channel_fixture=_providers):
+        listing = json.loads(invoke("list_channel_endpoints"))
+        assert listing["diagnostics"]["partial"]
+        assert listing["diagnostics"]["unavailable_sections"] == {
+            "first": "pairing_unavailable", "second": "pairing_unavailable",
+        }
+        assert "binding-first" not in str(listing) and "binding-second" not in str(listing)
+        assert [row["name"] for row in listing["items"] if row["paired"] is None] == ["first", "second"]
+        assert '"status":"ok"' in invoke("manage_plugin", name="fixture-provider", operation="detach")
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            db.execute("UPDATE channel_endpoints SET enabled=7 WHERE endpoint_id='first'")
+        try:
+            published = json.loads(invoke("list_channel_endpoints"))
+            assert [row["name"] for row in published["items"]] == ["fixture-socket"]
+            state = json.loads(invoke("inspect_channel_state"))
+            assert state["endpoint_count"] == 3 and set(state["state_errors"]) == {"first"}
+        finally:
+            with sqlite3.connect(root / "pal.sqlite3") as db:
+                db.execute("UPDATE channel_endpoints SET enabled=1 WHERE endpoint_id='first'")

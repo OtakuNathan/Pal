@@ -170,6 +170,7 @@ public:
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
+  [[nodiscard]] channel::HubObservation channel_inventory() const;
   [[nodiscard]] channel::TaskDestinations task_destinations(bool include_unbound = false) const noexcept;
   [[nodiscard]] LocalDeliveryAdmission task_notice(channel::UserRoute, std::string delivery_id, TaskContent content) noexcept;
   [[nodiscard]] LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept;

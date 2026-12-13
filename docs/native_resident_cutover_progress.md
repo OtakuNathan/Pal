@@ -24889,3 +24889,30 @@ repair workflow, provider delivery events or Bunshin failure handling.
 
 Four adjacent installed regressions passed in iso335/adjacent.log,
 including core and model observations and broader discovery comparisons.
+
+### Installed channel inventory
+
+The channel directory owner now supplies detached hub facts for the
+indirect inspect_channel_state and list_channel_endpoints actions.
+Visibility follows published membership and state counts all hubs.
+The worker observes just those endpoint identities in one SQLite read.
+A bad row is attributed to its endpoint. No provider binding, reply
+target or private settings enter the worker input. Unknown external
+pairing is explicitly partial. This introduces no new transitions.
+
+The iso338 private build and installed CLI matched build IDs. Eight
+installed checks passed, including a standalone CLI comparison to pinned
+27874658 for both tool contracts and socket and null channel results
+after removing observation timestamps and legacy display titles. Live
+checks covered withdraw and reattach, stale malformed durable state,
+unknown provider pairing, generation replacement and own-reply refusal.
+Twelve focused native tests passed (test338.log and iso338/ctest.log).
+Memcheck of native_local_hub_driver reported zero errors or loss and
+200 bytes still reachable (iso338/hub-vg.log).
+
+The independent directory comparison remains red (iso338/owners.json).
+Both sides have 19 domains. Native exposes 102 entries against 111.
+Five channel actions, four memory actions, the read_tool to man_tool
+rename and the recall_memory description still differ. Inventory tests
+do not establish per-endpoint diagnostics, management or delivery parity.
+No deployment.

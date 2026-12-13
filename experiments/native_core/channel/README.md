@@ -462,3 +462,21 @@ Resident implementation. An empty selected language roster never maps
 the image or libpython. Exact native physical close receipts fence
 transport-object destruction, interpreter finalization and image
 retirement. See the [Bootstrap language image](../bootstrap/README.md#physical-language-image-on-the-actual-native-executable).
+
+### Resident inventory inspection
+
+The channel owner projects hub identities and committed publication and
+transport facts on its own loop. EndpointObservation omits addresses,
+reply handles, provider settings and bindings. The FF operation receives
+this detached projection and reads durable desired state for the selected
+identities using a single parameterized SQLite query. A malformed enabled
+flag affects only the matching row. Visibility and attachment always come
+from the live owner. A database row cannot publish a hub.
+
+inspect_channel_state counts all hubs including withdrawn ones.
+list_channel_endpoints lists published hubs in directory order. A failed
+durable read yields a degraded state report and a failed list receipt
+that still carries visible rows. A provider default route only proves a
+destination is available. Until a physical provider reports pairing
+separately, external pairing is null with a partial diagnostic. Socket
+and discard providers have explicit local pairing semantics.

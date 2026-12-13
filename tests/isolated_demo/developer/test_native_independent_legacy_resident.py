@@ -862,3 +862,39 @@ def test_independent_installed_failure_discovery(legacy_root):
         assert before["hits"] == after["hits"]
         assert before["applied_filters"] == after["applied_filters"]
         assert before["total_count"] == after["total_count"]
+
+
+def test_independent_installed_channel_inventory(legacy_root):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    names = ("inspect_channel_state", "list_channel_endpoints")
+
+    def observe(binary):
+        fixture = OperatorProvider(discovery_queries=tuple({"name": name} for name in names), discovery_tool="call_tool")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-channels-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, binary, fixture, root)
+                if binary:
+                    prepare_native_plugins(binary, root, env, with_local_tools=True)
+                replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(binary), tag="channel")
+                assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
+                results = {row["call_id"]: row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
+                           if row.get("type") == "function_call_output"}
+                state = json.loads(results["call_search_0"].removeprefix("Channel hub:\n"))
+                listing = json.loads(results["call_search_1"].removeprefix("Channel endpoints:\n"))
+                assert state["diagnostics"].pop("observed_at")
+                assert [row["channel_kind"] for row in listing["items"]] == ["null", "socket"]
+                return state, listing
+        finally:
+            fixture.close()
+
+    assert observe(None) == observe(cli)
+    queries = tuple({"domain": "channel", "query": name} for name in names)
+    before = run_discovery_queries(legacy_root, None, queries)
+    after = run_discovery_queries(legacy_root, cli, queries)
+    for name, left, right in zip(names, before, after, strict=True):
+        assert [hit["alias"] for hit in left["hits"]] == [name]
+        assert left["hits"] == right["hits"]

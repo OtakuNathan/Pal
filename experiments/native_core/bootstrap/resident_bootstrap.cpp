@@ -1,6 +1,7 @@
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
 #include "core_observation.hpp"
+#include "channel_observation.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -1857,6 +1858,8 @@ public:
         events = std::move(scope.events);
         tool_options.facet = std::move(scope.facet);
         if(installed) {
+          for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
+            tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
           tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->inspect_model(); }));
           for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})
