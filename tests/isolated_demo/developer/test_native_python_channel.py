@@ -198,7 +198,7 @@ def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, pr
 
 
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image", "installed-image"])
-@pytest.mark.parametrize("mode", ["normal", "bad-input", "input-exception", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
+@pytest.mark.parametrize("mode", ["normal", "bad-input", "input-exception", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure", "render-timeout",
                                   "start-failure", "quiesce-failure", "stop-failure"])
 def test_optional_python_physical_edge(tmp_path, provider, mode, host):
     if host == "installed-image":
@@ -276,6 +276,14 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
             assert messages[-1]["channel_cleanup_complete"] is False
             assert messages[-1]["language_retired"] is False
             assert "Physical provider cleanup failed: OSError" in result.stderr
+            return
+        if mode == "render-timeout":
+            assert result.returncode == 0, (messages, result.stderr)
+            assert len(seen) == 1
+            assert "Physical presentation failed: TimeoutError" in result.stderr
+            assert "receipt deadline expired" not in result.stderr
+            assert messages[-1]["event"] == "closed" and messages[-1]["delivery_failed"] >= 1
+            assert messages[-1]["delivered"] + messages[-1]["delivery_failed"] == 3
             return
         if mode == "render-failure":
             assert result.returncode == 0, (messages, result.stderr)

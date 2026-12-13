@@ -861,3 +861,35 @@ def test_live_withdrawal_fence_observes_accepted_input_and_receipt():
     finally:
         assert queue.close()
     assert queue.fence(True) == -1
+
+
+def test_physical_render_deadline_includes_backlog_and_preserves_next_turn():
+    queue = NativePhysicalQueue("endpoint", lambda: None)
+    queue.DELIVERY_SECONDS = .05
+    calls = []
+
+    def admit(ticket):
+        assert queue.offer(_envelope("endpoint", str(ticket)), "actor", "text")
+        _, request, token, _ = queue.take_input()
+        assert queue.submit((ticket, request, token, (("text", "reply"),), 6, "terminal")) == 0
+
+    async def render(handle, frames, kind):
+        calls.append(kind)
+        if len(calls) == 1:
+            await asyncio.sleep(10)
+
+    async def exercise():
+        admit(1)
+        admit(2)
+        assert await queue.render_one(render)
+        assert queue.take_receipt() == (1, 1, 0)
+        assert await queue.render_one(render)
+        assert queue.take_receipt() == (2, 1, 0)
+        assert calls == ["terminal"]
+        admit(3)
+        assert await queue.render_one(render)
+        assert queue.take_receipt() == (3, 0, 6)
+        assert calls == ["terminal", "terminal"]
+
+    asyncio.run(exercise())
+    assert queue.close()

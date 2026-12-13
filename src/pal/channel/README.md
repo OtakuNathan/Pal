@@ -248,7 +248,13 @@ and exchanges detached human input and presentation with the typed Portal
 physical adapter. Its native-facing methods transfer bounded queue values
 only. A provider lane renders and returns a distinct delivery receipt;
 the native Resident owns human control routing and turn lifecycle.
-This facade is not yet installed by the production provider manager.
+The physical lane budgets 15 seconds per presentation from queue admission,
+including time spent behind earlier work. Expired work cannot begin a send.
+A cooperative render timeout produces a failed receipt. A submitted task
+notice whose delivery cannot be proved retains uncertain submission.
+The native queued transport has a separate 20-second watchdog for missing
+receipts. A lost receipt or a non-cooperative provider still fails the
+listener. These deadlines do not change the local socket write timeout.
 
 `native_physical_provider.PhysicalProviderRegistry` and
 `native_endpoint_adapter.NativeEndpointAdapter` now supply the reusable

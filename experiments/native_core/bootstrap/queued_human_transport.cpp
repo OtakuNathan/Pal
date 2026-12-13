@@ -18,7 +18,9 @@ namespace pal::native_v1::bootstrap {
 namespace {
 constexpr std::size_t limit = 64, field_limit = 64 * 1024;
 constexpr std::size_t extent_limit = 16 * 1024 * 1024;
-constexpr std::uint64_t receipt_timeout_ms = 5000;
+// Detect a missing receipt, not an ordinary network timeout. The physical
+// queue bounds waiting plus rendering to 15s and needs time to report failure.
+constexpr std::uint64_t receipt_timeout_ms = 20000;
 bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= field_limit && value.find('\0') == value.npos; }
 std::optional<std::size_t> extent(channel::HumanFrames const& frames) noexcept {
   if(frames.empty() || frames.size() > limit) return {};
@@ -125,7 +127,8 @@ class QueuedTransport final : public HumanPhysicalTransport {
              if(!self->pending_.empty()) {
                uv_update_time(self->loop_);
                if(self->pending_.front().deadline <= uv_now(self->loop_)) {
-                 std::fputs("Native physical queue: delivery receipt deadline expired; extent unresolved\n", stderr);
+                 std::fprintf(stderr, "Native physical queue: delivery receipt deadline expired; extent unresolved (kind=%u pending=%zu)\n",
+                              static_cast<unsigned>(self->pending_.front().kind), self->pending_.size());
                  self->fault();
                } else self->arm_deadline();
              }

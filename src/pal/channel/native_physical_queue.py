@@ -10,9 +10,11 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
+import asyncio
 import json
 import logging
 import os
+import time
 from typing import Literal
 
 from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
@@ -129,6 +131,9 @@ class NativePhysicalQueue:
     """
 
     CAPACITY = 64
+    # The 20s native watchdog still owns lost receipts and non-cooperative
+    # lanes. Charge FIFO wait to this budget so a backlog cannot outrun it.
+    DELIVERY_SECONDS = 15.0
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
                  model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
@@ -150,7 +155,7 @@ class NativePhysicalQueue:
         self._hot_result_admitted = False
         self._notify_output = notify_output
         self._input: deque[NativeInput] = deque()
-        self._output: deque[NativePresentation | _SleepNotice | _CacheNotice | _TaskNotice] = deque()
+        self._output: deque[tuple[float, NativePresentation | _SleepNotice | _CacheNotice | _TaskNotice]] = deque()
         self._receipts: deque[NativeReceipt] = deque()
         # Provider-private reply authority and its existing durable snapshot
         # stay with the physical owner. The queue carries only an exact token.
@@ -362,7 +367,8 @@ class NativePhysicalQueue:
     def _admit(self, presentation: NativePresentation | _SleepNotice | _CacheNotice | _TaskNotice) -> int:
         if self._outstanding >= self.CAPACITY:
             return 1
-        self._output.append(presentation)
+        entry = (time.monotonic() + self.DELIVERY_SECONDS, presentation)
+        self._output.append(entry)
         self._outstanding += 1
         # Wake the real provider's own lane, not a native turn callback.
         try:
@@ -374,7 +380,7 @@ class NativePhysicalQueue:
             try:
                 # Exact ticket values are unique; deque.remove performs
                 # one bounded removal, not a check/pop across bytecodes.
-                self._output.remove(presentation)
+                self._output.remove(entry)
             except ValueError:
                 pass  # already taken: admission is not known absent
             else:
@@ -399,7 +405,7 @@ class NativePhysicalQueue:
         """Run at most one physical presentation on the provider's lane."""
         if self._closed or not self._output:
             return False
-        presentation = self._output.popleft()
+        deadline, presentation = self._output.popleft()
         request: str | None
         frames: tuple[NativeFrame, ...]
         if isinstance(presentation, _TaskNotice):
@@ -483,15 +489,23 @@ class NativePhysicalQueue:
             assert route is not None
             handle = route[0]
         self._inflight += 1
+        started = False
         try:
-            await render(handle, frames, kind)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("expired in physical queue")
+            async with asyncio.timeout(remaining):
+                started = True
+                await render(handle, frames, kind)
         except Exception as error:
             # A failed effect is not an accepted delivery. Keep the diagnostic
             # type local to the provider; do not send raw exception text to the model.
-            logging.getLogger(__name__).error("Physical presentation failed: %s", type(error).__name__)
+            logging.getLogger(__name__).error(
+                "Physical presentation failed: %s kind=%s started=%s", type(error).__name__, kind, started,
+            )
             # Losing a provider response after submission must never
             # authorize an automatic second send of a task notification.
-            ambiguous = isinstance(presentation, _TaskNotice) and not isinstance(error, TaskRouteRefused)
+            ambiguous = started and isinstance(presentation, _TaskNotice) and not isinstance(error, TaskRouteRefused)
             receipt = (ticket, 2 if ambiguous else 1, 0)
         except BaseException:
             # Cancellation/owner failure cannot prove physical completion.

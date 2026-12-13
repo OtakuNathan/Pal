@@ -132,6 +132,8 @@ class Provider(NativeEndpointAdapter):
             self.partial[request] = text
         else:
             self.partial.pop(request, None)
+            if self.mode == "render-timeout" and request == "python-private-0":
+                await asyncio.sleep(30)
             if self.mode == "render-failure" and request == "python-private-0":
                 raise OSError("fixture presentation refused")
             self.endpoint.send_reply(handle, text)
