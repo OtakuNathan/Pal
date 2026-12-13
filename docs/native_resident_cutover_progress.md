@@ -25480,3 +25480,29 @@ c6a698aa runner completed one fresh six-job run in isolated-c6a698aa.
 Coverage reported 373 configs, 354 safety reports, 1,062 expected mutant
 violations, 23 file verifications and 18 expected file counterexamples.
 No retries or mixed report directories were used for that run.
+
+### Candidate 40290b56 and isolated fixture boundaries
+
+The prior c6a698aa bundle and mixed extension completed 49 independent
+legacy cases (three opt-in performance cases skipped). No C++ inputs changed
+through 40290b56. Repacked from the detached 40290b56 tree, verified all 17
+native files and nine model images and installed into release-4029. The
+bundle SHA-256 is 7c75a138307d68379fc3ac43ea11bedd3724456d91533841bc663e9156dfc6dc.
+All 132 direct CTests passed. The isolated Python import of the installed
+control contract found no old turn executor, state, timers or prompt compiler.
+The checked mixed cache and assembly selection ran 415 cases successfully.
+Both installed Memcheck workloads still failed on three 80-byte definite
+losses matched by the published pydantic_core baseline, with zero indirect
+or possible losses and no suppressions in the resident. See vg4029 under
+build/cutover-ci-4753214c. No service activation.
+
+The initial bunshin-a collection inherited the requested child checkout
+and incorrectly imported PalCore from the local installed package. Selection
+now requires child authentication and a matching loaded assembly. The
+reference suite passed 96 cases with and 96 without the pin in the parent.
+The sandboxed mounted editor also imported a test-only host unavailable in
+the worker. It and the optional backend test now register Execution directly
+through MainContext. Both editor paths and the optional backend passed.
+The historical artifact child now checks the actual imported TurnExecutor
+path in the pinned checkout. All 16 artifact projection cases passed. These
+focused repairs do not replace outstanding full batch results.

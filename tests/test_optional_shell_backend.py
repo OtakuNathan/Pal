@@ -13,17 +13,15 @@ class NoNative(importlib.abc.MetaPathFinder):
         if fullname.startswith(('_pal_shell_', 'pal_shell_worker', 'pal_shell_remote', 'pal_shell_native')):
             raise ModuleNotFoundError(fullname)
 sys.meta_path.insert(0, NoNative())
-from tests.legacy_host.runtime import PalCore
 from pal.core.main_context import MainContext
 from pal.execution import register_with_core
 from pal.execution.backend import build_execution_runtime
 from pal.shared.tool_protocol import new_tool_call
 async def main():
     runtime = build_execution_runtime()
-    core = PalCore(context=MainContext(execution_runtime=runtime))
+    context = MainContext(execution_runtime=runtime)
     try:
-        register_with_core(core.context)
-        core.publish_module_capabilities('execution')
+        context.publish_module_capabilities(register_with_core(context))
         record = runtime.registry_generation.record_for_alias('run_shell')
         assert 'wait_ms' not in record.input_schema['properties']
         assert {'target', 'stdin'} <= record.input_schema['properties'].keys()
@@ -33,7 +31,6 @@ async def main():
         assert not any(k.startswith('pal_shell_native') for k in sys.modules)
     finally:
         runtime.shutdown()
-        core.close()
 asyncio.run(main())
 '''
     # A stale pre-plugin switch must not implicitly activate optional code.
