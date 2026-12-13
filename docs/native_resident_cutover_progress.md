@@ -25914,3 +25914,57 @@ deliveries and 13 closures. The original reports remain in matrix/. The
 receipt suite passed 36 tests. CTest passed 132 tests, mypy checked 153
 files and the installed offline catalogue exercised 22 endpoints, 22 think
 changes and 110 submissions. No live activation occurred.
+
+### df70b1b2 release rehearsal, formal checks and recovery
+
+The build worker was clean at `df70b1b2cbbb3d15f2f245e045d7be288f9f32db`.
+All 110 compile commands for pal-native-bundle had -O3, -fno-exceptions
+and -UNDEBUG. The standalone bundle verifier passed. The archive, CLI wheel,
+both provider wheels and native.json matched release.sha256. The manifest
+digest was `5bfec88b832b2d12eb70ac4e78793e108e64c49badcc960099434cd02b72efa3`.
+All 17 installed entries matched the manifest including symlinks and
+contents. The installed executable build ID was
+`df29433ff385516191e5840c57d6c872c362784f`, IR SONAME 36, model host
+SONAME 169, Python plugin ABI cpython-313-x86_64-linux-gnu. The private
+wheel constraints in [the Memcheck recipe](native_plugin_memcheck.md)
+still apply. The detached human output passed clang-format 19.1.7 checks
+and independent byte comparison against the formatter output from all
+971 tracked input files. 957 files differ from development.
+
+Evidence under build/cutover-ci-df70b1b2/ includes commands.txt,
+format-audit.log, release.sha256 and the following results.
+
+- tlc/summary.json passed 173 cases (81 positive, 82 negative and 10 witness)
+  plus seven generated relations. native-tlc/summary.json covered 373
+  configurations with 354 safety reports, 1,062 expected mutants, 23 file
+  verifications and 18 expected file counterexamples.
+- The four standalone .vg logs cover the resident, local hub, dialogue
+  tool loop and tool execution. Default suppressions were disabled.
+  Each reported zero errors, no lost blocks and three standard descriptors.
+  The installed resident and independent dependency probes retain the
+  separate results above, including possible losses on the isolated probe.
+- restore.xml passed four cases. The three accepted paths now recover
+  the fifth answer into a fresh root and use an independent 27874658
+  process to continue the sixth turn. The unbound pin case refused
+  safely. Follow [the offline procedure](native_model_development.md#离线恢复演练).
+  The read-only catalogue check in bindings.log exited 1 with 0/22 actual
+  declarations. Suggested bindings and isolated first binding without
+  history passed 22/22. The active installation remains on Python.
+
+The three 104-turn benchmarks passed separately. benchmark-installed.json
+used 19 legacy tools and 13 native tools. For the closer comparison,
+pair.json used four alternating pairs of processes with local tools mounted,
+one initial list_proactive_tasks tool round then 25 warm turns per process.
+The native executable digest matched the package. Legacy had 19 direct
+tools, native had 20 with man_tool replacing read_tool and the additional
+read_result_snapshot. The socket peer was identified before sampling.
+The timing includes local SSE and ends at terminal reply. It excludes
+a real provider, other processes and post-terminal cleanup. Other local CI
+ran concurrently. The request bodies and tool sets differ, so these numbers
+describe these workloads only.
+
+| 100 warm turns per implementation | Legacy | Native |
+| --- | ---: | ---: |
+| p50 / p95 / p99 (ms) | 107.42 / 163.97 / 205.59 | 4.55 / 5.62 / 11.40 |
+| Median RSS / PSS (KiB) | 244940 / 219741 | 169716 / 140399 |
+| Median re-encoded request bytes | 66551 | 55996 |
