@@ -25662,3 +25662,31 @@ Each had three definite losses totaling 240 bytes, zero indirect and
 possible bytes and zero suppressions. The Pydantic extension hash is
 50e8249638442ec59805a212dd71ac00f6d3b6dea9548c586723917aa50cf451.
 See build/cutover-ci-3639277d/{host-parity.xml,installed-vg/}.
+
+### Stage 6 — isolate historical turn programs and system prompt generation
+
+At 9db19e9b the previous channel, background and agent generators moved
+to tests/legacy_host/turn_programs.py. The shared effect DTOs and typed
+result helpers used by the failure and control interfaces remain in
+pal.core.turns. The former system prompt provider is now a fixture.
+Changing the maintenance skill source reference broke declaration parity.
+The original pal.core.prompt source now exposes the shared static policy
+without a Python prompt builder. The isolated edge uses fixture registration
+and the authenticated reference child imports its own legacy registration.
+
+After correction, 580 focused tests passed with the reference pin and
+64 checks passed in the separate unpinned session and skill selection.
+The 13 matrix-role raw and observable verdicts and diagnostics are unchanged
+from matrix-scheduler with only the run directory removed. The separate
+request, receipt and history audit passed. The strict verdicts remain red.
+
+The fresh offline installation verified 17 native files and nine model
+images and did not export the three turn generators or prompt provider.
+The native file set was built incrementally from the same checkout with
+no C++ changes. CTest passed 132 cases. The installed and source boundary
+selections passed 47 and 29 tests and the four independent installed
+dialogue cases passed, including model changes, restart and interjection.
+The private catalogue replay passed all 22 endpoints with 22 think changes
+and 110 submissions. Contract mypy passed 153 files. The formal inventory
+passed without new topology or implementation-relation changes. This
+inventory is not a new TLC execution. See build/cutover-ci-9db19e9b/.
