@@ -81,6 +81,7 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, Registration> entries;
     std::uint64_t issued;
     std::optional<Transaction> current;
+    std::string replacement_job{}, replacement_id{};
     TaskEventPort task_events{};
     ChannelPluginPort channels{};
     std::string database{};
@@ -123,7 +124,7 @@ struct NativeToolExecutionHost::Management {
     auto found = std::ranges::find_if(state->controls, [](auto const& entry) { return entry.second.review_slot != 0; });
     if(found == state->controls.end() || delay < 0) return done(delay);
     auto retry = delay > 0 ? std::min(delay, 250) : 250;
-    if(state->review_pending || state->current || state->control_done) return done(retry);
+    if(!state->replacement_job.empty() || state->review_pending || state->current || state->control_done) return done(retry);
     auto owner = found->first;
     auto grant = found->second;
     ir::Json request{{"owner", owner}, {"binding", grant.binding}, {"slot", grant.review_slot}, {"operation", "review_due"}};
@@ -139,7 +140,7 @@ struct NativeToolExecutionHost::Management {
             if(wake > std::numeric_limits<int>::max()) return done(-1);
             return done(!wake ? delay : !delay ? static_cast<int>(wake) : std::min(delay, static_cast<int>(wake)));
           }
-          if(slot.review_pending || slot.current || slot.control_done) return done(retry);
+          if(!slot.replacement_job.empty() || slot.review_pending || slot.current || slot.control_done) return done(retry);
           auto registered = slot.control_reviews.find(owner);
           if(registered == slot.control_reviews.end() || !value.contains("kind") || value["kind"] != registered->second.kind || !value.contains("scope") ||
              value["scope"] != owner || !value.contains("review_request") || value["review_request"] != true || !value.contains("confirm") ||
@@ -801,8 +802,8 @@ struct NativeToolExecutionHost::Management {
   // Publish with the same validation and generation drain as a new mount.
   void refresh(std::string id, std::uint64_t base, Finish done) const {
     auto found = state->entries.find(id);
-    if(state->current || state->review_pending || state->control_done || base != state->host->generation() || !available(id) || !found->second.attached ||
-       !found->second.channel_version.empty()) {
+    if(!state->replacement_job.empty() || state->current || state->review_pending || state->control_done || base != state->host->generation() ||
+       !available(id) || !found->second.attached || !found->second.channel_version.empty()) {
       ToolPluginReceipt refused{};
       refused.diagnostic = "tool catalogue refresh unavailable or stale";
       return done(std::move(refused));
@@ -815,7 +816,8 @@ struct NativeToolExecutionHost::Management {
     stage(true);
   }
   bool manages(std::string id) const { return state->entries.contains(id); }
-  Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
+  Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job = {}) const {
+    if(job != state->replacement_job || (!job.empty() && id != state->replacement_id)) return Enqueue::full;
     auto found = state->entries.find(id);
     if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
     if(state->current || state->review_pending || state->control_done) return Enqueue::full;

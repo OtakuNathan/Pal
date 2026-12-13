@@ -1,3 +1,4 @@
+#include "package_activation.hpp"
 #include "package_publication.hpp"
 #include "plugin_inventory_work.hpp"
 #include "package_job_work.hpp"
@@ -146,5 +147,14 @@ namespace pal::native_v1::bootstrap::package_publication {
 Enqueue submit(uv_loop_s& loop, lane::Port<Work::Result> port, Work work, std::function<void(Joined)> done) noexcept {
   if(!done) return Enqueue::invalid;
   return lane::run<Work>({lease::access::make_rw(loop), std::move(work)}, std::move(port), std::move(done));
+}
+}
+namespace pal::native_v1::bootstrap::package_activation {
+Enqueue submit(uv_loop_s& loop, lane::Port<Scan::Result> port, Scan scan, Scanned done) {
+  if(!done || scan.root.empty()) return Enqueue::invalid;
+  return lane::run<Scan>({lease::access::make_rw(loop), std::move(scan)}, std::move(port), [done = std::move(done)](std::variant<Scan::Result, int> reply) {
+    if(auto* error = std::get_if<int>(&reply)) return done(pkg::Failure{"Package scan worker unavailable", *error});
+    done(std::get<Scan::Result>(std::move(reply)));
+  });
 }
 }

@@ -24768,3 +24768,28 @@ hook reported zero errors, zero lost bytes and 200 reachable bytes
 (iso316/worker317-vg.log, iso318/worker-vg.log). These reports cover the
 standalone driver, excluding exec children. The fixture substitutes the
 generation host. Live registration and public action parity remain open.
+
+### Resident package replacement through the real tool host
+
+The installed prepare_package path now uses the publication flow for
+cached plugin and provider records. Replacement reserves the affected
+registration and excludes competing management and catalogue publication.
+An in-flight publication drains before shutdown retires the host. The
+configured provider owner performs detach, attachment and cleanup. A
+failed start must obtain a separate cleanup receipt even when its public
+membership already says detached.
+
+Private iso321 (fc857a71faafbd425efcc61065d352222c3f7801) passed 15
+installed socket tests including a two-endpoint active provider, legacy
+builtin parity, lock contention, rescan, channel lifecycle and rollback
+(iso321/prep.log). Eight focused native CTests passed (test321.log).
+A valid revision replaced the original. Failure during the second
+endpoint start stopped both candidate instances and remounted both
+previous instances. Import failure also restored the previous files
+and instances. The model tool definitions stayed identical. The
+inactive plugin/provider path and unknown enabled binding rollback
+used actual files and the installed resident.
+
+Community discovery alone cannot attach arbitrary code. Dynamic binding
+of new community services and newly configured endpoint types remains
+open. No online activation and no claim of cross-version factory parity.

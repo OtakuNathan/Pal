@@ -1411,3 +1411,107 @@ def test_installed_package_prepare_validates_cached_bytes(plugin_inspector):
         assert result["status"] == "failed" and result["error"] == "Package file checksums do not match"
         assert record.read_text() == original
         assert not (root / "plugins/community/demo").exists()
+
+
+@pytest.mark.parametrize("kind", ["plugin", "provider"])
+def test_installed_package_prepare_publishes_and_rolls_back_through_host(plugin_inspector, kind):
+    import hashlib
+    import zipfile
+
+    from tests.isolated_demo.developer.test_native_package_artifact import make_archive
+
+    root, url, invoke, _ = plugin_inspector
+    target = root / ("plugins/community/demo" if kind == "plugin" else "channel/providers/demo")
+    record = root / f"packages/records/{kind}-demo.json"
+
+    def stage(enabled):
+        def change(payload, manifest):
+            del payload["hooks.py"]
+            manifest["hooks"] = None
+            payload[f"host/{kind}.toml"] += f"enabled_by_default={str(enabled).lower()}\n".encode()
+        archive = make_archive(root, provider=kind == "provider", change=change)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        cached = root / "packages/artifacts" / digest
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(cached)
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(dict(id="demo", kind=kind, status="ready", artifact=str(cached), sha256=digest)))
+        return digest
+
+    with installed_services(root, url, "checklist", management=True):
+        stage(True)
+        result = json.loads(invoke("prepare_package", name="demo", kind=kind, wait_ms=5000))
+        assert result["status"] == "failed", result
+        assert "no registered runtime binding" in result["error"]
+        assert not target.exists()
+        assert json.loads(record.read_text())["status"] == "failed"
+        assert "demo" not in {item["plugin_id"] for item in json.loads(invoke("list_plugins"))["items"]}
+        digest = stage(False)
+        result = json.loads(invoke("prepare_package", name="demo", kind=kind, wait_ms=5000))
+        assert result["status"] == "ready", result
+        assert json.loads(record.read_text())["activation"] == "installed_inactive"
+        assert json.loads((target / ".pal-package.json").read_text())["sha256"] == digest
+        if kind == "plugin":
+            assert "demo" in {item["plugin_id"] for item in json.loads(invoke("list_plugins"))["items"]}
+        original = target / "original"
+        original.touch()
+        stage(True)
+        result = json.loads(invoke("prepare_package", name="demo", kind=kind, wait_ms=5000))
+        assert result["status"] == "ready" and not original.exists()
+        assert json.loads(record.read_text())["activation"] == "installed_inactive"
+        backup, = (root / "packages/previous" / kind / "demo").iterdir()
+        assert (backup / "original").is_file()
+
+
+def test_installed_package_prepare_replaces_active_provider_and_restores_on_failure(plugin_inspector):
+    import hashlib
+    import zipfile
+
+    from tests.isolated_demo.developer.test_native_package_artifact import make_archive
+    from tests.test_native_channel_management import _providers
+
+    root, url, invoke, requests = plugin_inspector
+    target = root / "channel/providers/fixture-provider"
+    trace = root / "trace"
+
+    def prepare(revision):
+        def change(payload, manifest):
+            payload.clear()
+            payload["host/provider.toml"] = (target / "provider.toml").read_bytes()
+            payload["host/native_physical.py"] = (target / "native_physical.py").read_bytes().replace(
+                b'(self.root / "reject").exists()', b'revision == "partial"'
+            )
+            payload["host/not_an_importable_fixture_entrypoint.py"] = b"# legacy entrypoint\n"
+            payload["host/revision.py"] = revision
+            manifest.update(id="fixture-provider", version="1.0.0", hooks=None)
+        archive = make_archive(root, provider=True, change=change)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        cached = root / "packages/artifacts" / digest
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(cached)
+        record = root / "packages/records/provider-fixture-provider.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(dict(id="fixture-provider", kind="provider", status="ready",
+                                          artifact=str(cached), sha256=digest)))
+        return json.loads(invoke("prepare_package", name="fixture-provider", kind="provider", wait_ms=5000))
+
+    def check(*events):
+        assert sorted(trace.read_text().splitlines()) == sorted(
+            f"{action} {name} {version}" for action, version in events for name in ("first", "second"))
+        trace.write_text("")
+
+    with installed_services(root, url, "checklist", management=True, channel_fixture=_providers):
+        check(("start", "old"))
+        result = prepare(b'revision = "updated"\n')
+        assert result["status"] == "ready", result
+        check(("stop", "old"), ("start", "updated"))
+        result = prepare(b'revision = "partial"\n')
+        assert result["status"] == "failed", result
+        check(("stop", "updated"), ("start", "partial"), ("stop", "partial"), ("start", "updated"))
+        result = prepare(b'raise ValueError("invalid provider")\n')
+        assert result["status"] == "failed", result
+        check(("stop", "updated"), ("start", "updated"))
+        assert (target / "revision.py").read_bytes() == b'revision = "updated"\n'
+        assert '"attached":true' in invoke("manage_plugin", name="fixture-provider", operation="attach")
+        check()
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)

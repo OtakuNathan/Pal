@@ -74,7 +74,7 @@ void Flow::dispatch(pub::Step step) {
     a.pending = *ticket;
     if(ticket->effect == E::Withdraw && a.stop.stop_requested()) return changed(*ticket, pkg::Failure{"Package installation cancelled", ECANCELED});
     if(ticket->effect != E::Publish && ticket->effect != E::Revert && ticket->effect != E::Record) {
-      auto code = ports_.change({*ticket, a.transaction->candidate.identity, a.prior},
+      auto code = ports_.change({*ticket, a.transaction->candidate.identity, a.prior, a.transaction->files.prior.valid()},
                                 [port = callback_, target = *ticket](Changed receipt) { port->changed(target, std::move(receipt)); });
       if(code != Enqueue::queued) changed(*ticket, pkg::Failure{"Package owner refused transition", static_cast<int>(code)});
       return;

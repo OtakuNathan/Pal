@@ -7,6 +7,7 @@
 #include "package_observation.hpp"
 #include "package_operation.hpp"
 #include "package_runtime.hpp"
+#include "package_activation.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
@@ -96,12 +97,31 @@ class CommonTextService final : public LoopService {
     void package_delivered(package_completion::Stamp receipt, std::string scope) const {
       if(owner->package_jobs_) owner->package_jobs_->delivered(std::move(receipt), std::move(scope));
     }
-    Enqueue submit_prepare(plugin_inventory_work::Port<config::packages::Preparation> slot, config::packages::job::Prepare operation, std::stop_token stop,
-                           plugin_inventory_work::PrepareDone done) const {
-      if(!owner->configuration_loop_ || !owner->host_ || !owner->host_->physical_admission_current() || !owner->installed_) return Enqueue::closed;
-      config::packages::Distribution distribution{owner->installed_->python, owner->installed_->source_root};
-      return plugin_inventory_work::submit_prepare(*owner->configuration_loop_, std::move(slot),
-                                                   {owner->root_, std::move(operation), std::move(distribution), stop}, std::move(done));
+    Enqueue submit_package(config::packages::job::Launch launch, std::stop_token stop, plugin_inventory_work::PrepareDone done) const {
+      if(!owner->package_flow_ || !owner->host_ || !owner->host_->physical_admission_current() || !owner->installed_) return Enqueue::closed;
+      return owner->package_flow_->start({owner->root_, {owner->installed_->python, owner->installed_->source_root}, std::move(launch)}, stop, std::move(done));
+    }
+    Enqueue package_work(plugin_inventory_work::Port<package_publication::Work::Result> slot, package_publication::Work work,
+                         std::function<void(package_publication::Joined)> done) const {
+      if(!owner->configuration_loop_) return Enqueue::closed;
+      return package_publication::submit(*owner->configuration_loop_, std::move(slot), std::move(work), std::move(done));
+    }
+    Enqueue package_scan(plugin_inventory_work::Port<package_activation::Scan::Result> slot, config::packages::Kind kind,
+                         package_activation::Scanned done) const {
+      if(!owner->configuration_loop_) return Enqueue::closed;
+      return package_activation::submit(*owner->configuration_loop_, std::move(slot), {owner->root_, kind}, std::move(done));
+    }
+    Enqueue package_change(package_publication::Change request, package_publication::ChangedDone done) const {
+      if(!owner->package_binding_ || owner->scan_attempt_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
+      return owner->package_binding_->change(std::move(request), std::move(done));
+    }
+    void package_release(std::string job) const {
+      if(owner->package_binding_) owner->package_binding_->release(std::move(job));
+    }
+    void package_catalogue(config::plugins::Roster roster) const {
+      owner->scan_catalogue_.published = std::move(roster);
+      owner->scan_catalogue_.status = "ok";
+      owner->scan_catalogue_.errors = ir::Json::array();
     }
     Enqueue prepare_package(std::string turn, package_operation::Prepare request, package_runtime::Done done,
                             lease::access::shared_access<LocalResidentTextChannel const> channel) const {
@@ -119,12 +139,12 @@ class CommonTextService final : public LoopService {
             return publish(std::move(notice));
           };
       }
-      return owner->package_jobs_->prepare(
-          std::move(request.operation), request.wait,
-          [port = owner->callback_](auto slot, auto operation, auto stop, auto finish) {
-            return port->submit_prepare(std::move(slot), std::move(operation), stop, std::move(finish));
-          },
-          std::move(notify), std::move(done));
+      std::stop_source stop;
+      auto execute = [port = owner->callback_, token = stop.get_token()](config::packages::job::Launch launch, plugin_inventory_work::PrepareDone finish) {
+        return port->submit_package(std::move(launch), token, std::move(finish));
+      };
+      return owner->package_jobs_->start(
+          {std::move(request.operation), request.wait, std::move(execute), std::move(notify), [stop]() mutable { stop.request_stop(); }}, std::move(done));
     }
     void package_status(package_observation::Query query, package_runtime::Done done) const {
       if(!owner->package_jobs_) return done(config::packages::Failure{"package service unavailable"});
@@ -143,7 +163,10 @@ class CommonTextService final : public LoopService {
       if(!owner->configuration_loop_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
       return plugin_inventory_work::submit_write(*owner->configuration_loop_, std::move(slot), std::move(root), std::move(write), std::move(done));
     }
-    void package_idle() const { owner->finish_deferred_close(); }
+    void package_idle() const {
+      if(std::exchange(owner->package_shutdown_pending_, false)) return owner->shutdown_after_package();
+      owner->finish_deferred_close();
+    }
     void package_failure(config::packages::Failure failure) const {
       owner->report({{"event", "package_runtime_failed"}, {"reason", std::move(failure.diagnostic)}, {"system", failure.system}});
     }
@@ -267,12 +290,15 @@ class CommonTextService final : public LoopService {
   plugin_inventory_work::InventorySlot inventory_slot_;
   plugin_inventory_work::Port<InstalledRegistryObservation> inventory_port_ = lease::access::make_ro(std::as_const(inventory_slot_));
   std::optional<package_runtime::Service> package_jobs_;
+  std::optional<package_activation::Binding> package_binding_;
+  std::optional<package_publication::Flow> package_flow_;
+  bool package_shutdown_pending_{};
   plugin_rescan::Catalogue scan_catalogue_;
   std::optional<plugin_rescan::Attempt> scan_attempt_;
   void scan(ToolCallRequest req, NativeToolDone done) {
     auto request = plugin_rescan::validate(std::move(req), std::move(done));
     if(!request) return;
-    if(scan_attempt_ || configuration_done_ || !configuration_loop_ || !ticket_ || !host_) {
+    if((package_binding_ && package_binding_->reserved()) || scan_attempt_ || configuration_done_ || !configuration_loop_ || !ticket_ || !host_) {
       request->done(Fault{FaultKind::unavailable, Extent::not_applied, "plugin scan unavailable"});
       return;
     }
@@ -1052,7 +1078,8 @@ class CommonTextService final : public LoopService {
                         std::optional<memory::l3_inventory::SwapStatusQuery> swap, std::optional<ProviderLifecycleRequest> provider, bool cache_idle,
                         LocalConfigurationDone done) noexcept {
     if(!host_ || !ticket_ || !configuration_loop_ || !done) return Enqueue::closed;
-    if(scan_attempt_ || configuration_done_ || (cache_owner_ && cache_owner_->observing())) return Enqueue::full;
+    if((package_binding_ && package_binding_->reserved()) || scan_attempt_ || configuration_done_ || (cache_owner_ && cache_owner_->observing()))
+      return Enqueue::full;
     configuration_done_ = std::move(done);
     if(query == ConfigurationQuery::plugins_inspect) {
       if(provider || patch || refresh || swap) {
@@ -1866,6 +1893,18 @@ public:
       if(tool_host->has_tools()) {
         detached_modules_ = tool_host->detached_modules();
         memberships_ = tool_host->memberships();
+        if(package_jobs_) {
+          package_binding_.emplace(package_activation::Ports{
+              tool_host->replacement(), memberships_,
+              [port = callback_](auto slot, auto kind, auto done) { return port->package_scan(std::move(slot), kind, std::move(done)); },
+              [port = callback_](auto roster) { port->package_catalogue(std::move(roster)); },
+              [port = callback_](auto error) { port->package_failure(std::move(error)); }});
+          package_flow_.emplace(package_publication::Ports{
+              [port = callback_](auto slot, auto work, auto done) { return port->package_work(std::move(slot), std::move(work), std::move(done)); },
+              [port = callback_](auto request, auto done) { return port->package_change(std::move(request), std::move(done)); },
+              [port = callback_](auto job) { port->package_release(std::move(job)); },
+              [port = callback_](auto error) { port->package_failure(std::move(error)); }});
+        }
         attach_plugin_ = tool_host->attacher();
         discover_plugins_ = tool_host->discoverer();
         socket->bind_plugin_control(tool_host->control_port());
@@ -2119,6 +2158,16 @@ public:
   }
   void shutdown() noexcept override {
     if(package_jobs_) package_jobs_->stop();
+    // A replacement may owe cleanup or restoration on the live host.
+    // Do not retire its callback handles before the terminal receipt.
+    if(package_flow_ && package_flow_->busy()) {
+      package_shutdown_pending_ = true;
+      return;
+    }
+    shutdown_after_package();
+  }
+  void shutdown_after_package() noexcept {
+    package_binding_.reset();
     arm_service(0);
     detached_modules_ = {};
     memberships_ = {};

@@ -3953,3 +3953,12 @@ after scan and a cleanup or recovery receipt on failure. Release is keyed
 by job and may follow a failed admission. A caller must only release a
 gate held by that job. Use the publication path for both Install and
 cached Prepare. Builtins return directly after their own durable write.
+
+The installed prepare_package route now goes through package_publication
+and package_activation. This supersedes the earlier prepublication-only
+status. The generation gate borrows the existing management owner and its
+channel port. FF observes the registry after publication and restoration.
+Existing inactive members stay inactive. A requested attachment without
+a registered runtime binding fails and reverses the publication. Discovery
+cannot assign a community package the identity of an installed builtin.
+Release the host only after pending replacement and recovery callbacks.

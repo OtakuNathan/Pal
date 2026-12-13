@@ -1843,7 +1843,7 @@ NativeToolExecutionHost::DiscoverPlugins NativeToolExecutionHost::discoverer() c
   return [port = management_->continuation](std::vector<Discovery> rows) {
     if(rows.empty()) return true;
     auto& state = *port->state;
-    if(state.current || state.review_pending || state.control_done) return false;
+    if(!state.replacement_job.empty() || state.current || state.review_pending || state.control_done) return false;
     auto nodes = port->nodes();
     std::map<std::string, Management::Registration> additions;
     for(auto& row : rows) {
@@ -1871,6 +1871,33 @@ NativeToolExecutionHost::AttachPlugin NativeToolExecutionHost::attacher() const 
       if(port->begin(std::move(id), ToolPluginAction::attach, done) != Enqueue::queued) done({false, false, false, false, 0, "Plugin attachment unavailable"});
     });
   };
+}
+NativeToolExecutionHost::Replacement NativeToolExecutionHost::replacement() const {
+  if(!management_) return {};
+  auto port = management_->continuation;
+  return {[port](std::string job, std::string id) {
+            auto& state = *port->state;
+            if(job.empty() || id.empty() || !state.replacement_job.empty() || state.current || state.review_pending || state.control_done ||
+               state.unconfirmed.contains(id))
+              return false;
+            if(auto it = state.entries.find(id);
+               it != state.entries.end() && (it->second.source != pm::Source::third_party || !it->second.cleanup_error.empty()))
+              return false;
+            state.replacement_job = std::move(job);
+            state.replacement_id = std::move(id);
+            return true;
+          },
+          [port](std::string job, std::string id, ToolPluginAction action, PluginChangeDone done) {
+            if(job.empty() || (action != ToolPluginAction::detach && action != ToolPluginAction::attach)) return Enqueue::invalid;
+            return port->begin(std::move(id), action, std::move(done), std::move(job));
+          },
+          [port](std::string job) {
+            auto& state = *port->state;
+            if(job.empty() || job != state.replacement_job || state.current) return false;
+            state.replacement_job.clear();
+            state.replacement_id.clear();
+            return true;
+          }};
 }
 NativeToolExecutionHost::MembershipView NativeToolExecutionHost::memberships() const {
   if(!management_) return {};
@@ -1941,7 +1968,7 @@ Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::s
   // access from parse through terminal delivery, even for shared handlers.
   // Deadline jobs also pin retirement but share this serial FF lane.
   // A control queues behind them and takes priority over a pending wake.
-  if(registry.current || registry.control_done ||
+  if(!registry.replacement_job.empty() || registry.current || registry.control_done ||
      std::ranges::any_of(impl_->shared_facet_->pins, [](auto const& row) { return row.second.count != row.second.deadlines; }))
     return Enqueue::full;
   registry.control_done = std::move(done);

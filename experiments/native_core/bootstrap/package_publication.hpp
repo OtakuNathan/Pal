@@ -28,6 +28,7 @@ struct Change {
   pub::Ticket ticket;
   pkg::Record identity;
   pub::Membership prior;
+  bool replacing;
 };
 using Changed = std::variant<pub::Membership, pub::Activation, pub::Success, pkg::Failure>;
 using ChangedDone = std::function<void(Changed)>;

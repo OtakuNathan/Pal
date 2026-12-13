@@ -128,6 +128,12 @@ public:
   [[nodiscard]] DiscoverPlugins discoverer() const;
   using AttachPlugin = std::function<Enqueue(std::string, std::function<void(ToolPluginReceipt)>)>;
   [[nodiscard]] AttachPlugin attacher() const;
+  struct Replacement {
+    std::function<bool(std::string, std::string)> reserve;
+    std::function<Enqueue(std::string, std::string, ToolPluginAction, PluginChangeDone)> change;
+    std::function<bool(std::string)> release;
+  };
+  [[nodiscard]] Replacement replacement() const;
   using MembershipView = std::function<PluginMemberships()>;
   [[nodiscard]] MembershipView memberships() const;
   using DeadlinePort = std::function<Enqueue(channel::TaskDestinations, std::function<void(int)>)>;
