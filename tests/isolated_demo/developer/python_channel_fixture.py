@@ -207,11 +207,11 @@ class Provider(NativeEndpointAdapter):
                 elif request == "python-private-1":
                     old = self.model_menus[0]
                     assert old["interaction_id"] != menu_card["interaction_id"]
-                    select(2, menu_card, "mirror-offline", "foreign-actor")
-                    select(3, old, "mirror-offline")
-                    select(4, menu_card, "mirror-offline", suffix="x")
-                    select(5, menu_card, "mirror-offline")
-                    select(6, menu_card, "mirror-offline")
+                    select(2, menu_card, "offline (mirror-offline)", "foreign-actor")
+                    select(3, old, "offline (mirror-offline)")
+                    select(4, menu_card, "offline (mirror-offline)", suffix="x")
+                    select(5, menu_card, "offline (mirror-offline)")
+                    select(6, menu_card, "offline (mirror-offline)")
                 elif request == "python-private-5":
                     select(7, menu_card, "low")
                     select(8, menu_card, "high")

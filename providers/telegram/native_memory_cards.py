@@ -150,7 +150,11 @@ def parse_projection(mode: str, raw: str) -> Projection:
                 or item["input_id"] != "value" or item["multiline"] is not True):
             raise _bad()
         inputs.append(Input(_text(item["label"], 256), _text(item["value"]), button(item["submit"]).token))
-    if kind == "model_switch_confirmation" and (len(rows) != 1 or len(rows[0]) != 1 or inputs):
+    if kind == "model_switch_confirmation" and (
+        len(rows) not in (1, 2) or any(len(row) != 1 for row in rows) or inputs
+        or (len(rows) == 2 and (rows[0][0].label not in ("Confirm switch", "Compact and switch")
+                                or rows[1][0].label != "Back to models"))
+    ):
         raise _bad()
     if kind == "reset_confirmation" and (len(rows) != 2 or any(len(row) != 1 for row in rows)
                                           or [row[0].label for row in rows] != ["Confirm Reset", "Cancel"] or inputs
@@ -178,12 +182,17 @@ class Card:
     selectable: bool = True
     publication_unknown: bool = False
     inline: bool = False
+    switch_back: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Selection:
     card: Card
     body: NativeInteraction
+
+    @property
+    def switch_back(self) -> bool:
+        return self.card.switch_back is not None and self.body[2] == self.card.switch_back
 
 
 def scope_of(handle: ResponseHandle) -> _SCOPE:
@@ -242,7 +251,7 @@ class MemoryCards:
             card.selectable = False
             # A submitted switch owns its message until its physical receipt
             # is edited. Never reuse that message for a subsequent menu.
-            if card.kind in ("bunshin_approval", "model_switch_confirmation"):
+            if card.kind == "bunshin_approval" or (card.kind == "model_switch_confirmation" and not selection.switch_back):
                 self._cards.pop((card.scope, card.identity))
 
     def clear(self) -> None:
@@ -364,6 +373,8 @@ class MemoryCards:
         if projection.mode == "resolve":
             return
         card = Card(scope, projection.identity, projection.revision, projection.kind)
+        if projection.kind == "model_switch_confirmation" and len(projection.rows) == 2:
+            card.switch_back = projection.rows[1][0].token
         rows: list[list[Any]] = []
         mapping: dict[str, str] = {}
 
@@ -372,7 +383,10 @@ class MemoryCards:
                 # Only change layout. Callback authority stays with the exact
                 # tokens and rows published by the resident.
                 layout = rows
-                if projection.kind == "model_menu" and rows[-1][0].text == "Back to models":
+                # The current model groups levels by three. A candidate
+                # model has no active level and keeps one choice per row.
+                if (projection.kind == "model_menu" and projection.details.startswith("# Thinking level")
+                        and any(row[0].label.startswith("[active] ") for row in projection.rows)):
                     choices = [row[0] for row in rows[:-1]]
                     layout = [choices[i:i + 3] for i in range(0, len(choices), 3)] + [rows[-1]]
                 markup = InlineKeyboardMarkup(layout)

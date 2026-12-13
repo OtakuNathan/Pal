@@ -166,7 +166,7 @@ def test_native_control_panel_exact_scope_revision_family_and_replay(tmp_path, p
     assert len(replies) == 14, replies
     assert all("This choice is no longer available" in replies[f"python-private-{i}"] for i in (2, 3, 4, 5, 7)), replies
     assert "Pal status" in replies["python-private-6"]
-    assert "Prompt debug logging" in replies["python-private-9"]
+    assert "Debug log" in replies["python-private-9"]
     assert "Confirm reset" in replies["python-private-11"] or "Reset" in replies["python-private-11"], replies
     assert "Pal status" in replies["python-private-12"]
     assert not seen

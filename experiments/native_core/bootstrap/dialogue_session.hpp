@@ -154,6 +154,7 @@ struct HumanAdvice {
   DialogueControlReceipt receipt;
   bool direct, compact;
   std::optional<HumanModelChoice> card{};
+  std::string back_token{};
 };
 struct HumanRefreshSourceRefused {
   HumanRefreshSourceError reason;
@@ -188,8 +189,9 @@ struct HumanCatalogueOperation {
 // transaction. The only receipt source is the same DialogueOwner lane.
 struct HumanSwitchRoute {
   std::string endpoint, level;
+  bool model_menu = false;
 };
-struct HumanSwitchAdvice {};
+struct HumanSwitchAdvice { bool model_menu = false; };
 struct HumanSwitchConfirm {};
 struct HumanProfileRead {
   std::variant<DialogueConfirmSelection, DialogueCompactInput, DialogueResetInput> operation;

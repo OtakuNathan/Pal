@@ -29,7 +29,7 @@ from .native_approvals import ApprovalCards, PREFIX
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.22"
+_VERSION = "0.3.23"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -160,6 +160,8 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             accepted = self._offer_selection(handle, "callback:" + correlation, selection)
             if selection.card.kind.startswith("bunshin_"):
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Check Bunshin task status.")
+            elif selection.switch_back:
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /model.")
             elif selection.card.kind == "model_switch_confirmation":
                 # Ingress acceptance does not establish that the native owner
                 # validated the draft, started Compact or committed a switch.

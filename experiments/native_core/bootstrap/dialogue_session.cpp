@@ -287,7 +287,7 @@ constexpr std::array human_commands{
                        CommandDomain::resident,
                        "btw",
                        "/btw <question>",
-                       "Ask a read-only text side question without adding history.",
+                       "Ask a temporary read-only side question without adding to conversation history.",
                        {},
                        HumanControlRoute::side_question},
     CommandDeclaration{Command::control, CommandDomain::resident, "control", "/control", "Show the control panel and command help."},
@@ -295,7 +295,7 @@ constexpr std::array human_commands{
                        CommandDomain::resident,
                        "status",
                        "/status",
-                       "Show activity, queued messages, active model and usage.",
+                       "Show Pal activity, queued messages, active LLM, and usage statistics.",
                        {},
                        HumanControlRoute::status,
                        true,
@@ -304,7 +304,7 @@ constexpr std::array human_commands{
                        CommandDomain::resident,
                        "interrupt",
                        "/interrupt",
-                       "Interrupt the active turn at its safe boundary.",
+                       "Interrupt the current active turn in this scope.",
                        {},
                        HumanControlRoute::interrupt,
                        true,
@@ -313,7 +313,7 @@ constexpr std::array human_commands{
                        CommandDomain::model,
                        "model",
                        "/model [<endpoint> [<effort>] | refresh]",
-                       "List models, show target thinking levels, or assess a model switch.",
+                       "Show or update the active LLM model for future turns.",
                        {},
                        HumanControlRoute::catalogue,
                        true,
@@ -322,7 +322,7 @@ constexpr std::array human_commands{
                        CommandDomain::model,
                        "refresh_llm_endpoint",
                        "/refresh_llm_endpoint",
-                       "Refresh the model catalogue.",
+                       "Refresh LLM endpoint topology from the local database for future turns.",
                        {"refresh_llm_endpoints", "llm_refresh"},
                        HumanControlRoute::catalogue,
                        true,
@@ -331,7 +331,7 @@ constexpr std::array human_commands{
                        CommandDomain::resident,
                        "log",
                        "/log [start|end]",
-                       "Show or change prompt debug logging for new human turns.",
+                       "Show or update prompt debug logging for future turns.",
                        {},
                        HumanControlRoute::catalogue,
                        true,
@@ -340,7 +340,7 @@ constexpr std::array human_commands{
                        CommandDomain::model,
                        "think",
                        "/think [<level>]",
-                       "Show or change the thinking level.",
+                       "Show or update the think level for future turns.",
                        {},
                        HumanControlRoute::catalogue,
                        true,
@@ -349,7 +349,7 @@ constexpr std::array human_commands{
                        CommandDomain::cache,
                        "cache_policy",
                        "/cache_policy [reminder|keep-alive]",
-                       "Inspect or change persisted idle cache policy.",
+                       "Show or switch idle cache policy.",
                        {},
                        HumanControlRoute::catalogue,
                        true,
@@ -358,7 +358,7 @@ constexpr std::array human_commands{
                        CommandDomain::memory,
                        "compact",
                        "/compact [<timezone>]",
-                       "Compact conversation history.",
+                       "Manually trigger memory compaction.",
                        {},
                        HumanControlRoute::catalogue,
                        true,
@@ -367,7 +367,7 @@ constexpr std::array human_commands{
                        CommandDomain::memory,
                        "reset",
                        "/reset [confirm <request-id>]",
-                       "Offer or confirm a conversation reset.",
+                       "Open memory reset confirmation for this scope.",
                        {},
                        HumanControlRoute::catalogue,
                        true,
@@ -379,7 +379,7 @@ constexpr std::array human_commands{
                        CommandDomain::review,
                        "memory_review",
                        "/memory_review [batch_id]",
-                       "Open a saved memory proposal for human review.",
+                       "Review or resume a memory proposal batch.",
                        {},
                        HumanControlRoute::review_open,
                        true,
@@ -498,6 +498,8 @@ HumanReply human_catalogue_reply(HumanCatalogueExpectation expected, std::option
   case HumanCatalogueCommand::current_effort: {
     auto* value = receipt<m::HostCatalogueEffortReadReceipt>(exchange);
     if(!value || value->code != m::HostCatalogCode::ok || !value->storage) return HumanFailed{HumanError::effort_read, std::move(exchange)};
+    if(!expected.endpoint.empty() && (value->entries.size() != 1 || value->entries.front().endpoint != expected.endpoint))
+      return HumanRefused{HumanRefusal::no_confirmation};
     if(value->entries.empty() && !value->rejected) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
     return std::move(*value);
   }
@@ -734,6 +736,7 @@ private:
   // text, endpoint/level arguments, or domain callback authority.
   struct MenuEndpoint {
     std::string endpoint;
+    bool active;
   };
   struct MenuTargetEffort {
     std::string endpoint, level;
@@ -741,11 +744,13 @@ private:
   struct MenuCurrentEffort {
     std::string endpoint, level;
   };
-  struct MenuBack {};
+  struct MenuBackToModels {};
+  struct MenuBackToPanel {};
   struct PanelCommand {
     Command command;
+    std::string argument{};
   };
-  using MenuAction = std::variant<MenuEndpoint, MenuTargetEffort, MenuCurrentEffort, MenuBack, PanelCommand, PluginCommandCall>;
+  using MenuAction = std::variant<MenuEndpoint, MenuTargetEffort, MenuCurrentEffort, MenuBackToModels, MenuBackToPanel, PanelCommand, PluginCommandCall>;
   struct MenuBinding {
     std::string token;
     MenuAction action;
@@ -798,21 +803,38 @@ private:
     return std::visit(
         [](auto value) -> control::CommandLexeme {
           using T = std::decay_t<decltype(value)>;
-          if constexpr(std::is_same_v<T, MenuEndpoint>) return {true, "model", {std::move(value.endpoint)}, {}};
+          if constexpr(std::is_same_v<T, MenuEndpoint>) {
+            if(value.active) return {true, "think", {}, {}};
+            return {true, "model", {std::move(value.endpoint)}, {}};
+          }
           else if constexpr(std::is_same_v<T, MenuTargetEffort>) return {true, "model", {std::move(value.endpoint), std::move(value.level)}, {}};
           else if constexpr(std::is_same_v<T, MenuCurrentEffort>) return {true, "think", {std::move(value.level)}, {}};
-          else if constexpr(std::is_same_v<T, MenuBack>) return {true, "model", {}, {}};
+          else if constexpr(std::is_same_v<T, MenuBackToPanel>) return {true, "control", {}, {}};
+          else if constexpr(std::is_same_v<T, MenuBackToModels>) return {true, "model", {}, {}};
           else return {false, {}, {}, {}};
         },
         std::move(action));
   }
   using MenuProjection = std::variant<std::optional<HumanMenuCard>, HumanFailed>;
-  MenuProjection publish_menu(HumanCatalogueCommand command, HumanReply const& reply) {
+  MenuProjection publish_menu(HumanCatalogueCommand command, HumanReply const& reply, bool from_models) {
     std::vector<std::pair<std::string, MenuAction>> choices;
     if(auto* view = std::get_if<m::HostCatalogueViewReceipt>(&reply); view && command == HumanCatalogueCommand::list_models) {
       if(view->generation != generation_) return HumanFailed{HumanError::catalogue_view};
-      for(auto const& entry : view->entries)
-        choices.emplace_back((view->selected == entry.endpoint ? "[active] " : "") + entry.endpoint, MenuEndpoint{entry.endpoint});
+      for(auto const& entry : view->entries) {
+        auto label = entry.model;
+        if(entry.public_summary) {
+          auto parsed = ir::parse_json(*entry.public_summary);
+          auto* row = std::get_if<ir::Json>(&parsed);
+          if(row && row->is_object() && (*row)["endpoint_id"] == entry.endpoint && (*row)["display_name"].is_string() && (*row)["display_name"] != "")
+            label = (*row)["display_name"].get<std::string>();
+        }
+        if(label.empty()) label = entry.endpoint;
+        else if(label != entry.endpoint) label += " (" + entry.endpoint + ")";
+        if(label.size() > 247) label = entry.endpoint;
+        bool active = view->selected == entry.endpoint;
+        choices.emplace_back((active ? "[active] " : "") + label, MenuEndpoint{entry.endpoint, active});
+      }
+      choices.emplace_back("Back", MenuBackToPanel{});
     } else if(auto* view = std::get_if<m::HostCatalogueEffortReadReceipt>(&reply);
               view && (command == HumanCatalogueCommand::target_effort || command == HumanCatalogueCommand::current_effort)) {
       if(view->entries.size() != 1) return std::optional<HumanMenuCard>{};
@@ -821,7 +843,17 @@ private:
         if(command == HumanCatalogueCommand::target_effort) choices.emplace_back(level, MenuTargetEffort{entry.endpoint, level});
         else choices.emplace_back((entry.effective == level ? "[active] " : "") + level, MenuCurrentEffort{entry.endpoint, level});
       }
-      choices.emplace_back("Back to models", MenuBack{});
+      if(command == HumanCatalogueCommand::target_effort || from_models) choices.emplace_back("Back to models", MenuBackToModels{});
+      else choices.emplace_back("Back", MenuBackToPanel{});
+    }
+    if(command == HumanCatalogueCommand::cache_policy) {
+      auto* view = std::get_if<m::HostCacheConfigurationObservation>(&reply);
+      if(!view || !view->configuration.storage || !view->configuration.current) return std::optional<HumanMenuCard>{};
+      bool keep = view->configuration.current->mode == m::cache_configuration::Mode::keep_alive;
+      choices.emplace_back(keep ? "reminder" : "> reminder", PanelCommand{Command::cache_policy, "reminder"});
+      choices.emplace_back(keep ? "> keep-alive" : "keep-alive", PanelCommand{Command::cache_policy, "keep-alive"});
+      choices.emplace_back("Back", PanelCommand{Command::control});
+      return publish_choices(HumanMenuKind::panel, std::move(choices));
     }
     return publish_choices(HumanMenuKind::model, std::move(choices));
   }
@@ -1161,7 +1193,7 @@ private:
     return DialogueSwitchRequest{
         std::move(target.endpoint), std::move(level), std::move(target.digest), generation_, policy(), surface(true), limits(), std::move(fixed)};
   }
-  HumanReply switch_result(HumanControlEvidence exchange) {
+  HumanReply switch_result(HumanControlEvidence exchange, bool model_menu = false) {
     auto* assessed = receipt<m::HostCatalogueSwitchReceipt>(exchange);
     if(!assessed || assessed->admission.code != m::HostCatalogCode::ok || !assessed->admission.storage ||
        assessed->admission.result.decision.code != m::policy::Code::ok || !assessed->admission.replay_pin || !assessed->assessment ||
@@ -1175,17 +1207,24 @@ private:
     if(!result.target) return HumanRefused{HumanRefusal::switch_advice, std::move(exchange)};
     const bool available = result.confirmable || result.compact_confirmable;
     std::optional<HumanModelChoice> card;
+    std::string back_token;
     if(available) {
       auto id = identifier(), token = identifier();
       if(!id || !token) return HumanFailed{HumanError::pending_control};
+      if(model_menu) {
+        auto back = identifier();
+        if(!back || *back == *token) return HumanFailed{HumanError::pending_control};
+        back_token = std::move(*back);
+      }
       card = HumanModelChoice{"model_switch_" + *id, std::move(*token)};
       auto code = publish(DraftKind::selection, card->identity, result.ticket,
                           result.compact_confirmable ? control::PendingStage::confirm : control::PendingStage::think, card->token);
       if(code != control::PendingCode::ok) return pending_failure(code);
+      draft_->cancel_token = back_token;
     }
     auto direct = result.confirmable && available;
     auto compact = result.compact_confirmable && available;
-    return HumanAdvice{std::move(result), direct, compact, std::move(card)};
+    return HumanAdvice{std::move(result), direct, compact, std::move(card), std::move(back_token)};
   }
 
 public:
@@ -1399,7 +1438,7 @@ public:
   bool abandon_resident_control() {
     return on_owner() && phase_.state() == S::Consuming && resident_phase_.dispatch<RE::Finish>() && phase_.dispatch<E::Finish>();
   }
-  HumanReply command_catalogue() {
+  HumanReply command_catalogue(bool public_panel = false) {
     auto snapshot = routes_.command_catalogue();
     if(snapshot.code != execution::GateCode::ok) return HumanFailed{HumanError::not_ready};
     HumanCommandCatalog catalog;
@@ -1430,11 +1469,28 @@ public:
       ++admitted;
     }
     if(admitted != snapshot.rows.size()) return HumanFailed{HumanError::not_ready};
+    if(public_panel) {
+      // Match the original module registration order. Keep plugin rows in
+      // their published order and private TTY commands off physical panels.
+      constexpr std::array order{Command::btw, Command::status, Command::interrupt, Command::log, Command::compact, Command::reset,
+                                 Command::think, Command::model, Command::refresh_model, Command::memory_review, Command::control, Command::cache_policy};
+      std::erase_if(catalog.commands, [](auto const& row) { return !row.public_menu; });
+      auto next = catalog.commands.begin();
+      for(auto kind : order) {
+        auto found = std::ranges::find(next, catalog.commands.end(), command_slots[static_cast<std::size_t>(kind)]->name, &HumanCommandInfo::name);
+        if(found == catalog.commands.end()) continue;
+        std::rotate(next, found, found + 1);
+        if(kind == Command::model) next->usage = "/model [endpoint_id]";
+        if(kind == Command::think) next->usage = "/think [level]";
+        if(kind == Command::reset || kind == Command::compact) next->usage = "/" + next->name;
+        ++next;
+      }
+    }
     return catalog;
   }
   std::optional<channel::CommandMenu> command_menu() {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready) return {};
-    auto observed = command_catalogue();
+    auto observed = command_catalogue(true);
     auto* catalogue = std::get_if<HumanCommandCatalog>(&observed);
     if(!catalogue) return {};
     channel::CommandMenu result;
@@ -1463,10 +1519,15 @@ public:
     auto* panel = std::get_if<PanelCommand>(action);
     if(!panel) return HumanFailed{HumanError::pending_control};
     auto declaration = command_slots[static_cast<std::size_t>(panel->command)];
-    if(!declaration || declaration->panel_label.empty()) return HumanFailed{HumanError::catalogue_view};
+    if(!declaration || (declaration->panel_label.empty() && panel->command != Command::control)) return HumanFailed{HumanError::catalogue_view};
     auto pin = routes_.resolve({control::RouteKind::command, std::string(declaration->name)});
     if(bound_command(pin) != panel->command) return HumanRefused{HumanRefusal::no_confirmation};
-    return command_plan({true, std::string(declaration->name), {}, "/" + std::string(declaration->name)}, panel->command);
+    control::CommandLexeme command{true, std::string(declaration->name), {}, "/" + std::string(declaration->name)};
+    if(!panel->argument.empty()) {
+      command.raw += " " + panel->argument;
+      command.arguments.push_back(std::move(panel->argument));
+    }
+    return command_plan(std::move(command), panel->command);
   }
   HumanControlPlan classify_control(std::string text) const {
     if(!on_owner() || !generation_ || !controls_mounted() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !valid_human_text(text))
@@ -1533,9 +1594,14 @@ public:
     }
     if(auto* choice = std::get_if<HumanModelChoice>(&line.choice)) {
       if(!line.text.empty() || !line.capabilities.model_confirmation || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::selection ||
-         draft_->request != choice->identity || draft_->choice_token.empty() || draft_->choice_token != choice->token)
+         draft_->request != choice->identity || choice->token.empty())
         return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
-      line.text = "/confirm";
+      if(choice->token == draft_->choice_token) line.text = "/confirm";
+      else if(line.capabilities.model_menu && choice->token == draft_->cancel_token) {
+        // Retire the exact switch permit before requesting a new catalogue.
+        if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
+        selected_menu = MenuBackToModels{};
+      } else return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
     }
     if(line.scope != scope_) {
       if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
@@ -1547,6 +1613,9 @@ public:
     std::optional<std::string> menu_effort_endpoint;
     if(selected_menu)
       if(auto* effort = std::get_if<MenuCurrentEffort>(&*selected_menu)) menu_effort_endpoint = effort->endpoint;
+    std::optional<std::string> active_menu_endpoint;
+    if(selected_menu)
+      if(auto* endpoint = std::get_if<MenuEndpoint>(&*selected_menu); endpoint && endpoint->active) active_menu_endpoint = endpoint->endpoint;
     auto command = selected_menu ? menu_command(std::move(*selected_menu)) : control::lex_command(std::move(line.text));
     auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
     auto kind = bound_command(pin);
@@ -1587,7 +1656,7 @@ public:
     if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     auto& args = command.arguments;
     if(kind == Command::control && args.empty()) {
-      auto reply = command_catalogue();
+      auto reply = command_catalogue(line.capabilities.control_panel);
       if(!line.capabilities.control_panel) return resident_finish(std::move(reply));
       auto card = publish_panel(reply);
       if(auto* failed = std::get_if<HumanFailed>(&card)) return resident_finish(std::move(*failed));
@@ -1596,7 +1665,16 @@ public:
       return result;
     }
     if(kind == Command::log) {
-      if(auto request = log_request(std::move(args))) return resident_finish(*request);
+      if(auto request = log_request(std::move(args))) {
+        if(request->setting || !line.capabilities.control_panel) return resident_finish(*request);
+        auto card = publish_choices(HumanMenuKind::panel, {{"Start logging", PanelCommand{Command::log, "start"}},
+                                                          {"Stop logging", PanelCommand{Command::log, "end"}},
+                                                          {"Back", PanelCommand{Command::control}}});
+        if(auto* failed = std::get_if<HumanFailed>(&card)) return resident_finish(std::move(*failed));
+        auto result = resident_finish(*request);
+        result.menu = std::get<std::optional<HumanMenuCard>>(std::move(card));
+        return result;
+      }
       return resident_finish(HumanRefused{HumanRefusal::log_usage});
     }
     if((kind == Command::model && args.size() == 1 && args[0] == "refresh") || (kind == Command::refresh_model && args.empty())) {
@@ -1625,10 +1703,11 @@ public:
     else if(kind == Command::model && args.size() == 2) {
       if(!resident_phase_.dispatch<RE::SwitchQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
       auto endpoint = args[0];
-      return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, std::move(args[0]), false}, HumanSwitchRoute{std::move(endpoint), std::move(args[1])}};
+      return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, std::move(args[0]), false}, HumanSwitchRoute{std::move(endpoint), std::move(args[1]), line.capabilities.model_menu}};
     }
     if(work) {
-      work->expected.model_menu = line.capabilities.model_menu;
+      work->expected.model_menu = kind == Command::cache_policy ? line.capabilities.control_panel : line.capabilities.model_menu;
+      if(active_menu_endpoint) work->expected.endpoint = std::move(*active_menu_endpoint);
       if(menu_effort_endpoint)
         if(auto* effort = std::get_if<m::HostCatalogueEffortCommit>(&work->input)) effort->endpoint = std::move(menu_effort_endpoint);
       if(!resident_phase_.dispatch<RE::CatalogueQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
@@ -1798,9 +1877,10 @@ public:
     if(auto* expectation = std::get_if<HumanCatalogueExpectation>(&continuation)) {
       auto command = expectation->command;
       bool interactive = expectation->model_menu;
+      bool from_models = command == HumanCatalogueCommand::current_effort && !expectation->endpoint.empty();
       auto reply = human_catalogue_reply(std::move(*expectation), std::move(step));
       if(interactive) {
-        auto card = publish_menu(command, reply);
+        auto card = publish_menu(command, reply, from_models);
         if(auto* failed = std::get_if<HumanFailed>(&card)) return resident_finish(std::move(*failed));
         auto result = resident_finish(std::move(reply));
         result.menu = std::get<std::optional<HumanMenuCard>>(std::move(card));
@@ -1813,9 +1893,9 @@ public:
       if(auto* failed = std::get_if<HumanFailed>(&prepared)) return resident_finish(std::move(*failed));
       if(auto* refused = std::get_if<HumanRefused>(&prepared)) return resident_finish(std::move(*refused));
       if(!resident_phase_.dispatch<RE::RouteBound>()) return resident_finish(HumanFailed{HumanError::not_ready});
-      return HumanResidentQuery{std::get<DialogueSwitchRequest>(std::move(prepared)), HumanSwitchAdvice{}};
+      return HumanResidentQuery{std::get<DialogueSwitchRequest>(std::move(prepared)), HumanSwitchAdvice{target->model_menu}};
     }
-    if(std::holds_alternative<HumanSwitchAdvice>(continuation)) return resident_finish(switch_result(evidence(std::move(step))));
+    if(auto* advice = std::get_if<HumanSwitchAdvice>(&continuation)) return resident_finish(switch_result(evidence(std::move(step)), advice->model_menu));
     if(std::holds_alternative<HumanCompactCompletion>(continuation)) {
       auto outcome = compact_result(std::move(step));
       if(auto* report = std::get_if<DialogueCompactReport>(&outcome)) {

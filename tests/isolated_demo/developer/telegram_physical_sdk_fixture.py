@@ -107,7 +107,7 @@ class Bot:
             raise OSError("offline cache card receipt unknown")
         await asyncio.sleep(.02)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "")
-        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card") or mode.startswith("cache-owner-")):
+        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card", "cache-panel-card") or mode.startswith("cache-owner-")):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
@@ -220,7 +220,7 @@ class App:
                 await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
             return
         unpaired = message("unpaired", 9, 999)
-        if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card"):
+        if mode in ("review-reject", "review-edit", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card", "cache-panel-card"):
             unpaired.chat.id = 999
         await self.handler(SimpleNamespace(callback_query=None, effective_message=unpaired), None)
         await self.handler(SimpleNamespace(callback_query=SimpleNamespace(
@@ -408,32 +408,39 @@ class App:
                                         message=msg, answer=answer, data=token)
                 await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
 
-            model_labels = ["> fixture-offline", "mirror-offline"]
+            model_labels = ["> offline (fixture-offline)", "offline (mirror-offline)", "Back"]
             level_labels = ["off", "low", "high", "Back to models"]
             await emit("/model", 20)
             stale_id, stale = await card("Select an endpoint for new turns", model_labels)
-            await emit("/log", 21)
-            await receive("Prompt debug logging")
-            await click(stale_id, stale["mirror-offline"])
+            await emit("/log end", 21)
+            await receive("Debug log")
+            await click(stale_id, stale["offline (mirror-offline)"])
             await receive("This choice is no longer available")
             await emit("/model", 22)
             model_id, models = await card("Select an endpoint for new turns", model_labels)
-            await click(model_id, models["mirror-offline"], user=201)
-            await click(model_id, models["mirror-offline"], thread=99)
-            await click(model_id, models["mirror-offline"])
+            await click(model_id, models["offline (mirror-offline)"], user=201)
+            await click(model_id, models["offline (mirror-offline)"], thread=99)
+            await click(model_id, models["offline (mirror-offline)"])
             levels_id, levels = await card("Thinking level", level_labels)
-            await click(model_id, models["mirror-offline"])
+            await click(model_id, models["offline (mirror-offline)"])
             await click(levels_id, levels["Back to models"])
             model_id, models = await card("Select an endpoint for new turns", model_labels)
-            await click(model_id, models["mirror-offline"])
+            await click(model_id, models["offline (mirror-offline)"])
             levels_id, levels = await card("Thinking level", level_labels)
             await click(levels_id, levels["high"])
-            confirm_id, confirm = await card("within 5 minutes to switch", ["Confirm switch"])
+            confirm_id, confirm = await card("within 5 minutes to switch", ["Confirm switch", "Back to models"])
             await click(levels_id, levels["low"])
+            await click(confirm_id, confirm["Back to models"])
+            model_id, models = await card("Select an endpoint for new turns", model_labels)
+            await click(confirm_id, confirm["Confirm switch"])
+            await click(model_id, models["offline (mirror-offline)"])
+            levels_id, levels = await card("Thinking level", level_labels)
+            await click(levels_id, levels["high"])
+            confirm_id, confirm = await card("within 5 minutes to switch", ["Confirm switch", "Back to models"])
             await click(confirm_id, confirm["Confirm switch"])
             await receive("Active model: mirror-offline")
             await emit("/think", 23)
-            think_id, think = await card("Thinking level", ["off", "low", "> high", "Back to models"])
+            think_id, think = await card("Thinking level", ["off", "low", "> high", "Back"])
             await click(think_id, think["low"])
             await receive("Thinking level: low")
             await click(think_id, think["> high"])
@@ -488,8 +495,8 @@ class App:
             await emit("private continuation after cancelled reset", 23)
             await receive("answer 2")
             stale_id, stale_buttons, _ = await confirmation(24)
-            await emit("/log", 25)
-            await receive("Prompt debug logging")
+            await emit("/log end", 25)
+            await receive("Debug log")
             await click(stale_id, stale_buttons["Confirm Reset"])
             await receive("This choice is no longer available")
             fresh_id, fresh_buttons, _ = await confirmation(26)
@@ -515,7 +522,7 @@ class App:
                 await emit(command, identity)
                 await receive("within 5 minutes to switch")
                 kind, card_id, buttons = await asyncio.wait_for(self.cards.get(), 10)
-                assert kind == "keyboard" and set(buttons) == {"Confirm switch"}, (kind, buttons)
+                assert kind == "keyboard" and set(buttons) == {"Confirm switch", "Back to models"}, (kind, buttons)
                 await asyncio.sleep(.05)
                 return card_id, buttons["Confirm switch"]
 
@@ -536,8 +543,8 @@ class App:
             old_id, old_token = await confirmation("/model mirror-offline low", 20)
             # The physical card still exists, but the domain draft was
             # retired by a different actual human control.
-            await emit("/log", 21)
-            await receive("Prompt debug logging")
+            await emit("/log end", 21)
+            await receive("Debug log")
             await click(old_id, old_token)
             await receive("This choice is no longer available")
             card_id, token = await confirmation("/model mirror-offline high", 22)
@@ -553,7 +560,7 @@ class App:
             await emit("/quit", 24)
             await receive("Closing native dialogue.")
             return
-        if mode == "control-panel-card":
+        if mode in ("control-panel-card", "cache-panel-card"):
             async def emit(text, identity):
                 await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
 
@@ -564,7 +571,7 @@ class App:
             async def card(expected, labels):
                 await receive(expected)
                 kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)
-                assert kind == "keyboard" and set(buttons) == set(labels), (kind, buttons)
+                assert kind == "keyboard" and list(buttons) == labels, (kind, buttons)
                 await asyncio.sleep(.05)
                 return identity, buttons
 
@@ -581,7 +588,9 @@ class App:
                     id=f"panel-{serial}", from_user=SimpleNamespace(id=user), message=target, answer=answered, data=data)), None)
                 await asyncio.sleep(.06)
 
-            labels = ["Pal Status", "Interrupt", "Model", "Refresh LLM", "Log", "Think", "Compact", "Reset Memory", "Memory proposals"]
+            labels = ["Pal Status", "Interrupt", "Log", "Compact", "Reset Memory", "Think", "Model", "Refresh LLM", "Memory proposals"]
+            if mode == "cache-panel-card":
+                labels.append("Cache Policy")
             await emit("/control", 20)
             identity, buttons = await card("Pal Control Panel", labels)
             await click(identity + 100, buttons["Pal Status"])
@@ -594,11 +603,40 @@ class App:
             await emit("/control", 21)
             identity, buttons = await card("Pal Control Panel", labels)
             await click(identity, buttons["Model"])
-            await card("Select an endpoint for new turns", ["> fixture-offline"])
-            await emit("/control", 22)
+            active = "> offline (fixture-offline)"
+            identity, buttons = await card("Select an endpoint for new turns", [active, "Back"])
+            await click(identity, buttons[active])
+            identity, buttons = await card("Thinking level", ["> off", "low", "high", "Back to models"])
+            await click(identity, buttons["Back to models"])
+            identity, buttons = await card("Select an endpoint for new turns", [active, "Back"])
+            await click(identity, buttons["Back"])
+            identity, buttons = await card("Pal Control Panel", labels)
+            if mode == "cache-panel-card":
+                await click(identity, buttons["Cache Policy"])
+                identity, buttons = await card("Cache policy", ["> reminder", "keep-alive", "Back"])
+                await click(identity, buttons["keep-alive"])
+                identity, buttons = await card("Cache policy", ["reminder", "> keep-alive", "Back"])
+                await click(identity, buttons["reminder"])
+                identity, buttons = await card("Cache policy", ["> reminder", "keep-alive", "Back"])
+                await click(identity, buttons["Back"])
+                identity, buttons = await card("Pal Control Panel", labels)
+            await click(identity, buttons["Think"])
+            identity, buttons = await card("Thinking level", ["> off", "low", "high", "Back"])
+            await click(identity, buttons["Back"])
             identity, buttons = await card("Pal Control Panel", labels)
             await click(identity, buttons["Log"])
-            await receive("Prompt debug logging")
+            log = ["Start logging", "> Stop logging", "Back"]
+            identity, buttons = await card("Debug log", log)
+            await click(identity, buttons["Back"])
+            identity, buttons = await card("Pal Control Panel", labels)
+            await click(identity, buttons["Log"])
+            identity, buttons = await card("Debug log", log)
+            await click(identity, buttons["Start logging"])
+            await receive("Debug log")
+            await emit("/log", 22)
+            identity, buttons = await card("Debug log", ["> Start logging", "Stop logging", "Back"])
+            await click(identity, buttons["Stop logging"])
+            await receive("Debug log")
             await emit("/control", 23)
             identity, buttons = await card("Pal Control Panel", labels)
             await click(identity, buttons["Reset Memory"])

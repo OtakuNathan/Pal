@@ -482,6 +482,7 @@ class CommonTextService final : public LoopService {
   static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool reset_interactive, bool cache_mounted = false) {
     auto menu = std::move(value.menu);
     std::optional<HumanModelChoice> card;
+    std::string back_token;
     bool compact = false;
     std::optional<HumanResetOffered> reset;
     if(reset_interactive)
@@ -489,6 +490,7 @@ class CommonTextService final : public LoopService {
     if(interactive)
       if(auto* advice = std::get_if<HumanAdvice>(&value.reply); advice && advice->card) {
         card = std::move(advice->card);
+        back_token = std::move(advice->back_token);
         compact = advice->compact;
       }
     std::vector<DisplayEvent> events;
@@ -519,6 +521,8 @@ class CommonTextService final : public LoopService {
                         {"buttons", Json::array({Json::array({Json{{"label", label}, {"token", std::move(card->token)}}})})},
                         {"items", Json::array()},
                         {"inputs", Json::array()}};
+        if(!back_token.empty())
+          projection["buttons"].push_back(Json::array({Json{{"label", "Back to models"}, {"token", std::move(back_token)}}}));
         frames.front() = channel::InteractiveCard{channel::InteractionMode::open, projection.dump()};
       }
     }
@@ -1201,7 +1205,10 @@ class CommonTextService final : public LoopService {
       }
       if(auto* log = std::get_if<HumanLogRequest>(&reply->reply)) {
         if(effects_.retire_reset_offer()) {
-          if(auto enabled = effects_.prompt_log(log->setting)) reply->reply = HumanLogState{*enabled};
+          if(auto enabled = effects_.prompt_log(log->setting)) {
+            if(reply->menu && reply->menu->buttons.size() == 3) reply->menu->buttons[*enabled ? 0 : 1].label.insert(0, "> ");
+            reply->reply = HumanLogState{*enabled};
+          }
           else reply->reply = HumanFailed{HumanError::not_ready};
         } else reply->reply = HumanFailed{HumanError::reset_prepare};
       }

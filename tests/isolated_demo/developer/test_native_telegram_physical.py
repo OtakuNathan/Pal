@@ -22,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.22"
+VERSION = "0.3.23"
 
 
 def _endpoint_row(db, *, retain=False):
@@ -99,11 +99,10 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
         # The diagnostic registry composition includes its configured
         # cache control; installed declaration mode does not mount it
         # unless the actual plugin is installed and enabled.
-        expected = ["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint",
-                    "log", "think"]
+        expected = ["btw", "status", "interrupt", "log", "compact", "reset", "think", "model",
+                    "refresh_llm_endpoint", "memory_review", "control"]
         if mode != "derived":
             expected.append("cache_policy")
-        expected += ["compact", "reset", "memory_review"]
         assert [row["command"] for row in menu[0]] == expected
         assert all(row["description"] for row in menu[0])
         assert len(menu_button) == (0 if mode == "command-menu-failure" else 1)
@@ -163,7 +162,7 @@ def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
     assert not [item for item in messages if item["event"] == "telegram_fixture_mismatch"], messages
     sends = [item["text"].replace("\\", "") for item in messages if item["event"] in ("telegram_send", "telegram_keyboard")]
     assert len(sends) == 11, sends
-    assert "/model" in sends[0] and "/think [<level>]" in sends[0] and "/btw <question>" in sends[0]
+    assert "/model" in sends[0] and "/think [level]" in sends[0] and "/btw <question>" in sends[0]
     menu, = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
     assert {row["command"] for row in menu} == {
         "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint",
@@ -224,7 +223,7 @@ def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, prov
     assert sum("Active model: mirror-offline" in item for item in sends) == 1
     assert any("Target thinking level: high" in item["text"] for item in records if item["event"] == "telegram_keyboard")
     keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
-    assert len(keyboards) == 2 and all(item["labels"] == ["Confirm switch"] for item in keyboards)
+    assert len(keyboards) == 2 and all(item["labels"] == ["Confirm switch", "Back to models"] for item in keyboards)
     assert keyboards[0]["message_id"] != keyboards[1]["message_id"]
     receipts = [e for e in records if e["event"] == "telegram_switch_receipt"]
     assert [e["message_id"] for e in receipts] == [k["message_id"] for k in keyboards]
@@ -251,18 +250,18 @@ def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
     records = [json.loads(line) for line in result.stdout.splitlines()]
     assert result.returncode == 0, (records, result.stderr)
     callbacks = [item["text"] for item in records if item["event"] == "telegram_menu_callback"]
-    assert len(callbacks) == 12, callbacks
+    assert len(callbacks) == 16, callbacks
     keyboards = [e for e in records if e["event"] == "telegram_keyboard"]
-    assert len(keyboards) == 7 and len({e["message_id"] for e in keyboards[:6]}) == 1
+    assert len(keyboards) == 10 and len({e["message_id"] for e in keyboards[:9]}) == 1
     assert keyboards[-1]["message_id"] != keyboards[0]["message_id"]
     edits = [e for e in records if e["event"] == "telegram_edit"]
-    assert len(edits) == 5 and edits[-2]["widths"] == [3, 1]
-    assert [e["message_id"] for e in records if e["event"] == "telegram_switch_receipt"] == [keyboards[5]["message_id"]]
+    assert len(edits) == 8 and edits[-2]["widths"] == [1, 1, 1, 1]
+    assert [e["message_id"] for e in records if e["event"] == "telegram_switch_receipt"] == [keyboards[-2]["message_id"]]
     assert "Select an endpoint for new turns" in keyboards[0]["text"]
-    assert keyboards[0]["labels"][0] == "> fixture-offline"
-    assert all("unavailable" in callbacks[i] for i in (1, 2, 4, 8, 11)), callbacks
-    assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 10)), callbacks
-    assert callbacks[9] == "Switch requested. Wait for the result."
+    assert keyboards[0]["labels"][0] == "> offline (fixture-offline)"
+    assert all("unavailable" in callbacks[i] for i in (1, 2, 4, 8, 10, 15)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 9, 11, 12, 14)), callbacks
+    assert callbacks[13] == "Switch requested. Wait for the result."
     messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
     assert any("This choice is no longer available" in item for item in messages)
     assert sum("Active model: mirror-offline" in item for item in messages) == 1
@@ -275,23 +274,30 @@ def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
 
 
-def test_actual_installed_telegram_native_control_panel(tmp_path, provider):
+@pytest.mark.parametrize("cache", [False, True])
+def test_actual_installed_telegram_native_control_panel(tmp_path, provider, cache):
     root = tmp_path / "runtime"
     url, seen = provider
     db = _seed(root, url)
     _endpoint_row(db)
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
-    result = _installed_run(tmp_path, root, "control-panel-card", derived=True)
+    if cache:
+        manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text((Path(__file__).resolve().parents[3] / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    result = _installed_run(tmp_path, root, "cache-panel-card" if cache else "control-panel-card", derived=True)
     records = [json.loads(line) for line in result.stdout.splitlines()]
     assert result.returncode == 0, (records, result.stderr)
     callbacks = [item["text"] for item in records if item["event"] == "telegram_panel_callback"]
-    assert len(callbacks) == 10, callbacks
+    widths = [e["widths"] for e in records if e["event"] == "telegram_edit"]
+    assert widths.count([3, 1]) == 2
+    assert len(callbacks) == (23 if cache else 19), callbacks
     assert all("unavailable" in callbacks[i] for i in (0, 1, 2, 3, 5)), callbacks
-    assert all(callbacks[i] == "Selection received." for i in (4, 6, 7, 8, 9)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (4, *range(6, len(callbacks)))), callbacks
     assert len(seen) == 1 and "ordinary after control panel" in json.dumps(seen[0])
     assert "control_panel_" not in json.dumps(seen[0]) and "cp1:" not in json.dumps(seen[0])
-    assert len([item for item in records if item["event"] == "telegram_keyboard"]) == 6
+    assert len([item for item in records if item["event"] == "telegram_keyboard"]) == (18 if cache else 14)
 
 
 def test_actual_installed_telegram_native_reset_confirmation_card(tmp_path, provider):
@@ -563,6 +569,20 @@ def test_model_menu_projection_requires_opaque_single_choice_rows():
                     {**value, "buttons": [[{"label": "Model", "token": "opaque", "command": "/model"}]]}):
         with pytest.raises(ChannelDeliveryError):
             module.parse_projection("open", json.dumps(invalid))
+
+
+@pytest.mark.parametrize("action", ["Compact and switch", "Confirm switch"])
+def test_switch_back_is_separate_from_consent(action):
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "model_switch_fixture", "interaction_kind": "model_switch_confirmation",
+             "text": "Switch?", "revision": "model_switch_fixture", "expires_at": None,
+             "buttons": [[{"label": action, "token": "consent"}], [{"label": "Back to models", "token": "back"}]],
+             "items": [], "inputs": []}
+    assert module.parse_projection("open", json.dumps(value)).rows[1][0].token == "back"
+    for invalid in ({"label": action, "token": "back"}, {"label": "Back to models", "token": "consent"}):
+        value["buttons"][1] = [invalid]
+        with pytest.raises(ChannelDeliveryError):
+            module.parse_projection("open", json.dumps(value))
 
 
 def test_control_panel_projection_is_opaque_and_distinct_from_model_menu():

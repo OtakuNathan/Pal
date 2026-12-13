@@ -130,8 +130,11 @@ status/UI parity are still separate cutover gates.
 The physical Native contribution additionally advertises the explicit
 model-confirmation capability. The native resident owns the pending
 switch, compact/direct policy and exact actor-scoped confirmation.
-Telegram renders the detached target details and one confirmation
-button, binds a random physical callback to the opaque native card/token,
+Telegram renders the detached target details and confirmation button.
+Since 0.3.23 a resident can also offer a separate Back to models button.
+Going back retires the pending switch and reuses the message for the
+directory. Only confirmation reserves the message for a switch receipt.
+Telegram binds each physical callback to an opaque native card/token
 and rejects stale, wrong-message/thread/actor and repeated physical
 selections. A new model card in the same actor scope retires the older
 keyboard. Telegram never supplies model settings or calls any legacy

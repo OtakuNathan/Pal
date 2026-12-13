@@ -418,7 +418,7 @@ channel::HumanFrame control_text(Json event) {
             "\nThinking level: " + status_literal(display_field(event, "effort"));
     if(event.contains("compact_checkpoint")) human += "\nConversation compacted before switching.";
   } else if(name == "effort") {
-    human = "**Thinking level updated**\n\nThinking level: " + status_literal(display_field(event, "level"));
+    human = "**Thinking level updated**\n\nThinking level: " + status_literal(display_field(event, "level")) + "\nThis setting applies to future turns.";
   } else if(name == "control_panel") {
     human = "# Pal Control Panel\n\n**Commands**";
     for(auto const& entry : event["commands"])
@@ -426,9 +426,12 @@ channel::HumanFrame control_text(Json event) {
   } else if(name == "cache_policy") {
     auto state = std::move(event["state"]);
     StatusCard policy;
-    policy.title("Cache policy");
-    policy.row("Mode", display_field(state, "mode"));
-    policy.row("Enabled", display_field(state, "enabled"));
+    policy.text = "# Cache policy\nCurrent: **" + status_literal(display_field(state, "mode")) + "**" +
+                  (state.value("enabled", false) ? " (enabled)" : " (disabled)");
+    policy.text += "\n\n**reminder** — Manual Compact\nNotify before the estimated cache deadline. No paid heartbeats."
+                   "\n\n**keep-alive** — Automatic renewal\nUse bounded paid requests on eligible idle caches. "
+                   "The final action can automatically Compact the conversation. Unsupported routes fall back to reminders.\n";
+    if(!state.value("enabled", false)) policy.text += "\n**Both policies are currently disabled.**\n";
     policy.row("Lead time", display_field(state, "lead_seconds") + " seconds");
     policy.row("Minimum prefix", display_field(state, "min_prefix_tokens") + " tokens");
     if(state.contains("cache_observation_code")) policy.row("Cache observation", "unavailable");
@@ -439,7 +442,22 @@ channel::HumanFrame control_text(Json event) {
     }
     human = std::move(policy.text);
   } else if(name == "log_state") {
-    human = event.value("enabled", false) ? "Prompt debug logging is enabled." : "Prompt debug logging is disabled.";
+    human = event.value("enabled", false) ? "**Debug log:** **on**" : "**Debug log:** **off**";
+    human += "\n\nUse /log start or /log end. Changes apply to new turns only.";
+  } else if(name == "model_refreshed") {
+    human = "**LLM endpoints refreshed.**";
+    if(event.contains("enabled_count")) human += "\nEnabled endpoints: " + display_field(event, "enabled_count");
+    if(event.contains("endpoint")) human += "\nActive endpoint setting: " + status_literal(display_field(event, "endpoint"));
+    for(auto key : {"added", "removed"}) {
+      if(!event[key].is_array() || event[key].empty()) continue;
+      human += std::string_view(key) == "added" ? "\nAdded: " : "\nRemoved/disabled: ";
+      bool first = true;
+      for(auto const& id : event[key]) {
+        if(!first) human += ", ";
+        human += status_literal(display_scalar(id));
+        first = false;
+      }
+    }
   } else if(name == "status") {
     human = status_card(std::move(event));
   } else return channel::TextDelta{std::move(diagnostic)};
@@ -1100,6 +1118,7 @@ DisplayResult present(EventSink const& output, HumanReply value) {
           if(item.catalogue) {
             if(auto* published = std::get_if<m::HostCatalogReceipt>(&*item.catalogue)) {
               event["catalogue_code"] = static_cast<int>(published->code);
+              event["enabled_count"] = published->count;
               event["added"] = std::move(published->added);
               event["removed"] = std::move(published->removed);
               event["refused"] = std::move(published->refused);
