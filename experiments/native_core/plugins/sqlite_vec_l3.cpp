@@ -1,3 +1,4 @@
+#include "sqlite_offline.hpp"
 #include "sqlite_generation.hpp"
 #include "sqlite_batch.hpp"
 #include "sqlite_space.hpp"
@@ -446,6 +447,21 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
   }
   return {sf::Code::complete, input.provider, input.generation, memory::indexing::profile(*id).dump(), {}, {}};
 }
-constexpr ReviewImageV1 image{sizeof(ReviewImageV1), generation, review_effect, mutate, describe, prepare, apply, embedding_input, binding, search, exact};
+constexpr ReviewImageV1 image{sizeof(ReviewImageV1),
+                              memory::offline::identity,
+                              memory::offline::prepare,
+                              memory::offline::collect,
+                              memory::offline::publish,
+                              memory::offline::search,
+                              generation,
+                              review_effect,
+                              mutate,
+                              describe,
+                              prepare,
+                              apply,
+                              embedding_input,
+                              binding,
+                              search,
+                              exact};
 }
 extern "C" __attribute__((visibility("default"))) pal::native_v1::bootstrap::ReviewImageV1 const* pal_review_image_v1() noexcept { return &image; }

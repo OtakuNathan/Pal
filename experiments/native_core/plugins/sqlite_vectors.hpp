@@ -24,23 +24,30 @@ struct Space {
   bool available;
   std::size_t dimension;
 };
-inline std::optional<Space> check(sqlite3* data, sqlite3* catalog, std::string generation, Identity id) noexcept {
-  auto published = documents::one(catalog, "SELECT profile_json FROM generation_bindings WHERE generation_id=?1", generation);
+inline std::optional<Space> local_space(sqlite3* data, Identity id) noexcept {
   auto space =
       documents::one(data, "SELECT json_object('profile',json(profile_json),'dimension',dimension) FROM memory_embedding_space WHERE singleton=?1", "1");
-  if(!published || !space) return {};
+  if(!space) return {};
   Json target = {{"provider_id", id.provider},
                  {"model_name", id.model},
                  {"model_revision", id.revision ? Json(*id.revision) : Json(nullptr)},
                  {"text_processing_version", id.processing},
                  {"configuration_fingerprint", id.fingerprint}};
   // Object member order is irrelevant in the two independently serialized profiles.
-  if(space->is_null() || nlohmann::json(*published) != nlohmann::json(target) || nlohmann::json((*space)["profile"]) != nlohmann::json(target))
-    return Space{false, 0};
+  if(space->is_null() || nlohmann::json((*space)["profile"]) != nlohmann::json(target)) return Space{false, 0};
   auto& dim = (*space)["dimension"];
   if(dim.is_null()) return Space{true, 0};
   if(!dim.is_number_unsigned() || dim.get<std::uint64_t>() == 0 || dim.get<std::uint64_t>() > std::numeric_limits<int>::max()) return {};
   return Space{true, dim.get<std::size_t>()};
+}
+inline std::optional<Space> check(sqlite3* data, sqlite3* catalog, std::string generation, Identity id) noexcept {
+  auto space = local_space(data, id);
+  if(!space || !space->available) return space;
+  auto published = documents::one(catalog, "SELECT profile_json FROM generation_bindings WHERE generation_id=?1", generation);
+  auto actual = documents::one(data, "SELECT profile_json FROM memory_embedding_space WHERE singleton=?1", "1");
+  if(!actual || !published) return {};
+  if(nlohmann::json(*actual) != nlohmann::json(*published)) return Space{false, 0};
+  return space;
 }
 inline std::optional<std::string> table_name(Identity id, std::size_t dimension) noexcept {
   // SHA-1 is the legacy table naming scheme, never a trust decision.
@@ -71,7 +78,7 @@ inline bool load(sqlite3* data) noexcept {
   return sqlite3_db_config(data, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, previous, nullptr) == SQLITE_OK && code == SQLITE_OK;
 }
 inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json query, int limit) noexcept {
-  if(!query.is_array() || query.empty() || limit < 1 || limit > 40) return {};
+  if(!query.is_array() || query.empty() || limit < 1) return {};
   for(auto const& value : query)
     if(!value.is_number() || !std::isfinite(value.get<double>()) || std::abs(value.get<double>()) > std::numeric_limits<float>::max()) return {};
   auto table = table_name(id, query.size());

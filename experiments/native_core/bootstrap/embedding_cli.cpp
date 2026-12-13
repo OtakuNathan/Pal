@@ -1,3 +1,4 @@
+#include "offline_embedding.hpp"
 #include "physical_language_loader.hpp"
 #include "runtime_root_lease.hpp"
 #include "../history/embedding_start.hpp"
@@ -22,30 +23,28 @@ class EmbeddingPhysicalOwner {
   std::string root_;
   std::optional<LanguageRuntimeOptions> options_;
   std::unique_ptr<LanguagePortFactory> ports_;
-  EmbeddingScope scope_;
+  std::unique_ptr<offline_embedding::Provider> provider_;
 
 public:
   EmbeddingPhysicalOwner(std::string root, LanguageRuntimeOptions options) : root_(std::move(root)), options_(std::move(options)) {}
   m::Reply invoke(m::Request request) noexcept {
-    if(request.action == m::Action::close && !scope_.facet && !ports_) return {true};
-    if(!scope_.facet || !scope_.retirement) {
+    if(request.action == m::Action::close && !provider_ && !ports_) return {true};
+    if(!provider_) {
       if(!options_) return {false, "Embedding provider facet unavailable"};
       auto loaded = load_physical_language_ports(std::move(*options_));
       options_.reset(); // no retry/fallback to another interpreter
       if(auto* fault = std::get_if<LanguageLoadCode>(&loaded))
         return {false, "Native physical embedding image unavailable (code=" + std::to_string(static_cast<unsigned>(*fault)) + ")"};
       ports_ = std::get<std::unique_ptr<LanguagePortFactory>>(std::move(loaded));
-      scope_ = ports_->create_embedding(root_);
-      if(!scope_.facet || !scope_.retirement) return {false, "Native physical embedding facet refused"};
+      auto tokenizer = ports_->archive_tokenizer();
+      if(!tokenizer) return {false, "Native embedding tokenizer unavailable"};
+      provider_ = std::make_unique<offline_embedding::Provider>(root_, std::move(tokenizer));
     }
-    return scope_.facet->invoke(std::move(request));
+    return provider_->invoke(std::move(request));
   }
   bool close() noexcept {
-    // No interface value whose vtable belongs to the image may remain
-    // after retirement. The coordinator has already returned.
-    scope_.facet.reset();
-    bool joined = !scope_.retirement || scope_.retirement->close();
-    scope_.retirement.reset();
+    provider_.reset();
+    bool joined = true;
     if(!ports_) return joined;
     bool retired = ports_->retire(joined);
     ports_.reset();

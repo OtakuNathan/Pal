@@ -98,10 +98,10 @@ inline bool store(sqlite3* data, std::string key, vectors::Identity const& id, s
          sqlite3_changes(data) == 1;
 }
 inline std::optional<Json> publish(sqlite3* data, sqlite3* catalog, ReviewProviderSelection input, RefreshBatch batch, RefreshVectors vectors,
-                                   std::string error) noexcept {
+                                   std::string error, bool unpublished = false) noexcept {
   auto id = embedding_identity::from_configuration(vectors::configuration(input.embedding));
   if(!id) return {};
-  auto space = verify(data, catalog, input, *id);
+  auto space = unpublished ? vectors::local_space(data, *id) : verify(data, catalog, input, *id);
   if(!space || !space->available || space->dimension != batch.dimension || !vectors::load(data)) return {};
   if(error.empty()) {
     if(vectors.size() != batch.rows.size()) return {};

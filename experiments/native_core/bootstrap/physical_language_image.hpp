@@ -9,15 +9,6 @@ namespace pal::native_v1::bootstrap {
 // Host owns the physical queue transport, the image owns only the language
 // port implementation and its interpreter. The C entry identifies a pinned
 // C++ ABI; all owning values cross the single exact-build boundary.
-class EmbeddingRetirement {
-public:
-  virtual bool close() noexcept = 0;
-  virtual ~EmbeddingRetirement() = default;
-};
-struct EmbeddingScope {
-  std::unique_ptr<memory::embedding_resume::Facet> facet;
-  std::unique_ptr<EmbeddingRetirement> retirement;
-};
 struct ToolGeneration {
   std::uint64_t value;
 };
@@ -44,7 +35,6 @@ public:
   virtual ArchiveTokenizer archive_tokenizer() noexcept { return {}; }
   virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection, bool index_refresh) noexcept = 0;
   virtual std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept = 0;
-  virtual EmbeddingScope create_embedding(std::string root) noexcept = 0;
   virtual ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount = {}) noexcept = 0;
   virtual std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept = 0;
   virtual bool retire(bool all_joined) noexcept = 0;
@@ -54,7 +44,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 69;
+inline constexpr std::uint32_t physical_language_abi = 70;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

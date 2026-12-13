@@ -45,8 +45,9 @@ public:
        error || ::fstat(file.get(), &after) || ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
       return {};
     auto* api = entry();
-    if(!api || api->size != sizeof(ReviewImageV1) || !api->generation || !api->review || !api->mutate || !api->binding || !api->exact || !api->search ||
-       !api->describe || !api->prepare || !api->apply || !api->embedding_input)
+    if(!api || api->size != sizeof(ReviewImageV1) || !api->private_identity || !api->private_prepare || !api->private_collect || !api->private_publish ||
+       !api->private_search || !api->generation || !api->review || !api->mutate || !api->binding || !api->exact || !api->search || !api->describe ||
+       !api->prepare || !api->apply || !api->embedding_input)
       return {};
     return std::unique_ptr<ImageBinding>(new(std::nothrow) ImageBinding(std::move(pin), *api, std::move(selection)));
   }
@@ -61,6 +62,15 @@ public:
   }
   memory::swap_facet::Reply generation(memory::swap_facet::Source source, memory::swap_facet::Request request, ArchiveTokenizer tokenize) noexcept {
     return api_.generation(selection_, std::move(source), std::move(request), std::move(tokenize));
+  }
+  std::optional<std::string> private_identity() noexcept { return api_.private_identity(selection_); }
+  bool private_prepare(bool rebuild, ArchiveTokenizer tokenize) noexcept { return api_.private_prepare(selection_, rebuild, std::move(tokenize)); }
+  std::optional<RefreshBatch> private_collect(std::uint32_t limit) noexcept { return api_.private_collect(selection_, limit); }
+  refresh::Receipt private_publish(RefreshBatch batch, RefreshVectors vectors, std::string error) noexcept {
+    return api_.private_publish(selection_, std::move(batch), std::move(vectors), std::move(error));
+  }
+  bool private_search(std::string document, std::uint64_t count, RefreshVectors vectors) noexcept {
+    return api_.private_search(selection_, std::move(document), count, std::move(vectors));
   }
   refresh::Binding target() const { return {selection_.root, selection_.provider, selection_.generation}; }
   RefreshPlan prepare(refresh::Request request) noexcept override { return api_.prepare(selection_, std::move(request)); }

@@ -211,9 +211,9 @@ public:
     if(!initialize()) return {};
     return ports_->create_bunshin_review_source(std::move(root));
   }
-  EmbeddingScope create_embedding(std::string root) noexcept override {
+  ArchiveTokenizer archive_tokenizer() noexcept override {
     if(!initialize()) return {};
-    return ports_->create_embedding(std::move(root));
+    return ports_->archive_tokenizer();
   }
   ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
     if(!initialize()) return {};

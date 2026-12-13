@@ -69,8 +69,17 @@ item admits the journal row and prepares a detached batch. HTTP runs
 on libuv. A second work item applies the result and reconciles the exact
 journal row before exposing progress. Pause and interruption take effect
 between joined batches. Catalogue reads use the same 250 ms busy timeout
-as swap status. Mutations, review and candidate construction still have
-Python effects.
+as swap status. ABI 69 moves built-in mutations, review receipts, atomic
+batches and private generation construction into the SQLite image. The
+resident retains approval and journal ownership. The image checks source
+revisions, replays exact receipts and rolls back conflicting writes.
+
+ABI 70 also routes the offline embedding CLI through this image. It opens
+a private generation, verifies the pinned digest on embedding calls and
+tests representative retrieval before publication. Its one-shot libuv
+loop belongs to the offline command. Published recovery needs no language
+runtime. The Python archive tokenizer supplies jieba terms for rebuilding
+text indexes.
 
 Run `test_native_sqlite_review_image.py`, `test_native_ollama_codec.py`,
 `test_native_memory_tools.py` and `test_native_memory_provider_lifecycle.py`
@@ -79,24 +88,16 @@ the build directory and `PAL_NATIVE_CATALOGUE_LEGACY_ROOT` set to the
 independent pinned checkout. Build `pal-native` and
 `native_ollama_client_driver` with HTTP, language edge and tests enabled.
 
-The independent Native Resident may bind the existing SQLite provider's
-review facet through `native_review_facade`. Native selects the exact
-committed generation and owns the nine-value embedding configuration.
-One scoped provider operation opens that existing repository on the FF
-worker, checks its binding and delegates to the existing provider
-receipt or atomic batch method. A read-only receipt lookup cannot
-provision missing storage; a generation change or forgotten source
-refuses the operation. The provider receives only already authorized
-batch requests; Native Review owns approval and settlement. The
-provider's projection dependency is now an explicit
-`L3ProjectionPort`, not a concrete MemoryService. The review-only
-facade has no L2 owner and does not implement recall or removal effects.
+The built-in provider uses the native review image exclusively. External
+physical providers can supply their own Portal implementation. Read-only
+receipt checks cannot provision storage. A changed binding or a forgotten
+source refuses the operation.
 
 The built-in SQLiteVec L3 plugin 0.1.1 also declares its actual Native
 physical Memory contribution in `plugin.toml`. Installed Native
 composition observes that declaration and the desired enabled/removal
 state under the same runtime/package lease as the resident. It binds
-the committed provider to the existing `native_review_facade` without
+the committed built-in provider to `sqlite_vec_l3.so` without
 constructing the old plugin's MemoryService lifecycle. Inactive
 declared providers are not imported just because the declaration
 exists. The legacy entrypoint remains available on the independent

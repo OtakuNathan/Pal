@@ -27,6 +27,11 @@ using RefreshVectors = std::vector<std::vector<double>>;
 struct ReviewImageV1 {
 
   std::size_t size;
+  std::optional<std::string> (*private_identity)(ReviewProviderSelection) noexcept;
+  bool (*private_prepare)(ReviewProviderSelection, bool, ArchiveTokenizer) noexcept;
+  std::optional<RefreshBatch> (*private_collect)(ReviewProviderSelection, std::uint32_t) noexcept;
+  memory::index_refresh::Receipt (*private_publish)(ReviewProviderSelection, RefreshBatch, RefreshVectors, std::string) noexcept;
+  bool (*private_search)(ReviewProviderSelection, std::string, std::uint64_t, RefreshVectors) noexcept;
   memory::swap_facet::Reply (*generation)(ReviewProviderSelection, memory::swap_facet::Source, memory::swap_facet::Request, ArchiveTokenizer) noexcept;
   memory::review_coordinator::FacetReply (*review)(ReviewProviderSelection, memory::review_coordinator::FacetRequest, ArchiveTokenizer) noexcept;
   memory::mutation::Reply (*mutate)(ReviewProviderSelection, memory::mutation::Request, ArchiveTokenizer) noexcept;
