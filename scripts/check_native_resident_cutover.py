@@ -22,6 +22,42 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
+RETIRED_HOST = (
+    "bootstrap/service.py", "bootstrap/native_startup.py", "bootstrap/native_history.py",
+    "bootstrap/native_passive.py", "bootstrap/native_persistence.py", "core/native_host.py",
+    "core/agent_turn_runtime.py", "core/btw.py", "core/capabilities.py",
+    "core/commands.py", "core/control_runtime.py", "core/dispatcher.py",
+    "core/resident_agent_services.py", "core/runtime.py", "core/turn_executor.py",
+    "core/turn_handler.py",
+    "core/prompt_compiler.py", "core/prompt_debug_log.py", "core/tool_stagnation.py",
+    "core/compaction_operation.py", "core/memory_maintenance.py", "core/interjection.py",
+    "core/resident_control_delivery.py", "core/timers.py", "core/control_presentation.py",
+    "core/artifact_lease.py", "core/control_handler.py", "core/control_requests.py",
+    "core/module_lifecycle.py", "core/turn_state.py", "core/compaction_coordinator.py",
+    "core/native_bridge.py", "core/native_control_admission.py", "core/native_control_requests.py",
+    "core/native_control_transactions.py", "core/native_control_view.py", "core/native_effect_values.py",
+    "core/native_effects.py", "core/native_event_owner.py", "core/native_foreground.py",
+    "core/native_module_lifecycle.py", "core/native_module_publication.py", "core/native_module_roster.py",
+    "core/native_profile.py", "core/native_timers.py",
+    "core/native_btw.py", "core/debug_dump.py", "runtime_app.py", "tool_efficiency_benchmark.py",
+    "llm/commands.py", "llm/control.py", "llm/control_presentation.py",
+)
+
+RETIRED_ROLE = (
+    "runner_components/runtime_build.py", "llm_semantic_proxy.py", "llm_semantic_client.py", "llm_transport.py",
+    "llm_admission.py", "llm_proxy.py", "llm_replay_authority.py", "manager_replay_ledger.py",
+    "manager_replay_proofs.py", "native_role_endpoint_admission.py", "native_role_endpoint_view.py",
+    "native_role_model_data.py", "native_role_request_admission.py", "native_role_settings.py",
+    "semantic_identity.py", "semantic_metadata.py", "semantic_receipts.py", "semantic_request_policy.py",
+)
+
+
+def retired_wheel_members(names: set[str]) -> set[str]:
+    """Use the same module inventory at the source and distribution boundaries."""
+    retired = {"pal/" + path for path in RETIRED_HOST}
+    retired.update("pal/bunshin/" + path for path in RETIRED_ROLE)
+    return (retired & names) | {name for name in names if name.startswith("tests/legacy_host/")}
+
 
 @dataclass(frozen=True)
 class Probe:
@@ -163,38 +199,13 @@ def audit_sources(root: Path) -> SourceAudit:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError, AttributeError):
         unreadable.append("pyproject.toml: project.scripts.pal")
 
-    for retired in (
-        "bootstrap/service.py", "bootstrap/native_startup.py", "bootstrap/native_history.py",
-        "bootstrap/native_passive.py", "bootstrap/native_persistence.py", "core/native_host.py",
-        "core/agent_turn_runtime.py", "core/btw.py", "core/capabilities.py",
-        "core/commands.py", "core/control_runtime.py", "core/dispatcher.py",
-        "core/resident_agent_services.py", "core/runtime.py", "core/turn_executor.py",
-        "core/turn_handler.py",
-        "core/prompt_compiler.py", "core/prompt_debug_log.py", "core/tool_stagnation.py",
-        "core/compaction_operation.py", "core/memory_maintenance.py", "core/interjection.py",
-        "core/resident_control_delivery.py", "core/timers.py", "core/control_presentation.py",
-        "core/artifact_lease.py", "core/control_handler.py", "core/control_requests.py",
-        "core/module_lifecycle.py", "core/turn_state.py", "core/compaction_coordinator.py",
-        "core/native_bridge.py", "core/native_control_admission.py", "core/native_control_requests.py",
-        "core/native_control_transactions.py", "core/native_control_view.py", "core/native_effect_values.py",
-        "core/native_effects.py", "core/native_event_owner.py", "core/native_foreground.py",
-        "core/native_module_lifecycle.py", "core/native_module_publication.py", "core/native_module_roster.py",
-        "core/native_profile.py", "core/native_timers.py",
-        "core/native_btw.py", "core/debug_dump.py", "runtime_app.py", "tool_efficiency_benchmark.py",
-        "llm/commands.py", "llm/control.py", "llm/control_presentation.py",
-    ):
+    for retired in RETIRED_HOST:
         path = "src/pal/" + retired
         if (root / path).exists():
             blockers.append(Finding("0/6", path, "<module>", Path(retired).stem, 1,
                                     "Retired mixed-host implementation reappeared in the production package."))
 
-    for retired in (
-        "runner_components/runtime_build.py", "llm_semantic_proxy.py", "llm_semantic_client.py", "llm_transport.py",
-        "llm_admission.py", "llm_proxy.py", "llm_replay_authority.py", "manager_replay_ledger.py",
-        "manager_replay_proofs.py", "native_role_endpoint_admission.py", "native_role_endpoint_view.py",
-        "native_role_model_data.py", "native_role_request_admission.py", "native_role_settings.py",
-        "semantic_identity.py", "semantic_metadata.py", "semantic_receipts.py", "semantic_request_policy.py",
-    ):
+    for retired in RETIRED_ROLE:
         path = "src/pal/bunshin/" + retired
         if (root / path).exists():
             blockers.append(Finding("6", path, "<module>", Path(retired).stem, 1,

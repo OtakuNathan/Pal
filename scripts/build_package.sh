@@ -330,11 +330,12 @@ with zipfile.ZipFile(wheel_path) as wheel:
     ):
         fail("wheel metadata does not declare the websockets dependency")
 
+    sys.path.insert(0, str(repo_root / "scripts"))
+    from check_native_resident_cutover import retired_wheel_members
+
     legacy_paths = {
         "pal/bunshin/runner.py",
         "pal/bunshin/worker_main.py",
-        "pal/bootstrap/service.py",
-        "pal/runtime_app.py",
         "pal/bunshin/plan_builder.py",
         "pal/bunshin/plan_store.py",
         "pal/bunshin/serial_scheduler.py",
@@ -360,7 +361,7 @@ with zipfile.ZipFile(wheel_path) as wheel:
         "pal/bunshin/profile_templates/software_engineering/v2_architecture_reviewer.toml",
         "pal/bunshin/workers.py",
     }
-    leaked = sorted(legacy_paths & names)
+    leaked = sorted((legacy_paths & names) | retired_wheel_members(names))
     if leaked:
         fail(f"retired host or workflow files were packaged: {leaked}")
 

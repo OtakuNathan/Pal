@@ -225,3 +225,10 @@ forbidden = {"pal.core.turn_state", "pal.core.compaction_coordinator", "tests.le
 assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
 """
     subprocess.run([sys.executable, "-I", "-c", script, str(source)], check=True, timeout=30)
+
+
+def test_wheel_rejects_historical_host_and_role_modules_without_importing_them():
+    stale = {"pal/bunshin/llm_proxy.py", "pal/core/turn_executor.py", "pal/llm/control.py",
+             "pal/bootstrap/service.py", "tests/legacy_host/role/semantic_metadata.py"}
+    current = {"pal/llm/capabilities.py", "pal/bunshin/role_root.py", "pal/core/scheduling.py"}
+    assert audit.retired_wheel_members(stale | current) == stale
