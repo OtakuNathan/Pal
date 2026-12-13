@@ -13,7 +13,10 @@ using Read = std::function<Enqueue(lane::Port<pkg::Outcome>, pkg::Jobs, std::opt
 using Write = std::function<Enqueue(lane::Port<job::Stored>, job::Write, lane::WriteDone)>;
 using Timer = std::function<CacheTimerAdmission(std::uint64_t, ReceiptSink<TimerReceipt>)>;
 using Cancel = std::function<bool(std::uint64_t)>;
-using Execute = std::function<Enqueue(job::Launch, Done)>;
+// Only InstallBusy, produced before acquiring the package fence, can
+// authorize another submission. A Failure is terminal regardless of errno.
+using Execute = std::function<Enqueue(job::Launch, lane::PrepareDone)>;
+using SubmitPrepare = std::function<Enqueue(lane::Port<pkg::Preparation>, job::Prepare, std::stop_token, lane::PrepareDone)>;
 using Notify = std::function<std::optional<pkg::Failure>(job::Notify)>;
 struct Ports {
   Read read;
@@ -38,7 +41,7 @@ class Service final {
   struct Access {
     mutable lease::access::exclusive_access<Service> owner;
     void stored(job::Stored receipt) const;
-    void completed(std::string id, pkg::Outcome value) const;
+    void attempted(std::string id, std::uint64_t ticket, pkg::Preparation value) const;
     void timer(TimerReceipt receipt) const;
     void observed(Done done, pkg::Outcome result) const;
   };
@@ -51,13 +54,16 @@ class Service final {
     Execute execute;
     Notify notify;
     std::function<void()> stop;
-    std::uint64_t deadline{};
+    std::uint64_t deadline{}, retry{}, ticket{};
+    std::optional<job::Launch> launch;
   };
   struct ReadSlot {
     lane::ReadSlot slot;
     lane::Port<pkg::Outcome> port = lease::access::make_ro(std::as_const(slot));
   };
   std::optional<Attempt> active_;
+  lane::PrepareSlot preparation_;
+  lane::Port<pkg::Preparation> preparation_port_ = lease::access::make_ro(std::as_const(preparation_));
   lane::WriteSlot writer_;
   lane::Port<job::Stored> writer_port_ = lease::access::make_ro(std::as_const(writer_));
   std::deque<ReadSlot> readers_;
@@ -71,6 +77,8 @@ class Service final {
   void dispatch(job::Step step);
   void store(job::Write request);
   void launch(job::Launch request);
+  void submit();
+  void attempted(std::string id, std::uint64_t ticket, pkg::Preparation value);
   void complete(std::string id, pkg::Outcome value);
   void expire(TimerReceipt receipt);
   void read(pkg::Jobs query, Done done);
@@ -84,6 +92,7 @@ public:
   Service& operator=(Service const&) = delete;
   [[nodiscard]] bool busy() const noexcept { return bool(active_) || pending_reads_ != 0 || !retiring_timers_.empty(); }
   [[nodiscard]] Enqueue start(Request request, Done reply);
+  [[nodiscard]] Enqueue prepare(job::Prepare request, unsigned wait_ms, SubmitPrepare submit, Notify notify, Done reply);
   void inspect(pkg::Jobs query, unsigned wait_ms, Done done);
   void stop();
 };

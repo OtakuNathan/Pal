@@ -24,7 +24,9 @@ void Service::Access::stored(job::Stored receipt) const {
   auto step = owner->active_->owner.stored(std::move(receipt));
   owner->dispatch(std::move(step));
 }
-void Service::Access::completed(std::string id, pkg::Outcome value) const { owner->complete(std::move(id), std::move(value)); }
+void Service::Access::attempted(std::string id, std::uint64_t ticket, pkg::Preparation value) const {
+  owner->attempted(std::move(id), ticket, std::move(value));
+}
 void Service::Access::timer(TimerReceipt receipt) const { owner->expire(receipt); }
 void Service::Access::observed(Done done, pkg::Outcome result) const {
   --owner->pending_reads_;
@@ -70,11 +72,42 @@ void Service::launch(job::Launch request) {
     if(timer.outcome != Enqueue::queued || !timer.identity) return complete(std::move(id), pkg::Failure{"package deadline unavailable"});
     active_->deadline = timer.identity;
   }
-  auto execute = std::exchange(active_->execute, {});
   auto wait = request.wait_ms;
-  auto code = execute(std::move(request), [port = port_, id](pkg::Outcome result) { port->completed(id, std::move(result)); });
-  if(code != Enqueue::queued) return complete(std::move(id), pkg::Failure{"package worker refused", static_cast<int>(code)});
+  active_->launch.emplace(std::move(request));
+  submit();
   if(!wait && active_ && active_->id == id && active_->owner.executing()) dispatch(active_->owner.elapsed({std::move(id)}));
+}
+Enqueue Service::prepare(job::Prepare request, unsigned wait_ms, SubmitPrepare submit_work, Notify notify, Done reply) {
+  if(!submit_work) return Enqueue::invalid;
+  std::stop_source stop;
+  auto execute = [port = preparation_port_, submit_work = std::move(submit_work), token = stop.get_token()](job::Launch launch, lane::PrepareDone done) {
+    auto* operation = std::get_if<job::Prepare>(&launch.operation);
+    if(!operation) return Enqueue::invalid;
+    return submit_work(port, std::move(*operation), token, std::move(done));
+  };
+  return start({std::move(request), wait_ms, std::move(execute), std::move(notify), [stop = std::move(stop)]() mutable { stop.request_stop(); }},
+               std::move(reply));
+}
+void Service::submit() {
+  auto id = active_->id;
+  if(stopping_) return complete(std::move(id), pkg::Failure{"package manager is stopping", ECANCELED});
+  auto ticket = ++active_->ticket;
+  // The submission port may deliver a synchronous refusal receipt.
+  auto execute = active_->execute;
+  auto code = execute(*active_->launch, [port = port_, id, ticket](pkg::Preparation result) { port->attempted(id, ticket, std::move(result)); });
+  if(code != Enqueue::queued) attempted(std::move(id), ticket, pkg::Failure{"package worker refused", static_cast<int>(code)});
+}
+void Service::attempted(std::string id, std::uint64_t ticket, pkg::Preparation value) {
+  if(!active_ || id != active_->id || !active_->launch || active_->retry || active_->ticket != ticket) return report({"stale package worker receipt"});
+  if(auto* failure = std::get_if<pkg::Failure>(&value)) return complete(std::move(id), std::move(*failure));
+  if(auto* result = std::get_if<ir::Json>(&value)) return complete(std::move(id), std::move(*result));
+  if(stopping_) return complete(std::move(id), pkg::Failure{"package manager is stopping", ECANCELED});
+  // Legacy install_lock retries at 100 ms. Release the worker between
+  // attempts. Neither the caller's deadline nor the job identity changes.
+  auto timer = ports_.schedule(100, [port = port_](TimerReceipt receipt) noexcept { port->timer(receipt); });
+  if(timer.outcome != Enqueue::queued || !timer.identity)
+    return complete(std::move(id), pkg::Failure{"package lock retry unavailable", static_cast<int>(timer.outcome)});
+  active_->retry = timer.identity;
 }
 void Service::complete(std::string id, pkg::Outcome value) {
   if(!active_ || active_->id != id) return report({"stale package operation receipt"});
@@ -82,6 +115,8 @@ void Service::complete(std::string id, pkg::Outcome value) {
   if(auto* rejected = std::get_if<job::Rejected>(&step.action); rejected && *rejected == job::Rejected::invalid)
     step = active_->owner.completed({id, pkg::Failure{"invalid package operation result"}, now()});
   if(std::holds_alternative<job::Rejected>(step.action)) return report({"duplicate package operation receipt"});
+  active_->launch.reset();
+  active_->execute = {};
   active_->stop = {};
   if(auto deadline = std::exchange(active_->deadline, 0)) retire(deadline);
   dispatch(std::move(step));
@@ -121,6 +156,11 @@ void Service::retire(std::uint64_t id) {
 }
 void Service::expire(TimerReceipt receipt) {
   if(retiring_timers_.erase(receipt.identity)) return signal_idle();
+  if(active_ && receipt.identity && receipt.identity == active_->retry) {
+    active_->retry = 0;
+    if(receipt.disposition != TimerDisposition::due || stopping_) return complete(active_->id, pkg::Failure{"package lock wait interrupted", ECANCELED});
+    return submit();
+  }
   if(active_ && receipt.identity && receipt.identity == active_->deadline) {
     active_->deadline = 0;
     if(receipt.disposition == TimerDisposition::due) dispatch(active_->owner.elapsed({active_->id}));
@@ -157,6 +197,12 @@ void Service::read(pkg::Jobs query, Done done) {
 }
 void Service::stop() {
   if(std::exchange(stopping_, true)) return;
-  if(active_ && !active_->execute && active_->stop) std::exchange(active_->stop, {})();
+  if(!active_ || !active_->launch) return;
+  if(active_->stop) std::exchange(active_->stop, {})();
+  if(active_ && active_->retry) {
+    auto id = active_->id;
+    retire(std::exchange(active_->retry, 0));
+    complete(std::move(id), pkg::Failure{"package manager is stopping", ECANCELED});
+  }
 }
 }

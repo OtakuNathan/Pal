@@ -3341,9 +3341,15 @@ the receipt slot and can continue delivering timer events. Waiting for
 a hook occupies one libuv worker until completion. Cancellation is
 checked at most 25 ms apart during normal process observation.
 
-The cached installer, lock retry scheduling and public mutation routes
-still need production bindings. The worker accepts host paths only,
+The resident package service schedules a 100 ms retry only on typed
+InstallBusy. A retry retains the original job, foreground deadline,
+notification and status waiters. A per-submission ticket rejects stale
+callbacks. Shutdown cancels the retry or requests worker cancellation
+and drains all accepted receipts. The worker accepts host paths only,
 never a source directory or interpreter from a tool argument.
+
+The cached installer, completion delivery and public mutation routes
+still need production bindings.
 
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the

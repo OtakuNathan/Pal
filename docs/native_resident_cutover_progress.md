@@ -24507,3 +24507,22 @@ reported zero errors and zero lost bytes, 200 reachable bytes in Lease
 spawn path has not been built or exercised. The production resident
 still needs cached reinstall, contention scheduling, completion event
 delivery and public mutation bindings.
+
+### Package lock contention through the resident service
+
+The resident package service now joins the FF prepare worker and retries
+only pre-admission InstallBusy with a 100 ms loop timer. Contention
+retains the existing Jacquard job, deadline and status queries. A stale
+worker ticket cannot complete a later submission. Shutdown drains
+timer retirement even if the cancelled retry arrives as due.
+
+The package CTest and 35 focused tests passed (iso279/check289.log).
+A controlled timer and notification sink exercised real flock contention,
+foreground handoff, two busy receipts, actual SQLite Vec preparation and
+a single queued completion. Status, installation and job records agreed.
+Separate schedules covered denied timer admission, stale completion,
+EWOULDBLOCK from a started operation and shutdown during retry.
+Unsuppressed Memcheck on this driver (hook-vg289.log) reported zero
+errors, zero lost bytes and 200 reachable bytes in Lease. Python children
+after exec are outside that result. This does not prove delivery to a
+live conversation or public package tool dispatch.

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <unistd.h>
+#include <sys/file.h>
 namespace pkg = pal::native_v1::config::packages;
 using namespace pkg::job;
 namespace fs = std::filesystem;
@@ -91,36 +92,123 @@ struct Harness {
   mutable std::vector<pkg::Outcome> replies;
   mutable std::vector<pkg::Failure> failures;
   mutable std::vector<Json> notices;
-  mutable rt::Done complete;
+  mutable lane::PrepareDone complete;
   mutable std::string id;
   mutable int starts{}, stops{};
+  bool refuse_retry{};
   void fire(std::uint64_t timer, TimerDisposition reason = TimerDisposition::due) {
     auto handle = timers.extract(timer);
     assert(!handle.empty() && handle.mapped()({timer, reason}) == ReceiptDelivery::delivered);
   }
   void drain() { assert(uv_run(&loop, UV_RUN_DEFAULT) == 0); }
 };
+static rt::Ports harness_ports(lease::access::shared_access<Harness const> env) {
+  return {[env](auto port, auto query, auto active, auto done) {
+            return lane::submit_read(env->loop, std::move(port), env->root, std::move(query), std::move(active), std::move(done));
+          },
+          [env](auto port, auto write, auto done) { return lane::submit_write(env->loop, std::move(port), env->root, std::move(write), std::move(done)); },
+          [env](std::uint64_t ms, ReceiptSink<TimerReceipt> callback) {
+            assert(ms > 0 && ms <= 5000);
+            if(ms == 100 && env->refuse_retry) return CacheTimerAdmission{Enqueue::full, 0};
+            auto timer = ++env->next;
+            env->timers.emplace(timer, std::move(callback));
+            return CacheTimerAdmission{Enqueue::queued, timer};
+          },
+          [env](std::uint64_t timer) { return env->timers.contains(timer); },
+          [env](pkg::Failure failure) { env->failures.push_back(std::move(failure)); },
+          {}};
+}
+static Json contention_test(std::string root, pkg::Distribution dist, std::string name) {
+  Harness h{};
+  h.root = std::move(root);
+  assert(uv_loop_init(&h.loop) == 0);
+  auto env = lease::access::make_ro(std::as_const(h));
+  rt::Service service(harness_ports(env));
+  auto receive = [env](pkg::Outcome result) { env->replies.push_back(std::move(result)); };
+  auto prepare = [env, dist](auto port, Prepare op, std::stop_token stop, lane::PrepareDone done) {
+    ++env->starts;
+    return lane::submit_prepare(env->loop, std::move(port), {env->root, std::move(op), dist, stop}, std::move(done));
+  };
+  auto notify = [env](Notify notice) -> std::optional<pkg::Failure> {
+    env->notices.push_back(std::move(notice.record));
+    return {};
+  };
+  std::error_code ec;
+  fs::create_directories(h.root + "/packages", ec);
+  assert(!ec);
+  int lock = ::open((h.root + "/packages/.install.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  assert(lock >= 0 && !::flock(lock, LOCK_EX | LOCK_NB));
+  Prepare op{name, pkg::Kind::builtin};
+  assert(service.prepare(op, 25, prepare, notify, receive) == Enqueue::queued);
+  h.drain();
+  assert(h.starts == 1 && h.timers.size() == 2 && h.replies.empty());
+  h.fire(1);
+  h.drain();
+  auto handle = std::get<Json>(h.replies.at(0));
+  assert(handle["status"] == "running" && handle["notification"] == "scheduled");
+  service.inspect({handle["job_id"].get<std::string>()}, 5000, receive);
+  assert(service.prepare(op, 25, prepare, notify, receive) == Enqueue::full);
+  h.fire(2);
+  h.drain();
+  assert(h.starts == 2 && h.replies.size() == 1 && h.timers.size() == 2);
+  assert(!::flock(lock, LOCK_UN));
+  h.fire(4);
+  h.drain();
+  assert(h.starts == 3 && h.replies.size() == 2 && h.notices.size() == 1);
+  auto terminal = std::get<Json>(h.replies.at(1))["jobs"].at(0);
+  assert(terminal["job_id"] == handle["job_id"] && terminal["status"] == "ready" && terminal["notification"] == "queued");
+  assert(h.notices.at(0)["job_id"] == terminal["job_id"] && h.notices.at(0)["result"] == terminal["result"]);
+  h.fire(3, TimerDisposition::cancelled);
+  assert(!service.busy());
+  // Even with the same errno as contention, a hook failure after the
+  // lock was acquired must never be replayed.
+  auto after_start = [env](auto, Prepare, std::stop_token, lane::PrepareDone done) {
+    ++env->starts;
+    env->complete = std::move(done);
+    return Enqueue::queued;
+  };
+  assert(service.prepare(op, 1000, after_start, {}, receive) == Enqueue::queued);
+  h.drain();
+  auto first = h.complete;
+  first(pkg::InstallBusy{});
+  h.fire(6);
+  first(Json::object());
+  assert(h.failures.size() == 1 && h.starts == 5);
+  h.complete(pkg::Failure{"hook already started", EWOULDBLOCK});
+  h.drain();
+  assert(std::get<Json>(h.replies.at(2))["system"] == EWOULDBLOCK && h.timers.size() == 1);
+  h.fire(5, TimerDisposition::cancelled);
+  h.complete = {};
+  assert(!service.busy());
+  assert(!::flock(lock, LOCK_EX | LOCK_NB));
+  h.refuse_retry = true;
+  assert(service.prepare(op, 500, prepare, {}, receive) == Enqueue::queued);
+  h.drain();
+  assert(std::get<Json>(h.replies.at(3))["error"] == "package lock retry unavailable");
+  h.fire(7, TimerDisposition::cancelled);
+  h.refuse_retry = false;
+  assert(!service.busy());
+  assert(service.prepare(op, 500, prepare, {}, receive) == Enqueue::queued);
+  h.drain();
+  assert(h.starts == 7 && h.timers.size() == 2);
+  service.stop();
+  h.drain();
+  assert(service.busy() && std::get<Json>(h.replies.at(4))["system"] == ECANCELED);
+  h.fire(9);
+  assert(service.busy() && h.starts == 7);
+  h.fire(8, TimerDisposition::cancelled);
+  assert(!service.busy() && h.notices.size() == 1 && h.timers.empty());
+  assert(!::close(lock) && !uv_loop_close(&h.loop));
+  return terminal;
+}
 static void runtime_test(std::string root) {
   Harness h{};
   h.root = std::move(root);
   assert(uv_loop_init(&h.loop) == 0);
   auto env = lease::access::make_ro(std::as_const(h));
-  rt::Service service(
-      {[env](auto port, auto query, auto active, auto done) {
-         return lane::submit_read(env->loop, std::move(port), env->root, std::move(query), std::move(active), std::move(done));
-       },
-       [env](auto port, auto write, auto done) { return lane::submit_write(env->loop, std::move(port), env->root, std::move(write), std::move(done)); },
-       [env](std::uint64_t ms, ReceiptSink<TimerReceipt> callback) {
-         assert(ms > 0 && ms <= 5000);
-         auto timer = ++env->next;
-         env->timers.emplace(timer, std::move(callback));
-         return CacheTimerAdmission{Enqueue::queued, timer};
-       },
-       [env](std::uint64_t timer) { return env->timers.contains(timer); },
-       [env](pkg::Failure failure) { env->failures.push_back(std::move(failure)); },
-       {}});
+  rt::Service service(harness_ports(env));
   rt::Request request{Prepare{"sample", pkg::Kind::builtin}, 100,
-                      [env](Launch launch, rt::Done done) {
+                      [env](Launch launch, lane::PrepareDone done) {
                         ++env->starts;
                         env->id = launch.id;
                         env->complete = std::move(done);
@@ -303,6 +391,11 @@ static void hooked(std::string root, pkg::Distribution dist, std::string name, b
   std::cout << result.dump() << '\n';
 }
 int main(int argc, char** argv) {
+  if(argc == 6 && std::string_view(argv[1]) == "contention") {
+    auto result = contention_test(argv[2], {argv[3], argv[4]}, argv[5]);
+    std::cout << result.dump() << '\n';
+    return 0;
+  }
   if(argc == 7 && std::string_view(argv[1]) == "hook") {
     std::string_view mode = argv[6];
     hooked(argv[2], {argv[3], argv[4], mode == "timeout" ? 500u : 10000u}, argv[5], mode == "cancel");
@@ -327,6 +420,11 @@ int main(int argc, char** argv) {
   }
   prepare_test(root);
   runtime_test(root);
+  auto fixture = root + "/fixture";
+  std::error_code fixture_error;
+  assert(fs::create_directories(fixture + "/pal/plugins_builtin/sample", fixture_error));
+  std::ofstream(fixture + "/pal/plugins_builtin/sample/plugin.toml") << "plugin_id='sample'\nversion='1'";
+  contention_test(root + "/contention", {"/fixture/python", fixture}, "sample");
   unsigned serial = 0;
   for(int timing : {0, 1, 2})
     for(bool fail : {false, true})

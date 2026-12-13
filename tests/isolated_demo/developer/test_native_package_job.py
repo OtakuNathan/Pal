@@ -205,3 +205,14 @@ def test_hook_process_receipts(build, tmp_path):
         else:
             assert "exit 1" in result["error"]
             assert ("hook check raised" if mode == "exception" else "missing dependency") in result["error"]
+
+
+def test_installed_prepare_survives_lock_contention(build, tmp_path):
+    command = [build / "native_package_job_driver", "contention", tmp_path, sys.executable,
+               _installed_source(), "sqlite_vec_l3"]
+    job = json.loads(subprocess.check_output(command, text=True, timeout=30))
+    record = json.loads((tmp_path / "packages/records/builtin-sqlite_vec_l3.json").read_text())
+    assert job["status"] == "ready" and job["notification"] == "queued"
+    assert record["verify_result"]["sqlite_vec_version"]
+    assert job["result"] == record
+    assert job == json.loads((tmp_path / "packages/jobs" / f"{job['job_id']}.json").read_text())
