@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
-import os
 from concurrent.futures import Future
 import signal
 import threading
@@ -43,7 +42,10 @@ from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptP
 from pal.shared import EventKind, SourceKind
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
-if "PAL_NATIVE_SINK_REFERENCE_ROOT" in os.environ:
+from reference_dependency import load_dependency, verified_legacy_revision
+
+LEGACY_REVISION = verified_legacy_revision()
+if LEGACY_REVISION is not None:
     # The child has already authenticated the legacy source. Never load
     # the current checkout's fixture to repair a missing pinned import.
     from pal.core.capabilities import register_with_core as register_core_capabilities
@@ -60,7 +62,6 @@ else:
     from tests.legacy_host.runtime import PalCore
 
 from reference_arguments import ReferenceArguments
-from reference_dependency import load_dependency
 from reference_endpoints import (
     EndpointError,
     OfflineDeliveryEndpoint,
@@ -243,7 +244,7 @@ class ReferenceSession:
         history.protect(snapshot)
         # Existing restore normalizes an in-flight resident turn to interrupted;
         # it never resumes that continuation.
-        if "PAL_NATIVE_SINK_REFERENCE_ROOT" in os.environ:
+        if LEGACY_REVISION is not None:
             from pal.runtime_app import _interrupt_active_resident_turns as interrupt_active_resident_turns
         else:
             from pal.core.runtime_state import interrupt_active_resident_turns

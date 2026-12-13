@@ -13,8 +13,12 @@ are the original experiment revision `8ad7788c` and production legacy
 revision, clean source tree and imported package location. It records the
 full revision on stderr. The restore step uses that revision's own
 `runtime_app` helper. An unavailable or mismatched source fails the run.
-Without the variable the child uses the configured Python environment,
-which does not demonstrate independent legacy parity.
+Only the child launcher selects the source. Importing ReferenceSession
+directly in a checkout test uses the local fixture even when its parent
+environment carries a path intended for child processes. The child checks
+the loaded assembly against the verified revision before reporting it.
+Without the variable the child uses the checkout fixture, which does not
+demonstrate independent legacy parity.
 
 The embedded effect adapter keeps its own import path. The two interpreters
 can therefore have different prompt instructions and tool names. Neither

@@ -19,12 +19,22 @@ from types import ModuleType
 _EXPERIMENT_ROOT = Path(__file__).resolve().parent.parent
 
 
+# Importing a local fixture must not select a checkout from ambient env.
+# Only the reference entry point authenticates a source before assembly.
+_verified_revision: str | None = None
+
+
+def verified_legacy_revision() -> str | None:
+    return _verified_revision
+
+
 class ReferenceDependencyError(RuntimeError):
     """A required public dependency module is unavailable."""
 
 
 def select_legacy_source(root: Path) -> str:
     """Load only an explicitly selected, clean reference checkout in the child."""
+    global _verified_revision
     source = root.resolve() / "src"
     if not (source / "pal/runtime_app.py").is_file():
         raise ReferenceDependencyError("legacy reference checkout is missing runtime_app")
@@ -45,10 +55,14 @@ def select_legacy_source(root: Path) -> str:
     } or dirty:
         raise ReferenceDependencyError("legacy reference requires an unmodified pinned source tree")
     sys.path.insert(0, str(source))
-    import pal
+    try:
+        import pal
+    finally:
+        sys.path.remove(str(source))
 
     if Path(pal.__file__).resolve().parent != source / "pal":
         raise ReferenceDependencyError("legacy reference loaded from another checkout")
+    _verified_revision = revision
     return revision
 
 

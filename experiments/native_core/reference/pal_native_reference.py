@@ -97,9 +97,9 @@ def main(argv: Sequence[str]) -> int:
         arguments = parse_arguments(argv)
         _verify_package(arguments.package, arguments.sha256)
         resume = _resume_from_cut(arguments)
+        revision = None
         if "PAL_NATIVE_SINK_REFERENCE_ROOT" in os.environ:
             revision = select_legacy_source(Path(os.environ["PAL_NATIVE_SINK_REFERENCE_ROOT"]))
-            _diagnose(f"legacy reference revision {revision}")
         corpus = load_dependency("pal_native_corpus")
         evidence_module = load_dependency("pal_native_evidence")
         # The resident assembly is heavy and has no effect on invalid input: import
@@ -107,7 +107,11 @@ def main(argv: Sequence[str]) -> int:
         from reference_endpoints import EndpointError
         from reference_evidence import EvidenceSession
         from reference_fixture import FixtureCorrelationError, FixtureStreams
-        from reference_resident import ReferenceRunError, ReferenceSession
+        from reference_resident import LEGACY_REVISION, ReferenceRunError, ReferenceSession
+        if LEGACY_REVISION != revision:
+            raise ReferenceDependencyError("reference resident was loaded with another source")
+        if revision is not None:
+            _diagnose(f"legacy reference revision {revision}")
         from reference_schedule import ScheduleError
     except (ReferenceInputError, ReferenceDependencyError) as error:
         _diagnose(str(error))
