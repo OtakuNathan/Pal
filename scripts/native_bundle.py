@@ -103,8 +103,15 @@ if not callable(metadata.ArtifactReadRepository) or not callable(metadata.Artifa
 spec = importlib.util.spec_from_file_location("_pal_execution_approval", sys.argv[3])
 approval = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(approval)
-if approval.EXECUTION_APPROVAL_VERSION != 1 or not callable(approval.ExecutionApproval):
+if approval.EXECUTION_APPROVAL_VERSION != 2 or not callable(approval.ExecutionApproval):
     raise SystemExit("incompatible execution approval contract")
+import time
+permit = approval.ExecutionApproval("bundle", "probe", time.time() + 30)
+nonce = permit.identity()
+if not nonce or permit.remaining() <= 0 or permit.settle(nonce, "bundle", "probe", 2) != 2:
+    raise SystemExit("execution approval settlement failed")
+if permit.settle(nonce, "bundle", "probe", 1) != 0:
+    raise SystemExit("execution approval replay accepted")
 """
     subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so",
                     prefix / "lib/pal-native/_pal_artifact_metadata.so",
