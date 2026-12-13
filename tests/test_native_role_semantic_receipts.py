@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import pytest
 
-from pal.bunshin.semantic_receipts import PortableSemanticReceiptGuard, bind_native_semantic_receipt_factory
+from tests.legacy_host.role.semantic_receipts import PortableSemanticReceiptGuard, bind_native_semantic_receipt_factory
 from pal.llm.transport_contracts import LLMTransportError
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
@@ -100,7 +100,7 @@ def test_semantic_legacy_acceptance_uses_exact_request_id(guard):
 
 @pytest.fixture(params=["portable", "native"])
 def auxiliary_factory(request, native_module):
-    from pal.bunshin.semantic_receipts import PortableSemanticAuxiliaryGuard, bind_native_semantic_auxiliary_factory
+    from tests.legacy_host.role.semantic_receipts import PortableSemanticAuxiliaryGuard, bind_native_semantic_auxiliary_factory
     return (PortableSemanticAuxiliaryGuard if request.param == "portable"
             else bind_native_semantic_auxiliary_factory(native_module))
 

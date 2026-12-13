@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from pal.bunshin.semantic_identity import NativeSemanticIdentityPolicy, semantic_role_scope
+from tests.legacy_host.role.semantic_identity import NativeSemanticIdentityPolicy, semantic_role_scope
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from tests.test_model_switch import endpoint
 from tests.test_native_live_bridge import native_module  # noqa: F401

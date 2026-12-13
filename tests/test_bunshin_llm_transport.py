@@ -212,7 +212,7 @@ class BunshinLLMTransportTests(unittest.TestCase):
                     await asyncio.to_thread(lambda: list(proxy._client.stream_sync(
                         "llm_transport_stream", {**params, "operation": "input_tokens"})))
                 self.assertEqual(len(capture.requests), 2)
-                from pal.bunshin.llm_admission import authorize_role_request
+                from tests.legacy_host.role.llm_admission import authorize_role_request
                 _, generation = authorize_role_request(
                     {"preferred_endpoint_id": endpoint.endpoint_id},
                     {**params, "payload": {**body, "max_output_tokens": 64, "store": True},
@@ -221,7 +221,7 @@ class BunshinLLMTransportTests(unittest.TestCase):
                 self.assertNotIn("store", generation.extra_body)
                 from dataclasses import replace
                 from pal.llm.endpoint_spec import LLMEndpointSpec
-                from pal.bunshin.llm_admission import _validate_auxiliary_operation
+                from tests.legacy_host.role.llm_admission import _validate_auxiliary_operation
                 gemini = replace(LLMEndpointSpec.from_value(endpoint),
                     endpoint_id="google-gemini-4-hydrogen", provider="google",
                     model_id="gemini-4-hydrogen", wire_shape="gemini_interactions",

@@ -8,7 +8,7 @@ import pytest
 
 from pal.bunshin.catalog import BunshinCatalogService
 from pal.bunshin.contracts import ActionEnvelope, AggregateType
-from pal.bunshin.llm_admission import authorize_role_request
+from tests.legacy_host.role.llm_admission import authorize_role_request
 from pal.bunshin.orchestration import BunshinOutboxProcessor
 from pal.bunshin.profiles import BunshinProfileRegistry, resolve_pinned_bunshin_pack
 from pal.bunshin.semantic_orchestration.role_inputs import _role_mode_profile_payload

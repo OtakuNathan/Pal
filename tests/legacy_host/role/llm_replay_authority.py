@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from pal.bunshin.checkpoint import AgentSessionCheckpointError, open_agent_session_checkpoint
-from pal.bunshin.llm_proxy import LLMProxyError
+from tests.legacy_host.role.llm_proxy import LLMProxyError
 from pal.bunshin.paths import role_session_attempt_directory
 from pal.foundation.native_contracts import bind_native_factory
 from pal.llm.ir import LLMMessageIR, MessageRole

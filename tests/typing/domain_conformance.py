@@ -81,7 +81,7 @@ from tests.legacy_host.timers import TimerHandle, TimerScope
 from pal.llm.settings_contracts import RuntimeSettingsPort, ModelSelectionSettingsPort
 from pal.llm.repository import RuntimeSettingRepository, RuntimeSettingSnapshot
 from pal.llm.native_settings import NativeRuntimeSettingsRepository
-from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
+from tests.legacy_host.role.native_role_settings import NativeRoleSettingsSnapshot
 
 
 def timer_conformance(handle: TimerHandle, scope: TimerScope, settings: RuntimeSettingRepository) -> None:

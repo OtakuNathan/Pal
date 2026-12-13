@@ -6,8 +6,8 @@ import json
 import pytest
 
 from pal.bunshin.checkpoint import seal_agent_session_checkpoint
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.llm_replay_authority import selected_checkpoint_replays
+from tests.legacy_host.role.llm_proxy import LLMProxyError
+from tests.legacy_host.role.llm_replay_authority import selected_checkpoint_replays
 from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope, TextPartIR, WireShape
 from pal.llm.serde import message_to_payload
 from pal.memory.persistence.contracts import RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
@@ -91,7 +91,7 @@ def _managed_selected(selected, root):
 
 def test_native_selected_checkpoint_replay_uses_exact_managed_file_without_portable_open(selected, tmp_path, native_module, monkeypatch):
     from pathlib import Path
-    from pal.bunshin import llm_replay_authority as module
+    from tests.legacy_host.role import llm_replay_authority as module
     path, pack, assistant = _managed_selected(selected, tmp_path)
     expected = selected_checkpoint_replays(tmp_path, "session", pack)
     assert expected == (assistant,)
@@ -121,7 +121,7 @@ def test_native_selected_checkpoint_replay_uses_exact_managed_file_without_porta
 
 @pytest.mark.parametrize("change", ["digest", "workflow", "stage", "fence", "path", "attempt", "changed", "symlink", "authentication"])
 def test_native_selected_checkpoint_replay_refusals_are_explicit(selected, tmp_path, native_module, change):
-    from pal.bunshin.llm_replay_authority import NativeCheckpointReplayObserver
+    from tests.legacy_host.role.llm_replay_authority import NativeCheckpointReplayObserver
     path, pack, _ = _managed_selected(selected, tmp_path)
     binding = pack["agent_session"]
     attempt = "attempt/fixture"
@@ -155,7 +155,7 @@ def test_native_selected_checkpoint_replay_refusals_are_explicit(selected, tmp_p
 
 def test_selected_manager_binds_native_checkpoint_replay_source(selected, tmp_path, native_module, monkeypatch):
     import asyncio
-    from pal.bunshin import llm_replay_authority as module
+    from tests.legacy_host.role import llm_replay_authority as module
     from pal.bunshin.manager import BunshinCatalogService
     from tests.legacy_broker_manager import LegacyBrokerManager
     from pal.foundation import PalV2Database
@@ -190,7 +190,7 @@ def test_selected_manager_binds_native_checkpoint_replay_source(selected, tmp_pa
 
 def test_native_checkpoint_replay_preserves_wide_values_and_refuses_invalid_history(selected, tmp_path, native_module):
     from pal.bunshin.checkpoint import open_agent_session_checkpoint
-    from pal.bunshin.llm_replay_authority import NativeCheckpointReplayObserver
+    from tests.legacy_host.role.llm_replay_authority import NativeCheckpointReplayObserver
     path, pack, _ = _managed_selected(selected, tmp_path)
     private = open_agent_session_checkpoint(tmp_path, json.loads(path.read_bytes()), read_only=True)
     turns = private["runtime_snapshot"]["modules"]["memory"]["payload"]["l1_turns"]

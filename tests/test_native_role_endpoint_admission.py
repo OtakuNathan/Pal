@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.bunshin import llm_admission
+from tests.legacy_host.role import llm_admission
 from pal.bunshin.llm_output_budget import with_role_output_budget
-from pal.bunshin.native_role_endpoint_admission import NativeRoleEndpointAdmission
-from pal.bunshin.native_role_endpoint_view import NativeRoleOutputProjection
-from pal.bunshin.semantic_identity import NativeSemanticIdentityPolicy
+from tests.legacy_host.role.native_role_endpoint_admission import NativeRoleEndpointAdmission
+from tests.legacy_host.role.native_role_endpoint_view import NativeRoleOutputProjection
+from tests.legacy_host.role.semantic_identity import NativeSemanticIdentityPolicy
 from pal.llm.compaction import native_origin
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from tests.test_model_switch import endpoint

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol, cast
 
-from pal.bunshin.llm_proxy import LLMProxyError
+from tests.legacy_host.role.llm_proxy import LLMProxyError
 from pal.foundation.native_contracts import bind_native_factory
 
 # Legacy interprocess semantic RPC vocabulary. Native in-process generation

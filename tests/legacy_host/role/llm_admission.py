@@ -6,11 +6,11 @@ from collections.abc import Mapping
 from typing import Any, Protocol
 
 from pal.bunshin.llm_output_budget import with_role_output_budget
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.semantic_identity import PORTABLE_IDENTITY_POLICY, SemanticIdentityPolicy, semantic_role_scope as semantic_role_scope
-from pal.bunshin.semantic_request_policy import (PORTABLE_REQUEST_POLICY, SemanticRequestPolicy,
+from tests.legacy_host.role.llm_proxy import LLMProxyError
+from tests.legacy_host.role.semantic_identity import PORTABLE_IDENTITY_POLICY, SemanticIdentityPolicy, semantic_role_scope as semantic_role_scope
+from tests.legacy_host.role.semantic_request_policy import (PORTABLE_REQUEST_POLICY, SemanticRequestPolicy,
     SemanticOperation as SemanticOperation, bounded_transport_timeout as _bounded_transport_timeout)
-from pal.bunshin.semantic_metadata import PORTABLE_METADATA_POLICY, SemanticMetadataPolicy
+from tests.legacy_host.role.semantic_metadata import PORTABLE_METADATA_POLICY, SemanticMetadataPolicy
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.context_budget import counting_shape, count_payload
 from pal.llm.model_adapter import supports_native_compaction

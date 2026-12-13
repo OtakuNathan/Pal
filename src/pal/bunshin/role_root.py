@@ -135,7 +135,7 @@ class RoleRootBusy(RuntimeError):
 
 
 def role_endpoint(pack_metadata: Mapping[str, Any]) -> LLMEndpointSpec:
-    """The endpoint a role's run uses, by the Manager's own rule (`llm_admission`).
+    """Resolve the endpoint and output budget when issuing a role root.
 
     The assignment's preferred endpoint, else the active one; enabled; with the
     role's output budget in place of the endpoint's.

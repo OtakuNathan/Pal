@@ -301,8 +301,8 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
         pytest.skip("local sidecar socket unavailable")
     import importlib
     import sys
-    stable_names = ("pal.bunshin", "pal.bunshin.native_role_settings", "pal.bunshin.native_role_endpoint_view",
-                    "pal.bunshin.native_role_model_data", "pal.bunshin.llm_proxy", "pal.bunshin.contracts")
+    stable_names = ("pal.bunshin", "pal.bunshin.contracts", "pal.bunshin.role_root",
+                    "pal.bunshin.llm_output_budget", "pal.bunshin.native_role_attempt")
     stable = {name: importlib.import_module(name) for name in stable_names}
     wizard = WizardService()
     provisioned = wizard.provision_stub_runtime(tmp_path)

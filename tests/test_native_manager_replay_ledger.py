@@ -6,8 +6,8 @@ from threading import Thread
 
 import pytest
 
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.manager_replay_ledger import ReplayLedger
+from tests.legacy_host.role.llm_proxy import LLMProxyError
+from tests.legacy_host.role.manager_replay_ledger import ReplayLedger
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 

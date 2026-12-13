@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
-from pal.bunshin.llm_proxy import LLMProxyError
+from tests.legacy_host.role.llm_proxy import LLMProxyError
 from pal.llm.context_budget import counting_shape
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import LLMRequestIR

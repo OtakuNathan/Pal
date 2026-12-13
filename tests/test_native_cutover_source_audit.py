@@ -123,6 +123,20 @@ def test_retired_role_composition_cannot_reappear_unnoticed(tmp_path, monkeypatc
     assert [item.path for item in result.blockers] == ["src/pal/bunshin/runner_components/runtime_build.py"]
 
 
+def test_role_broker_fixtures_cannot_ship_again(tmp_path, monkeypatch):
+    _fixture(tmp_path, monkeypatch, "def compose_runtime(): pass")
+    fixtures = Path(__file__).parent / "legacy_host/role"
+    names = {p.name for p in fixtures.glob("*.py") if p.name != "__init__.py"}
+    assert {"llm_proxy.py", "native_role_model_data.py", "semantic_request_policy.py"} <= names
+    target = tmp_path / "src/pal/bunshin"
+    target.mkdir()
+    for name in names:
+        (target / name).touch()
+    assert {item.path for item in audit.audit_sources(tmp_path).blockers} == {
+        f"src/pal/bunshin/{name}" for name in names
+    }
+
+
 def test_retired_mixed_host_cannot_reappear_unnoticed(tmp_path, monkeypatch):
     _fixture(tmp_path, monkeypatch, "def compose_runtime(): pass")
     paths = ["src/pal/bootstrap/service.py", "src/pal/runtime_app.py", "src/pal/core/native_host.py",

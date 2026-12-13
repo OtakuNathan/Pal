@@ -26,7 +26,7 @@ from pal.llm.shapes.base import _JSONFrame
 from pal.llm.attempts import LLMAttemptResult
 from pal.foundation.workers import join_owned_task
 from pal.foundation.sidecar import pack_sidecar_message
-from pal.bunshin.llm_proxy import LLMProxyError
+from tests.legacy_host.role.llm_proxy import LLMProxyError
 from pal.llm.usage import LLMUsageLedger
 from pal.llm.native_usage import NativeUsageLedger
 from pal.shared.json_values import thaw_json

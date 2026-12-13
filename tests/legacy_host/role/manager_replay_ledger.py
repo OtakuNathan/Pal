@@ -5,8 +5,8 @@ from collections.abc import Iterable
 from enum import IntEnum
 from typing import Protocol, cast
 
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.manager_replay_proofs import ReplayProofCodec
+from tests.legacy_host.role.llm_proxy import LLMProxyError
+from tests.legacy_host.role.manager_replay_proofs import ReplayProofCodec
 from pal.llm.ir import LLMMessageIR, ReplayEnvelope
 from pal.foundation.native_contracts import bind_native_factory
 

@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.bunshin.llm_admission import SemanticOperation, authorize_role_semantic_request
+from tests.legacy_host.role.llm_admission import SemanticOperation, authorize_role_semantic_request
 from pal.bunshin.llm_output_budget import with_role_output_budget
-from pal.bunshin.llm_proxy import LLMProxyError
+from tests.legacy_host.role.llm_proxy import LLMProxyError
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR
 from pal.llm.serde import request_to_payload
@@ -15,7 +15,7 @@ from tests.test_model_switch import endpoint
 
 @pytest.fixture
 def admission(monkeypatch):
-    import pal.bunshin.llm_admission as subject
+    import tests.legacy_host.role.llm_admission as subject
 
     configured = endpoint("bound", "gpt-6.2-sol", provider="openai", wire_shape="openai_response",
                           base_url="https://api.openai.com/v1", max_output_tokens=1024)

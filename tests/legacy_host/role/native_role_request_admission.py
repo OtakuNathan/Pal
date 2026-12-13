@@ -5,8 +5,8 @@ from collections.abc import Callable, Mapping
 from enum import IntEnum
 from typing import Any, Protocol, cast
 
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.semantic_request_policy import SemanticOperation, SemanticOptions
+from tests.legacy_host.role.llm_proxy import LLMProxyError
+from tests.legacy_host.role.semantic_request_policy import SemanticOperation, SemanticOptions
 from pal.foundation.native_contracts import bind_native_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import LLMRequestIR

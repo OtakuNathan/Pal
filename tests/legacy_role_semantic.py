@@ -16,12 +16,12 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Protocol
 
-from pal.bunshin.llm_admission import RoleSemanticRequest, SemanticOperation, authorize_role_semantic_request
-from pal.bunshin.native_role_model_data import NativeManagerModelData
-from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot
-from pal.bunshin.manager_replay_ledger import ReplayLedger
-from pal.bunshin.manager_replay_proofs import compact_replay_value
-from pal.bunshin.llm_proxy import LLMProxyError
+from tests.legacy_host.role.llm_admission import RoleSemanticRequest, SemanticOperation, authorize_role_semantic_request
+from tests.legacy_host.role.native_role_model_data import NativeManagerModelData
+from tests.legacy_host.role.native_role_settings import NativeRoleSettingsSnapshot
+from tests.legacy_host.role.manager_replay_ledger import ReplayLedger
+from tests.legacy_host.role.manager_replay_proofs import compact_replay_value
+from tests.legacy_host.role.llm_proxy import LLMProxyError
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.attempts import LLMAttemptResult
@@ -31,9 +31,9 @@ from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted, NativeRoutePolicy
 from pal.llm.request_contracts import RequestSubmission
-from pal.bunshin.semantic_identity import SemanticIdentityPolicy
-from pal.bunshin.native_role_request_admission import NativeSemanticRequestPolicy
-from pal.bunshin.semantic_metadata import NativeSemanticMetadataPolicy, SemanticMetadataPolicy
+from tests.legacy_host.role.semantic_identity import SemanticIdentityPolicy
+from tests.legacy_host.role.native_role_request_admission import NativeSemanticRequestPolicy
+from tests.legacy_host.role.semantic_metadata import NativeSemanticMetadataPolicy, SemanticMetadataPolicy
 from pal.llm.runtime import LLMRuntime
 from pal.llm.serde import part_to_payload, response_to_payload
 from pal.llm.transport_contracts import LLMStreamControl
@@ -101,7 +101,7 @@ class NativeSemanticBroker:
         from pal.core.runtime_config import RuntimeConfig
         from pal.llm.native_model_invocation import NativeProjectionBridge
         from pal.llm.native_model_service import NativeModelHost
-        from pal.bunshin.native_role_endpoint_view import NativeRoleEndpointResolver
+        from tests.legacy_host.role.native_role_endpoint_view import NativeRoleEndpointResolver
         from pal.llm.transport import DirectEndpointTransport
 
         extension = load_native_extension()

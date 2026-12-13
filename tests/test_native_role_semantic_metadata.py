@@ -3,8 +3,8 @@ import random
 
 import pytest
 
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.semantic_metadata import (
+from tests.legacy_host.role.llm_proxy import LLMProxyError
+from tests.legacy_host.role.semantic_metadata import (
     NativeSemanticMetadataPolicy, PORTABLE_METADATA_POLICY, _LEGACY_REQUEST_FIELDS, _ROLE_LOCAL_REQUEST,
 )
 from tests.test_native_live_bridge import native_module  # noqa: F401

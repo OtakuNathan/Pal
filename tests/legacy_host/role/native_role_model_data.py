@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory, require_native_version
-from pal.bunshin.native_role_settings import NativeRoleSettingsSnapshot, bind_role_settings
-from pal.bunshin.native_role_endpoint_admission import NativeRoleEndpointAdmission
-from pal.bunshin.native_role_endpoint_view import NativeRoleOutputProjection, bind_role_endpoint_view
-from pal.bunshin.semantic_identity import NativeSemanticIdentityPolicy
-from pal.bunshin.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
+from tests.legacy_host.role.native_role_settings import NativeRoleSettingsSnapshot, bind_role_settings
+from tests.legacy_host.role.native_role_endpoint_admission import NativeRoleEndpointAdmission
+from tests.legacy_host.role.native_role_endpoint_view import NativeRoleOutputProjection, bind_role_endpoint_view
+from tests.legacy_host.role.semantic_identity import NativeSemanticIdentityPolicy
+from tests.legacy_host.role.semantic_receipts import bind_native_semantic_receipt_factory, bind_native_semantic_auxiliary_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_route_identity import NativeRouteIdentity

@@ -307,6 +307,10 @@ Health reports `llm_model_service=native_role_v1`. The historical
 `--native-model-service` flag requires native checkpoint authentication
 and Memory source checks, reported separately as `native_memory_checks`.
 A client requiring this profile checks both fields at startup and reuse.
+The old Manager model broker, semantic admission and replay adapters live
+only in `tests/legacy_host/role/`. The historical test transport uses
+them to exercise the previous wire contract. The installed Manager uses
+`role_root`, `role_model_front` and `native_role_attempt`.
 Old v2/v3 model streams receive one unsupported terminal with
 `provider_started=false`. Retired usage receipts are refused after authorization.
 

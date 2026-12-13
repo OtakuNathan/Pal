@@ -5,9 +5,9 @@ from copy import deepcopy
 
 import pytest
 
-from pal.bunshin.llm_admission import authorize_role_semantic_request
-from pal.bunshin.native_role_request_admission import NativeSemanticRequestPolicy
-from pal.bunshin.semantic_request_policy import PORTABLE_REQUEST_POLICY
+from tests.legacy_host.role.llm_admission import authorize_role_semantic_request
+from tests.legacy_host.role.native_role_request_admission import NativeSemanticRequestPolicy
+from tests.legacy_host.role.semantic_request_policy import PORTABLE_REQUEST_POLICY
 from pal.llm.endpoint_components import compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.native_model_invocation import native_binding_policy
@@ -118,8 +118,8 @@ def test_selected_manager_auxiliary_admission_uses_exact_native_model_policy(nat
     """Admit local value commands only; never send to the configured provider."""
     import asyncio
     from tests.legacy_broker_manager import LegacyBrokerManager
-    from pal.bunshin.llm_proxy import LLMProxyError
-    from pal.bunshin.semantic_request_policy import PortableSemanticRequestPolicy, SemanticOperation
+    from tests.legacy_host.role.llm_proxy import LLMProxyError
+    from tests.legacy_host.role.semantic_request_policy import PortableSemanticRequestPolicy, SemanticOperation
     from pal.foundation import PalV2Database
     from pal.llm.endpoint_spec import endpoint_spec_fingerprint
     from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR

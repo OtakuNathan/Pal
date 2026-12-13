@@ -8,8 +8,8 @@ from random import Random
 
 import pytest
 
-from pal.bunshin.manager_replay_ledger import ReplayLedger
-from pal.bunshin.manager_replay_proofs import ReplayProofCodec, compact_replay_value
+from tests.legacy_host.role.manager_replay_ledger import ReplayLedger
+from tests.legacy_host.role.manager_replay_proofs import ReplayProofCodec, compact_replay_value
 from pal.llm.compaction import NATIVE_WINDOW_KEY
 from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, ReplayEnvelope, TextPartIR, WireShape
 from pal.llm.serde import message_to_payload

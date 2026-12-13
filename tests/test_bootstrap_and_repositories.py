@@ -1096,8 +1096,8 @@ class PalV2BootstrapTests(unittest.TestCase):
 
             # Contracts are resident/process-library identities, not a
             # generation-owned implementation cache.
-            from pal.bunshin import native_role_settings, native_role_endpoint_view, llm_proxy
-            stable_modules = (native_role_settings, native_role_endpoint_view, llm_proxy)
+            from pal.bunshin import contracts, llm_output_budget, role_root
+            stable_modules = (contracts, llm_output_budget, role_root)
             probe_name = "pal.bunshin.capabilities.__pal_hot_reload_probe__"
             sys.modules[probe_name] = types.ModuleType(probe_name)
 

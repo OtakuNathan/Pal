@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV, LLM_SEMANTIC_STREAM_METHOD, LLM_TRANSPORT_STREAM_METHOD
-from pal.bunshin.llm_admission import authorize_role_request
+from tests.legacy_host.role.llm_admission import authorize_role_request
 from pal.bunshin.manager import BunshinManager
-from pal.bunshin.llm_replay_authority import NativeCheckpointReplayObserver, portable_checkpoint_replays
+from tests.legacy_host.role.llm_replay_authority import NativeCheckpointReplayObserver, portable_checkpoint_replays
 from pal.llm.native_usage import NativeUsageLedger
 from tests.legacy_role_semantic import NativeSemanticBroker
 from tests.legacy_role_wire import LLMProxy, serve_llm_stream

@@ -5,9 +5,9 @@ from collections.abc import Mapping
 from enum import IntEnum
 from typing import Any, Protocol, cast
 
-from pal.bunshin.llm_proxy import LLMProxyError
-from pal.bunshin.native_role_endpoint_view import NativeRoleOutputProjection
-from pal.bunshin.semantic_identity import NativeSemanticIdentityPolicy
+from tests.legacy_host.role.llm_proxy import LLMProxyError
+from tests.legacy_host.role.native_role_endpoint_view import NativeRoleOutputProjection
+from tests.legacy_host.role.semantic_identity import NativeSemanticIdentityPolicy
 from pal.foundation.native_contracts import bind_native_factory
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.native_route_identity import route_origin_fields

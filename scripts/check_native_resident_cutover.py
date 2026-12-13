@@ -188,7 +188,13 @@ def audit_sources(root: Path) -> SourceAudit:
             blockers.append(Finding("0/6", path, "<module>", Path(retired).stem, 1,
                                     "Retired mixed-host implementation reappeared in the production package."))
 
-    for retired in ("runner_components/runtime_build.py", "llm_semantic_proxy.py", "llm_semantic_client.py", "llm_transport.py"):
+    for retired in (
+        "runner_components/runtime_build.py", "llm_semantic_proxy.py", "llm_semantic_client.py", "llm_transport.py",
+        "llm_admission.py", "llm_proxy.py", "llm_replay_authority.py", "manager_replay_ledger.py",
+        "manager_replay_proofs.py", "native_role_endpoint_admission.py", "native_role_endpoint_view.py",
+        "native_role_model_data.py", "native_role_request_admission.py", "native_role_settings.py",
+        "semantic_identity.py", "semantic_metadata.py", "semantic_receipts.py", "semantic_request_policy.py",
+    ):
         path = "src/pal/bunshin/" + retired
         if (root / path).exists():
             blockers.append(Finding("6", path, "<module>", Path(retired).stem, 1,
