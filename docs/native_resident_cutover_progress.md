@@ -25748,3 +25748,25 @@ UUID follow the UUID mapping. The audit does not compare all turn metadata.
 The focused provider and receipt suite passed 36 tests, including eight
 new mutation cases. This supplemental check leaves the 13 raw failures
 and the prompt policy differences in the observable comparison intact.
+
+### Private CPython 3.13 dependency acceptance
+
+Recipe 1a45306c built a separate local distribution for the 9db19e9b
+bundle. See docs/native_plugin_memcheck.md for hashes, supported ABI and
+the retained standalone Python probe discrepancy. The developer checks
+passed four builder tests. The hash-locked install passed pip check and
+Pydantic's core version check. Under build/cutover-ci-9db19e9b/private2/
+the local results were as follows.
+
+| Record | Result |
+| --- | --- |
+| plugins.xml | 115 passed across facade, checklist, builtin tools and plugin management and controls |
+| legacy.xml | 25 independent installed comparisons and two transitional mixed checks passed |
+| memcheck.xml and vg/ | Both installed failure-window workloads passed with zero reported errors |
+| dialogue.xml and dialogue.json | 104 turns with matching transcript and checkpoint sequence 312 |
+
+The dialogue run overlapped the independent comparison and had 19 legacy
+and 13 native direct tools. Use it for behavior verification only.
+The private wheel does not change the default dependency graph. No
+four-batch rerun or change to the 13 strict failures is claimed. The
+public-wheel Memcheck failure remains reproducible. No deployment.
