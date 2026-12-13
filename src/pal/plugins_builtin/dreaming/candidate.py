@@ -48,7 +48,7 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     config = DreamingConfig(**json.loads(attempt.captured))
     storage = MemoryStorage(root)
     pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session,
-                                validator=image.validate, classifier=image.classify, enrich=image.enrich, cache=image)
+                                validator=image.validate, classifier=image.classify, enrich=image.enrich, cache=image, policy=image)
     binding = (source, "sqlite_vec_l3")
     diagnostics = []
     with closing(open_dreaming_candidate(storage, source, embedding)) as provider:

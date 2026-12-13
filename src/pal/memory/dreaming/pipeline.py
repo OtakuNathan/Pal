@@ -76,9 +76,37 @@ def enrich_result(cluster, result):
     return result
 
 
+class _PortablePolicy:
+    def __init__(self, validate):
+        self.validate = validate
+
+    @staticmethod
+    def endpoint_policy(facts, output):
+        order = ("low", "off", "minimal", "medium", "high", "xhigh", "max")
+        return next((level for level in order if level in facts.thinking_levels), None), min(output, facts.max_output_tokens or output)
+
+    @staticmethod
+    def fits(request, estimated, overhead, limit):
+        total = (len(request.system) + len(request.user)) / 2 if estimated is None else estimated
+        material = len(request.user) / 2 if estimated is None else max(0, estimated - overhead) + 32
+        return material <= limit and total <= request.policy.max_output_tokens * 0.5
+
+    def validate_batch(self, batch, results):
+        by_id = {item.cluster_id: item for item in results}
+        if len(by_id) != len(results) or set(by_id) != {item.cluster_id for item in batch}:
+            raise ValueError("batch must return each supplied cluster exactly once")
+        for cluster in batch:
+            self.validate(cluster, by_id[cluster.cluster_id])
+
+    @staticmethod
+    def approved(review):
+        return review.approved and not review.issues
+
+
 class DreamingPipeline:
     def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None,
-                 validator=validate_result, classifier=classify, enrich=enrich_result, cache=None):
+                 validator=validate_result, classifier=classify, enrich=enrich_result, cache=None, policy=None):
+        self.policy = _PortablePolicy(validator) if policy is None else policy
         self.cache = cache
         self.enrich = enrich
         self.validate, self.classify = validator, classifier
@@ -87,13 +115,12 @@ class DreamingPipeline:
         self.endpoints = {"merge": endpoint, "review": config.review_endpoint_id or endpoint}
         self.models = {}
         self.thinking = {}
+        self.output_limits = {}
         for purpose, endpoint_id in self.endpoints.items():
             facts = model.capture(endpoint_id)
             self.models[purpose] = facts
             self.endpoints[purpose] = facts.endpoint_id
-            # Prefer low reasoning independently of interactive settings.
-            order = ("low", "off", "minimal", "medium", "high", "xhigh", "max")
-            self.thinking[purpose] = next((level for level in order if level in facts.thinking_levels), None)
+            self.thinking[purpose], self.output_limits[purpose] = self.policy.endpoint_policy(facts, config.output_tokens)
         identities = {key: json.loads(value.configuration_json) for key, value in self.models.items()}
         self.config_fingerprint = content_hash({"config": asdict(config), "algorithm_version": "merge_tree_v3", "models": identities,
             "endpoints": self.endpoints, "thinking": self.thinking, "prompts": [COMMON_PROMPT, FACT_PROMPT, CASE_PROMPT, REVIEW_PROMPT],
@@ -155,7 +182,7 @@ class DreamingPipeline:
         if correction:
             prompt += "\nPrevious output was invalid. Correct this structural error: " + correction
         facts = self.models[purpose]
-        output = min(self.config.output_tokens, facts.max_output_tokens or self.config.output_tokens)
+        output = self.output_limits[purpose]
         return IsolatedTextRequest(facts, self.scope, "memory_dreaming_" + purpose,
                                    prompt, json.dumps(payload, ensure_ascii=False),
                                    TextPolicy(output, self.thinking[purpose], self.config.request_timeout_seconds))
@@ -165,27 +192,15 @@ class DreamingPipeline:
         return await self._fits_request(request, kind=kind, review=review)
 
     async def _fits_request(self, request: IsolatedTextRequest, *, kind, review):
-        total_tokens = (len(request.system) + len(request.user)) / 2
-        material_tokens = len(request.user) / 2
-        output_budget = request.policy.max_output_tokens
         advice = await self.model.measure(request)
         if not advice.ready:
             return False
         estimated = advice.estimated_input_tokens
-        if estimated is not None:
-            total_tokens = int(estimated)
-            key = (kind, review)
-            if key not in self._input_overhead:
-                empty = await self.model.measure(self._request({}, kind=kind, review=review))
-                self._input_overhead[key] = empty.estimated_input_tokens or 0
-            material_tokens = max(0, int(estimated) - self._input_overhead[key]) + 32
-        if material_tokens > self.config.input_tokens:
-            return False
-        # Include instructions/schema and, for review, both originals and the
-        # candidate. Reserve room for reasoning and faithful output expansion.
-        if total_tokens > output_budget * 0.5:
-            return False
-        return True
+        key = (kind, review)
+        if estimated is not None and key not in self._input_overhead:
+            empty = await self.model.measure(self._request({}, kind=kind, review=review))
+            self._input_overhead[key] = empty.estimated_input_tokens or 0
+        return self.policy.fits(request, estimated, self._input_overhead.get(key, 0), self.config.input_tokens)
 
     async def _generate(self, payload, *, kind, review=False, correction=""):
         self.assert_configuration()
@@ -216,11 +231,8 @@ class DreamingPipeline:
             text = await self._generate(payload, kind=batch[0].kind, correction=error)
             try:
                 output = BatchResult.model_validate_json(text)
+                self.policy.validate_batch(batch, output.clusters)
                 by_id = {item.cluster_id: item for item in output.clusters}
-                if len(by_id) != len(output.clusters) or set(by_id) != {item.cluster_id for item in batch}:
-                    raise ValueError("batch must return each supplied cluster exactly once")
-                for cluster in batch:
-                    self.validate(cluster, by_id[cluster.cluster_id])
                 break
             except ValueError as exc:
                 # Only structural errors cause correction calls. Provider
@@ -310,7 +322,7 @@ class DreamingPipeline:
                                 correction = exception_reason(exc)
                         if review_record is not None:
                             review_record = review.model_dump()
-                            if not review.approved or review.issues:
+                            if not self.policy.approved(review):
                                 result = keep_result(cluster, "Independent review did not confirm a faithful duplicate merge")
                 if review_record is not None:
                     self._save(cluster, result, review_record)

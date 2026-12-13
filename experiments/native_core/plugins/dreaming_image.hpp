@@ -19,7 +19,11 @@ enum class Action : std::uint32_t {
   merge = 14,
   snapshot = 15,
   enqueue = 16,
-  verify = 17
+  verify = 17,
+  policy = 18,
+  fits = 19,
+  batch = 20,
+  review = 21
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {

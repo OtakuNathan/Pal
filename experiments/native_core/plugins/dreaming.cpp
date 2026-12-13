@@ -6,6 +6,7 @@
 #include "dreaming_image.hpp"
 #include "pal_native/text_trim.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <set>
 #include <map>
 namespace pal::native_v1::dreaming {
@@ -71,6 +72,66 @@ static Receipt apply_review(J input) noexcept {
   for(size_t i = 0; i < ids->size(); ++i) replacements[i]["new_ref"] = std::move((*ids)[i]);
   return {Status::ok, replacements.dump()};
 }
+static Receipt transform(Action, J) noexcept;
+static Receipt model_policy(Action action, J input) noexcept {
+  using Count = std::uint64_t;
+  auto number = [&](const char* key) { return input.contains(key) && input[key].is_number_unsigned(); };
+  auto decision = [](bool yes) { return Receipt{Status::ok, yes ? "true" : "false"}; };
+  if(action == Action::policy) {
+    auto& levels = input["levels"];
+    if(!levels.is_array() || !number("output") || input["output"] == 0 || !(input["limit"].is_null() || number("limit")))
+      return invalid("invalid dreaming endpoint policy");
+    for(auto const& value : levels)
+      if(!value.is_string()) return invalid("invalid reasoning level");
+    J thinking = nullptr;
+    for(auto level : {"low", "off", "minimal", "medium", "high", "xhigh", "max"})
+      if(std::find(levels.begin(), levels.end(), level) != levels.end()) {
+        thinking = level;
+        break;
+      }
+    auto output = input["output"].get<Count>();
+    if(number("limit") && input["limit"] != 0) output = std::min(output, input["limit"].get<Count>());
+    return {Status::ok, J{{"thinking", thinking}, {"output", output}}.dump()};
+  }
+  if(action == Action::fits) {
+    if(!number("input") || !number("output") || !number("overhead") || !number("user") || !number("system")) return invalid("invalid dreaming token budget");
+    auto material = input["input"].get<Count>(), output = input["output"].get<Count>();
+    if(input["estimated"].is_null()) {
+      // Character estimates are half tokens. Compare in doubled units to
+      // preserve odd lengths and avoid rounding at the exact limit.
+      auto user = input["user"].get<Count>(), system = input["system"].get<Count>();
+      return decision(user <= output && system <= output - user && user / 2 + user % 2 <= material);
+    }
+    if(!number("estimated")) return invalid("invalid dreaming token estimate");
+    auto total = input["estimated"].get<Count>(), overhead = input["overhead"].get<Count>();
+    return decision(total <= output / 2 && material >= 32 && total - std::min(total, overhead) <= material - 32);
+  }
+  if(action == Action::review) {
+    if(!input["approved"].is_boolean() || !input["issues"].is_array()) return invalid("invalid independent review");
+    for(auto const& issue : input["issues"])
+      if(!issue.is_string()) return invalid("invalid review issue");
+    return decision(input["approved"].get<bool>() && input["issues"].empty());
+  }
+  auto& clusters = input["clusters"];
+  auto& results = input["results"];
+  if(!clusters.is_array() || clusters.empty() || !results.is_array() || clusters.size() != results.size())
+    return invalid("batch must return each supplied cluster exactly once");
+  std::map<std::string, J> indexed;
+  for(auto& result : results) {
+    auto id = str(result, "cluster_id");
+    if(id.empty() || !indexed.emplace(std::move(id), std::move(result)).second) return invalid("batch must return each supplied cluster exactly once");
+  }
+  for(auto& cluster : clusters) {
+    auto match = indexed.extract(str(cluster, "cluster_id"));
+    if(match.empty()) return invalid("batch must return each supplied cluster exactly once");
+    J row = J::object();
+    row["cluster"] = std::move(cluster);
+    row["result"] = std::move(match.mapped());
+    auto validation = transform(Action::validate, std::move(row));
+    if(validation.status != Status::ok) return validation;
+  }
+  return {Status::ok, {}};
+}
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
@@ -82,6 +143,10 @@ static Receipt invoke(Action action, std::string body) noexcept {
   if(action == Action::discover) return neighbors::discover_all(std::move(input));
   if(action == Action::seed) return plan::seed(std::move(input));
   if(action == Action::tree) return plan::tree(std::move(input));
+  if(action == Action::policy || action == Action::fits || action == Action::batch || action == Action::review) return model_policy(action, std::move(input));
+  return transform(action, std::move(input));
+}
+static Receipt transform(Action action, J input) noexcept {
   auto cluster = field(input, "cluster");
   auto kind = str(cluster, "kind");
   auto members = field(cluster, "members");

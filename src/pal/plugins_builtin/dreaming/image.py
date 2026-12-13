@@ -9,8 +9,9 @@ from pal.foundation.workers import run_worker
 from pal.memory.contracts import L3CommitRequest
 from pal.memory.dreaming.catalog import ReviewAttempt
 from pal.memory.dreaming.clustering import Cluster, semantic_document
-from pal.memory.dreaming.contracts import ClusterResult
+from pal.memory.dreaming.contracts import ClusterResult, ReviewResult
 from pal.native_launch import installed_executable
+from pal.shared.isolated_text import IsolatedTextRequest, TextEndpoint
 from pal.shared.text_search import archive_terms_facet, normalize_search_text
 
 
@@ -28,6 +29,24 @@ class DreamingImage:
 
     def close(self) -> None:
         self._invoke(0, "")
+
+    def endpoint_policy(self, facts: TextEndpoint, output: int) -> tuple[str | None, int]:
+        request = {"levels": facts.thinking_levels, "output": output, "limit": facts.max_output_tokens}
+        plan = json.loads(self._invoke(18, json.dumps(request)))
+        return plan["thinking"], plan["output"]
+
+    def fits(self, request: IsolatedTextRequest, estimated: int | None, overhead: int, limit: int) -> bool:
+        facts = {"input": limit, "output": request.policy.max_output_tokens, "estimated": estimated,
+                 "overhead": overhead, "user": len(request.user), "system": len(request.system)}
+        return json.loads(self._invoke(19, json.dumps(facts)))
+
+    def validate_batch(self, batch: list[Cluster], results: list[ClusterResult]) -> None:
+        request = {"clusters": [self._group(item, None)["cluster"] for item in batch],
+                   "results": [item.model_dump() for item in results]}
+        self._invoke(20, json.dumps(request, ensure_ascii=False, allow_nan=False))
+
+    def approved(self, review: ReviewResult) -> bool:
+        return json.loads(self._invoke(21, review.model_dump_json()))
 
     def validate(self, cluster: Cluster, result: ClusterResult) -> None:
         self._invoke(1, self._request(cluster, result))

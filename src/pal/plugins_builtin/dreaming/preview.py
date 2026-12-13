@@ -78,7 +78,7 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     storage.migrate(snapshot)
     storage.inherit_deletions(source)
     pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session,
-                                validator=image.validate, classifier=image.classify, enrich=image.enrich, cache=image)
+                                validator=image.validate, classifier=image.classify, enrich=image.enrich, cache=image, policy=image)
     changes = []
     with closing(open_dreaming_preview(storage)) as provider:
         repo = provider.repository

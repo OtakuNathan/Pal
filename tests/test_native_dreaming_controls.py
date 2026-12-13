@@ -799,3 +799,32 @@ def test_dreaming_merge_atomic_revision_and_private_boundary(tmp_path, attempt_i
             assert item["new_ref"] in repo.list_fts_term_candidates(["词条"], limit=4)
     with closing(storage.open(read_only=True)) as reader:
         assert all(reader.get_document(row["document_id"]) == row for row in rows)
+
+
+def test_native_dreaming_model_policy(attempt_image):
+    from pal.memory.dreaming.clustering import Cluster
+    from pal.memory.dreaming.contracts import ClusterResult, ReviewResult
+    from pal.shared.isolated_text import IsolatedTextRequest, TextEndpoint, TextPolicy
+
+    image = attempt_image
+    endpoint = TextEndpoint("local", 100, ("high", "minimal", "off"), "{}")
+    assert image.endpoint_policy(endpoint, 200) == ("off", 100)
+    assert image.endpoint_policy(TextEndpoint("other", None, (), "{}"), 77) == (None, 77)
+    request = IsolatedTextRequest(endpoint, "private", "review", "s"*9, "中"*91, TextPolicy(100, None, 30))
+    assert image.fits(request, None, 0, 46)
+    assert not image.fits(request, None, 0, 45)
+    assert image.fits(request, 50, 20, 62)
+    assert not image.fits(request, 50, 20, 61)
+    assert not image.fits(request, 51, 20, 99)
+    assert image.fits(request, 10, 20, 32)
+    assert not image.fits(request, 10, 20, 31)
+    assert image.approved(ReviewResult(approved=True, issues=[]))
+    assert not image.approved(ReviewResult(approved=True, issues=["conflict"]))
+    assert not image.approved(ReviewResult(approved=False, issues=[]))
+    batch = [Cluster(key, "fact", (dict(document_id=key, document_kind="fact", scope="global"),))
+             for key in ("a", "b")]
+    a, b = [ClusterResult(cluster_id=key, keep_refs=[key], merges=[]) for key in ("a", "b")]
+    image.validate_batch(batch, [b, a])
+    for invalid in ([a], [b, b], [a, b.model_copy(update={"keep_refs": ["a"]})]):
+        with pytest.raises(ValueError):
+            image.validate_batch(batch, invalid)
