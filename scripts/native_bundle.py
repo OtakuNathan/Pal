@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import zipfile
 
 
 def digest(path: Path) -> str:
@@ -21,7 +22,32 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def inventory(prefix: Path, wheel: Path) -> dict:
+def dependency_hashes(directory: Path) -> dict[str, str]:
+    """Only explicit wheel inputs are eligible. Never resolve from a wheelhouse."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("invalid native dependency directory")
+    result = {}
+    for path in sorted(directory.iterdir()):
+        if (path.is_symlink() or not path.is_file() or path.suffix != ".whl"
+                or path.name.startswith(".") or not zipfile.is_zipfile(path)):
+            raise ValueError(f"invalid native dependency wheel: {path}")
+        result[path.name] = digest(path)
+    if not result:
+        raise ValueError("empty native dependency directory")
+    return result
+
+
+def stage_dependencies(source: Path, bundle: Path) -> None:
+    hashes = dependency_hashes(source)
+    target = bundle / "dependencies"
+    target.mkdir()
+    for name in hashes:
+        shutil.copyfile(source / name, target / name)
+    if dependency_hashes(target) != hashes:
+        raise ValueError("native dependencies changed during staging")
+
+
+def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) -> dict:
     binary = prefix / "bin/pal-native"
     libraries = prefix / "lib/pal-native"
     if binary.is_symlink() or not binary.is_file():
@@ -44,7 +70,10 @@ def inventory(prefix: Path, wheel: Path) -> dict:
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():
             raise ValueError(f"missing native image: {image}")
-    return {"schema": 1, "system": platform.system(), "machine": platform.machine(),
+    pins: dict[str, dict[str, str]] = {}
+    if dependencies is not None and (dependencies.exists() or dependencies.is_symlink()):
+        pins["dependencies"] = dependency_hashes(dependencies)
+    return {**pins, "schema": 1, "system": platform.system(), "machine": platform.machine(),
             "python_abi": sysconfig.get_config_var("SOABI"), "wheel": wheel.name,
             "wheel_sha256": digest(wheel), "files": files}
 
@@ -77,7 +106,7 @@ if not callable(metadata.ArtifactReadRepository) or not callable(metadata.Artifa
                    check=True, timeout=30)
 
 
-def stage(build: Path, bundle: Path, wheel: Path) -> None:
+def stage(build: Path, bundle: Path, wheel: Path, *, wheels: Path | None = None) -> None:
     config = {}
     for line in (build / "CMakeCache.txt").read_text().splitlines():
         if line.startswith(("PAL_NATIVE_", "CMAKE_BUILD_TYPE:", "CMAKE_HOME_DIRECTORY:")):
@@ -100,7 +129,9 @@ def stage(build: Path, bundle: Path, wheel: Path) -> None:
     prefix = bundle / "native"
     prefix.mkdir()
     subprocess.run(["cmake", "--install", build, "--component", "NativeBootstrap", "--prefix", prefix], check=True)
-    manifest = inventory(prefix, wheel)
+    if wheels is not None:
+        stage_dependencies(wheels, bundle)
+    manifest = inventory(prefix, wheel, dependencies=bundle / "dependencies")
     check_commands(prefix)
     (bundle / "native.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     shutil.copy2(__file__, bundle / "native_bundle.py")
@@ -112,16 +143,36 @@ def stage(build: Path, bundle: Path, wheel: Path) -> None:
     installer.write_text(source_text.replace("\nnative_bundle=0\n", "\nnative_bundle=1\n"))
 
 
+def verify_install_receipts(destination: Path, pins: dict[str, str]) -> None:
+    """Require pip's direct wheel receipts from the destination interpreter."""
+    probe = """
+from importlib.metadata import distributions
+import json, sys
+from pathlib import Path
+for dist in distributions():
+    receipt = dist.read_text("direct_url.json")
+    if receipt and Path(dist.locate_file("")).resolve().is_relative_to(Path(sys.prefix).resolve()):
+        archive = json.loads(receipt).get("archive_info", {})
+        print(archive.get("hashes", {}).get("sha256", ""))
+"""
+    receipts = subprocess.check_output([destination / "bin/python", "-I", "-c", probe], text=True)
+    missing = sorted(name for name, checksum in pins.items() if checksum not in receipts.splitlines())
+    if missing:
+        raise ValueError(f"missing installed native dependency receipts: {missing}")
+
+
 def verify(bundle: Path, wheel: Path, destination: Path | None = None) -> None:
     prefix = bundle / "native"
     expected = json.loads((bundle / "native.json").read_text())
-    if inventory(prefix, wheel) != expected:
+    if inventory(prefix, wheel, dependencies=bundle / "dependencies") != expected:
         raise ValueError("native bundle differs from wheel, platform, Python ABI or file inventory")
     check_commands(prefix)
     if destination is not None:
+        if "dependencies" in expected:
+            verify_install_receipts(destination, expected["dependencies"])
         shutil.copytree(prefix / "lib/pal-native", destination / "lib/pal-native", symlinks=True)
         shutil.copy2(prefix / "bin/pal-native", destination / "bin/pal-native")
-        if inventory(destination, wheel) != expected:
+        if inventory(destination, wheel, dependencies=bundle / "dependencies") != expected:
             raise ValueError("installed native files differ from release")
         check_commands(destination)
 
@@ -131,11 +182,14 @@ def main() -> None:
     parser.add_argument("bundle", type=Path)
     parser.add_argument("wheel", type=Path)
     action = parser.add_mutually_exclusive_group()
+    parser.add_argument("--dependency-wheels", type=Path)
     action.add_argument("--build", type=Path)
     action.add_argument("--install", type=Path)
     args = parser.parse_args()
+    if args.dependency_wheels and not args.build:
+        parser.error("--dependency-wheels requires --build")
     if args.build:
-        stage(args.build, args.bundle, args.wheel)
+        stage(args.build, args.bundle, args.wheel, wheels=args.dependency_wheels)
     else:
         verify(args.bundle, args.wheel, args.install)
 

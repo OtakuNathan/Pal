@@ -16,6 +16,14 @@ if [[ -n "${PAL_NATIVE_RELEASE_BUILD:-}" && "${PAL_BUILD_NATIVE:-}" == "1" ]]; t
   echo "The transitional extension wheel is incompatible with a standalone release." >&2
   exit 1
 fi
+native_args=(--build "${PAL_NATIVE_RELEASE_BUILD:-}")
+if [[ -n "${PAL_NATIVE_RELEASE_WHEELS:-}" ]]; then
+  if [[ -z "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
+    echo "PAL_NATIVE_RELEASE_WHEELS requires PAL_NATIVE_RELEASE_BUILD." >&2
+    exit 1
+  fi
+  native_args+=(--dependency-wheels "$PAL_NATIVE_RELEASE_WHEELS")
+fi
 mkdir -p "$dist_dir"
 # CMake artifacts, dependency pins and detached oracle checkouts share build/.
 # Give setuptools a private source tree so a failed wheel build leaves them intact.
@@ -482,7 +490,7 @@ for provider_wheel in "$provider_dist_dir"/pal_channel_provider_*.whl; do
   install -m 0644 "$provider_wheel" "$install_bundle_dir/providers/$(basename "$provider_wheel")"
 done
 if [[ -n "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
-  "$python_bin" -I "$repo_root/scripts/native_bundle.py" "$install_bundle_dir" "$wheel_path" --build "$PAL_NATIVE_RELEASE_BUILD"
+  "$python_bin" -I "$repo_root/scripts/native_bundle.py" "$install_bundle_dir" "$wheel_path" "${native_args[@]}"
 fi
 tar -czf "$install_bundle_path" -C "$install_bundle_dir" .
 rm -rf "$install_bundle_dir"

@@ -108,7 +108,15 @@ whole archive. The installer checks file hashes, platform, Python ABI and
 the executable before replacing a virtual environment. The hashes detect
 accidental changes. Use a trusted archive.
 
-Without that variable the build remains wheel-only and needs a separate
+For a private native bundle, optionally set `PAL_NATIVE_RELEASE_WHEELS`
+to a dedicated directory containing only the reviewed dependency wheels
+for this platform. Each wheel is a required direct pip input. The bundle
+records their SHA-256 hashes, checks the complete set before stopping
+a service and verifies pip installation receipts in the new environment.
+Other dependencies still use the configured resolver. Keep private builds
+out of public releases. See the [private Memcheck recipe](docs/native_plugin_memcheck.md).
+
+Without `PAL_NATIVE_RELEASE_BUILD` the build remains wheel-only and needs a separate
 `NativeBootstrap` install. The transitional `PAL_BUILD_NATIVE=1` wheel is
 reserved for differential testing. Packaging does not activate a service.
 
