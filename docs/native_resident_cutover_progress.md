@@ -25867,3 +25867,31 @@ defe88df… executable, reported zero errors and losses, and retained
 to 9,190,944 bytes. Hardware I-cache counters were unavailable because
 perf was absent. This focused run does not replace full release gates
 or change the strict differential verdicts. No service was activated.
+
+### Hardware counter follow-up on df70b1b2
+
+On the Ryzen 5 7640HS with perf 6.12.121, two separate GNU 14.2
+Release builds of native_round_benchmark used the same dependency pins
+and differed in PAL_NATIVE_LEASE_CHECKING. Only the collector needed
+privileges. The workload ran as the regular user on CPU 2. After warmup,
+16 pairs alternated order. All 64 prefix checks retained the base batch.
+The medians below use the driver's internal 50,000-update timers for each
+prefix and grouped user-mode counters for the whole process including
+setup, initial JSON import and teardown.
+
+| Measurement | ON | OFF |
+| --- | ---: | ---: |
+| 100 messages, microseconds per update | 0.580 | 0.418 |
+| 10,000 messages, microseconds per update | 0.555 | 0.409 |
+| Instructions, millions | 1,800 | 1,370 |
+| Cycles, millions | 601 | 432 |
+| AMD ic_tag_hit_miss miss/access ratio | 22.32% | 19.85% |
+| Combined driver and IR .text bytes | 552,323 | 538,715 |
+
+Both binaries used -O3. ON adds -UNDEBUG, which also enables assertions
+outside Lease. Separate cycle profiles found pthread mutex samples in
+the checked run only. This single-thread workload cannot establish
+contention or attribute the entire delta to mutex calls. The cost of
+updating the suffix remained similar across both prefix sizes. These
+figures do not measure end-to-end latency. The release retains checking.
+Raw data is under build/cutover-ci-df70b1b2/perf-ab/.
