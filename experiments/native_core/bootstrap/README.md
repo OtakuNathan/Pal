@@ -4057,3 +4057,18 @@ integer tokens. The optional structured IR field cannot represent
 these values, so the document is carried once as tool content under
 the ordinary output and snapshot policy. Errors retain a separate
 structured receipt. The generic IR numeric contract is unchanged.
+
+### Authorized memory batch retries
+
+The indirect `commit_memory_candidates` action accepts an exact batch ID.
+The model has no review route or decision input. The human control owns
+approval. Both enter the same review coordinator on the FF storage worker
+and retain the admitted provider and producer bindings until completion.
+The coordinator checks for a durable provider receipt before a retry and
+checks the digest before a fresh submission. Only the admitted Bunshin
+verifier can validate a task source.
+
+A completed batch returns counts, references and public receipts. Neither
+the draft nor the raw provider payload is a tool result. A failed settlement
+after provider submission returns unknown effect and reconcile_first.
+The next call reads the durable receipt before considering a new write.

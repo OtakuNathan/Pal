@@ -38,6 +38,7 @@ struct OpenResult {
   std::string text;
   std::optional<channel::InteractiveCard> card{};
   std::optional<ReviewBinding> binding{};
+  std::optional<CommitReply> commit{};
 };
 struct OpenJob {
   uv_loop_t* loop;
@@ -46,22 +47,64 @@ struct OpenJob {
   channel::UserRoute route;
   std::unique_ptr<ReviewProviderOperation> provider;
   std::unique_ptr<ReviewSourceOperation> source;
+  bool commit_only = false;
 };
 OpenResult absent(std::string batch) { return {OpenCode::ok, batch.empty() ? "No pending memory proposals." : "Memory review batch not found."}; }
 bool absent_path(std::filesystem::file_status status, std::error_code error) noexcept {
   return status.type() == std::filesystem::file_type::not_found && (!error || error == std::errc::no_such_file_or_directory);
 }
+std::optional<std::string> present_commit(s::State state) {
+  auto const& result = state.value.at("result");
+  if(!s::field(result, "references", Json::value_t::array) || !result.contains("accepted") || !result.at("accepted").is_number_unsigned() ||
+     !result.contains("skipped") || !result.at("skipped").is_number_unsigned())
+    return {};
+  Json visible{{"status", "ok"}, {"references", result.at("references")}, {"accepted", result.at("accepted")}, {"skipped", result.at("skipped")}};
+  for(auto const& ref : visible.at("references"))
+    if(!ref.is_string()) return {};
+  if(state.provider_result_json) {
+    auto provider = s::parsed(*state.provider_result_json);
+    if(!provider || !provider->is_object() || provider->value("status", Json{}) != "ok" || !s::field(*provider, "results", Json::value_t::array)) return {};
+    auto render = [](Json item, std::string action) -> std::optional<std::string> {
+      if(!item.is_object() || item.value("status", Json{}) != "ok") return {};
+      std::string text = "Memory " + action + " result:\nstatus: ok";
+      if(action == "commit") {
+        if(!s::field(item, "document_id", Json::value_t::string)) return {};
+        text += "\nmem_ref: " + item.at("document_id").get<std::string>();
+      }
+      if(s::field(item, "metadata", Json::value_t::object)) {
+        auto const& meta = item.at("metadata");
+        for(auto key : {"replayed", "deduplicated", "deleted", "forgotten", "changed", "no_changes"})
+          if(meta.contains(key)) text += "\n" + std::string(key) + ": " + (memory::proposal::truthy(meta.at(key)) ? "True" : "False");
+      }
+      return text;
+    };
+    auto batch = render(*provider, "batch");
+    if(!batch) return {};
+    visible["provider_receipt"] = std::move(*batch);
+    visible["item_receipts"] = Json::array();
+    for(auto const& item : provider->at("results")) {
+      auto text = render(item, "commit");
+      if(!text) return {};
+      visible["item_receipts"].push_back(std::move(*text));
+    }
+    if(s::field(*provider, "metadata", Json::value_t::object) && provider->at("metadata").value("projection_failed", Json{}) == true)
+      visible["warning"] = "Durable write succeeded; the in-context memory projection needs refresh.";
+  }
+  return visible.dump();
+}
 OpenResult open_review(OpenJob job) {
   auto parsed = ir::parse_json(job.route.reply_target);
-  auto* target = std::get_if<Json>(&parsed);
-  if(!target || !target->is_object() || job.route.endpoint.empty() || job.route.scope.empty()) return {OpenCode::refused, "Native review route unavailable."};
-  // A private native socket is scoped to its runtime owner. External
-  // conversational adapters must provide the already-authenticated
-  // chat/user identity of the existing Review owner contract.
-  if(job.route.channel != "socket") {
-    auto owner = target->find("user_id"), chat = target->find("chat_id");
-    if(owner == target->end() || chat == target->end() || !memory::proposal::truthy(*owner) || !memory::proposal::truthy(*chat))
-      return {OpenCode::refused, "Memory review requires an authenticated conversation route."};
+  if(!job.commit_only) {
+    auto* target = std::get_if<Json>(&parsed);
+    if(!target || !target->is_object() || job.route.endpoint.empty() || job.route.scope.empty()) return {OpenCode::refused, "Native review route unavailable."};
+    // A private native socket is scoped to its runtime owner. External
+    // conversational adapters must provide the already-authenticated
+    // chat/user identity of the existing Review owner contract.
+    if(job.route.channel != "socket") {
+      auto owner = target->find("user_id"), chat = target->find("chat_id");
+      if(owner == target->end() || chat == target->end() || !memory::proposal::truthy(*owner) || !memory::proposal::truthy(*chat))
+        return {OpenCode::refused, "Memory review requires an authenticated conversation route."};
+    }
   }
   namespace fs = std::filesystem;
   auto memory = fs::path(job.root) / "memory";
@@ -93,6 +136,46 @@ OpenResult open_review(OpenJob job) {
   auto initialized = store.configure({catalog.string(), false, false, true, bool(job.request.stage)});
   if(initialized.code == r::Code::missing) return absent(std::move(job.request.batch));
   if(!initialized.ok()) return {OpenCode::storage, "Native memory review catalog refused."};
+  bool unavailable = false, commit_invoked = false, commit_refused = false;
+  auto facet = [&](c::FacetRequest request) {
+    if(!job.provider) {
+      unavailable = true;
+      return c::FacetReply{c::FacetCode::unavailable, {}, {}, {}, {}, "Memory review provider receipt unavailable."};
+    }
+    if(request.kind == c::FacetKind::validate_source) {
+      // A stored source cannot select an arbitrary producer/module. Only
+      // the cold-admitted Bunshin verifier may observe this exact kind.
+      auto source = s::source_record(request.source);
+      if(!job.source || !source || source->policy.value("source_kind", Json()) != "bunshin")
+        return c::FacetReply{c::FacetCode::refused, {}, {}, {}, {}, "Memory proposal source verification unavailable."};
+      auto result = job.source->invoke(std::move(request.source));
+      return c::FacetReply{result.code, {}, {}, {}, {}, std::move(result.diagnostic)};
+    }
+    const bool commit = request.kind == c::FacetKind::commit;
+    if(commit) commit_invoked = true;
+    auto result = job.provider->invoke(std::move(request));
+    if(commit) commit_refused = result.code == c::FacetCode::refused;
+    return result;
+  };
+  if(job.commit_only) {
+    auto reply = [](CommitCode code, std::string text) { return OpenResult{OpenCode::ok, {}, {}, {}, CommitReply{code, std::move(text)}}; };
+    auto uncertain = [&] { return reply(CommitCode::uncertain, "Memory batch outcome unconfirmed. Open /memory_review before retrying."); };
+    auto receipt =
+        c::run(store, c::Command{c::Kind::commit, std::move(job.request.batch), {}, {}, {}, {}, std::move(job.timestamp), "native-authorized-commit"}, facet);
+    auto closed = store.apply(r::Close{});
+    if(!closed.status.ok() || !receipt.cleanup.ok() || !receipt.storage.ok()) return uncertain();
+    if(receipt.domain.code != s::Code::ok) {
+      if(commit_invoked && !commit_refused) return uncertain();
+      if(receipt.domain.code != s::Code::refused || unavailable) return reply(CommitCode::unavailable, "Memory review or provider receipt unavailable.");
+      return reply(CommitCode::rejected, commit_invoked ? "Memory provider refused submission." : "ValueError: " + receipt.domain.diagnostic);
+    }
+    auto state = s::decode(std::move(receipt.domain.state));
+    if(!state || state->phase != s::S::Completed) return uncertain();
+    auto visible = present_commit(std::move(*state));
+    if(!visible) return uncertain();
+    return reply(CommitCode::complete, std::move(*visible));
+  }
+  auto* target = std::get_if<Json>(&parsed);
   auto route = Json{{"endpoint_id", job.route.endpoint},
                     {"channel_kind", job.route.channel},
                     {"reply_target", std::move(*target)},
@@ -149,27 +232,6 @@ OpenResult open_review(OpenJob job) {
   }
   const auto timestamp = command.timestamp;
   const auto correlation = command.correlation;
-  bool unavailable = false, commit_invoked = false, commit_refused = false;
-  auto facet = [&](c::FacetRequest request) {
-    if(!job.provider) {
-      unavailable = true;
-      return c::FacetReply{c::FacetCode::unavailable, {}, {}, {}, {}, "Memory review provider receipt unavailable."};
-    }
-    if(request.kind == c::FacetKind::validate_source) {
-      // A stored source cannot select an arbitrary producer/module. Only
-      // the cold-admitted Bunshin verifier may observe this exact kind.
-      auto source = s::source_record(request.source);
-      if(!job.source || !source || source->policy.value("source_kind", Json()) != "bunshin")
-        return c::FacetReply{c::FacetCode::refused, {}, {}, {}, {}, "Memory proposal source verification unavailable."};
-      auto result = job.source->invoke(std::move(request.source));
-      return c::FacetReply{result.code, {}, {}, {}, {}, std::move(result.diagnostic)};
-    }
-    const bool commit = request.kind == c::FacetKind::commit;
-    if(commit) commit_invoked = true;
-    auto result = job.provider->invoke(std::move(request));
-    if(commit) commit_refused = result.code == c::FacetCode::refused;
-    return result;
-  };
   auto receipt = c::run(store, std::move(command), facet);
   bool approval_saved = false;
   if(c::ok(receipt) && submit && job.provider) {
@@ -332,21 +394,42 @@ public:
     return 0;
   }
 };
+using Completion = std::function<void(OpenResult)>;
 struct ReviewReceiver {
   using value_type = ReviewAwaitable::async_result_type;
-  LocalReviewDone* completion; // exact FF callback cell; consumed once on the owner lane
+  Completion* completion; // exact FF callback cell; consumed once on the owner lane
   void emplace(value_type&& result) noexcept {
-    auto done = std::unique_ptr<LocalReviewDone>(completion);
+    auto done = std::unique_ptr<Completion>(completion);
     OpenResult value = result.has_value() ? std::move(result.value()) : OpenResult{OpenCode::storage, "Native memory review work receipt unavailable."};
-    channel::HumanFrames frames;
-    if(value.code == OpenCode::ok) {
-      if(value.card) frames.emplace_back(std::move(*value.card));
-      else frames.emplace_back(channel::TextDelta{std::move(value.text)});
-      frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
-    } else frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, std::move(value.text)});
-    (*done)(ReviewResponse{std::move(frames), std::move(value.binding), value.code == OpenCode::ok});
+    (*done)(std::move(value));
   }
 };
+Enqueue enqueue(OpenJob job, Completion done) noexcept {
+  static constexpr auto blueprint = flux_foundry::make_blueprint<OpenJob, ReviewOpenError>() | ff_static::await_inline<ReviewAwaitable>() | flux_foundry::end();
+  auto completion = std::unique_ptr<Completion>(new(std::nothrow) Completion(std::move(done)));
+  if(!completion) return Enqueue::full;
+  ReviewReceiver receiver{completion.get()};
+  auto runner = flux_foundry::make_runner_view(blueprint, receiver);
+  // The FF receiver is nothrow-copyable, but one accepted terminal owns
+  // this unique completion cell. A non-admitted runner returns it here.
+  auto* transferred = completion.release();
+  if(!runner(std::move(job))) {
+    delete transferred;
+    return Enqueue::full;
+  }
+  return Enqueue::queued;
+}
+}
+Enqueue run_authorized_commit(uv_loop_s& loop, std::string root, std::string batch, std::unique_ptr<ReviewProviderOperation> provider,
+                              std::unique_ptr<ReviewSourceOperation> source, CommitDone done) noexcept {
+  auto now = dialogue_timestamp();
+  if(!now || !done || root.empty() || batch.empty() || batch.size() > 256 || batch.find('\0') != batch.npos) return Enqueue::invalid;
+  return enqueue(
+      OpenJob{&loop, std::move(root), std::move(*now), ReviewRequest{std::move(batch), {}, false, {}}, {}, std::move(provider), std::move(source), true},
+      [done = std::move(done)](OpenResult value) {
+        if(value.commit) done(std::move(*value.commit));
+        else done({value.code == OpenCode::ok ? CommitCode::rejected : CommitCode::unavailable, std::move(value.text)});
+      });
 }
 Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest request, channel::UserRoute route, std::unique_ptr<ReviewProviderOperation> provider,
                           std::unique_ptr<ReviewSourceOperation> source, LocalReviewDone done) noexcept {
@@ -354,18 +437,15 @@ Enqueue run_memory_review(uv_loop_s& loop, std::string root, ReviewRequest reque
   if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos ||
      (request.action && request.batch.empty()) || (request.stage && (request.action || request.batch.empty())))
     return Enqueue::invalid;
-  static constexpr auto blueprint = flux_foundry::make_blueprint<OpenJob, ReviewOpenError>() | ff_static::await_inline<ReviewAwaitable>() | flux_foundry::end();
-  auto completion = std::unique_ptr<LocalReviewDone>(new(std::nothrow) LocalReviewDone(std::move(done)));
-  if(!completion) return Enqueue::full;
-  ReviewReceiver receiver{completion.get()};
-  auto runner = flux_foundry::make_runner_view(blueprint, receiver);
-  // The FF receiver is nothrow-copyable, but one accepted terminal owns
-  // this unique completion cell. A non-admitted runner returns it here.
-  auto* transferred = completion.release();
-  if(!runner(OpenJob{&loop, std::move(root), std::move(*now), std::move(request), std::move(route), std::move(provider), std::move(source)})) {
-    delete transferred;
-    return Enqueue::full;
-  }
-  return Enqueue::queued;
+  return enqueue(OpenJob{&loop, std::move(root), std::move(*now), std::move(request), std::move(route), std::move(provider), std::move(source)},
+                 [callback = std::move(done)](OpenResult value) {
+                   channel::HumanFrames frames;
+                   if(value.code == OpenCode::ok) {
+                     if(value.card) frames.emplace_back(std::move(*value.card));
+                     else frames.emplace_back(channel::TextDelta{std::move(value.text)});
+                     frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
+                   } else frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, std::move(value.text)});
+                   callback(ReviewResponse{std::move(frames), std::move(value.binding), value.code == OpenCode::ok});
+                 });
 }
 }

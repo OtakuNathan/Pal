@@ -1,6 +1,6 @@
 """Actual CLI/socket turns with separate legacy and native checkout processes.
 
-Tool queries are read-only inventory and discovery in disposable runtimes.
+Tool queries and authorized fixture mutations run in disposable runtimes.
 No real provider, user runtime or credentials are involved.
 The release case runs the installed public CLI on a legacy-provisioned
 root. The separate mixed fixture exercises only the transitional graph.
@@ -1121,3 +1121,39 @@ def test_independent_installed_memory_history(legacy_root):
     native, = run_discovery_queries(legacy_root, cli, queries)
     assert [hit["alias"] for hit in legacy["hits"]] == [name]
     assert legacy["hits"] == native["hits"]
+
+
+def test_independent_installed_authorized_commit(legacy_root):
+    from tests.isolated_demo.developer.test_native_memory_review_control import SEED, _legacy, _provider_rows
+
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    batch = "mr_b60db4f712907164c652"
+    calls = ({"name": "commit_memory_candidates", "args": {"batch_id": batch}},) * 2
+
+    def observe(binary):
+        fixture = OperatorProvider(discovery_queries=calls, discovery_tool="call_tool")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-commit-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, binary, fixture, root)
+                if binary:
+                    prepare_native_plugins(binary, root, env, with_local_tools=True)
+                seed = SEED.replace("storage.initialize()", "storage.create_initial()").replace("'fixture-memory'", "'sqlite_vec_l3'")
+                assert _legacy(root, seed, "authorized")["own"]["batch_id"] == batch
+                run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(binary), tag="memory-commit")
+                outputs = [row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
+                           if row.get("type") == "function_call_output"]
+                assert len(outputs) == 2 and outputs[0] == outputs[1], outputs
+                assert outputs[0].startswith("Memory review batch commit:\n") and "private" not in outputs[0], outputs
+                rows = _provider_rows(root)
+                assert len(rows["receipts"]) == len(rows["facts"]) == 1
+                ref, = json.loads(outputs[0].split("\n", 1)[1])["references"]
+                assert ref.startswith("fact:") and outputs[0].count(ref) == 2
+                return json.loads(outputs[0].replace(ref, "fact:fixture").split("\n", 1)[1])
+        finally:
+            fixture.close()
+
+    assert observe(None) == observe(cli)

@@ -25081,3 +25081,30 @@ opt-in bridge build, separate from the installed executable evidence.
 No new lifecycle relation or activation. The directory audit still exits
 1 with 109 vs 111 entries. Authorized batch commit and Dreaming management
 are missing. The man_tool rename and recall description also differ.
+
+### Stage 6 — authorized Memory batch retries through installed call_tool
+
+The resident registers commit_memory_candidates under Memory. The model
+can select one batch ID. The separate human port still owns final approval.
+The FF worker runs the existing coordinator, provider receipt lookup and
+source validation, with the resident retaining the admitted binding.
+No state machine changes or new authorization mechanism.
+
+Private installation iso357 matched the built executable (build ID
+d7f6175a5667c82087fd940865c1e2eb857c193f). Six observation and commit
+tests passed, including a comparison of two calls in independent legacy
+27874658 and installed native processes, normalizing only the generated
+fact ID. Both stored one receipt and one fact. The installed fault
+fixture aborts the catalog update after provider commit. The first
+candidate had typed unknown effect but omitted the visible retry advice.
+The corrected fixture checks the model-visible failure, then verifies
+recovery without further provider mutations. Unknown, unapproved,
+digest-mismatched and extra-decision inputs never reached a new write.
+Native rejection of proven invalid inputs reports not_started. The old
+generic invalid response can report unknown even for a missing batch.
+
+23 review control tests, 15 composition, archive and mutation tests
+and 12 native CTests passed. The independent audit still exits 1.
+Both list 19 owners, with 110 native entries vs 111 legacy entries.
+manage_memory_dreaming remains missing, read_tool became man_tool,
+and recall_memory has a changed description. No deployment or full gate.

@@ -94,3 +94,63 @@ def test_native_memory_history_filters_and_rechecks_binding(plugin_inspector):
         assert ready["restored"]
         assert items(mem_ref="fact:new") == ["fact:new"]
         assert str(2**100) in read(query="pending")
+
+
+def test_authorized_commit_reconciles_lost_settlement(plugin_inspector):
+    _exercise_commit(plugin_inspector, True)
+
+
+def test_authorized_commit_requires_exact_approval(plugin_inspector):
+    _exercise_commit(plugin_inspector, False)
+
+
+def _exercise_commit(plugin_inspector, lose_settlement):
+    from tests.isolated_demo.developer.test_native_memory_review_control import SEED, _legacy, _provider_rows, _rows
+
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, memory=True):
+        staged = _legacy(root, SEED.replace("'fixture-memory'", "'sqlite_vec_l3'"), "authorized")
+        batch = staged["own"]["batch_id"]
+        before = _provider_rows(root)
+
+        def commit(key=batch, **extra):
+            raw = invoke("commit_memory_candidates", batch_id=key, **extra)
+            assert "private" not in raw and "provider_result" not in raw
+            return raw
+
+        assert "not found" in commit("unknown")
+        assert "authorization" in commit(staged["foreign"]["batch_id"])
+        assert "invalid_arguments" in commit(decision="submit")
+        catalog = root / "memory/archive.sqlite3"
+        with sqlite3.connect(catalog) as db:
+            db.execute("UPDATE memory_reviews SET state_json=json_set(state_json,'$.authorization',?) WHERE batch_id=?",
+                       ("0" * 64, batch))
+        assert "authorization" in commit()
+        assert _provider_rows(root) == before
+        with sqlite3.connect(catalog) as db:
+            db.execute("UPDATE memory_reviews SET state_json=? WHERE batch_id=?", (json.dumps(staged["own"]), batch))
+            if lose_settlement:
+                db.execute("""CREATE TRIGGER lose BEFORE UPDATE ON memory_reviews
+                           WHEN json_extract(NEW.state_json,'$.status')='completed'
+                           BEGIN SELECT RAISE(ABORT,'fixture'); END""")
+        if lose_settlement:
+            failed = commit()
+            assert "unconfirmed" in failed and "unknown" in failed and "reconcile_first" in failed
+            assert _rows(root)[batch]["status"] == "authorized"
+            committed = _provider_rows(root)
+            with sqlite3.connect(catalog) as db:
+                db.execute("DROP TRIGGER lose")
+        raw = commit()
+        value = json.loads(raw.removeprefix("Memory review batch commit:\n"))
+        assert value["accepted"] == 1 and value["skipped"] == 0 and value["status"] == "ok"
+        assert len(value["references"]) == 1 and value["references"][0].startswith("fact:")
+        if lose_settlement:
+            assert _provider_rows(root) == committed
+        else:
+            assert value["item_receipts"][0].endswith(value["references"][0])
+            committed = _provider_rows(root)
+        assert len(committed["facts"]) == len(before["facts"]) + 1
+        assert len(committed["receipts"]) == len(before["receipts"]) + 1
+        assert _rows(root)[batch]["status"] == "completed"
+        assert commit() == raw
+        assert _provider_rows(root) == committed

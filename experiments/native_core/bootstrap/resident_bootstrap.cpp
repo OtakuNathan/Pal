@@ -8,6 +8,7 @@
 #include "channel_auth.hpp"
 #include "memory_observation.hpp"
 #include "memory_history.hpp"
+#include "memory_commit.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -1907,6 +1908,8 @@ public:
           tool_options.native_tools.push_back(channel_management::auth_declaration(target));
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
+          tool_options.native_tools.push_back(memory_commit::declaration(
+              [port = callback_](std::string batch, CommitDone done) { return port->owner->commit_authorized(std::move(batch), std::move(done)); }));
           tool_options.native_tools.push_back(memory_history::declaration([port = callback_] { return port->history_binding(); }));
           tool_options.native_tools.push_back(memory_observation::declaration([port = callback_] { return port->inspect_memory(); }, root_));
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
@@ -2136,6 +2139,25 @@ public:
       return false;
     start_cold_recovery(std::move(recovery_scan), std::move(recovery_facet), std::move(generation_recovery_facet), std::move(recovery_target_refusal));
     return true;
+  }
+  Enqueue commit_authorized(std::string batch, CommitDone done) noexcept {
+    if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || swap_busy() || !done) return Enqueue::full;
+    if(review_provider_ && !review_bound()) return Enqueue::closed;
+    auto provider = review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
+    if(review_provider_ && !provider) return Enqueue::full;
+    auto source = provider && bunshin_declared_ && language_ ? language_->ports->create_bunshin_review_source(root_) : nullptr;
+    review_active_ = true;
+    auto accepted = run_authorized_commit(*configuration_loop_, root_, std::move(batch), std::move(provider), std::move(source),
+                                          [this, done = std::move(done)](CommitReply reply) {
+                                            review_active_ = false;
+                                            done(std::move(reply));
+                                            if(effect_close_deferred_) {
+                                              auto receipt = std::exchange(effect_close_deferred_, {});
+                                              join_host(std::move(*receipt));
+                                            }
+                                          });
+    if(accepted != Enqueue::queued) review_active_ = false;
+    return accepted;
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
     if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || swap_busy() || !done) return Enqueue::full;
