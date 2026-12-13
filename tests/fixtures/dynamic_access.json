@@ -375,46 +375,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/core/artifact_lease.py:_collect_message_ids:getattr(message, 'parts', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:_collect_message_ids:getattr(message, 'payload', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:_collect_message_ids:getattr(part, 'artifact_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:artifact_ids_from_l1_turns:getattr(turn, 'messages', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:touch_artifacts:getattr(context, 'port_registry', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:touch_artifacts:getattr(service, 'select', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:CompactionGate._require_lock:getattr(self._lock, 'locked', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:CompactionGate._tickets:getattr(self._state, 'compaction_tickets', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:CompactionGate.ticket_for:getattr(self._state, 'compaction_tickets', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:compaction_gate_active:getattr(state, 'compaction_tickets', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/core/core_events.py:_handler_name:getattr(handler, '__module__', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -424,10 +384,6 @@
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/core/lifecycle_owner.py:ModuleLifecycleOwnerRegistry.register_owner:getattr(owner, 'owner_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/module_lifecycle.py:ModuleLifecycle.reattach_module:getattr(owner, 'reload_module', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },

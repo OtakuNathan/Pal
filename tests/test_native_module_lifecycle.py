@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry, ModuleLifecycleOwnerResult
-from pal.core.module_lifecycle import ModuleLifecycle
+from tests.legacy_host.module_lifecycle import ModuleLifecycle
 from pal.core.module_registry import ModuleHandle, ModuleRegistry
 from tests.legacy_host.native_module_lifecycle import Action, NativeLifecycleDirectory, NativeModuleLifecycle
 from pal.shared import RuntimeStatus

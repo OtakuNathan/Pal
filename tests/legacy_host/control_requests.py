@@ -5,7 +5,8 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 from pal.control.contracts import ControlDelivery
-from pal.core.contracts import ControlScopeState, PendingControlRequest
+from pal.core.contracts import PendingControlRequest
+from tests.legacy_host.resident_state import ControlScopeState
 from pal.shared.timers import TimerHandlePort, TimerScopePort
 
 

@@ -142,7 +142,8 @@ def test_production_tree_cannot_host_another_python_resident():
 
     source = Path(__file__).resolve().parents[1] / "src" / "pal"
     violations = []
-    retired = {"PalCore", "TurnExecutor", "AgentTurnRuntime",
+    retired = {"CoreRuntimeState", "AgentTurnRuntimeState", "CompactionGate",
+               "PalCore", "TurnExecutor", "AgentTurnRuntime",
                "PalRuntimeApp", "build_runtime_app", "legacy_runtime_app", "legacy_host",
                "NativeCoreHost", "StubRuntimeHandle", "RuntimeComposer", "open_runtime"}
     for path in source.rglob("*.py"):
@@ -192,3 +193,20 @@ def test_resident_without_installed_eval_command_is_incomplete(tmp_path, monkeyp
     result = json.loads(capsys.readouterr().out)
     assert result["artifact"]["resident_run_advertised"]
     assert not result["artifact"]["tools_eval_advertised"] and not result["release_ready"]
+
+
+def test_pending_request_contract_loads_without_resident_state():
+    import sys
+
+    source = Path(__file__).resolve().parents[1] / "src"
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from pal.core import contracts
+assert contracts.PendingControlRequest.__module__ == "pal.core.contracts"
+for name in ("CoreRuntimeState", "CoreSnapshot", "ControlScopeState", "AgentTurnRuntimeState"):
+    assert not hasattr(contracts, name), name
+forbidden = {"pal.core.turn_state", "pal.core.compaction_coordinator", "tests.legacy_host"}
+assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
+"""
+    subprocess.run([sys.executable, "-I", "-c", script, str(source)], check=True, timeout=30)

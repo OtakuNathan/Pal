@@ -65,7 +65,7 @@ from pal.control.contracts import ControlPlanePort
 from pal.control.runtime_contracts import ControlRuntimePort, ControlRequestsPort, ContextChangePort
 from pal.control.service import ControlPlane
 from tests.legacy_host.control_runtime import CoreControlRuntime, ContextChange
-from pal.core.control_requests import ControlRequests
+from tests.legacy_host.control_requests import ControlRequests
 
 
 def control_conformance(plane: ControlPlane, runtime: CoreControlRuntime,

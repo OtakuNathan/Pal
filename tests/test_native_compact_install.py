@@ -254,7 +254,7 @@ def test_conversation_read_error_preserves_commit_and_timestamp_cache(native_mod
 
 
 def test_compact_reference_reads_match_portable_across_seed_and_drafts(native_module, native_root, monkeypatch):
-    from pal.core.artifact_lease import live_artifact_ids
+    from tests.legacy_host.artifact_lease import live_artifact_ids
     from tests.legacy_host.compaction_operation import current_l1_result_ids
     from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR
     from pal.shared.tool_protocol import ToolResultIR, new_tool_call

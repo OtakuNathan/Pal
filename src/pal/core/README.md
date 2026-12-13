@@ -2,8 +2,11 @@
 
 The Python ownership notes below describe the historical in-process runtime.
 The installed resident uses the independent native graph. Its Python composition
-fixtures, including the pilot selection and Python effect bridge, live under
-`tests/legacy_host/`. Keep them out of the wheel. See `../bootstrap/README.md`.
+fixtures live under `tests/legacy_host/`. Keep the historical turn executor,
+prompt compiler, compaction tickets, lifecycle and timer implementations,
+and resident state there. `pal.core.contracts` exposes `PendingControlRequest`
+for the control facade. Importing it must not initialize the Python resident
+or its state. See `../bootstrap/README.md`.
 
 Owns:
 - event main loop

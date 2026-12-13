@@ -11,7 +11,7 @@ import pytest
 
 from pal.control.contracts import ControlDelivery, ControlRoute
 from pal.core.contracts import PendingControlRequest
-from pal.core.control_requests import ControlRequests
+from tests.legacy_host.control_requests import ControlRequests
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from tests.legacy_host.native_bridge import NativeResidentBridge
 from tests.core_factory import build_context

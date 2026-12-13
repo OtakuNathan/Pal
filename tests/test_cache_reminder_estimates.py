@@ -11,7 +11,7 @@ import pytest
 from pal.control import ControlAction
 from pal.cache_reminder.presentation import cache_warm_deadline_delivery
 from pal.cache_reminder.cache_warm_deadline import CacheWarmDeadlineManager
-from pal.core.compaction_coordinator import CompactionTrigger
+from tests.legacy_host.compaction_coordinator import CompactionTrigger
 from tests.legacy_host.runtime import PalCore
 from pal.llm import cache_reminder
 from pal.llm.ir import LLMUsageIR, WireShape

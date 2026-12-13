@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, Mock
 
 from pal.control.contracts import ControlAction
 from pal.llm.compaction_engine import CompactionClockKind, CompactionRunResult
-from pal.core.compaction_coordinator import (
+from tests.legacy_host.compaction_coordinator import (
     CompactionGate,
     CompactionPhase,
     CompactionTrigger,

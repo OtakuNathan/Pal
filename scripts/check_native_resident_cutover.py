@@ -173,6 +173,8 @@ def audit_sources(root: Path) -> SourceAudit:
         "core/prompt_compiler.py", "core/prompt_debug_log.py", "core/tool_stagnation.py",
         "core/compaction_operation.py", "core/memory_maintenance.py", "core/interjection.py",
         "core/resident_control_delivery.py", "core/timers.py", "core/control_presentation.py",
+        "core/artifact_lease.py", "core/control_handler.py", "core/control_requests.py",
+        "core/module_lifecycle.py", "core/turn_state.py", "core/compaction_coordinator.py",
         "core/native_bridge.py", "core/native_control_admission.py", "core/native_control_requests.py",
         "core/native_control_transactions.py", "core/native_control_view.py", "core/native_effect_values.py",
         "core/native_effects.py", "core/native_event_owner.py", "core/native_foreground.py",

@@ -25459,3 +25459,24 @@ benchmarks for prompt assembly, interjection and both stagnation modes
 ran successfully. The mixed HTTP tests used the unchanged native extension.
 The next state extraction began while this selection was running, so the
 test count describes checkout integration, not an isolated release verdict.
+
+### Stage 6 — separate pending-control data from Python resident state
+
+The installed pal.core.contracts now defines PendingControlRequest alone.
+The historical CoreRuntimeState, CoreSnapshot and ControlScopeState are
+checkout fixtures. Moved the corresponding turn state, compact tickets,
+artifact lease helper, pending-control owner, control handler and module
+lifecycle implementation out of the wheel. The staged inventory changed
+from 1,031 to 1,025 pal/ entries, exactly those six files. The staging test
+verified the wheel and providers. Mypy passed on 153 files, 224 focused
+checks passed and all 13 source-audit cases passed after adding the
+isolated contract import check.
+
+In build/cutover-ci-4753214c/matrix-state the 13 observable differences and
+strict verdicts match matrix-fixture, including diagnostic text. Independent
+receipt checks passed for 83 submissions, 284 tools, 10 outbox decisions,
+nine deliveries and 13 closures. The unchanged native C++ sources and the
+c6a698aa runner completed one fresh six-job run in isolated-c6a698aa.
+Coverage reported 373 configs, 354 safety reports, 1,062 expected mutant
+violations, 23 file verifications and 18 expected file counterexamples.
+No retries or mixed report directories were used for that run.

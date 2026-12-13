@@ -96,6 +96,7 @@ bundle = build_host_web_runtime(Path(sys.argv[2]))
 try:
     assert set(bundle._routes) == {"search_web", "read_browser_page"}
     forbidden = {"pal.core.runtime", "tests.legacy_host.runtime", "tests.legacy_host.turn_executor", "pal.core.main_context", "pal.core.module_lifecycle",
+                 "tests.legacy_host.module_lifecycle", "tests.legacy_host.resident_state",
                  "pal.execution.runtime", "pal.llm.runtime", "pal.bootstrap.service"}
     assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
 finally:

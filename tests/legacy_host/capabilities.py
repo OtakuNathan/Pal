@@ -6,7 +6,7 @@ from typing import Protocol
 from pal.core.main_context import MainContext
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from tests.legacy_host.runtime import PalCore
-from pal.core.contracts import CoreSnapshot
+from tests.legacy_host.resident_state import CoreSnapshot
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.execution.generated_tool_models import (
     CoreCapabilitiesCoreIntrospectionProviderConfigureInput,
@@ -106,7 +106,7 @@ def inspect_core(provider: CoreIntrospectionProvider) -> CoreSnapshot:
 def register_with_core(core: PalCore) -> ModuleHandle:
     from tests.legacy_host.commands import action_handlers, command_specs, interaction_specs
     from pal.control.runtime_contracts import CORE_CONTROL
-    from pal.core.control_handler import CoreControlActionHandler
+    from tests.legacy_host.control_handler import CoreControlActionHandler
     from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
     from tests.legacy_host.turn_handler import TurnEventHandler
 

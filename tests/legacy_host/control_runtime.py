@@ -12,8 +12,8 @@ from pal.control.runtime_contracts import (BackgroundObservation, BackgroundObse
 from pal.core.turns import TurnContinuation, background_observation_program
 from pal.shared.timers import TimerScopePort
 from pal.shared.maintenance import MaintenanceToken
-from pal.core.compaction_coordinator import CompactionTicket
-from pal.core.control_requests import ControlRequests
+from tests.legacy_host.compaction_coordinator import CompactionTicket
+from tests.legacy_host.control_requests import ControlRequests
 from pal.core.scheduling import ResidentTurnKind
 from pal.foundation.diagnostics import exception_reason, exception_report
 from pal.llm.conversions import tool_definition_ir_from_dict

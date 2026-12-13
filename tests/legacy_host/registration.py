@@ -12,7 +12,7 @@ def register_native_with_core(core: NativeCoreHost) -> ModuleHandle:
     from pal.control.runtime_contracts import CORE_CONTROL
     from tests.legacy_host.commands import command_specs, interaction_specs
     from pal.core.control_action_registry import ControlActionSpec
-    from pal.core.control_handler import CoreControlActionHandler
+    from tests.legacy_host.control_handler import CoreControlActionHandler
     from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
     from pal.execution.tool_facade import LifecycleAccess
 

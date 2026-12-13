@@ -21,7 +21,7 @@ from tests.legacy_host.memory_maintenance import MemoryMaintenanceMixin, SLEEP_R
 from tests.legacy_host.control_runtime import CoreControlRuntime
 from tests.legacy_host.resident_control_delivery import ResidentControlDelivery
 from tests.legacy_host.resident_agent_services import ResidentAgentServices
-from pal.core.compaction_coordinator import (
+from tests.legacy_host.compaction_coordinator import (
     CompactionGate,
     CompactionPhase,
     CompactionTrigger,
@@ -35,7 +35,7 @@ from pal.memory.contracts import MemoryCompactResult
 RESIDENT_COMPACTION_SCOPE = "pal:resident"
 from pal.control.routing import route_from_channel_envelope
 from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime
-from pal.core.contracts import CoreRuntimeState, CoreSnapshot
+from tests.legacy_host.resident_state import CoreRuntimeState, CoreSnapshot
 from pal.core.scheduling import (
     CoreTurnPhase, ResidentTurnKind, SchedulingEvent, TurnLease, admission_reason,
 )
@@ -46,7 +46,7 @@ from pal.failure.presentation import render_failure_feedback_text
 from pal.shared.ports import ServiceRef
 from pal.core.main_context import MainContext
 from tests.legacy_host.timers import TIMER_EVENT, TimerScheduler
-from pal.core.module_lifecycle import ModuleLifecycle
+from tests.legacy_host.module_lifecycle import ModuleLifecycle
 from tests.legacy_host.prompt_debug_log import (
     append_prompt_debug_log,
     render_llm_outcome_debug_log,

@@ -22,7 +22,7 @@ from pal.shared.tool_protocol import ToolDefinitionIR
 
 if TYPE_CHECKING:
     from pal.core.main_context import MainContext
-    from pal.core.module_lifecycle import ModuleLifecyclePort
+    from tests.legacy_host.module_lifecycle import ModuleLifecyclePort
     from tests.legacy_host.prompt_compiler import PromptCompiler
     from pal.core.runtime_config import RuntimeConfig
     from pal.core.tool_surface import ToolSurface

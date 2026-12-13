@@ -27,7 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from pal.control.contracts import ControlAction
-from pal.core.compaction_coordinator import (
+from tests.legacy_host.compaction_coordinator import (
     CompactionGate,
     CompactionPhase,
     CompactionTrigger,

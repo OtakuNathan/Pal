@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol, Sequence
 
 from pal.execution.contracts import ToolCallBudget
 from pal.llm.compaction_contracts import CompactionService
-from pal.core.compaction_coordinator import compaction_gate_active
+from tests.legacy_host.compaction_coordinator import compaction_gate_active
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.core.runtime_config import RuntimeConfig
 from tests.legacy_host.tool_stagnation import (
@@ -534,7 +534,7 @@ class TurnExecutor:
         # restart still finds the owner-scoped content and never treats a
         # live handle as a new resource to request or delete.
         try:
-            from pal.core.artifact_lease import live_artifact_ids, touch_artifacts
+            from tests.legacy_host.artifact_lease import live_artifact_ids, touch_artifacts
 
             live_ids = live_artifact_ids(memory_service.history)
             if live_ids:

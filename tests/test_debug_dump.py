@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pal.channel.contracts import EndpointConfig
-from pal.core.contracts import CoreRuntimeState
+from tests.legacy_host.resident_state import CoreRuntimeState
 from tests.legacy_host.debug_dump import build_runtime_debug_snapshot, write_runtime_debug_dump
 
 

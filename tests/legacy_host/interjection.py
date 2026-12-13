@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import Any
 
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
-from pal.core.compaction_coordinator import compaction_gate_active
+from tests.legacy_host.compaction_coordinator import compaction_gate_active
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.shared.payloads import extract_text_from_payload
 

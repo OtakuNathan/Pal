@@ -141,7 +141,7 @@ def test_r08_seed_referenced_artifact_survives_cleanup_and_restart():
 
 
 def test_failed_artifact_refresh_keeps_diagnostic_and_refreshes_other_ids(caplog):
-    from pal.core.artifact_lease import touch_artifacts
+    from tests.legacy_host.artifact_lease import touch_artifacts
 
     received = []
 

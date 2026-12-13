@@ -17,7 +17,7 @@ from pal.control.contracts import ControlAction, ControlRoute
 from pal.control.runtime_contracts import BackgroundObservation, BackgroundObservationRun, ControlBusyError, ControlRuntimeSnapshot
 from pal.control.service import ControlPlane
 from tests.legacy_host.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
-from pal.core.contracts import CoreSnapshot
+from tests.legacy_host.resident_state import CoreSnapshot
 from tests.legacy_host.native_control_requests import NativeControlRequests
 from tests.legacy_host.control_runtime import ResidentControlRuntimeBusiness
 from pal.core.mailbox import Mailbox

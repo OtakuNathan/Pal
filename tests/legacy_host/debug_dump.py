@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from pal.foundation.log_paths import pal_debug_log_path
-from pal.core.contracts import CoreRuntimeState
+from tests.legacy_host.resident_state import CoreRuntimeState
 
 _SENSITIVE_KEY_PARTS = (
     "api_key",
