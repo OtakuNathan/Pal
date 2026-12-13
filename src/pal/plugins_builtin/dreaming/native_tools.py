@@ -22,6 +22,9 @@ from pal.plugins_builtin.native_tool_support import FacetRegister
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER, SilentOnceSchedulerPort
 
 
+PAL_TOOL_FACET_API = 2
+
+
 def register_service_native_tools(register: FacetRegister, root: Path, set_approval_policy: Callable[[FacetApprovalPolicy], None],
                                   *, enabling: bool = False) -> FacetToolSession:
     check_service_root(root, "dreaming", enabling=enabling)

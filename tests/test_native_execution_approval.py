@@ -78,6 +78,7 @@ def test_missing_presenter_and_prior_policy_both_fail_closed(tmp_path, monkeypat
                  lambda *_: attempts.append("handler"))
         set_approval_policy(lambda *_: allowed)
 
+    module.PAL_TOOL_FACET_API = 2
     module.register_native_tools = register_native_tools
     monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()

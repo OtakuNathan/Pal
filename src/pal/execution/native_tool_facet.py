@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import AbstractContextManager
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
 from copy import deepcopy
 from functools import partial
@@ -96,9 +96,9 @@ class FacetToolDescriptor:
 
 @dataclass
 class FacetDeliveryHandle:
-    commit: Callable[[], bool] | None = None
-    abort: Callable[[], None] | None = None
-    acknowledge: Callable[[], None] | None = None
+    commit: Callable[[], bool | Awaitable[bool]] | None = None
+    abort: Callable[[], None | Awaitable[None]] | None = None
+    acknowledge: Callable[[], None | Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +162,8 @@ class FacetToolOutcome:
     refresh_projection: bool = False
 
 
-FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome]
+FacetCloser = Callable[[], None | Awaitable[None]]
+FacetToolHandler = Callable[[dict[str, Any], dict[str, Any]], FacetToolOutcome | Awaitable[FacetToolOutcome]]
 FacetApprovalPolicy = Callable[[FacetToolDescriptor, dict[str, Any], dict[str, Any]], bool]
 
 
@@ -269,7 +270,7 @@ class FacetToolSession:
     the resident can rank them with the same facts the legacy runtime uses.
     """
 
-    close: Callable[[], None] | None = None
+    close: FacetCloser | None = None
     search_records: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     events: FacetTaskEvents | None = None
     artifacts: FacetArtifactPort | None = None
@@ -359,13 +360,14 @@ class _RootToolSession:
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
     loop: asyncio.AbstractEventLoop | None = None
     loop_thread: threading.Thread | None = None
-    close_callbacks: dict[str, Callable[[], None]] = field(default_factory=dict)
+    tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    close_callbacks: dict[str, FacetCloser] = field(default_factory=dict)
     aliases: dict[str, frozenset[str]] = field(default_factory=dict)
     bindings: dict[int, _ToolBindings] = field(default_factory=dict)
     detachable: frozenset[str] = frozenset()
     original_direct: dict[str, frozenset[str]] = field(default_factory=dict)
     issued: int = 1
-    pending_cleanup: dict[str, Callable[[], None]] = field(default_factory=dict)
+    pending_cleanup: dict[str, FacetCloser] = field(default_factory=dict)
     search_records: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -456,6 +458,18 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
     return services
 
 
+def _load_provider(entry: str) -> Any:
+    module = importlib.import_module(entry)
+    version = vars(module).get("PAL_TOOL_FACET_API")
+    if type(version) is not int or version != 2:
+        raise NativeFacetVersionError(f"{entry} requires PAL_TOOL_FACET_API = 2 (found {version!r})")
+    return module
+
+
+class NativeFacetVersionError(ValueError):
+    """Incompatible callbacks must never reach registration."""
+
+
 def _load_declared_providers(session: _RootToolSession) -> None:
     """Load optional per-root declarative Python tool provider modules.
 
@@ -511,7 +525,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                 session.dormant[entry] = rows
                 session.expose_discovery_builtins = True
             continue
-        mod = importlib.import_module(entry)
+        mod = _load_provider(entry)
         # Only the exact installed provider selected by bootstrap can own
         # its runtime. Evaluation and ordinary discovery borrow existing ports.
         if entry == session.owned_provider:
@@ -818,10 +832,14 @@ def open_installed_tool_facet(
             ) | frozenset(session.dormant)
             session.bindings[1] = _bindings(session)
         except Exception as exc:
-            logging.getLogger(__name__).error("Native tool registration failed (%s)", type(exc).__name__)
+            logging.getLogger(__name__).error("Native tool registration failed (%s)",
+                                              str(exc) if isinstance(exc, NativeFacetVersionError) else type(exc).__name__)
             for closer in reversed(session.close_callbacks.values()):
                 try:
-                    closer()
+                    # The unpublished facet has no loop or admitted work.
+                    value = closer()
+                    if inspect.isawaitable(value):
+                        asyncio.run(_resolved(value))
                 except Exception as cleanup:
                     logging.getLogger(__name__).error("Native tool rollback failed (%s)", type(cleanup).__name__)
             return 1
@@ -970,9 +988,9 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
     return json.dumps(described)
 
 
-def _close_registration(owner: _RootToolSession, entry: str, closer: Callable[[], None]) -> bool:
+def _close_registration(owner: _RootToolSession, entry: str, closer: FacetCloser) -> bool:
     try:
-        closer()
+        _resolve(owner, closer())
     except Exception as error:
         logging.getLogger(__name__).error("Native registration cleanup failed (%s)", type(error).__name__)
         owner.pending_cleanup[entry] = closer
@@ -1077,7 +1095,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 staged.aliases[entry] |= retained
             else:
                 with registration_imports(entry, staged.reload_scopes.get(entry, ())):
-                    mod = importlib.import_module(entry)
+                    mod = _load_provider(entry)
                     if entry == owner.owned_provider:
                         register = mod.register_owned_native_tools
                     elif entry in staged.service_providers:
@@ -1128,11 +1146,12 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             owner.bindings[generation] = table
         return description
     except Exception as error:
-        logging.getLogger(__name__).error("Native registration staging failed (%s)", type(error).__name__)
+        logging.getLogger(__name__).error("Native registration staging failed (%s)",
+                                          str(error) if isinstance(error, NativeFacetVersionError) else type(error).__name__)
         closer = staged.close_callbacks.get(entry)
         if closer and not _close_registration(owner, entry, closer):
             return _refusal("tool provider rollback failed")
-        return _refusal("tool provider registration failed")
+        return _refusal(str(error) if isinstance(error, NativeFacetVersionError) else "tool provider registration failed")
 
 
 def release_tool_generation(root: str, generation: int) -> int:
@@ -1164,14 +1183,54 @@ def release_tool_generation(root: str, generation: int) -> int:
     return 0 if ok else 1
 
 
-def invoke_service_deadline(root: str, generation: int, routes: FacetDestinations) -> int:
-    """The FF lane holds a generation pin until all callback receipts return."""
+def _submit(session: _RootToolSession, run: Callable[[], Coroutine[Any, Any, None]]) -> int:
+    loop = _facet_loop(session)
+    # Only the facet loop owns these tasks. The native completion port
+    # already owns the return path, so no concurrent Future is needed.
+    def finished(task: asyncio.Task[None]) -> None:
+        session.tasks.discard(task)
+        if task.cancelled():
+            logging.getLogger(__name__).error("Facet delivery cancelled")
+        elif (error := task.exception()) is not None:
+            logging.getLogger(__name__).error("Facet delivery failed (%s)", type(error).__name__)
+
+    def start() -> None:
+        task = loop.create_task(run())
+        session.tasks.add(task)
+        task.add_done_callback(finished)
+
+    try:
+        loop.call_soon_threadsafe(start)
+    except RuntimeError:
+        return 1
+    return 0
+
+
+def start_service_deadline(root: str, generation: int, routes: FacetDestinations,
+                           complete: Callable[[int], bool]) -> int:
     with _LOCK:
-        table = _SESSIONS[_canonical_root(root)].bindings[generation]
+        session = _SESSIONS[_canonical_root(root)]
+        table = session.bindings[generation]
+
+    async def deliver() -> None:
+        if not complete(await _deadline(table, routes)):
+            logging.getLogger(__name__).error("Native deadline completion rejected")
+
+    return _submit(session, deliver)
+
+
+def invoke_service_deadline(root: str, generation: int, routes: FacetDestinations) -> int:
+    with _LOCK:
+        session = _SESSIONS[_canonical_root(root)]
+        table = session.bindings[generation]
+    return _resolve(session, _deadline(table, routes))
+
+
+async def _deadline(table: _ToolBindings, routes: FacetDestinations) -> int:
     earliest = 0
     for task, port in table.bound_deadlines:
         try:
-            delay = run_on_facet_loop(root, task.invoke(port, routes))
+            delay = await task.invoke(port, routes)
             if type(delay) is not int or not 0 <= delay < 2**31:
                 raise ValueError("invalid service deadline")
         except (Exception, asyncio.CancelledError) as error:
@@ -1182,13 +1241,24 @@ def invoke_service_deadline(root: str, generation: int, routes: FacetDestination
     return earliest
 
 
-def invoke_control_generation(root: str, generation: int, wire: str) -> str:
+def start_control_generation(root: str, generation: int, wire: str,
+                             complete: Callable[[str], bool]) -> int:
+    with _LOCK:
+        session = _SESSIONS[_canonical_root(root)]
+        table = session.bindings[generation]
+
+    async def deliver() -> None:
+        if not complete(await _control(table, wire)):
+            logging.getLogger(__name__).error("Native control completion rejected")
+
+    return _submit(session, deliver)
+
+
+async def _control(table: _ToolBindings, wire: str) -> str:
     """Invoke a single owner-selected callback. Never resolve a command by name."""
     try:
         request = json.loads(wire)
-        with _LOCK:
-            table = _SESSIONS[_canonical_root(root)].bindings[generation]
-            callbacks = table.controls["pal.plugins_builtin." + request["owner"] + ".native_tools"]
+        callbacks = table.controls["pal.plugins_builtin." + request["owner"] + ".native_tools"]
         slot = request["slot"]
         if callbacks.generation != request["binding"] or type(slot) is not int or slot < 1:
             raise ValueError("invalid control callback binding")
@@ -1201,10 +1271,10 @@ def invoke_control_generation(root: str, generation: int, wire: str) -> str:
         if request["operation"] == "parse":
             return callbacks.parse(slot, request)
         if request["operation"] == "execute":
-            return str(run_on_facet_loop(root, callbacks.execute(
+            return str(await callbacks.execute(
                 slot, request["action"], request.get("captures"), request.get("text_loan"),
                 reservation=request.get("reservation"), review_profile=request.get("review_profile"),
-                review_failure=request.get("review_failure"))))
+                review_failure=request.get("review_failure")))
         raise ValueError("invalid control callback operation")
     except (Exception, asyncio.CancelledError) as error:
         logging.getLogger(__name__).error("Plugin control callback failed (%s)", type(error).__name__)
@@ -1221,6 +1291,37 @@ def _consent_refusal(tool: _RegisteredTool, decision: native_approval.Decision) 
             None, None, None, (), ("rejected", "not_started", "do_not_retry"))
 
 
+def start_tool_generation(root: str, generation: int, request: ToolFacetRequest,
+                          complete: Callable[[ToolFacetReply], bool]) -> int:
+    """Portal entry. A submission receipt never stands in for a tool result."""
+    key = _canonical_root(root)
+    with _LOCK:
+        session = _SESSIONS.get(key)
+        if session is None or type(generation) is not int or generation not in session.bindings:
+            return 1
+        table = session.bindings[generation]
+
+    async def deliver() -> None:
+        try:
+            reply = await _invoke(session, table, generation, request)
+        except (Exception, asyncio.CancelledError) as exc:
+            reply = (False, False, "error", "", "", "python.tool_facet",
+                     f"invocation failed ({type(exc).__name__})", False, False, None, None, None, (), None)
+        if not complete(reply):
+            logging.getLogger(__name__).error("Native tool completion rejected")
+            if len(reply) > 11 and reply[11]:
+                with _LOCK:
+                    delivery = session.deliveries.pop(reply[11], None)
+                if delivery is not None and delivery.abort is not None:
+                    await _resolved(delivery.abort())
+
+    return _submit(session, deliver)
+
+
+async def _resolved(value: Any) -> Any:
+    return await value if inspect.isawaitable(value) else value
+
+
 def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest) -> ToolFacetReply:
     key = _canonical_root(root)
     with _LOCK:
@@ -1230,6 +1331,11 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
         return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, (), None)
     if table is None:
         return (False, False, "error", "", "", "python.tool_facet", "unknown tool generation", False, False, None, None, None, (), None)
+    return _resolve(session, _invoke(session, table, generation, request))
+
+
+async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: int, request: ToolFacetRequest) -> ToolFacetReply:
+    key = str(session.root)
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request[:9]
     resumed = request[-1] if len(request) == 10 else None
     registered = table.tools.get(alias)
@@ -1247,8 +1353,6 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
 
     context = {
         "runtime_root": str(session.root),
-        # Where a coroutine handler runs: the session's own loop, never the lane that calls the handler.
-        "run_async": lambda awaitable: run_on_facet_loop(str(session.root), awaitable),
         "turn_id": turn_id,
         "call_id": call_id,
         "alias": alias,
@@ -1319,17 +1423,17 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
                     f"Allow {alias} once?\n{json.dumps(parsed_args, ensure_ascii=True, sort_keys=True)}",
                     time.time() + 120,
                 )
-                decision = run_on_facet_loop(key, invocation.request(prompt))
+                decision = await invocation.request(prompt)
                 if decision is not native_approval.Decision.APPROVED:
                     return _consent_refusal(registered, decision)
             else:
                 context["request_approval"] = invocation.request
         scope = table.scopes.get(alias)
         if scope is None:
-            outcome = registered.handler(parsed_args, context)
+            outcome = await _resolved(registered.handler(parsed_args, context))
         else:
             with scope():
-                outcome = registered.handler(parsed_args, context)
+                outcome = await _resolved(registered.handler(parsed_args, context))
     except Exception as exc:
         err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
         return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("failed", "unknown", "reconcile_first"))
@@ -1420,7 +1524,7 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
         diagnostic += f" ({type(exc).__name__})"
     if delivery is not None and delivery.abort is not None:
         try:
-            delivery.abort()
+            await _resolved(delivery.abort())
         except Exception:
             diagnostic += "; unpublished delivery abort failed"
     return (False, False, "error", "", "", "python.tool_facet", diagnostic, False, False, None, None, None, (), None)
@@ -1493,38 +1597,38 @@ def turn_scope(root: str, turn_id: str | None) -> str | None:
 
 def _facet_loop(session: _RootToolSession) -> asyncio.AbstractEventLoop:
     """Start the session's loop on its thread if it has none, and return it."""
-    if session.loop is None:
-        ready = threading.Event()
-        started: dict[str, asyncio.AbstractEventLoop] = {}
+    with _LOCK:
+        if session.loop is not None:
+            return session.loop
+        # A loop can accept call_soon_threadsafe before run_forever starts.
+        # Publish one loop and thread together without a blocking ready event.
+        loop = asyncio.new_event_loop()
 
         def run() -> None:
-            loop = asyncio.new_event_loop()
-            started["loop"] = loop
-            ready.set()
             try:
                 loop.run_forever()
             finally:
                 loop.close()
 
         thread = threading.Thread(target=run, name=f"facet-loop-{session.scope}", daemon=True)
-        with _LOCK:
+        try:
             thread.start()
-            ready.wait()
-            session.loop = started["loop"]
-            session.loop_thread = thread
-    return session.loop
+        except BaseException:
+            loop.close()
+            raise
+        session.loop = loop
+        session.loop_thread = thread
+        return loop
 
 
-def run_on_facet_loop(root: str, awaitable: Awaitable[Any]) -> Any:
-    """Run a coroutine handler on the session's loop and wait for its answer.
+def _resolve(session: _RootToolSession, value: Any) -> Any:
+    if not inspect.isawaitable(value):
+        return value
 
-    The caller is the facet's worker lane, which must not block the resident's
-    loop; the handler's own awaits run on the session's loop, on its thread.
-    """
-    if not inspect.iscoroutine(awaitable):
-        raise TypeError("the facet runs coroutine handlers only")
-    session = _SESSIONS[_canonical_root(root)]
-    return asyncio.run_coroutine_threadsafe(awaitable, _facet_loop(session)).result()
+    async def complete() -> Any:
+        return await value
+
+    return asyncio.run_coroutine_threadsafe(complete(), _facet_loop(session)).result()
 
 
 def task_event_binding(root: str, generation: int) -> tuple[int, str]:
@@ -1576,14 +1680,14 @@ def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:
             session.deliveries.pop(token, None)
     try:
         if action == 1:  # commit
-            return 0 if (handle.commit is None or bool(handle.commit())) else 1
+            return 0 if (handle.commit is None or bool(_resolve(session, handle.commit()))) else 1
         if action == 2:  # abort
             if handle.abort is not None:
-                handle.abort()
+                _resolve(session, handle.abort())
             return 0
         if action == 3:  # acknowledge
             if handle.acknowledge is not None:
-                handle.acknowledge()
+                _resolve(session, handle.acknowledge())
             return 0
         return 1
     except Exception:
@@ -1603,13 +1707,13 @@ def close_tool_facet(root: str) -> int:
     for handle in list(session.deliveries.values()):
         if handle.abort is not None:
             try:
-                handle.abort()
+                _resolve(session, handle.abort())
             except Exception:
                 ok = False
     session.deliveries.clear()
     for closer in reversed([*session.close_callbacks.values(), *session.pending_cleanup.values()]):
         try:
-            closer()
+            _resolve(session, closer())
         except Exception:
             ok = False
     # The loop goes last: a provider's close may still have work on it.
@@ -1633,8 +1737,15 @@ def mount_callable_tools(
     """
     for descriptor, fn in specs:
         def _wrap(func: Callable[..., Any] = fn, desc: FacetToolDescriptor = descriptor) -> FacetToolHandler:
-            def _handler(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
+            def _handler(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome | Awaitable[FacetToolOutcome]:
                 raw = func(args, ctx)
+                if inspect.isawaitable(raw):
+                    async def finish() -> FacetToolOutcome:
+                        return project(await raw)
+                    return finish()
+                return project(raw)
+
+            def project(raw: Any) -> FacetToolOutcome:
                 if isinstance(raw, FacetToolOutcome):
                     return raw
                 if isinstance(raw, dict):

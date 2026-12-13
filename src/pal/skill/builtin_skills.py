@@ -474,6 +474,8 @@ Example `demo_native.py`:
 ```python
 from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
 
+PAL_TOOL_FACET_API = 2
+
 def register_native_tools(register, runtime_root, set_approval_policy):
     def describe(arguments, context):
         return FacetToolOutcome(ok=True, content="Demo is ready.")
@@ -485,7 +487,11 @@ def register_native_tools(register, runtime_root, set_approval_policy):
     ), describe)
 ```
 
-Register synchronously in the mount callback. Use indirect mode for
+Declare PAL_TOOL_FACET_API = 2 at module scope before registration.
+Return FacetToolOutcome directly or use async def and await on the facet loop.
+The removed run_async context key is unavailable. Delivery callbacks and
+close may be coroutines. Finish each invocation with one result, including
+when it reports a running session. Register synchronously in the mount callback. Use indirect mode for
 discoverable tools. The resident owns validation, dispatch and receipts.
 Retain authorization decorators and approval requirements for operations
 with effects. Never install an unconditional approval callback.

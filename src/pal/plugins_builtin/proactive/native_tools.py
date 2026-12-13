@@ -63,6 +63,9 @@ def _destination(routes: FacetDestinations, channel: str, requested: dict[str, A
     return {"channel_id": channel, "channel_kind": kind, "reply_target": target}
 
 
+PAL_TOOL_FACET_API = 2
+
+
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,
                                   set_approval_policy: Callable[[FacetApprovalPolicy], None],
                                   *, enabling: bool = False) -> FacetToolSession:

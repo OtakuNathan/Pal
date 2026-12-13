@@ -586,6 +586,35 @@ template <> struct CheckedPython::converter<b::ToolFacetInvokeReply> {
     return out;
   }
 };
+// The capsule owns only a one-shot response capability. The GIL protects
+// consumption. A retained Python callable cannot address another operation.
+template <class Result> struct CheckedPython::converter<b::FacetReplyOwner<Result>> {
+  static constexpr const char* name = "pal.tool.reply.v2";
+  static void release(PyObject* capsule) noexcept { delete static_cast<b::FacetReplyOwner<Result>*>(PyCapsule_GetPointer(capsule, name)); }
+  static PyObject* finish(PyObject* capsule, PyObject* row) noexcept {
+    auto* slot = static_cast<b::FacetReplyOwner<Result>*>(PyCapsule_GetPointer(capsule, name));
+    if(!slot) return nullptr;
+    if(!*slot) Py_RETURN_FALSE;
+    auto port = std::move(*slot);
+    context_t ctx{};
+    auto value = CheckedPython::converter<Result>::from(ctx, row);
+    if(!value || PyErr_Occurred()) {
+      PyErr_Clear();
+      Py_RETURN_FALSE;
+    }
+    port->finish(std::move(*value));
+    Py_RETURN_TRUE;
+  }
+  static PyObject* to(context_t&, b::FacetReplyOwner<Result> owner) noexcept {
+    static PyMethodDef method{"complete_tool", finish, METH_O, nullptr};
+    auto slot = std::unique_ptr<b::FacetReplyOwner<Result>>(new(std::nothrow) b::FacetReplyOwner<Result>(std::move(owner)));
+    if(!slot) return PyErr_NoMemory();
+    Ref capsule(PyCapsule_New(slot.get(), name, release));
+    if(!capsule) return nullptr;
+    (void)slot.release();
+    return PyCFunction_New(&method, capsule.get());
+  }
+};
 template <> struct CheckedPython::converter<c::CommandMenu> {
   static PyObject* to(context_t& ctx, c::CommandMenu menu) {
     auto* result = PyTuple_New(static_cast<Py_ssize_t>(menu.entries.size()));
@@ -1181,9 +1210,9 @@ public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
   ArchiveTokenizer archive_tokenizer() noexcept override {
-    return [module = module_](std::string input) {
+    return [](std::string input) {
       return checked(std::string{}, [&] {
-        auto name = module.c_str();
+        auto name = "pal.shared.text_search";
         auto port = portal::import_from<portal::import_symbols::archive_terms_facet, Backend::context_t>(name);
         return portal::call_archive_terms_facet(port, std::move(input));
       });
@@ -1721,27 +1750,26 @@ public:
     if(auto* error = std::get_if<std::string>(&parsed)) return std::move(*error);
     return std::string("staged tool generation mismatch");
   }
-  int service_deadline(std::uint64_t generation, channel::TaskDestinations routes) noexcept override {
-    return checked(-1, [&] {
-      auto port = portal::import_from<portal::import_symbols::invoke_service_deadline, Backend::context_t>(tool_facet_module);
-      return portal::call_invoke_service_deadline(port, root_, ToolGeneration{generation}, std::move(routes));
+  void start_deadline(std::uint64_t generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept override {
+    auto code = checked(-1, [&] {
+      auto port = portal::import_from<portal::import_symbols::start_service_deadline, Backend::context_t>(tool_facet_module);
+      return portal::call_start_service_deadline(port, root_, ToolGeneration{generation}, std::move(routes), std::move(reply));
     });
+    if(code != 0) std::fputs("Native service deadline submission refused\n", stderr);
   }
-  std::string control(std::uint64_t generation, std::string wire) noexcept override {
-    return checked(std::string{}, [&] {
-      auto port = portal::import_from<portal::import_symbols::invoke_control_generation, Backend::context_t>(tool_facet_module);
-      return portal::call_invoke_control_generation(port, root_, ToolGeneration{generation}, std::move(wire));
+  void start_control(std::uint64_t generation, std::string wire, ControlReplyOwner reply) noexcept override {
+    auto code = checked(-1, [&] {
+      auto port = portal::import_from<portal::import_symbols::start_control_generation, Backend::context_t>(tool_facet_module);
+      return portal::call_start_control_generation(port, root_, ToolGeneration{generation}, std::move(wire), std::move(reply));
     });
+    if(code != 0) std::fputs("Native control submission refused\n", stderr);
   }
-  ToolFacetInvokeReply invoke(ToolFacetInvokeRequest request) noexcept override {
-    ToolFacetInvokeReply fallback;
-    fallback.transport_ok = false;
-    fallback.diagnostic = "tool facet invoke unavailable";
-    return checked(std::move(fallback), [&] {
-      const char* module = tool_facet_module;
-      auto port = portal::import_from<portal::import_symbols::invoke_tool_generation, Backend::context_t>(module);
-      return portal::call_invoke_tool_generation(port, root_, ToolGeneration{request.generation}, std::move(request));
+  void start(ToolFacetInvokeRequest request, ToolReplyOwner reply) noexcept override {
+    auto code = checked(-1, [&] {
+      auto port = portal::import_from<portal::import_symbols::start_tool_generation, Backend::context_t>(tool_facet_module);
+      return portal::call_start_tool_generation(port, root_, ToolGeneration{request.generation}, std::move(request), std::move(reply));
     });
+    if(code != 0) std::fputs("Native tool submission refused\n", stderr);
   }
   bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id, std::optional<channel::UserRoute> origin,
                  channel::TaskDestinations destinations) noexcept override {
@@ -1897,7 +1925,7 @@ public:
       auto release = portal::import_from<portal::import_symbols::release_tool_generation, Backend::context_t>(module);
       (void)stage;
       (void)release;
-      auto invoke = portal::import_from<portal::import_symbols::invoke_tool_generation, Backend::context_t>(module);
+      auto invoke = portal::import_from<portal::import_symbols::start_tool_generation, Backend::context_t>(module);
       auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       auto settle = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);
       auto close = portal::import_from<portal::import_symbols::close_tool_facet, Backend::context_t>(module);

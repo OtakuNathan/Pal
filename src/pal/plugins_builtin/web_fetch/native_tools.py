@@ -107,6 +107,9 @@ class _Browser(WebFetchIntrospectionProvider):
         )
 
 
+PAL_TOOL_FACET_API = 2
+
+
 def register_native_tools(register: FacetRegister, runtime_root: Path,
                           set_approval_policy: Callable[[facet.FacetApprovalPolicy], None]) -> facet.FacetToolSession:
     raise NativeToolMountError("web_fetch requires an installed resident attachment")

@@ -16,6 +16,9 @@ from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister, mount_native_tool_provider
 
 
+PAL_TOOL_FACET_API = 2
+
+
 def register_service_native_tools(
     register: FacetRegister, runtime_root: Path,
     set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False,

@@ -993,8 +993,11 @@ from pal.execution.native_tool_facet import FacetReceipt
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
 
+PAL_TOOL_FACET_API = 2
+
 def register_native_tools(register, root, set_approval_policy):
-    def handler(args, context):
+    async def handler(args, context):
+        assert "run_async" not in context
         if POLICY == "on_request":
             async def prepare():
                 request = context["request_approval"]
@@ -1002,7 +1005,7 @@ def register_native_tools(register, root, set_approval_policy):
                 result = await request(prompt)
                 assert await request(prompt) is Decision.CANCELLED
                 return result
-            if context["run_async"](prepare()) is not Decision.APPROVED:
+            if await prepare() is not Decision.APPROVED:
                 return FacetToolOutcome(False, "approval_denied",
                     receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.DO_NOT_RETRY))
         else:

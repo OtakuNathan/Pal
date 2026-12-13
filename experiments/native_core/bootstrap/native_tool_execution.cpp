@@ -480,9 +480,39 @@ struct NativeToolExecutionHost::Impl {
     std::function<void()> finish;
   };
 
-  struct FacetWorkJob {
-    uv_async_t async{};
+  template <class Job, class Result> struct Completion {
+    Result result{};
     std::atomic<bool> sent{false};
+    // Join submission and completion. Neither producer may free the
+    // libuv-owned handle, even when the callback completes inline.
+    std::atomic<unsigned> remaining{2};
+    static void arrive(uv_async_t* signal) noexcept {
+      auto* job = static_cast<Job*>(signal->data);
+      if(job->remaining.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+      if(uv_async_send(signal) != 0) std::fputs("Native tool wake failed\n", stderr);
+      job->sent.store(true, std::memory_order_release);
+    }
+    struct Reply final : FacetReplyPort<Result> {
+      // libuv callback cookie valid until both arrivals and uv_close.
+      uv_async_t* signal;
+      explicit Reply(uv_async_t* handle) noexcept : signal(handle) {}
+      void finish(Result result) noexcept override {
+        if(!signal) return;
+        auto* handle = std::exchange(signal, nullptr);
+        static_cast<Job*>(handle->data)->result = std::move(result);
+        arrive(handle);
+      }
+      ~Reply() override {
+        if(!signal) return;
+        Result failed{};
+        if constexpr(std::is_same_v<Result, int>) failed = -1;
+        else if constexpr(std::is_same_v<Result, ToolFacetInvokeReply>) failed.diagnostic = "tool completion missing or malformed";
+        finish(std::move(failed));
+      }
+    };
+  };
+  struct FacetWorkJob : Completion<FacetWorkJob, ToolFacetInvokeReply> {
+    uv_async_t async{};
     FacetReceiptCustody admission;
     std::shared_ptr<FacetReceiptCustody> delivery;
     FacetWorkJob(std::shared_ptr<SharedFacetState> state, std::uint64_t generation) : admission(std::move(state), generation) {}
@@ -494,7 +524,6 @@ struct NativeToolExecutionHost::Impl {
     std::size_t max_inline_chars = 65536;
     std::string snapshot_root;
     std::function<void(ToolCallOutcome)> finish;
-    ToolFacetInvokeReply reply;
     std::optional<lease::access::shared_access<Management const>> management;
   };
 
@@ -969,7 +998,7 @@ struct NativeToolExecutionHost::Impl {
          auto cb = std::move(self->finish);
          const auto generation = self->admission.generation;
          auto original = std::move(self->original);
-         auto reply = std::move(self->reply);
+         auto reply = std::move(self->result);
          auto max_chars = self->max_inline_chars;
          auto snap_root = std::move(self->snapshot_root);
          uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* h) {
@@ -1081,25 +1110,33 @@ struct NativeToolExecutionHost::Impl {
            return (*self->management)->refresh(std::move(reply.refresh_provider), generation, std::move(complete));
          }
          cb(std::move(out));
-       }) != 0) return Enqueue::full;
+       }) != 0)
+      return Enqueue::full;
 
     // The libuv close callback owns destruction after successful init.
     auto* pending = job.release();
     flux_foundry::task_wrapper_sbo work{[access = lease::access::make_rw<lease::access::shared>(*pending)]() mutable noexcept {
       uv_async_t* signal = nullptr;
+      bool delegated = false;
       {
         auto writer = std::move(access);
         writer.write([&](FacetWorkJob& value) {
-          if(value.recall) value.reply = value.recall->execute();
-          else if(value.mutation) value.reply = value.mutation->execute();
-          else if(value.admission.state->facet) value.reply = value.admission.state->facet->invoke(value.invoke_req);
           signal = &value.async;
+          if(value.recall) value.result = value.recall->execute();
+          else if(value.mutation) value.result = value.mutation->execute();
+          else if(value.admission.state->facet) {
+            ToolReplyOwner port(new(std::nothrow) FacetWorkJob::Reply(signal));
+            if(!port) {
+              value.result.diagnostic = "tool completion allocation failed";
+              return;
+            }
+            delegated = true;
+            value.admission.state->facet->start(value.invoke_req, std::move(port));
+          }
         });
       }
-      // As in submit_lane, end the worker lease before waking the owner.
-      // The owner may close this handle only after the send has returned.
-      (void)uv_async_send(signal);
-      static_cast<FacetWorkJob*>(signal->data)->sent.store(true, std::memory_order_release);
+      if(!delegated) FacetWorkJob::arrive(signal);
+      FacetWorkJob::arrive(signal);
     }};
     if(!shared_facet_->worker || !shared_facet_->worker->submit(std::move(work))) {
       uv_close(reinterpret_cast<uv_handle_t*>(&pending->async), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
@@ -1644,13 +1681,11 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::submit_lane
 template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submit_lane(Work work, std::function<void(Result)> finish) const noexcept {
   auto state = shared_facet_;
   if(!state->worker || state->calls.closing()) return Enqueue::closed;
-  struct Job {
+  struct Job : Completion<Job, Result> {
     uv_async_t async{};
     std::shared_ptr<SharedFacetState> owner;
     Work work;
     std::function<void(Result)> finish;
-    Result result;
-    std::atomic<bool> sent{false};
   };
   auto* job = new(std::nothrow) Job{};
   if(!job) return Enqueue::full;
@@ -1686,20 +1721,27 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submi
     // End the worker lease before signaling the owner. Libuv can run
     // the callback before send returns, so close waits for sent as well.
     uv_async_t* signal = nullptr;
+    bool delegated = false;
     {
       auto writer = std::move(access);
       writer.write([&](Job& value) {
-        if constexpr(std::is_same_v<Work, ToolBindingWork>) value.result = value.owner->facet->bindings(std::move(value.work));
-        else if constexpr(std::is_same_v<Work, DeadlineWork>)
-          value.result = value.owner->facet->service_deadline(value.work.generation, std::move(value.work.routes));
-        else if constexpr(std::is_same_v<Work, Management::ControlWork>)
-          value.result = value.owner->facet->control(value.work.generation, std::move(value.work.wire));
-        else value.result = value.work.apply();
         signal = &value.async;
+        if constexpr(std::is_same_v<Work, ToolBindingWork>) value.result = value.owner->facet->bindings(std::move(value.work));
+        else if constexpr(std::is_same_v<Work, DeadlineWork> || std::is_same_v<Work, Management::ControlWork>) {
+          FacetReplyOwner<Result> port(new(std::nothrow) typename Job::Reply(signal));
+          if(!port) {
+            if constexpr(std::is_same_v<Work, DeadlineWork>) value.result = -1;
+            return;
+          }
+          delegated = true;
+          if constexpr(std::is_same_v<Work, DeadlineWork>)
+            value.owner->facet->start_deadline(value.work.generation, std::move(value.work.routes), std::move(port));
+          else value.owner->facet->start_control(value.work.generation, std::move(value.work.wire), std::move(port));
+        } else value.result = value.work.apply();
       });
     }
-    (void)uv_async_send(signal);
-    static_cast<Job*>(signal->data)->sent.store(true, std::memory_order_release);
+    if(!delegated) Job::arrive(signal);
+    Job::arrive(signal);
   }};
   if(!state->worker->submit(std::move(execute))) {
     uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* closed) {

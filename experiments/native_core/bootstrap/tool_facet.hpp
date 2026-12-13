@@ -115,6 +115,18 @@ struct TaskBinding {
 };
 using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, TaskBinding>;
 
+// One completion per admitted invocation. Dropping the capability without
+// a receipt reports an uncertain transport failure to the original job.
+template <class Result> class FacetReplyPort {
+public:
+  virtual void finish(Result) noexcept = 0;
+  virtual ~FacetReplyPort() = default;
+};
+template <class Result> using FacetReplyOwner = std::unique_ptr<FacetReplyPort<Result>>;
+using ToolReplyOwner = FacetReplyOwner<ToolFacetInvokeReply>;
+using DeadlineReplyOwner = FacetReplyOwner<int>;
+using ControlReplyOwner = FacetReplyOwner<std::string>;
+
 // Pure C++ language-neutral facet for optional external/Python plugin tools.
 // NativeToolExecutionHost owns the frozen tool surface, dispatch index,
 // discovery catalog, and async worker lane; this facet only executes physical
@@ -126,7 +138,14 @@ public:
   // A relative one-shot deadline in milliseconds. Zero disarms, negative reports failure.
   virtual int service_deadline(std::uint64_t, channel::TaskDestinations) noexcept { return 0; }
   virtual std::string control(std::uint64_t, std::string) noexcept { return {}; }
-  virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept = 0;
+  virtual void start_deadline(std::uint64_t generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept {
+    reply->finish(service_deadline(generation, std::move(routes)));
+  }
+  virtual void start_control(std::uint64_t generation, std::string wire, ControlReplyOwner reply) noexcept {
+    reply->finish(control(generation, std::move(wire)));
+  }
+  virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept { return {}; }
+  virtual void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept { reply->finish(invoke(std::move(input))); }
   virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept = 0;
   virtual bool settle_delivery(std::string token, ToolFacetDeliveryAction) noexcept = 0;
   virtual ~ToolFacet() = default;

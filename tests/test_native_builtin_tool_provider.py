@@ -122,7 +122,7 @@ def test_facet_publishes_the_legacy_rank_manifest(tmp_path):
 def test_search_records_for_unregistered_tools_refuse_the_facet(tmp_path, monkeypatch):
     (tmp_path / "ghost_tool_provider.py").write_text(
         "from pal.execution.native_tool_facet import FacetToolSession\n"
-        "def register_native_tools(register, runtime_root, set_approval_policy):\n"
+        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, runtime_root, set_approval_policy):\n"
         "    return FacetToolSession(search_records={'ghost': {'domain': 'x', 'purpose': 'p'}})\n",
         encoding="utf-8",
     )
@@ -392,6 +392,7 @@ def test_registration_scope_and_approval_are_provider_local(tmp_path, monkeypatc
                 set_policy(policy)
             callbacks[name] = (register, set_policy, descriptor, invoke)
 
+        module.PAL_TOOL_FACET_API = 2
         module.register_native_tools = mount
         return module
 
@@ -432,7 +433,9 @@ def test_foreign_search_record_rolls_back_both_mounts(tmp_path, monkeypatch):
         register(FacetToolDescriptor("one", "one", "one", {}), lambda *_: None)
         return lambda: closed.append("first")
 
+    first.PAL_TOOL_FACET_API = 2
     first.register_native_tools = mount
+    second.PAL_TOOL_FACET_API = 2
     second.register_native_tools = lambda *_: facet.FacetToolSession(lambda: closed.append("second"), {"one": {}})
     for module in (first, second):
         monkeypatch.setitem(sys.modules, module.__name__, module)

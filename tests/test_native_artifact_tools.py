@@ -145,20 +145,21 @@ def test_a_tool_handler_refuses_a_delivery_that_cannot_be_undone(tmp_path):
         records = {**generation.direct_aliases, **generation.indirect_aliases}
         source = root / "held.txt"
         source.write_text("held\n", encoding="utf-8")
-        context = {"turn_id": "turn-1", "call_id": "c-1", "run_async": lambda coroutine: asyncio.run(coroutine)}
+        context = {"turn_id": "turn-1", "call_id": "c-1"}
 
         half = native_tool_support._facet_handler(records["import_artifact"], generation, lambda result: FacetDeliveryHandle(commit=lambda: True))  # noqa: SLF001
-        refused = half({"path": str(source)}, context)
+        refused = asyncio.run(half({"path": str(source)}, context))
         assert isinstance(refused, FacetToolOutcome) and refused.ok is False and refused.delivery is None
         assert refused.content == "tool declared a delivery without commit and abort: import_artifact"
 
         whole = native_tool_support._facet_handler(records["import_artifact"], generation, lambda result: FacetDeliveryHandle(commit=lambda: True, abort=lambda: None))  # noqa: SLF001
-        held = whole({"path": str(source)}, context)
+        held = asyncio.run(whole({"path": str(source)}, context))
         assert isinstance(held, FacetToolOutcome) and held.ok is True and held.delivery is not None
-        # Without a loop to run on, a coroutine action is refused by name and its coroutine is closed.
-        late = native_tool_support._facet_handler(records["import_artifact"], generation, None)  # noqa: SLF001
-        stranded = late({"path": str(source)}, {"turn_id": "turn-1", "call_id": "c-2"})
-        assert isinstance(stranded, FacetToolOutcome) and stranded.content == "tool requires asynchronous execution: import_artifact"
+        # The adapter returns a coroutine directly, with no synchronous loop bridge.
+        import inspect
+        pending = whole({"path": str(source)}, context)
+        assert inspect.iscoroutine(pending)
+        assert asyncio.run(pending).ok
     finally:
         database.close()
 

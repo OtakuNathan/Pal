@@ -244,6 +244,8 @@ requires_ports = []
 ''')
         (folder / "native_tools.py").write_text('''from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolSession, FacetToolOutcome
 
+PAL_TOOL_FACET_API = 2
+
 def register_native_tools(add, root, policy):
     name = __name__.split(".")[-2]
     def record(action):
@@ -567,7 +569,7 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
                 if enabled:
                     replies = asyncio.run(run_matrix_session(
                         root, ["Detach checklist.", "Check again.", "/compact", "Continue."],
-                        native=True, installed=True,
+                        native=True, installed=True, expected_usage=(24, 10),
                     ))
                     assert "Ready." in replies[-1], replies
                     assert '"attached":false' in _message_texts(requests[3])
@@ -692,6 +694,8 @@ def test_installed_emotion_uses_only_current_renderers():
         (builtin / "panel/native_tools.py").write_text('''from pal.emotion import EmotionReceiver
 from pal.execution.native_tool_facet import FacetToolSession
 from pal.plugins_builtin.emotion_contract import publish_renderer
+
+PAL_TOOL_FACET_API = 2
 
 def register_service_native_tools(add, root, policy, *, enabling=False):
     log = root / "display.txt"

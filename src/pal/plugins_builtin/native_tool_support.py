@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 import inspect
-from types import CoroutineType
+from collections.abc import Awaitable
 from typing import Any
 
 from pal.execution.capability_compiler import compile_provider_subtree, declared_asynchronous_aliases
@@ -71,18 +71,6 @@ from pydantic import ValidationError
 FacetRegister = Callable[[FacetToolDescriptor, FacetToolHandler], None]
 
 
-def _strand(coroutine: CoroutineType[Any, Any, CapabilityResult]) -> None:
-    """Close a handler's coroutine the facet will not run, and the one it holds.
-
-    The compiler's wrapper keeps the handler's own awaitable in its frame
-    until it is awaited; closing only the wrapper would leave that one
-    unawaited.
-    """
-    frame = coroutine.cr_frame
-    for value in (frame.f_locals.values() if frame is not None else ()):
-        if inspect.iscoroutine(value):
-            value.close()
-    coroutine.close()
 # What a tool's delivery is, once its result exists: None when there is nothing to settle.
 FacetCustodyFactory = Callable[[CapabilityResult], FacetDeliveryHandle | None]
 
@@ -189,7 +177,7 @@ def _facet_handler(
         raise NativeToolMountError(f"{record.alias}: only internal typed tool contracts are mountable")
     binding = record.binding
 
-    def handler(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
+    def handler(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome | Awaitable[FacetToolOutcome]:
         try:
             validated = input_model.model_validate(dict(args or {}), strict=True)
         except (ValidationError, TypeError) as exc:
@@ -208,52 +196,55 @@ def _facet_handler(
         try:
             result = binding.callable(call)
             if inspect.isawaitable(result):
-                run_async = ctx.get("run_async")
-                if not inspect.iscoroutine(result) or not callable(run_async):
-                    if inspect.iscoroutine(result):
-                        _strand(result)
-                    return FacetToolOutcome(
-                        ok=False, status="error", content=f"tool requires asynchronous execution: {record.alias}",
-                        structured={"error": {"code": "async_required", "retry": "do_not_retry"}},
-                        receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.DO_NOT_RETRY),
-                    )
-                # A coroutine handler runs on the facet's own loop; this lane waits for its answer.
-                result = run_async(result)
+                return finish(result)
+            return project(result)
         except (ToolRejectedError, ToolExecutionError) as exc:
-            hint, _ = resolve_failure_guidance(
-                handler_recovery_hint=exc.recovery_hint,
-                handler_affordances=list(exc.affordances),
-                declared_failure_next_steps=record.guidance.failure_next_steps,
-            )
-            if isinstance(exc, ToolExecutionError):
-                owner = exc.effect_receipt
-                plan = generation.result_rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(
-                    ResultSource.HANDLER_ERROR, owner.outcome if isinstance(owner, EffectReceipt) else None,
-                    explicit_retry=exc.retry if isinstance(exc.retry, RetryDirective) else None,
-                ))
-                if plan.route is not ResultRoute.FAILED:
-                    raise RuntimeError("invalid handler error result plan")
-                retry = plan.failure_retry
-                receipt = FacetReceipt("failed", plan.effect, retry)
-                structured: dict[str, Any] = {"details": dict(exc.details)}
-                text = f"{record.alias}: {exc.public_reason}"
-                status = "error"
-            else:
-                retry = exc.retry
-                receipt = FacetReceipt("rejected", EffectOutcome.NOT_STARTED, retry)
-                structured = dict(exc.details)
-                text = str(exc)
-                status = "rejected"
-            if hint:
-                structured["recovery"] = hint
-                if hint not in text:
-                    text = f"{text}\n{hint}"
-            structured["error"] = {
-                "code": exc.error_code, "retry": retry.value, "effect": receipt.effect.value,
-            }
-            return FacetToolOutcome(
-                ok=False, status=status, content=text, structured=structured, provider_id=record.source, receipt=receipt,
-            )
+            return failed(exc)
+
+    async def finish(pending: Awaitable[CapabilityResult]) -> FacetToolOutcome:
+        try:
+            result = await pending
+        except (ToolRejectedError, ToolExecutionError) as exc:
+            return failed(exc)
+        return project(result)
+
+    def failed(exc: ToolRejectedError | ToolExecutionError) -> FacetToolOutcome:
+        hint, _ = resolve_failure_guidance(
+            handler_recovery_hint=exc.recovery_hint,
+            handler_affordances=list(exc.affordances),
+            declared_failure_next_steps=record.guidance.failure_next_steps,
+        )
+        if isinstance(exc, ToolExecutionError):
+            owner = exc.effect_receipt
+            plan = generation.result_rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(
+                ResultSource.HANDLER_ERROR, owner.outcome if isinstance(owner, EffectReceipt) else None,
+                explicit_retry=exc.retry if isinstance(exc.retry, RetryDirective) else None,
+            ))
+            if plan.route is not ResultRoute.FAILED:
+                raise RuntimeError("invalid handler error result plan")
+            retry = plan.failure_retry
+            receipt = FacetReceipt("failed", plan.effect, retry)
+            structured: dict[str, Any] = {"details": dict(exc.details)}
+            text = f"{record.alias}: {exc.public_reason}"
+            status = "error"
+        else:
+            retry = exc.retry
+            receipt = FacetReceipt("rejected", EffectOutcome.NOT_STARTED, retry)
+            structured = dict(exc.details)
+            text = str(exc)
+            status = "rejected"
+        if hint:
+            structured["recovery"] = hint
+            if hint not in text:
+                text = f"{text}\n{hint}"
+        structured["error"] = {
+            "code": exc.error_code, "retry": retry.value, "effect": receipt.effect.value,
+        }
+        return FacetToolOutcome(
+            ok=False, status=status, content=text, structured=structured, provider_id=record.source, receipt=receipt,
+        )
+
+    def project(result: CapabilityResult) -> FacetToolOutcome:
         if not isinstance(result, CapabilityResult):
             return FacetToolOutcome(
                 ok=False, status="error", content=f"tool returned an untyped result: {record.alias}",

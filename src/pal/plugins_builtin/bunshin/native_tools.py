@@ -33,6 +33,9 @@ QUERY_ALIASES = (
 )
 
 
+PAL_TOOL_FACET_API = 2
+
+
 def register_native_tools(
     register: FacetRegister,
     runtime_root: Path,

@@ -189,6 +189,9 @@ def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
     return invoke
 
 
+PAL_TOOL_FACET_API = 2
+
+
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,
                                   set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False) -> FacetToolSession:
     check_service_root(runtime_root, "mcp", enabling=enabling)

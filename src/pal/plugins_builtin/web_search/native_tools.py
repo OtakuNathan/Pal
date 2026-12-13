@@ -32,6 +32,9 @@ NATIVE_WEB_SEARCH_ALIASES = ("inspect_web_search", "search_web")
 provider_ports: Callable[[], Mapping[str, WebSearchProviderPort]] | None = None
 
 
+PAL_TOOL_FACET_API = 2
+
+
 def register_native_tools(
     register: Callable[[FacetToolDescriptor, FacetToolHandler], None],
     runtime_root: Path,

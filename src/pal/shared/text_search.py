@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from functools import lru_cache
 from typing import Iterable
@@ -50,6 +51,14 @@ def _cached_jieba_search_terms(normalized: str) -> tuple[str, ...]:
         else:
             terms.append(chunk.lower())
     return _dedupe_terms(term for term in terms if term)
+
+
+def archive_terms_facet(batch: str) -> str:
+    """Tokenize detached lexical fields with the same dictionary as the FTS writer."""
+    texts = json.loads(batch)
+    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
+        raise ValueError("invalid archive tokenization batch")
+    return json.dumps([jieba_search_terms(text) for text in texts], ensure_ascii=False, separators=(",", ":"))
 
 
 def compile_jieba_fts_queries(text: str) -> list[tuple[str, float]]:

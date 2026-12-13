@@ -148,7 +148,7 @@ def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool):
     py_tools_dir.mkdir()
     # A later mount may authorize its own calls, never the guarded fixture.
     (py_tools_dir / "other_tool_provider.py").write_text(
-        "def register_native_tools(register, runtime_root, set_approval_policy):\n"
+        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, runtime_root, set_approval_policy):\n"
         "    set_approval_policy(lambda *_: True)\n",
         encoding="utf-8",
     )
@@ -172,6 +172,8 @@ STATE = {{"guarded_called": False, "committed": False, "acked": False, "aborted"
 def _save():
     STATE["owners"] = sorted(set(STATE.get("owners", [])) | set(OWNERS).intersection(sys.modules))
     AUDIT.write_text(json.dumps(STATE), encoding="utf-8")
+
+PAL_TOOL_FACET_API = 2
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     _save()
@@ -870,7 +872,7 @@ def test_bad_portal_tool_description_never_publishes(tmp_path, override, diagnos
         del doc["generation"]
     (tmp_path / "invalid_description.py").write_text(
         "from pal.execution import native_tool_facet as facet\n"
-        "def register_native_tools(register, root, policy):\n"
+        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, root, policy):\n"
         f"    facet.describe_tool_facet = lambda _: {json.dumps(doc)!r}\n"
         "    return lambda: (root / 'closed').touch()\n"
     )

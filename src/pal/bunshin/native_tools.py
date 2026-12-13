@@ -11,7 +11,7 @@ authority.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 import inspect
 import json
 from pathlib import Path
@@ -113,8 +113,7 @@ def _dispatch_role_tool(
     call_id: str,
     workspace: dict[str, Any],
     produced_artifacts: list[dict[str, Any]],
-    run_async: Callable[[Any], Any] | None,
-) -> FacetToolOutcome:
+) -> FacetToolOutcome | Awaitable[FacetToolOutcome]:
     tool_call = new_tool_call(name=name, args=args, call_id=call_id or None)
     result: Any
     if name == UPDATE_CHECKLIST_CAPABILITY:
@@ -141,17 +140,14 @@ def _dispatch_role_tool(
             provider_id=PROVIDER_ID,
         )
     if inspect.isawaitable(result):
-        if run_async is None:
-            if inspect.iscoroutine(result):
-                result.close()
-            return FacetToolOutcome(
-                ok=False,
-                status="error",
-                content=f"role workflow capability {name!r} requires the facet event loop",
-                structured={"error_code": "missing_facet_loop", "capability": name},
-                provider_id=PROVIDER_ID,
-            )
-        result = run_async(result)
+        async def finish() -> FacetToolOutcome:
+            return _role_outcome(name, await result)
+
+        return finish()
+    return _role_outcome(name, result)
+
+
+def _role_outcome(name: str, result: Any) -> FacetToolOutcome:
     if not isinstance(result, ToolExecutionResult):
         return FacetToolOutcome(
             ok=False,
@@ -161,6 +157,9 @@ def _dispatch_role_tool(
             provider_id=PROVIDER_ID,
         )
     return _outcome_from_result(result)
+
+
+PAL_TOOL_FACET_API = 2
 
 
 def register_native_tools(
@@ -203,7 +202,7 @@ def register_native_tools(
         }
 
         def make_handler(cap_name: str, model_cls: Any) -> FacetToolHandler:
-            def handler(args: dict[str, Any], context: dict[str, Any]) -> FacetToolOutcome:
+            def handler(args: dict[str, Any], context: dict[str, Any]) -> FacetToolOutcome | Awaitable[FacetToolOutcome]:
                 try:
                     validated = model_cls.model_validate(dict(args or {}))
                 except ValidationError as exc:
@@ -221,7 +220,6 @@ def register_native_tools(
                     str(context.get("call_id") or ""),
                     workspace,
                     produced_artifacts,
-                    context.get("run_async"),
                 )
 
             return handler

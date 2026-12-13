@@ -661,6 +661,8 @@ from pal.memory.storage import MemoryStorage
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER
 
 
+PAL_TOOL_FACET_API = 2
+
 def register_service_native_tools(add, root, policy):
     add(FacetToolDescriptor("read_notice", "op_read_notice", "Read notice", {"type": "object"},
                             mode="indirect", domain="system", module_id="notice"), lambda *_: (True, "notice"))

@@ -94,16 +94,6 @@ RecallQuery = tuple[str, str, str, str, str, str, tuple[str, ...], tuple[str, ..
 RecallReply = tuple[bool, str, str, str, str]
 
 
-def archive_terms_facet(batch: str) -> str:
-    """Tokenize detached lexical fields with the same dictionary as the FTS writer."""
-    from pal.shared.text_search import jieba_search_terms
-
-    texts = json.loads(batch)
-    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
-        raise ValueError("invalid archive tokenization batch")
-    return json.dumps([jieba_search_terms(text) for text in texts], ensure_ascii=False, separators=(",", ":"))
-
-
 def recall_facet(root: str, generation: str, request: RecallQuery, embedding_values: EmbeddingValues,
                  *, _expected_provider: str = "sqlite_vec_l3") -> RecallReply:
     """Execute a prepared query on exactly the published read-only generation."""
