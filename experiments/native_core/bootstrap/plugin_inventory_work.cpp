@@ -107,6 +107,14 @@ Enqueue submit(uv_loop_s& loop, Port<InstalledRegistryObservation> port, std::st
                           else done(std::get<InstalledRegistryObservation>(std::move(result)));
                         });
 }
+Enqueue submit_prepare(uv_loop_s& loop, Port<packages::Preparation> port, PrepareWork work, PrepareDone done) noexcept {
+  if(!done || work.root.empty() || work.distribution.python.empty() || work.distribution.source_root.empty()) return Enqueue::invalid;
+  return run<PrepareWork>({lease::access::make_rw(loop), std::move(work)}, std::move(port),
+                          [done = std::move(done)](std::variant<packages::Preparation, int> result) {
+                            if(auto* error = std::get_if<int>(&result)) done(packages::Failure{"package preparation submission failed", *error});
+                            else done(std::get<packages::Preparation>(std::move(result)));
+                          });
+}
 Enqueue submit_read(uv_loop_s& loop, Port<packages::Outcome> port, std::string root, packages::Jobs query, std::optional<std::string> active,
                     ReadDone done) noexcept {
   if(!done || root.empty()) return Enqueue::invalid;

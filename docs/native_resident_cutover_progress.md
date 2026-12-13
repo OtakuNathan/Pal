@@ -24482,3 +24482,28 @@ lock retry, completion events and public mutation tools. No public route
 or live runtime was changed.
 
 The installed focused regression passed 32 tests (iso279/check282.log).
+
+### Installed builtin hooks on the FF worker
+
+The C++ prepare worker now runs the distribution hook runner in a private
+workspace and process group. It reaps the child and checks its receipt
+before returning to the loop. The worker occupies one libuv pool slot
+while waiting for the child. Diagnostic output uses a file and a bounded
+tail. This differs from legacy unbounded exception output.
+
+The native package CTest and 34 focused Linux tests passed
+(iso279/check287.log). The sqlite_vec_l3 verify callback actually loaded
+SQLite Vec v0.1.9. On identical legacy inputs the prepared records
+matched except timestamps. The private wheel declares plugin version
+0.1.1 instead of the frozen legacy 0.1.0, checked against each manifest.
+Separate real subprocess fixtures cover cancellation, timeout, exception,
+negative response, exit zero without a receipt and signal termination.
+The tests check process exit, workspace removal, failed-stage records,
+loop responsiveness and duplicate submission refusal.
+
+Unsuppressed Memcheck on the native FF driver during real preparation
+reported zero errors and zero lost bytes, 200 reachable bytes in Lease
+(hook-vg287.log). This excludes the Python process after exec. The macOS
+spawn path has not been built or exercised. The production resident
+still needs cached reinstall, contention scheduling, completion event
+delivery and public mutation bindings.

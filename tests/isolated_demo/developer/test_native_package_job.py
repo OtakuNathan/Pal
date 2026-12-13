@@ -1,9 +1,14 @@
-"""Compare the job owner with an independently installed legacy operation stub."""
+"""Compare native package jobs and builtin hooks against the independent legacy implementation."""
+import errno
 import json
+import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from textwrap import dedent
+
+import pytest
 
 from tests.isolated_demo.developer.test_native_independent_legacy_wire import legacy_root  # noqa: F401
 from tests.isolated_demo.developer.test_native_lr_projection import build  # noqa: F401
@@ -96,12 +101,107 @@ def test_builtin_prepare_record(build, legacy_root, tmp_path):
     """)
     legacy = subprocess.check_output([sys.executable, "-I", "-c", script, str(legacy_root / "src"), str(tmp_path)],
                                      text=True, timeout=30)
-    source = subprocess.check_output(
-        [sys.executable, "-I", "-c", "from pal.plugins.paths import _source_plugins_root; print(_source_plugins_root())"],
-        text=True, timeout=15,
-    ).strip()
-    assert Path(source).is_absolute()
+    source = _installed_source() / "pal/plugins_builtin"
     native = subprocess.check_output([build / "native_package_job_driver", "prepare", source], text=True, timeout=15)
     expected, actual = json.loads(legacy), json.loads(native)
     assert expected.pop("updated_at") > 0 and actual.pop("updated_at") > 0
     assert actual == expected
+
+
+def _installed_source():
+    return Path(subprocess.check_output(
+        [sys.executable, "-I", "-c",
+         "from pal.plugins.paths import _source_plugins_root; print(_source_plugins_root().parents[1])"],
+        text=True, timeout=15,
+    ).strip())
+
+
+def _run_hook(build, root, source, name, mode="normal"):
+    root.mkdir()
+    command = [build / "native_package_job_driver", "hook", root, sys.executable, source, name, mode]
+    return json.loads(subprocess.check_output(command, text=True, timeout=20))
+
+
+def test_installed_builtin_hook_on_ff(build, legacy_root, tmp_path):
+    script = dedent("""
+        import json, sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from pal.packages.service import PackageService
+
+        service = PackageService(Path(sys.argv[2]))
+        print(json.dumps(service.prepare("sqlite_vec_l3", kind="builtin")))
+    """)
+    legacy = subprocess.check_output([sys.executable, "-I", "-c", script, str(legacy_root / "src"),
+                                      str(tmp_path / "legacy")], text=True, timeout=30)
+    expected = json.loads(legacy)
+    assert expected.pop("updated_at") > 0
+    same = _run_hook(build, tmp_path / "same", legacy_root / "src", "sqlite_vec_l3")
+    assert same["record"].pop("updated_at") > 0
+    assert same["record"] == expected
+
+    source = _installed_source()
+    actual = _run_hook(build, tmp_path / "native", source, "sqlite_vec_l3")
+    assert actual["ticks"] > 0
+    record = actual["record"]
+    assert actual["items"] == [record]
+    assert record["verify_result"]["sqlite_vec_version"]
+    # The native distribution ships a newer plugin. Verify the field
+    # against that release's authoritative manifest, keeping all other fields.
+    manifest = source / "pal/plugins_builtin/sqlite_vec_l3/plugin.toml"
+    expected["version"] = tomllib.loads(manifest.read_text())["version"]
+    assert record.pop("updated_at") > 0
+    assert expected == record
+
+
+def test_hook_process_receipts(build, tmp_path):
+    source = tmp_path / "source"
+    module = source / "pal/plugins_builtin/example"
+    module.mkdir(parents=True)
+    runner = source / "pal/packages/hook_runner.py"
+    runner.parent.mkdir()
+    runner.write_bytes((_installed_source() / "pal/packages/hook_runner.py").read_bytes())
+    (module / "plugin.toml").write_text(
+        'plugin_id="example"\nversion="1"\n[installation]\nprotocol="pal.install.v1"\nentrypoint="example_hook"\n'
+    )
+    (source / "example_hook.py").write_text(dedent("""
+        from pathlib import Path
+        import os
+        import time
+
+        def check(context):
+            root = Path(context["runtime_root"])
+            assert os.getsid(0) == os.getpid()
+            assert Path("context.json").is_file()
+            (root / "workspace").write_text(str(Path.cwd()))
+            (root / "started").write_text(str(os.getpid()))
+            if root.name in ("cancel", "timeout"):
+                time.sleep(30)
+            if root.name == "no-receipt":
+                os._exit(0)
+            if root.name == "signal":
+                os.kill(os.getpid(), 15)
+            if root.name == "exception":
+                raise RuntimeError("hook check raised")
+            return {"ok": False, "reason": "missing dependency"}
+    """))
+    for mode in ("cancel", "timeout", "exception", "negative", "no-receipt", "signal"):
+        root = tmp_path / mode
+        result = _run_hook(build, root, source, "example", mode)
+        assert result["ticks"] > 0
+        assert not Path((root / "workspace").read_text()).exists()
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((root / "started").read_text()), 0)
+        record, = result["items"]
+        assert record["status"] == "failed" and record["stage"] == "check"
+        assert "prepare_result" not in record
+        assert result["error"] == record["error"]
+        if mode in ("cancel", "timeout"):
+            assert result["system"] == (errno.ECANCELED if mode == "cancel" else errno.ETIMEDOUT)
+        elif mode == "no-receipt":
+            assert result["system"] == errno.ENOENT
+        elif mode == "signal":
+            assert "signal 15" in result["error"]
+        else:
+            assert "exit 1" in result["error"]
+            assert ("hook check raised" if mode == "exception" else "missing dependency") in result["error"]

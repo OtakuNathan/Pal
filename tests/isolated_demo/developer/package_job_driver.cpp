@@ -257,7 +257,57 @@ static void prepare_test(std::string root) {
   auto ready = std::get<Json>(run(K::builtin));
   assert(ready == record() && ready["verify_result"]["called"] == "verify" && ready["status"] == "ready" && !ready.contains("error"));
 }
+struct HookHarness {
+  mutable uv_timer_t tick{};
+  uv_loop_t loop{};
+  uv_thread_t thread = uv_thread_self();
+  std::string marker;
+  std::stop_source stop;
+  unsigned ticks{};
+  mutable std::optional<pkg::Preparation> result;
+  void complete(pkg::Preparation receipt) const {
+    auto current = uv_thread_self();
+    assert(uv_thread_equal(&current, &thread) && !result);
+    result.emplace(std::move(receipt));
+    uv_close(reinterpret_cast<uv_handle_t*>(&tick), nullptr);
+  }
+  static void heartbeat(uv_timer_t* timer) {
+    auto* self = static_cast<HookHarness*>(timer->data);
+    ++self->ticks;
+    if(!self->marker.empty() && ::access(self->marker.c_str(), F_OK) == 0) self->stop.request_stop();
+  }
+};
+static void hooked(std::string root, pkg::Distribution dist, std::string name, bool cancel) {
+  HookHarness h;
+  if(cancel) h.marker = root + "/started";
+  assert(!uv_loop_init(&h.loop) && !uv_timer_init(&h.loop, &h.tick));
+  h.tick.data = &h;
+  assert(!uv_timer_start(&h.tick, HookHarness::heartbeat, 1, 5));
+  lane::PrepareSlot slot;
+  auto port = lease::access::make_ro(std::as_const(slot));
+  auto done = [sink = lease::access::make_ro(std::as_const(h))](pkg::Preparation result) mutable { sink->complete(std::move(result)); };
+  lane::PrepareWork work{root, {name, pkg::Kind::builtin}, std::move(dist), h.stop.get_token()};
+  assert(lane::submit_prepare(h.loop, port, work, done) == pal::native_v1::Enqueue::queued);
+  assert(lane::submit_prepare(h.loop, port, std::move(work), done) == pal::native_v1::Enqueue::full);
+  assert(!uv_run(&h.loop, UV_RUN_DEFAULT) && h.result && !slot.busy() && !uv_loop_close(&h.loop));
+  auto status = std::get<Json>(pkg::inspect(root, pkg::Record{pkg::Kind::builtin, name}));
+  Json result = {{"ticks", h.ticks}, {"items", status["items"]}};
+  if(auto* failure = std::get_if<pkg::Failure>(&*h.result)) {
+    result["error"] = failure->diagnostic;
+    result["system"] = failure->system;
+  } else {
+    auto receipt = std::get<Json>(*h.result);
+    assert(status["items"].at(0) == receipt);
+    result["record"] = receipt;
+  }
+  std::cout << result.dump() << '\n';
+}
 int main(int argc, char** argv) {
+  if(argc == 7 && std::string_view(argv[1]) == "hook") {
+    std::string_view mode = argv[6];
+    hooked(argv[2], {argv[3], argv[4], mode == "timeout" ? 500u : 10000u}, argv[5], mode == "cancel");
+    return 0;
+  }
   char path[] = "/tmp/pal-pkg-XXXXXX";
   auto* directory = mkdtemp(path);
   assert(directory);

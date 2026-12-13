@@ -3330,7 +3330,20 @@ Runtime manifests cannot supply installation entrypoints. The bounded
 TOML reader verifies package identity. Each hook runs only after its
 stage is durable. Missing hooks produce explicit skipped receipts. The
 hook process and cached artifact installer have separate typed ports.
-These ports and lock retry scheduling still need production bindings.
+
+`submit_prepare` transfers the host-selected interpreter, source root,
+operation and stop token into one FF worker. The builtin hook port uses
+a fresh process group and private workspace per stage. Python only
+loads the installed plugin and runs the requested callback. A successful
+exit still needs a valid result file. The worker holds the install lock
+through process reaping and workspace cleanup. The resident loop owns
+the receipt slot and can continue delivering timer events. Waiting for
+a hook occupies one libuv worker until completion. Cancellation is
+checked at most 25 ms apart during normal process observation.
+
+The cached installer, lock retry scheduling and public mutation routes
+still need production bindings. The worker accepts host paths only,
+never a source directory or interpreter from a tool argument.
 
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the
