@@ -3906,3 +3906,23 @@ destructors even when rejecting an incompatible image before interpreter
 startup. Adapter retirement still closes the image after its workers
 join. No language image or Python runtime is loaded by this path when
 no language provider is selected.
+
+#### Preparing a third-party candidate
+
+The package worker consumes the verified snapshot under the installation
+lock. Its candidate contains the unmodified host payload and the proposed
+environment. Check executes with the host interpreter. For a wheel,
+the worker reserves a unique final path before check, builds the venv
+in place, installs the private wheel and runs pip check. Prepare and
+verify use the venv interpreter without resolving the bin/python link.
+The hook runner receives the installed callback bytes from the snapshot
+in a temporary workspace. Its context still names the package cache,
+runtime root, destination and intended interpreter.
+
+The worker writes each stage before its effect. Prepublication failure
+removes only the candidate environment and records diagnostics after
+redaction. A successful return means the record is running at publish.
+The caller must keep the installation fence until the generation owner
+has activated or rolled back and the final record is durable. The driver
+currently stops at this boundary. Public third-party preparation remains
+unavailable until the live switch and rollback path is bound.

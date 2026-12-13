@@ -1,6 +1,7 @@
 #include "package_observation.hpp"
 #include "package_prepare.hpp"
 #include "package_artifact.hpp"
+#include "package_candidate.hpp"
 #include "package_runtime.hpp"
 #include <uv.h>
 #include <cassert>
@@ -464,6 +465,22 @@ static Json notice_test() {
   return {{"id", observed->message.message_id}, {"text", text}, {"kind", observed->message.semantic_kind}, {"origin", observed->origin.turn}};
 }
 int main(int argc, char** argv) {
+  if(argc == 6 && std::string_view(argv[1]) == "candidate") {
+    auto archive = pkg::artifact::admit(argv[2], argv[5]);
+    Json receipt;
+    if(auto* error = std::get_if<pkg::Failure>(&archive)) receipt = {{"error", error->diagnostic}, {"system", error->system}};
+    else {
+      auto value = pkg::prepare_candidate({argv[3], argv[4]}, argv[2], std::get<pkg::artifact::Snapshot>(std::move(archive)));
+      if(auto* error = std::get_if<pkg::Failure>(&value)) receipt = {{"error", error->diagnostic}, {"system", error->system}};
+      else {
+        auto& candidate = std::get<pkg::Candidate>(value);
+        assert(!candidate.host.empty());
+        receipt = std::move(candidate.record);
+      }
+    }
+    std::cout << receipt.dump() << '\n';
+    return 0;
+  }
   if((argc == 4 && std::string_view(argv[1]) == "admit") || (argc == 3 && std::string_view(argv[1]) == "archive") ||
      (argc == 7 && std::string_view(argv[1]) == "cache")) {
     auto result = argc == 4 ? pkg::artifact::admit(argv[2], argv[3])

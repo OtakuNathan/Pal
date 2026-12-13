@@ -24685,3 +24685,31 @@ All eight focused CTests passed (test305.log). Unsuppressed Memcheck
 of first publication and repair with a nested wheel reported zero
 errors and no lost bytes, 200 bytes reachable in each run
 (iso305/first-vg.log and repair-vg.log). No live deployment.
+
+### Third-party environment and prepublication candidate
+
+The native package worker now reserves a distinct backend directory for
+each generation, runs venv, pip install and pip check in bounded child
+processes, and runs check, prepare and verify through the installed
+hook runner. Python executes the actual plugin hooks. C++ owns the
+processes, workspace lifetime, stage records and prepublication cleanup.
+The shared process path retains the builtin cancellation and timeout
+checks. No new lifecycle reducer was introduced.
+
+The driver used a local wheel twice, retained both prior environments
+when the third verification failed, then imported the original version
+from the first interpreter. A failed dependency installation left no
+candidate environment. Separate fixtures checked builtin conflicts,
+incomplete removal, a symlink target, and the pinned legacy plugin and
+provider receipts at entry to publication. Private iso308 used build ID
+a4ef8ffdc11bf80ed115bd5eccdcd5fff7cd7555. All 44 package tests passed
+with three dependency warnings, six installed preparation tests passed,
+and eight focused CTests passed (iso308/candidate.log, iso308/prep.log,
+test308.log). Worker Memcheck ran an actual local wheel with a verify
+callback. It found zero errors, zero lost bytes and 200 bytes reachable
+(iso308/worker-vg.log). Python children after exec are outside this result.
+
+The driver exercises a candidate before publication. It does not exercise
+live replacement. The public prepare_package still refuses a validated
+third-party cache until publication, activation and rollback are wired.
+No live deployment.
