@@ -554,3 +554,13 @@ joins the old listener, releases its observation Lease and allocates a
 new route prefix. Disabled and detached auxiliary declarations survive
 cold selection without binding a socket. The ready event includes only
 active listeners.
+
+### Physical credential declaration
+
+A physical registration can declare an exact tuple of required string
+credential fields. Telegram declares only bot_token. The installed
+adapter exposes names by physical ticket after successful open and
+withdraws them before close. An empty JSON array means no credential
+rotation support. An empty response means the ticket is unavailable.
+The query accepts no credential values. It grants no write authority
+and does not imply that the hub has published the endpoint.

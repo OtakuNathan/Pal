@@ -427,4 +427,5 @@ async def _refresh_menu(provider: PhysicalProvider, menu: CommandMenu) -> None:
 
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
-                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True, task_card=True, task_destination=_task_destination, menu_update=_refresh_menu)
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True, task_card=True, task_destination=_task_destination, menu_update=_refresh_menu,
+                                auth_fields=("bot_token",))

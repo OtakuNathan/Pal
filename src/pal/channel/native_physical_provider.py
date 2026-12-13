@@ -95,6 +95,8 @@ class PhysicalRegistration:
     task_card: bool = False
     task_destination: Callable[[PhysicalProvider], TaskDestination | None] | None = None
     menu_update: MenuUpdate | None = None
+    # Exact required set of nonempty, trimmed credential strings. Empty disables rotation.
+    auth_fields: tuple[str, ...] = ()
 
 
 class PhysicalProviderRuntime:
@@ -127,6 +129,7 @@ class PhysicalProviderRuntime:
                                          task_attachment=task_attachment, task_card=task_card)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
+        self.auth_fields: tuple[str, ...] | None = None
 
     def refresh_menu(self, menu: CommandMenu) -> bool:
         if self._menu_update is None:
@@ -285,6 +288,10 @@ class PhysicalProviderRegistry:
         for registration in registrations:
             if (
                 (registration.menu_update is not None and not callable(registration.menu_update))
+                or type(registration.auth_fields) is not tuple
+                or any(type(key) is not str or not key.isascii() or not key.isidentifier()
+                       or key in {"paired", "auth_keys"} for key in registration.auth_fields)
+                or len(set(registration.auth_fields)) != len(registration.auth_fields)
                 or not registration.provider or not registration.version or not registration.kinds
                 or (registration.task_destination is not None and
                     (not registration.task_notice or not callable(registration.task_destination)))
@@ -339,6 +346,8 @@ class PhysicalProviderRegistry:
                                         task_attachment=registration.task_attachment, task_card=registration.task_card, task_destination=registration.task_destination, menu_update=registration.menu_update)
         self._instances[ticket] = owner
         fd = owner.open()
+        if fd >= 0:
+            owner.auth_fields = registration.auth_fields
         if fd >= 0 and registration.task_notice:
             opening = (fd, registration.interactive, registration.sleep_notice, registration.model_confirmation,
                        registration.cache_notice, registration.cache_hot_result, registration.reset_confirmation,
@@ -368,6 +377,10 @@ class PhysicalProviderRegistry:
             if not owner.refresh_menu(menu):
                 refused += 1
         return refused
+
+    def auth_fields(self, ticket: str) -> tuple[str, ...] | None:
+        owner = self._instances.get(ticket)
+        return None if owner is None else owner.auth_fields
 
     def take_input(self, ticket: str) -> NativeInput | None:
         return self._instances[ticket].queue.take_input()
@@ -402,6 +415,7 @@ class PhysicalProviderRegistry:
         owner = self._instances.get(ticket)
         if owner is None:
             return 0  # this exact attempted ticket has no physical owner
+        owner.auth_fields = None
         if not owner.close():
             return 1
         del self._instances[ticket]

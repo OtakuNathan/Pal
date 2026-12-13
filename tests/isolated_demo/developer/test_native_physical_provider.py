@@ -653,6 +653,7 @@ def test_physical_provider_command_menu_is_exact_detached_mount_data(tmp_path):
     assert observed == []
     assert registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", "physical-5", menu) >= 0
     assert observed == [menu]
+    assert registry.auth_fields("physical-5") == ()
     assert registry.close_queue("physical-5") == 0
 
 
@@ -697,6 +698,26 @@ def test_default_task_destination_is_detached_on_provider_lane(tmp_path):
             assert registry.close_queue(ticket) == 0
         assert [event for event, _ in trace] == ["start", "snapshot", "quiesce", "stop"]
         assert len({owner for _, owner in trace}) == 1 and trace[0][1] != threading.get_ident()
+
+
+def test_failed_provider_has_no_auth_contract(tmp_path):
+    def refuse(binding, offer):
+        raise ValueError("fixture refusal")
+
+    registration = PhysicalRegistration("fixture", "1", ("fixture",), refuse, auth_fields=("token",))
+    registry = PhysicalProviderRegistry((registration,))
+    ticket = "physical-1"
+    try:
+        assert registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", ticket) == -1
+        assert registry.auth_fields(ticket) is None
+    finally:
+        assert registry.close_queue(ticket) == 0
+
+
+@pytest.mark.parametrize("fields", [["key"], ("",), (123,), ("key", "key"), ("auth_keys",), ("paired",), ("x.y",)])
+def test_provider_rejects_invalid_auth_fields(fields):
+    with pytest.raises(ValueError, match="conflicting physical provider registration"):
+        PhysicalProviderRegistry((PhysicalRegistration("fixture", "1", ("fixture",), lambda binding, offer: None, auth_fields=fields),))
 
 
 def test_installed_channel_generation_retains_inflight_reply(tmp_path, monkeypatch):
@@ -750,7 +771,7 @@ class Provider:
 def native_registration():
     if revision == "bad":
         raise ValueError("invalid candidate")
-    return PhysicalRegistration("fixture", "1", ("fixture",), Provider)
+    return PhysicalRegistration("fixture", "1", ("fixture",), Provider, auth_fields=(revision,))
 ''')
     helper.write_text('revision = "old"\n')
     stamp = helper.stat().st_mtime_ns
@@ -785,10 +806,15 @@ def native_registration():
         assert namespaces() == original | old
         edit("new")
         assert mount(3, 1, "other") >= 0
+        assert adapter.channel_auth_fields("physical-2") == ""
+        assert adapter.channel_auth_fields("physical-3") == '["old"]'
         assert trace[-1] == ("start", "old", "physical-3")
         assert adapter.take_input("physical-3")[1] == "same"
         assert adapter.close_queue("physical-3") == 0
         assert mount(4, 4, "other") >= 0
+        assert adapter.channel_auth_fields("physical-3") == ""
+        assert adapter.channel_auth_fields(first) == '["old"]'
+        assert adapter.channel_auth_fields(successor) == '["new"]'
         assert trace[-1] == ("start", "new", successor)
         assert adapter.release_channel_generation(first) == 1
         release.set()

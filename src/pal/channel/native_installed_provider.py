@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 from importlib import util
 import logging
 from pathlib import Path
@@ -155,6 +156,13 @@ def open_channel_generation(
     except Exception as error:
         logging.getLogger(__name__).error("Installed physical provider refused: %s", type(error).__name__)
         return -1
+
+
+def channel_auth_fields(ticket: str) -> str:
+    """Return names only for the exact physical instance. Missing tickets fail closed."""
+    package = _attempts.get(ticket)
+    fields = None if package is None else package.registry.auth_fields(ticket)
+    return "" if fields is None else json.dumps(fields, separators=(",", ":"))
 
 
 def take_input(ticket: str) -> NativeInput | None:

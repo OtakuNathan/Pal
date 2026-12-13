@@ -311,6 +311,7 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
     db = _seed(root, "http://127.0.0.1:1")
     _endpoint_row(db)
     module = load_runtime_channel_provider_module("telegram", "native_physical")
+    assert module.native_registration().auth_fields == ("bot_token",)
     queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True, task_notice=True, task_attachment=True, task_card=True)
     physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
     endpoint = physical.endpoint

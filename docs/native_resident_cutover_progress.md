@@ -25012,3 +25012,13 @@ LocalHumanSocketSafety and check_channel_hub.py including expected mutant
 counterexamples. The physical admission guards remain runtime obligations.
 The directory gap remains endpoint authentication plus four memory actions.
 No deployment.
+
+### Physical credential declaration
+
+The installed provider facade now exposes credential field names by
+physical ticket. The checkout passed 40 focused physical provider and
+offline Telegram tests, including concurrent old/new plugin generations,
+failed startup and retired tickets. This step does not register the
+operator action. Native admission, durable update, physical reactivation
+and failure compensation still require integration and independent
+comparison. No installed release rebuild or deployment in this step.
