@@ -2043,9 +2043,10 @@ public:
         return false;
       }
     }
-    if(observe_language) {
-      auto* ports = (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get();
-      if(ports) observation_id_ = effects_.subscribe_core_events(ports->observation_port(root_));
+    // Native channel factories can operate without a language image.
+    auto* observation_ports = (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get();
+    if(observe_language && observation_ports) {
+      observation_id_ = effects_.subscribe_core_events(observation_ports->observation_port(root_));
       if(!observation_id_) {
         report({{"event", "error"}, {"stage", "observation_binding"}});
         return false;
