@@ -1,3 +1,4 @@
+#include "sqlite_batch.hpp"
 #include "sqlite_space.hpp"
 #include "sqlite_mutation.hpp"
 #include "../history/generation_retention.hpp"
@@ -361,6 +362,39 @@ mut::Reply mutate(ReviewProviderSelection input, mut::Request request, ArchiveTo
   if(purge && !clean_runs(input.root)) return {mut::Evidence::applied, input.provider, {}, {}, {}, {}};
   return std::move(*result);
 }
-constexpr ReviewImageV1 image{sizeof(ReviewImageV1), mutate, describe, prepare, apply, embedding_input, binding, search, exact};
+namespace review = memory::review_coordinator;
+review::FacetReply review_effect(ReviewProviderSelection input, review::FacetRequest request, ArchiveTokenizer tokenize) noexcept {
+  using Kind = review::FacetKind;
+  using Code = review::FacetCode;
+  if(request.provider != input.provider || request.batch.empty() || input.generation.empty()) return change::unavailable("Memory review provider unavailable.");
+  if(request.kind == Kind::validate_source) return {Code::refused, {}, {}, {}, {}, "Memory proposal source verification unavailable."};
+  auto before = binding(input);
+  if(!before.ready)
+    return change::unavailable(before.code == ReviewBindingCode::refused ? "Memory review provider generation changed."
+                                                                         : "Memory review committed storage unavailable.");
+  bool commit = request.kind == Kind::commit;
+  auto id = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
+  if(commit && (!id || !ensure_space(input, *id))) return change::unavailable("Memory review provider embedding configuration unavailable.");
+  auto result = change::unavailable();
+  auto proof = inspect(
+      input,
+      [&](sqlite3* data) {
+        if(!commit) {
+          result = change::receipt(data, request.batch);
+          return result.code != Code::unavailable;
+        }
+        auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
+        auto* catalog = std::get_if<sqlite::Database>(&opened);
+        if(!catalog) return false;
+        auto space = memory::indexing::verify(data, catalog->get(), input, *id);
+        if(!space || !space->available) return false;
+        result = change::commit_batch(data, catalog->get(), input.generation, *id, std::move(request), std::move(tokenize));
+        return result.code != Code::unavailable && !db::close_read(std::move(*catalog));
+      },
+      commit);
+  if(!proof.ready) return change::unavailable();
+  return result;
+}
+constexpr ReviewImageV1 image{sizeof(ReviewImageV1), review_effect, mutate, describe, prepare, apply, embedding_input, binding, search, exact};
 }
 extern "C" __attribute__((visibility("default"))) pal::native_v1::bootstrap::ReviewImageV1 const* pal_review_image_v1() noexcept { return &image; }

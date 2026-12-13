@@ -175,8 +175,8 @@ public:
        error || ::fstat(file.get(), &after) || ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
       return {};
     auto* api = entry();
-    if(!api || api->size != sizeof(ReviewImageV1) || !api->mutate || !api->binding || !api->exact || !api->search || !api->describe || !api->prepare ||
-       !api->apply || !api->embedding_input)
+    if(!api || api->size != sizeof(ReviewImageV1) || !api->review || !api->mutate || !api->binding || !api->exact || !api->search || !api->describe ||
+       !api->prepare || !api->apply || !api->embedding_input)
       return {};
     return std::unique_ptr<ImageBinding>(new(std::nothrow) ImageBinding(std::move(pin), *api, std::move(selection)));
   }
@@ -185,6 +185,9 @@ public:
   refresh::Receipt describe() const noexcept override { return api_.describe(selection_); }
   memory::mutation::Reply mutate(memory::mutation::Request request, ArchiveTokenizer tokenizer) noexcept {
     return api_.mutate(selection_, std::move(request), std::move(tokenizer));
+  }
+  memory::review_coordinator::FacetReply review(memory::review_coordinator::FacetRequest request, ArchiveTokenizer tokenizer) noexcept {
+    return api_.review(selection_, std::move(request), std::move(tokenizer));
   }
   refresh::Binding target() const { return {selection_.root, selection_.provider, selection_.generation}; }
   RefreshPlan prepare(refresh::Request request) noexcept override { return api_.prepare(selection_, std::move(request)); }
@@ -201,6 +204,16 @@ public:
     std::unique_ptr<void, Close> pin(::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD));
     if(!pin || pin.get() != pin_.get()) return {};
     return std::unique_ptr<ImageBinding>(new(std::nothrow) ImageBinding(std::move(pin), api_, selection_));
+  }
+};
+class MountedBatch final : public ReviewProviderOperation {
+  std::unique_ptr<ImageBinding> image_;
+  ArchiveTokenizer tokenizer_;
+
+public:
+  MountedBatch(std::unique_ptr<ImageBinding> image, ArchiveTokenizer tokenizer) : image_(std::move(image)), tokenizer_(std::move(tokenizer)) {}
+  memory::review_coordinator::FacetReply invoke(memory::review_coordinator::FacetRequest request) noexcept override {
+    return image_->review(std::move(request), tokenizer_);
   }
 };
 class MountedMutation final : public memory::mutation::Operation {
@@ -269,7 +282,12 @@ public:
     if(!image) return {};
     return std::unique_ptr<memory::recall::Operation>(new(std::nothrow) MountedRecall(std::move(image), effects_->archive_tokenizer()));
   }
-  std::unique_ptr<ReviewProviderOperation> make() noexcept override { return effects_->make(); }
+  std::unique_ptr<ReviewProviderOperation> make() noexcept override {
+    if(image_->target().generation.empty()) return {};
+    auto pin = image_->operation(path_);
+    if(!pin) return {};
+    return std::make_unique<MountedBatch>(std::move(pin), effects_->archive_tokenizer());
+  }
   std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override {
     if(!enabled_ || image_->target().generation.empty()) return {};
     auto pin = image_->operation(path_);

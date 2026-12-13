@@ -1881,8 +1881,8 @@ public:
     if(!initialize()) return {};
     if(!checked(false, [&] {
          auto name = module.c_str();
-         auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(name);
          if(!has_native_review_image(module, selection.provider)) {
+           auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(name);
            auto binding = portal::import_from<portal::import_symbols::review_binding_facet, Backend::context_t>(name);
          }
          if(index_refresh && !has_native_review_image(module, selection.provider)) {
