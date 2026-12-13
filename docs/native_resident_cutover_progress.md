@@ -25831,3 +25831,39 @@ binary also has calls from root_registry::acquire and lineage disposal.
 This observation concerns the provenance registry only. It does not
 prove lock freedom of the runtime or its dependencies. No build flag
 or deployment was changed.
+
+### Native facet receipt ownership at df70b1b2
+
+The admitted job holds one move-only generation ticket inline. Before
+libuv initialization the local unique owner handles refusal. After
+initialization the handle close callback owns deletion. The FF worker
+borrows the job through a cross-thread write Lease and ends it before
+signaling. The send-complete flag guards against an early loop wakeup.
+Only an actual delivery token promotes the ticket for shared retention
+by close and the copyable settlement callbacks. Host state still spans
+generations and admitted calls. This change does not claim repository-wide
+single ownership or introduce a new state machine.
+
+The native tool driver covered release of an ordinary result retained
+past shutdown, last-copy delivery retirement, worker affinity and all
+four shapes. It passed 30 consecutive repetitions and Memcheck with
+default suppressions disabled, zero errors or losses and 912 reachable
+bytes. ExecutionWorkerPhase and ExecutionWorkerSafety passed actual TLC
+and all four mutants produced the expected counterexamples. These models
+check the existing transition and ticket protocol. C++ lifetime behavior
+was exercised separately. See build/facet-owner-3cb5458d/.
+
+The detached release worker built df70b1b2 with the reviewed private
+wheel pair. The archive digest is
+`73daf6fae0c223f923f1fc07417ad71bb6c0d0fa85c8a2121cf7e1bc7ba83aad`.
+The standalone package verifier, pip installation, dependency receipts,
+pip check and source check passed. See build/cutover-ci-df70b1b2/ for
+active.xml (31 direct and installed tests), oracle.xml (four installed
+stream/tool restart and round-boundary comparisons) and memcheck.xml
+(two installed failure windows). Both runs loaded the recorded
+defe88df… executable, reported zero errors and losses, and retained
+1,050,064 reachable bytes. Separate dependency probes still reported
+1,168 possible bytes. The executable .text section grew from 9,190,560
+to 9,190,944 bytes. Hardware I-cache counters were unavailable because
+perf was absent. This focused run does not replace full release gates
+or change the strict differential verdicts. No service was activated.
