@@ -133,6 +133,35 @@ static Receipt model_policy(Action action, J input) noexcept {
   }
   return {Status::ok, {}};
 }
+// One SQLite statement observes the head, optional private generation and
+// tombstones at the same revision. No transaction survives a model await.
+static Receipt source_guard(J request) noexcept {
+  auto root = str(request, "root");
+  auto& refs = request["refs"];
+  if(!root.starts_with('/') || root.find('\0') != root.npos || !refs.is_array() || !request["expected"].is_string() || !request["candidate"].is_string() ||
+     !std::all_of(refs.begin(), refs.end(), [](J const& ref) { return plan::id(ref); }))
+    return invalid("invalid Dreaming source guard");
+  auto db = cache::open(root + "/memory/archive.sqlite3", false);
+  if(!db) return {Status::unavailable, "Dreaming source catalogue unavailable"};
+  auto statement = cache::prepare(db.get(), R"sql(
+    SELECT h.generation_id
+      FROM memory_head h JOIN generations g ON g.generation_id=h.generation_id
+      LEFT JOIN generation_bindings b ON b.generation_id=h.generation_id
+     WHERE h.singleton=1 AND g.published_at IS NOT NULL AND g.retired_at IS NULL AND g.collected=0
+       AND COALESCE(b.provider_id,'sqlite_vec_l3')='sqlite_vec_l3'
+       AND (?1='' OR h.generation_id=?1)
+       AND (?2='' OR EXISTS (SELECT 1 FROM generations WHERE generation_id=?2
+                              AND published_at IS NULL AND retired_at IS NULL AND collected=0))
+       AND NOT EXISTS (SELECT 1 FROM json_each(?3) r
+                         JOIN deleted_memories d ON d.document_id=r.value)
+  )sql");
+  auto code = cache::step(statement.get(), {str(request, "expected"), str(request, "candidate"), refs.dump()});
+  if(code == SQLITE_DONE) return {Status::unavailable, "Dreaming source changed or review input withdrawn"};
+  if(code != SQLITE_ROW) return {Status::unavailable, "Dreaming source check failed (sqlite " + std::to_string(code) + ")"};
+  auto head = sqlite::column_text(statement.get(), 0);
+  if(!head.value || head.value->empty() || sqlite3_step(statement.get()) != SQLITE_DONE) return {Status::unavailable, "invalid Dreaming source head"};
+  return {Status::ok, std::move(*head.value)};
+}
 static Receipt generation_receipt(Action action, J request) noexcept {
   namespace data = memory::data;
   auto root = str(request, "root"), source = str(request, "source");
@@ -165,6 +194,7 @@ static Receipt generation_receipt(Action action, J request) noexcept {
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::source_guard) return source_guard(std::move(input));
   if(action == Action::reserve || action == Action::evidence || action == Action::preview) return generation_receipt(action, std::move(input));
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
   if(action == Action::scheduled || action == Action::record || action == Action::reject) return run::apply(action, std::move(input));

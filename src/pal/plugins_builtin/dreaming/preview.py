@@ -14,20 +14,19 @@ from pal.plugins_builtin.dreaming.image import DreamingImage
 from pal.shared.isolated_text import IsolatedTextModel
 
 
-async def review_tree(source, binding, storage, generation, pipeline, config, *, image: DreamingImage, changes=None):
+async def review_tree(root, source_id, storage, generation, pipeline, config, *, image: DreamingImage, changes=None):
     merged = []
     notes = []
     documents = image.snapshot(storage.root.parent, generation)
     clusters = image.discover(storage, generation, documents, config, pipeline.config_fingerprint)
     tree = image.level(clusters, documents.get)
     expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
-    originals = expected.copy()
+    originals = frozenset(expected)
     level = 0
     while tree:
         batch = [node for _, nodes in tree for node in nodes]
         level += 1
-        if source.committed_binding() != binding or originals.intersection(source.deleted_refs()):
-            raise RuntimeError("Dreaming source changed during review")
+        await image.source_guard(root, source_id, refs=originals)
         results = await pipeline.process(batch)
         notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
         if changes is not None:
@@ -43,9 +42,9 @@ async def review_tree(source, binding, storage, generation, pipeline, config, *,
             if changes is not None:
                 changes.append({"before": [before[key] for key in item["source_refs"]], "after": documents[item["new_ref"]]})
         tree = image.level(clusters, documents.get, tree, replacements)
-    if (expected != set(documents)
-            or source.committed_binding() != binding or originals.intersection(source.deleted_refs())):
-        raise RuntimeError("Dreaming review coverage or source changed")
+    await image.source_guard(root, source_id, refs=originals)
+    if expected != set(documents):
+        raise RuntimeError("Dreaming review coverage changed")
     pipeline.assert_configuration()
     return clusters, merged, notes, documents
 
@@ -53,9 +52,7 @@ async def review_tree(source, binding, storage, generation, pipeline, config, *,
 async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str, *,
                   image: DreamingImage, preview_id: str | None = None) -> dict[str, Any]:
     source = MemoryStorage(root, read_only=True)
-    binding = source.committed_binding()
-    if binding[1] != "sqlite_vec_l3":
-        raise RuntimeError("Dreaming provider changed before preview")
+    source_id = await image.source_guard(root)
     directory = source.root / "dry_runs"
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink():
@@ -69,23 +66,22 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     storage.deletion_source = source
     storage.initialize()
     snapshot = storage.root / "source.sqlite3"
-    if source.committed_binding() != binding:
-        raise RuntimeError("Dreaming source changed before snapshot")
-    await image.preview_snapshot(root, binding[0], run_id)
+    await image.source_guard(root, source_id)
+    await image.preview_snapshot(root, source_id, run_id)
     storage.migrate(snapshot)
     storage.inherit_deletions(source)
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     changes = []
-    generation, _ = await image.reserve(target, storage.current())
+    generation, _ = await image.reserve(target, await image.source_guard(target))
     with closing(storage.open(generation)) as repo:
         storage.purge_forgotten(repo, storage.deleted_refs())
-        clusters, _, notes, _ = await review_tree(source, binding, storage, generation, pipeline, config, image=image, changes=changes)
+        clusters, _, notes, _ = await review_tree(root, source_id, storage, generation, pipeline, config, image=image, changes=changes)
     report = {"outcome": "preview" if changes else "no_changes", "processed_groups": len(clusters),
               "merged_groups": len(changes), "notes": notes, "usage": pipeline.usage,
               "endpoints": pipeline.endpoints, "config_fingerprint": pipeline.config_fingerprint}
-    result = {"dry_run": True, "run_id": run_id, "source_generation": binding[0], "report": report,
+    result = {"dry_run": True, "run_id": run_id, "source_generation": source_id, "report": report,
               "report_path": str(storage.root / "report.json"), "comparison_path": str(storage.root / "comparison.json")}
-    atomic_json(storage.root / "comparison.json", {"run_id": run_id, "generation_id": binding[0],
+    atomic_json(storage.root / "comparison.json", {"run_id": run_id, "generation_id": source_id,
                                                   "outcome": report["outcome"], "changes": changes})
     atomic_json(storage.root / "report.json", result)
     return result

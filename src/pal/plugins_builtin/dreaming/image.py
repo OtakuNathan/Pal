@@ -184,6 +184,11 @@ class DreamingImage:
                    "terms": dict(zip(texts, terms, strict=True))}
         return json.loads(self._invoke(14, json.dumps(request, ensure_ascii=False, allow_nan=False)))
 
+    async def source_guard(self, root: Path, expected: str = "", *, candidate: str = "",
+                           refs: frozenset[str] = frozenset()) -> str:
+        request = json.dumps({"root": str(root), "expected": expected, "candidate": candidate, "refs": sorted(refs)})
+        return await run_worker(lambda: self._invoke(26, request))
+
     async def reserve(self, root: Path, source: str) -> tuple[str, int]:
         candidate = "gen_" + uuid4().hex
         request = json.dumps({"root": str(root), "source": source, "candidate": candidate, "time": utc_now()})

@@ -47,10 +47,8 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     config = DreamingConfig(**json.loads(attempt.captured))
     storage = MemoryStorage(root)
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
-    binding = (source, "sqlite_vec_l3")
     diagnostics = []
-    if storage.committed_binding() != binding:
-        raise RuntimeError("Dreaming source binding unavailable")
+    await image.source_guard(root, source)
     generation, captured = await image.reserve(root, source)
     before, cursor = await image.evidence(root, generation)
     if captured != cursor:
@@ -58,12 +56,11 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     # Keep the existing collection fence while the isolated model awaits a reply.
     # The SQLite image owns the embedding configuration and every candidate write.
     with closing(storage.open(generation, read_only=True)):
-        if storage.committed_binding() != binding or storage.is_published(generation):
-            raise RuntimeError("Dreaming candidate binding changed")
+        await image.source_guard(root, source, candidate=generation)
         diagnostic = await image.refresh(root, generation, embedding, bind=True)
         if diagnostic is not None:
             diagnostics.append(diagnostic)
-        clusters, replacements, notes, documents = await review_tree(storage, binding, storage, generation, pipeline, config, image=image)
+        clusters, replacements, notes, documents = await review_tree(root, source, storage, generation, pipeline, config, image=image)
         report = dict(outcome="merged" if replacements else "no_changes", processed_groups=len(clusters),
                       merged_groups=len(replacements), notes=notes, usage=pipeline.usage, endpoints=pipeline.endpoints,
                       config_fingerprint=pipeline.config_fingerprint, preparation_diagnostics=diagnostics,
@@ -78,7 +75,8 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
             after, _ = await image.evidence(root, generation)
             receipt = ReviewedGeneration(attempt.run_id, source, generation, raw, before, after, cursor)
     observed = await image.evidence(root, source)
-    if storage.committed_binding() != binding or observed != (before, cursor):
+    await image.source_guard(root, source, candidate=generation)
+    if observed != (before, cursor):
         raise RuntimeError("Dreaming source changed before handoff")
     if receipt is None:
         with closing(storage.open(source, read_only=True)) as reader:

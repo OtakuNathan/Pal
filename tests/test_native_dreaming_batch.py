@@ -94,3 +94,33 @@ def test_review_exit_paths(attempt_image, mode):
         attempt_image.close()
     finally:
         case.tearDown()
+
+
+def test_review_guard_checks_current_head_private_candidate_and_deletions(attempt_image, tmp_path):
+    from pal.memory.storage import MemoryStorage
+
+    storage = MemoryStorage(tmp_path)
+    head = storage.create_initial()
+    with storage.connection(write=True) as db:
+        db.execute("INSERT INTO generations VALUES ('private','created',NULL,NULL,0)")
+        db.execute("INSERT INTO deleted_memories VALUES (?, 'now')", ("忘记:1",))
+
+    async def exercise():
+        guard = attempt_image.source_guard
+        assert await guard(tmp_path) == head
+        assert await guard(tmp_path, head, candidate="private", refs=frozenset({"other"})) == head
+        for expected, candidate in [("old", ""), (head, "missing"), (head, head)]:
+            with pytest.raises(RuntimeError, match="source changed"):
+                await guard(tmp_path, expected, candidate=candidate)
+        with pytest.raises(RuntimeError, match="withdrawn"):
+            await guard(tmp_path, head, refs=frozenset({"other", "忘记:1"}))
+        with storage.connection(write=True) as db:
+            db.execute("UPDATE generations SET collected=1 WHERE generation_id='private'")
+        with pytest.raises(RuntimeError, match="source changed"):
+            await guard(tmp_path, head, candidate="private")
+        with storage.connection(write=True) as db:
+            db.execute("UPDATE generation_bindings SET provider_id='replacement'")
+        with pytest.raises(RuntimeError, match="source changed"):
+            await guard(tmp_path, head)
+
+    asyncio.run(exercise())

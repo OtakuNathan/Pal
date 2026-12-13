@@ -28,7 +28,8 @@ enum class Action : std::uint32_t {
   plan = 22,
   reserve = 23,
   evidence = 24,
-  preview = 25
+  preview = 25,
+  source_guard = 26
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {
