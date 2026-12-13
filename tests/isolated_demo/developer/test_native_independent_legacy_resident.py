@@ -75,7 +75,7 @@ async def run_matrix_session(root, actions, *, native, installed=False, observe=
                     completed_ids.add(request)
                     return request, frames
 
-    async def idle():
+    async def idle(*, check_usage=False):
         async with asyncio.timeout(20):
             while True:
                 _, frames = await command("/status")
@@ -84,8 +84,14 @@ async def run_matrix_session(root, actions, *, native, installed=False, observe=
                     status = json.loads(body)
                     assert status["event"] == "status"
                     if status["activity"] == "idle" and status["active_turns"] == 0 and status["queued_messages"] == 0:
+                        if check_usage:
+                            total = status["usage"]["total"]
+                            assert total["latest_usage_reported"] is True
+                            assert (total["latest_input_tokens"], total["latest_output_tokens"]) == (120, 15)
                         return
                 elif "**State**: idle" in body and "**Active turns**: 0" in body and "**Queued messages**: 0" in body:
+                    if check_usage:
+                        assert "**Input**: 120 · **Output**: 15" in body, body
                     return
                 await asyncio.sleep(0.05)
 
@@ -98,7 +104,7 @@ async def run_matrix_session(root, actions, *, native, installed=False, observe=
                 _, frames = await command(action)
                 elapsed = time.perf_counter_ns() - started if observe else 0
                 output.append(json.dumps(frames))
-                await idle()
+                await idle(check_usage=not action.startswith("/"))
                 if observe:
                     observe(writer, elapsed)
                 continue
