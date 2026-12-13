@@ -298,10 +298,14 @@ class Session:
         self._causes[lane] = (turn, generation, record)
         return record
 
-    def _causes_for(self, turn: str, generation: int, *lanes: str) -> tuple:
+    def _causes_for(self, turn: str | None, generation: int | None, *lanes: str) -> tuple:
+        # A queued envelope or a restore has no lease. Two absent identities
+        # cannot establish a predecessor, even within the same lane.
+        if not turn or type(generation) is not int:
+            return ()
         return tuple(sorted(
             record for lane, (owner, epoch, record) in self._causes.items()
-            if lane in lanes and owner == turn and epoch == generation
+            if lane in lanes and owner == turn and type(epoch) is int and epoch == generation
         ))
 
     def _subject(self, turn: str, generation: int, round_number: int | None) -> tuple:
@@ -314,7 +318,7 @@ class Session:
                 (turn, generation, None),
                 boundary,
                 self.ports.history_snapshot(),
-                (),
+                self._causes_for(turn, generation, "resident", "history"),
             ),
         )
 
@@ -539,7 +543,10 @@ class Session:
             self._evidence_ok = False
             self._evidence_error = "resident projection requires a seven-field JSON array"
             return
-        self._emit("resident", fields[0], fields[1], lambda: self.writer.resident(fields, ()))
+        turn, generation = fields[:2]
+        self._emit("resident", turn, generation, lambda: self.writer.resident(
+            fields, self._causes_for(turn, generation, "resident"),
+        ))
 
     def checkpoint_json(self, reason: str) -> str:
         """Observed clean-shutdown point; never a fabricated saved event."""
@@ -698,7 +705,7 @@ class Session:
                 draft["tools"],
                 draft["replay"],
                 draft["route"],
-                (),
+                self._causes_for(turn, generation, "resident", "provider"),
             ),
         )
         return {"status": "ok", "draft": handle}

@@ -299,6 +299,36 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(empty["kind"], "schema")
         self.assertIn("history", writer.lanes())
 
+    def test_observations_only_link_predecessors_with_the_same_lease(self):
+        for owner, epoch in (("turn:1", 1), ("turn:2", 1), ("turn:1", 2), (None, None)):
+            with self.subTest(owner=owner, epoch=epoch):
+                session, _, writer, _ = make_session({"provider_frames": [
+                    {"incarnation": 1, "request": i, "frame": 1, "payload": {}, "last": True}
+                    for i in (1, 2)
+                ]})
+                session.observe_resident(json.dumps(["turn:1", 1, None, "reserved", None, None, "chat"]))
+                call(session, "open", "turn:1", 1, 1, "msg:1", "hello", "binding:1")
+                call(session, "generate", "turn:1", 1, 2, 1)
+                first = (1, "resident", 1)
+                self.assertEqual(writer.records[1][1][-1], (first,))
+                self.assertEqual(writer.records[2][1][-1], (first,))
+                if owner is None:
+                    for i in (1, 2):
+                        session.observe_resident(json.dumps([None, None, None, "queued_user", None, None, str(i)]))
+                        self.assertEqual(writer.records[-1][1][-1], ())
+                    continue
+                session.observe_resident(json.dumps([owner, epoch, 1, "point_saved", None, None, "saved"]))
+                same = (owner, epoch) == ("turn:1", 1)
+                self.assertEqual(writer.records[-1][1][-1], (first,) if same else ())
+                session._history(owner, epoch, "round")
+                call(session, "generate", owner, epoch, 3, 2)
+                for n, lane, ordinal in ((4, "history", 2), (5, "provider", 3)):
+                    self.assertEqual(writer.records[n][0], lane)
+                    expected = [(1, "resident", 4)]
+                    if same:
+                        expected.append((1, lane, ordinal))
+                    self.assertCountEqual(writer.records[n][1][-1], expected)
+
     def test_generate_requires_fixture_frames_and_records_provider_evidence(self):
         streams = {
             "provider_frames": [

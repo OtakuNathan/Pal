@@ -158,3 +158,20 @@ g++ -std=c++20 -Wall -Wextra -pthread \
 python3 -m unittest discover -s tests/python_boundary_edge/developer -p "test_*.py"
 sh tests/python_boundary_edge/verifier/run-tests.sh
 ```
+
+### Observation ordering
+
+The isolated edge keeps one last successful observation per evidence
+lane. A resident trace cites the preceding trace for its turn and
+generation. History and provider records cite the last observed resident
+trace and the prior observation on their own lane when those identities
+match. Missing identities on queue or restore records do not establish
+a link. These are observation predecessors, not a reconstruction of
+the scheduler's execution order. A trace that arrives after an effect
+cannot be retroactively cited by that effect.
+
+The matrix-causes offline replay linked 1534 resident observations, 109
+history observations and all 83 provider submissions. The original strict
+and observable comparisons still report 13 differences. The separate
+receipt and history audit passed. The reference records and both comparison
+algorithms are unchanged.
