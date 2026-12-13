@@ -240,8 +240,9 @@ class MemoryCards:
         card = selection.card
         if self._cards.get((card.scope, card.identity)) is card:
             card.selectable = False
-            # Approvals do not have a separate resolution event on success.
-            if card.kind == "bunshin_approval":
+            # A submitted switch owns its message until its physical receipt
+            # is edited. Never reuse that message for a subsequent menu.
+            if card.kind in ("bunshin_approval", "model_switch_confirmation"):
                 self._cards.pop((card.scope, card.identity))
 
     def clear(self) -> None:

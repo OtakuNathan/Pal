@@ -22,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.21"
+VERSION = "0.3.22"
 
 
 def _endpoint_row(db, *, retain=False):
@@ -207,17 +207,20 @@ def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, prov
     assert result.returncode == 0, (records, result.stderr)
     callbacks = [item["text"] for item in records if item["event"] == "telegram_model_callback"]
     assert len(callbacks) == 7, callbacks
-    assert callbacks[0] == "Selection received."  # physical admission, domain stale
+    assert callbacks[0] == "Switch requested. Wait for the result."  # physical admission, domain stale
     assert all("unavailable" in callbacks[index] for index in (1, 2, 3, 4, 6)), callbacks
-    assert callbacks[5] == "Selection received."
+    assert callbacks[5] == "Switch requested. Wait for the result."
+    assert "Telegram switch callback acknowledgement failed: TimeoutError" in result.stderr
     sends = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
     assert any("no_confirmation" in item for item in sends), sends
     assert sum("Active model: mirror-offline" in item for item in sends) == 1
     assert any("Target thinking level: high" in item["text"] for item in records if item["event"] == "telegram_keyboard")
     keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
     assert len(keyboards) == 2 and all(item["labels"] == ["Confirm switch"] for item in keyboards)
-    assert keyboards[0]["message_id"] == keyboards[1]["message_id"]
-    assert [e["message_id"] for e in records if e["event"] == "telegram_edit"] == [keyboards[0]["message_id"]]
+    assert keyboards[0]["message_id"] != keyboards[1]["message_id"]
+    receipts = [e for e in records if e["event"] == "telegram_switch_receipt"]
+    assert [e["message_id"] for e in receipts] == [k["message_id"] for k in keyboards]
+    assert all("If Compact is needed" in e["text"] and "/status" in e["text"] for e in receipts)
     assert len(seen) == 1 and seen[0]["reasoning_effort"] == "high"
     assert "ordinary after exact card confirmation" in json.dumps(seen[0])
     assert "model_switch_" not in json.dumps(seen[0])
@@ -242,13 +245,16 @@ def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
     callbacks = [item["text"] for item in records if item["event"] == "telegram_menu_callback"]
     assert len(callbacks) == 12, callbacks
     keyboards = [e for e in records if e["event"] == "telegram_keyboard"]
-    assert len(keyboards) == 7 and len({e["message_id"] for e in keyboards}) == 1
+    assert len(keyboards) == 7 and len({e["message_id"] for e in keyboards[:6]}) == 1
+    assert keyboards[-1]["message_id"] != keyboards[0]["message_id"]
     edits = [e for e in records if e["event"] == "telegram_edit"]
-    assert len(edits) == 6 and edits[-1]["widths"] == [3, 1]
+    assert len(edits) == 5 and edits[-2]["widths"] == [3, 1]
+    assert [e["message_id"] for e in records if e["event"] == "telegram_switch_receipt"] == [keyboards[5]["message_id"]]
     assert "Available models:" in keyboards[0]["text"]
     assert keyboards[0]["labels"][0] == "> fixture-offline"
     assert all("unavailable" in callbacks[i] for i in (1, 2, 4, 8, 11)), callbacks
-    assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 9, 10)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 10)), callbacks
+    assert callbacks[9] == "Switch requested. Wait for the result."
     messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
     assert any("no_confirmation" in item for item in messages)
     assert sum("Active model: mirror-offline" in item for item in messages) == 1

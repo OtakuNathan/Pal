@@ -29,7 +29,7 @@ from .native_approvals import ApprovalCards, PREFIX
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.21"
+_VERSION = "0.3.22"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -161,7 +161,25 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             if selection.card.kind.startswith("bunshin_"):
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Check Bunshin task status.")
             elif selection.card.kind == "model_switch_confirmation":
-                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model switch.")
+                # Ingress acceptance does not establish that the native owner
+                # validated the draft, started Compact or committed a switch.
+                notice = ("Switch requested. Wait for the result." if accepted
+                          else "Selection unconfirmed. Reopen the model switch.")
+                try:
+                    async with asyncio.timeout(2):
+                        await query.answer(notice)
+                except Exception as error:
+                    _LOG.warning("Telegram switch callback acknowledgement failed: %s", type(error).__name__)
+                if accepted:
+                    notice = ("Model switch requested. If Compact is needed, it runs on the current model first. "
+                              "Wait for the final reply before sending more messages. Check /status for the active model.")
+                try:
+                    async with asyncio.timeout(4):
+                        await self.application.bot.edit_message_text(
+                            chat_id=chat_id, message_id=message_id, text=notice, reply_markup=None, parse_mode=None,
+                        )
+                except Exception as error:
+                    _LOG.warning("Telegram switch receipt edit failed: %s", type(error).__name__)
             elif selection.card.kind == "control_panel":
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /control.")
             elif selection.card.kind == "model_menu":

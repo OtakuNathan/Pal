@@ -113,6 +113,9 @@ class Bot:
 
     async def edit_message_text(self, *, chat_id, message_id, text, reply_markup, parse_mode=None):
         assert chat_id == 100 and parse_mode in (None, "MarkdownV2")
+        if reply_markup is None:
+            _event("telegram_switch_receipt", message_id=message_id, text=text)
+            return SimpleNamespace(message_id=message_id)
         buttons = {button.text: button.callback_data for row in reply_markup.keyboard for button in row}
         _event("telegram_edit", message_id=message_id, widths=[len(row) for row in reply_markup.keyboard])
         _event("telegram_keyboard", message_id=message_id, labels=list(buttons), text=text)
@@ -522,6 +525,8 @@ class App:
                 serial += 1
                 async def answer(text):
                     _event("telegram_model_callback", serial=serial, text=text)
+                    if serial == 6:
+                        raise TimeoutError("lost callback answer after native admission")
                 msg = message("", identity, user)
                 msg.message_thread_id = thread
                 query = SimpleNamespace(id=f"model-fixture-{serial}", from_user=SimpleNamespace(id=user),
