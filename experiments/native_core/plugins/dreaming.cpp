@@ -4,6 +4,7 @@
 #include "../history/revision_archive.hpp"
 #include "../history/generation_data.hpp"
 #include "dreaming_run.hpp"
+#include "dreaming_catalog.hpp"
 #include "dreaming_neighbors.hpp"
 #include "dreaming_cache.hpp"
 #include "dreaming_plan.hpp"
@@ -268,6 +269,7 @@ static Receipt generation_receipt(Action action, J request) noexcept {
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::catalogue) return catalog::apply(std::move(input));
   if(action == Action::preview_candidate) return preview_candidate(std::move(input));
   if(action == Action::revision_terms || action == Action::flush_revisions) return revisions(action, std::move(input));
   if(action == Action::source_guard) return source_guard(std::move(input));

@@ -1156,6 +1156,17 @@ Python LLM service. The standalone plugin must receive its model port
 from composition. There is no runtime implementation choice in the
 pipeline and importing it does not initialize Python LLM or Core modules.
 
+### Native Dreaming catalogue
+
+The Dreaming image owns SQLite settings, manual reservations, scheduled
+claims and reports. The plugin adapter reads initial TOML defaults, computes
+cron occurrences with the existing timezone rules and renders control cards.
+The image compares the original settings and deadline inside the write
+transaction before using a computed calendar result. Claiming a slot and
+advancing its deadline commit together. A reminder receipt only updates
+the matching run, status and original report, so a late callback cannot
+replace a newer attempt.
+
 ### Native Dreaming workspaces
 
 The Dreaming image checks the current SQLite provider, generation and

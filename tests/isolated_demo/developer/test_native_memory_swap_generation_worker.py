@@ -360,7 +360,7 @@ def test_plugin_candidate_native_publication(reviewed_root, mode, attempt_image,
     root = reviewed_root
     _legacy(root, REVIEWED.split("receipt = {}")[0] + "provider.close()\nprint('{}')", {})
     storage = MemoryStorage(root)
-    catalog = DreamingCatalog(root)
+    catalog = DreamingCatalog(root, attempts=attempt_image)
     catalog.configure({"enabled": True, "cron": "* * * * *"})
     run = catalog.claim_due(datetime.now(timezone.utc) + timedelta(minutes=2)).run_id
     assert run

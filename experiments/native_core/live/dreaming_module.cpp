@@ -165,6 +165,17 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
   auto result = invoke(static_cast<Action>(action), std::move(request));
   PyEval_RestoreThread(thread);
   --mount->calls;
+  if(result.status == Status::constraint) {
+    auto* module = PyImport_ImportModule("sqlite3");
+    if(!module) return nullptr;
+    auto* type = PyObject_GetAttrString(module, "IntegrityError");
+    Py_DECREF(module);
+    if(type) {
+      PyErr_SetString(type, result.text.c_str());
+      Py_DECREF(type);
+    }
+    return nullptr;
+  }
   if(result.status != Status::ok) {
     PyErr_SetString(result.status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError, result.text.c_str());
     return nullptr;

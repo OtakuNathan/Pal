@@ -164,6 +164,10 @@ class DreamingImage:
         response = self._invoke(9, json.dumps(request, ensure_ascii=False, allow_nan=False))
         return self._groups(documents, response)
 
+    def catalogue(self, path: Path, op: str, **payload):
+        request = {"path": str(path), "op": op, **payload}
+        return json.loads(self._invoke(31, json.dumps(request, allow_nan=False)))
+
     def scheduled(self, path: Path, run_id: str) -> ReviewAttempt:
         args = {"path": str(path), "attempt": {"run_id": run_id}}
         return ReviewAttempt(*json.loads(self._invoke(10, json.dumps(args))))

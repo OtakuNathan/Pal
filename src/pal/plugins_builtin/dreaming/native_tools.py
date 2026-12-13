@@ -15,7 +15,7 @@ from pal.foundation.diagnostics import public_diagnostics
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeadline, FacetDestinations, FacetToolSession
 from pal.memory.dreaming.catalog import DreamingCatalog, DreamingConfigurationError
 from pal.memory.dreaming.contracts import DreamingConfig
-from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
+from pal.memory.dreaming.failure_reminders import deliver_failure_reminders
 from pal.plugins.native_controls import TextControlAction, deadline_changed, reply, review_receipt
 from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister
@@ -113,7 +113,8 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
                         return
                     result = {"status": "reserved", "run_id": due.run_id}
                 else:
-                    result = catalog.reserve_manual(resume=operation == "resume", run_id=argv[1] if len(argv) > 1 else None)
+                    result = catalog.reserve_manual(resume=operation == "resume", run_id=argv[1] if len(argv) > 1 else None,
+                                                    expected=action.args["config"])
                 if result["status"] != "reserved":
                     await present(action, result)
                     return
@@ -164,7 +165,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
 
     async def reconcile(scheduler: SilentOnceSchedulerPort, routes: FacetDestinations) -> int:
         # Pending failure receipts survive disabled automatic runs and reload.
-        reconcile_failure_reminders(catalog, scheduler, service_ready=True)
+        deliver_failure_reminders(catalog.reminders(), catalog.project, scheduler, service_ready=True)
         return 0
 
     return FacetToolSession(

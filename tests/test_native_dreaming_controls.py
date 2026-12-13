@@ -160,7 +160,7 @@ print(json.dumps([slot, generation, json.loads(config), source.due.isoformat()])
 """
 
 
-def test_dreaming_coalesces_slots_atomically(tmp_path):
+def test_dreaming_coalesces_slots_atomically(tmp_path, attempt_image):
     from datetime import datetime, timezone
     import pytest
     from pal.memory.dreaming.catalog import DreamingCatalog
@@ -173,7 +173,7 @@ def test_dreaming_coalesces_slots_atomically(tmp_path):
     expected = _legacy(tmp_path / "legacy", SCHEDULE_ORACLE, {})
     storage = MemoryStorage(root)
     storage.create_initial()
-    catalog = DreamingCatalog(root)
+    catalog = DreamingCatalog(root, attempts=attempt_image)
     due = "2031-01-01T03:00:00+00:00"
     now = datetime(2031, 1, 4, 3, tzinfo=timezone.utc)
     with storage.connection(write=True) as db:
@@ -192,7 +192,7 @@ def test_dreaming_coalesces_slots_atomically(tmp_path):
     stale = {**catalog.inspect("config"), "neighbors": 42}
     assert catalog.claim_due(now, expected=stale).run_id is None
     assert catalog.schedule()[1].isoformat() == due
-    receipt = DreamingCatalog(root).claim_due(now)
+    receipt = DreamingCatalog(root, attempts=attempt_image).claim_due(now)
     assert receipt.run_id and catalog.claim_due(now).run_id is None
     with storage.connection() as db:
         (slot, generation, config), = db.execute("SELECT slot, source_generation, config_json FROM dreaming_runs")
@@ -413,7 +413,7 @@ def test_dreaming_handoff_failure_matches_exact_attempt(tmp_path, attempt_image)
     assert catalog.inspect("status", run)["report"]["error"] == "publication refused"
 
 
-def test_installed_dreaming_wakes_without_proactive():
+def test_installed_dreaming_wakes_without_proactive(attempt_image):
     import time
     from pal.memory.dreaming.catalog import DreamingCatalog
     from pal.memory.storage import MemoryStorage
@@ -439,8 +439,8 @@ def test_installed_dreaming_wakes_without_proactive():
             with installed_services(root, url, "dreaming", memory=True, public_cli=True, channel_fixture=configure):
                 result = _send_socket_turn(root / "pal.sock", "/dreaming enable")
                 assert "scheduler_ready" in str(result), result
-            catalog = DreamingCatalog(root)
-            with catalog.connection(write=True) as db:
+            catalog = DreamingCatalog(root, attempts=attempt_image)
+            with MemoryStorage(root).connection(write=True) as db:
                 db.execute("UPDATE memory_settings SET value='2020-01-01T00:00:00+00:00' WHERE key='dreaming_next_due'")
             with installed_services(root, url, "dreaming", memory=True, public_cli=True, restart=True) as proc:
                 end = time.monotonic() + 12
@@ -455,7 +455,7 @@ def test_installed_dreaming_wakes_without_proactive():
                 assert status["next_due"] > "2020-01-01"
             with installed_services(root, url, "dreaming", memory=True, public_cli=True, restart=True):
                 assert "completed" in str(_send_socket_turn(root / "pal.sock", "/dreaming status"))
-                with catalog.connection() as db:
+                with MemoryStorage(root).connection() as db:
                     assert db.execute("SELECT count(*) FROM dreaming_runs WHERE slot IS NOT NULL").fetchone()[0] == 1
                 assert len(calls) == 2
     finally:
@@ -882,3 +882,53 @@ provider.close()
     assert any(len(members) > 1 for _, members, _ in expected)
     assert [[g.cluster_id, [d["document_id"] for d in g.members],
              [d["document_id"] for d in g.references]] for g in groups] == expected
+
+
+def test_native_catalogue_upgrade_and_late_reminder(tmp_path, attempt_image, monkeypatch):
+    from pal.memory.dreaming.catalog import DreamingCatalog
+    from pal.memory.storage import MemoryStorage
+
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    with storage.connection(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO memory_settings(key,value) VALUES('dreaming_config',?)",
+                   (json.dumps({"enabled": False, "neighbors": 7}),))
+
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("native catalogue reopened the database through Python")
+
+    monkeypatch.setattr(sqlite3, "connect", unexpected_connection)
+    catalog = DreamingCatalog(tmp_path, attempts=attempt_image)
+    original = catalog.inspect("config")
+    assert original["neighbors"] == 7 and not original["enabled"]
+    catalog.configure({"neighbors": 8})
+    with pytest.raises(RuntimeError, match="configuration changed"):
+        catalog.reserve_manual(expected=original)
+    run = catalog.reserve_manual(expected=catalog.inspect("config"))["run_id"]
+    catalog.preparation_failed(catalog.scheduled_input(run), ValueError("bad input"))
+    row, = catalog.reminders()
+    assert row["run_id"] == run
+    assert catalog.reserve_manual(resume=True, run_id=run)["status"] == "reserved"
+    assert not catalog.project(run, row["status"], row["report_json"], '{"late":true}')
+    assert catalog.inspect("status", run)["report"] == {}
+    assert not catalog.reminders()
+
+
+def test_native_catalogue_calendar_cannot_overwrite_concurrent_change(tmp_path, attempt_image, monkeypatch):
+    from pal.memory.dreaming import catalog as module
+    from pal.memory.storage import MemoryStorage
+
+    MemoryStorage(tmp_path).create_initial()
+    catalog = module.DreamingCatalog(tmp_path, attempts=attempt_image)
+    original = module.cron_occurrence
+
+    def concurrent_update(*args, **kwargs):
+        monkeypatch.setattr(module, "cron_occurrence", original)
+        catalog.configure({"neighbors": 8})
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "cron_occurrence", concurrent_update)
+    with pytest.raises(RuntimeError, match="settings changed"):
+        catalog.configure({"enabled": True, "cron": "30 2 * * *"})
+    settings, due = catalog.schedule()
+    assert settings["neighbors"] == 8 and not settings["enabled"] and due is None

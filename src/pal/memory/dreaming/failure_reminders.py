@@ -1,6 +1,7 @@
 """Dreaming's durable failure-to-silent-turn policy."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict
 import json
@@ -51,6 +52,19 @@ def reconcile_failure_reminders(
             "SELECT run_id,status,report_json FROM dreaming_runs "
             "WHERE json_extract(report_json,'$.failure_reminder.scheduled')=0"
         ).fetchall()
+
+    def project(run_id: str, status: str, prior: str, result: str) -> bool:
+        with storage.connection(write=True) as db:
+            return db.execute(
+                "UPDATE dreaming_runs SET report_json=? WHERE run_id=? AND status=? AND report_json=?",
+                (result, run_id, status, prior),
+            ).rowcount == 1
+
+    deliver_failure_reminders(rows, project, scheduler, service_ready=service_ready)
+
+
+def deliver_failure_reminders(rows: Iterable[Mapping[str, str]], project: Callable[[str, str, str, str], bool],
+                              scheduler: ReminderScheduler, *, service_ready: bool) -> None:
     for row in rows:
         report = json.loads(row["report_json"])
         error = str(report.get("background_error") or report.get("post_publish_error")
@@ -72,8 +86,4 @@ def reconcile_failure_reminders(
             report.pop("failure_reminder_error", None)
         # A later recovery can already have acknowledged this run. Never
         # replace its receipt or diagnostics with an older call's outcome.
-        with storage.connection(write=True) as db:
-            db.execute(
-                "UPDATE dreaming_runs SET report_json=? WHERE run_id=? AND status=? AND report_json=?",
-                (json.dumps(report), row["run_id"], row["status"], row["report_json"]),
-            )
+        project(row["run_id"], row["status"], row["report_json"], json.dumps(report))
