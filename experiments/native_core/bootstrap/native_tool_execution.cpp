@@ -355,6 +355,7 @@ public:
   [[nodiscard]] bool submit(flux_foundry::task_wrapper_sbo task) noexcept { return !error_ && executor_->try_dispatch_batch(&task, 1) == 1; }
 };
 
+struct DeliveryPin;
 struct FacetState;
 using FacetAccess = lease::access::shared_access<FacetState const, lease::access::shared>;
 struct FacetState {
@@ -381,6 +382,7 @@ struct FacetState {
     std::string token;
     std::function<bool()> check_snapshot, remove_snapshot;
     execution::ToolDelivery phase;
+    std::function<void(DeliveryPin, ToolFacetDeliveryAction, DeliveryDone)> submit;
     std::size_t refs{};
     bool local_ok = true;
     Reservation(std::string value, std::function<bool()> check, std::function<bool()> remove)
@@ -440,7 +442,6 @@ struct FacetState {
   }
 };
 
-struct DeliveryPin;
 // One invocation admission runs through the libuv close callback.
 struct InvocationPin {
   FacetAccess state;
@@ -468,6 +469,7 @@ struct DeliveryPin {
   DeliveryPin& operator=(DeliveryPin&&) = delete;
   ~DeliveryPin() {
     if(!generation) return;
+    if(slot->refs == 1) settle_abandoned();
     if(!--slot->refs) state->reservations.erase(slot);
     // Retirement may re-enter quiesce or destroy the host. Retain the drain
     // obligation until the generation callback has returned.
@@ -501,6 +503,29 @@ struct DeliveryPin {
   }
 
 private:
+  // The final callback can disappear while an accepted commit is still
+  // running. Its job owns a pin until the actual receipt has been reduced.
+  // Probe a copy of the generated relation before handing the real pin to
+  // the same dispatcher as an explicit terminal action.
+  void settle_abandoned() const noexcept {
+    if(slot->phase.state() == execution::ToolDelivery::State::Settled) return;
+    auto probe = slot->phase;
+    auto action = ToolFacetDeliveryAction::abort;
+    if(!probe.abort()) {
+      if(!probe.acknowledge()) {
+        std::fputs("native tool delivery lost its in-flight job\n", stderr);
+        return;
+      }
+      action = ToolFacetDeliveryAction::acknowledge;
+    }
+    auto report = [action](bool ok) noexcept {
+      if(!ok)
+        std::fputs(action == ToolFacetDeliveryAction::abort ? "abandoned tool delivery abort failed\n" : "committed tool delivery acknowledgement failed\n",
+                   stderr);
+    };
+    if(slot->submit) slot->submit(*this, action, report);
+    else report(settle(action));
+  }
   friend struct InvocationPin;
   DeliveryPin(FacetAccess access, std::uint64_t id, std::string token, std::function<bool()> check, std::function<bool()> remove) noexcept
       : state(std::move(access)), generation(id),
@@ -1206,13 +1231,14 @@ struct NativeToolExecutionHost::Impl {
            auto custody =
                self->admission.delivery(std::move(*reply.delivery_token), std::exchange(out.commit_delivery, {}), std::exchange(out.abort_delivery, {}));
            if(custody.state->facet->asynchronous_delivery()) {
-             out.physical_delivery = [loop = handle->loop, custody](ToolFacetDeliveryAction action, DeliveryDone done) {
-               DeliveryJob::submit(loop, custody, action, std::move(done));
+             custody.slot->submit = [loop = handle->loop](DeliveryPin pin, ToolFacetDeliveryAction action, DeliveryDone done) {
+               DeliveryJob::submit(loop, std::move(pin), action, std::move(done));
              };
+             out.physical_delivery = [custody](ToolFacetDeliveryAction action, DeliveryDone done) { custody.slot->submit(custody, action, std::move(done)); };
            } else {
-             out.commit_delivery = [custody]() noexcept { return custody.settle(ToolFacetDeliveryAction::commit); };
-             out.abort_delivery = [custody]() noexcept { return custody.settle(ToolFacetDeliveryAction::abort); };
-             out.acknowledge = [custody]() noexcept { return custody.settle(ToolFacetDeliveryAction::acknowledge); };
+             out.commit_delivery = [custody]() noexcept { return DeliveryPin(custody).settle(ToolFacetDeliveryAction::commit); };
+             out.abort_delivery = [custody]() noexcept { return DeliveryPin(custody).settle(ToolFacetDeliveryAction::abort); };
+             out.acknowledge = [custody]() noexcept { return DeliveryPin(custody).settle(ToolFacetDeliveryAction::acknowledge); };
            }
          }
          if(!reply.refresh_provider.empty()) {

@@ -645,3 +645,11 @@ the failure and must not replay the physical action. Run
 `spec/check_execution_worker.py` from the native tree to check the generated
 relation, ordering invariant and three invalid transitions. The native tool
 execution driver also exercises callback copies across retirement.
+
+If a consumer drops all callback copies, the last pin probes the generated
+relation for the outstanding terminal action. A reserved or refused result
+aborts and removes its spill. A confirmed commit releases its receipt by
+ACK and keeps its published spill. An in-flight job still owns a pin, so
+the action is selected only after its physical completion. The same worker
+dispatch and generation fence apply during quiescence. Terminal failures
+without a remaining consumer are logged and never replayed.

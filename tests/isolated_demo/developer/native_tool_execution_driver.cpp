@@ -857,6 +857,52 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       check(uv_loop_close(&loop) == 0);
     }
   }
+  // Drop every callback while quiescing, including the case in which
+  // the queued commit is the only remaining owner. A successful commit
+  // preserves the spill. All other paths must remove it before retirement.
+  for(bool deferred : {false, true}) {
+    for(auto commit : {std::optional<bool>{}, std::optional<bool>{false}, std::optional<bool>{true}}) {
+      Stats dropped;
+      dropped.deferred = deferred;
+      dropped.commit_ok = commit.value_or(false);
+      uv_loop_t loop;
+      check(uv_loop_init(&loop) == 0);
+      b::NativeToolHostOptions options;
+      options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), dropped);
+      options.max_inline_chars = 128;
+      options.snapshot_root = dir + "/drop";
+      auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+      std::optional<b::ToolCallResult> held;
+      check(host->submit_call({"drop", "dropped", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
+                              [&](b::ToolCallOutcome result) { held = take<b::ToolCallResult>(std::move(result)); }) == n::Enqueue::queued);
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(held && held->result.value.snapshot_refs.size() == 1);
+      auto path = held->result.value.snapshot_refs.front().path;
+      bool joined = false;
+      host->quiesce([&] {
+        check(dropped.destroyed.load() == 1);
+        check(dropped.aborted.load() == int(!dropped.commit_ok));
+        check(dropped.acked.load() == int(dropped.commit_ok));
+        joined = true;
+        host.reset();
+      });
+      auto copy = *held;
+      held.reset();
+      check(!joined && ::access(path.c_str(), F_OK) == 0 && !dropped.aborted.load());
+      bool received = false;
+      if(commit)
+        copy.settle(b::ToolFacetDeliveryAction::commit, [&](bool ok) {
+          check(ok == *commit && !joined);
+          received = true;
+        });
+      copy = {};
+      if(deferred) check(!joined);
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(joined && received == commit.has_value() && dropped.committed.load() == int(commit.has_value()));
+      check((::access(path.c_str(), F_OK) == 0) == dropped.commit_ok);
+      check(uv_loop_close(&loop) == 0);
+    }
+  }
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }
