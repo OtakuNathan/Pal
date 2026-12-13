@@ -7,7 +7,7 @@ import unittest
 from dataclasses import fields
 from pathlib import Path
 
-from pal.core.runtime import PalCore as _PalCoreBootstrap
+from tests.legacy_host.runtime import PalCore as _PalCoreBootstrap
 from pal.execution.contracts import CapabilityDescriptor
 from pal.execution.runtime import ExecutionRuntime
 from pal.execution.tool_facade import (

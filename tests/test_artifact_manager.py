@@ -26,8 +26,8 @@ from pal.artifact import (
 )
 from pal.artifact.tools import ArtifactContentSearchTool, ArtifactImportTool, ArtifactReadTool
 from pal.artifact.prompt import ArtifactPromptFragmentProvider
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.core.prompt_compiler import PromptCompiler
 from pal.execution import register_with_core as register_execution_with_core
 from pal.foundation import ArtifactIngestor, EventEnvelope, PalV2Database
@@ -244,7 +244,7 @@ class ArtifactManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(text_result.status, RuntimeStatus.OK)
 
     def test_core_turn_io_resolves_the_turn_endpoint_capabilities(self) -> None:
-        from pal.core.runtime import CoreTurnIOPort
+        from tests.legacy_host.runtime import CoreTurnIOPort
 
         core = build_core()
         requested = []

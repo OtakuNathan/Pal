@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.benchmark_full_discovery import build_catalog
 from scripts.benchmark_discovery_flow import prompt_messages
 from scripts.replay_purpose_discovery import load_matcher
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.runtime import ExecutionRuntime
 from pal.execution.dispatch import PythonDispatch
 from pal.execution.tool_facade import InvocationMode, RejectedResult

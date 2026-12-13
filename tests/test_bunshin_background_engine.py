@@ -234,7 +234,7 @@ def test_external_plan_waits_without_worker(tmp_path):
 
 def test_background_handoff_checkpoint_ack_loss_does_not_duplicate(tmp_path):
     from types import SimpleNamespace
-    from pal.core.turn_executor import TurnExecutor
+    from tests.legacy_host.turn_executor import TurnExecutor
     from pal.memory.service import MemoryService
     from pal.memory.runtime_state import MemoryRuntimeStatePort
 

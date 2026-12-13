@@ -8,7 +8,7 @@ import pytest
 
 from pal.bunshin.review_receipts import _review_tool_evidence_ref
 from pal.bunshin.semantic_orchestration.verification_settlement import _repair_failure_fingerprint
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.execution.contracts import ToolCallBudget
 from pal.shared.tool_protocol import new_tool_call

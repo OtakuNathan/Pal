@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.execution import register_with_core as register_execution_with_core
 from pal.execution.contracts import CapabilityCall
 from pal.lsp import build_lsp_plugin

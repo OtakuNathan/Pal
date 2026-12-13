@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.main import _build_parser
 from pal.cli_config import open_config_database
 from pal.cache_reminder.cli import run_core_cli_async

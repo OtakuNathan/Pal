@@ -8,7 +8,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import Field
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.execution.tool_facade import EmptyToolInput, EmptyToolOutput, StrictToolModel, ToolGuidance
 from pal.execution.tool_presentation import compact_input_contract

@@ -2,7 +2,7 @@
 import asyncio
 from types import SimpleNamespace
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.bunshin.scoped_execution import _workflow_capability
 from pal.bunshin.candidate_builder import CANDIDATE_BUILDER_TOOL_SPECS
 from pal.execution.runtime import ExecutionRuntime

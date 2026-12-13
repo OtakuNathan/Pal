@@ -4,7 +4,7 @@ from pal.llm.portable_settings import PortableSettingsSnapshots
 from dataclasses import dataclass, field
 
 from pal.cache_reminder.runtime import register_with_core
-from pal.core.capabilities import register_with_core as register_core
+from tests.legacy_host.capabilities import register_with_core as register_core
 from tests.llm_fakes import NonStreamingLLM
 
 

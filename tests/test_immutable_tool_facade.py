@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from pal.core.runtime import PalCore as _PalCoreBootstrap
+from tests.legacy_host.runtime import PalCore as _PalCoreBootstrap
 from pal.execution.contracts import CapabilityResult, ToolCallBudget
 from pal.execution.runtime import ExecutionRuntime
 from pal.execution.tool_facade import (
@@ -398,7 +398,7 @@ class ImmutableToolFacadeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.affordances, [])
         self.assertNotIn("recall_memory", result.llm_text)
 
-        from pal.core.runtime import PalCore
+        from tests.legacy_host.runtime import PalCore
         from pal.execution import register_with_core
 
         core = build_core()

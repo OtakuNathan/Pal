@@ -25414,3 +25414,20 @@ the matching mixed extension built from the unchanged C++ sources at
 4753214c. The two independent mixed-host comparisons on that earlier
 checkout also passed. Full native TLC inventory found that the umbrella
 runner did not invoke the switch and removal modes of check_package_job.py.
+
+### Stage 6 — retire the Python resident and turn executor from the package
+
+The historical PalCore, TurnExecutor and eight supporting modules now live
+in tests/legacy_host. Checkout tests and benchmarks load those fixtures.
+The isolated demo imports the fixture package with a scoped path change.
+The pinned reference still imports its own historical implementation.
+The staged wheel lost exactly the ten retired pal/core modules (1,050 to
+1,040 pal/ entries). Provider and wheel checks passed, along with 235
+focused tests, the subsequent introspection checks and 153 mypy files.
+
+The first isolated run had no evidence header because the child could not
+load tests. The matrix runner now distinguishes that failure from an actual
+difference. After repairing the fixture import, all 13 paired verdicts and
+difference texts matched the previous 64fa13d6 capture. All 13 still differ.
+The additional receipt audit checked 83 requests, 284 tool records, 10 outbox
+decisions, nine deliveries and 13 closures. This is offline evidence only.

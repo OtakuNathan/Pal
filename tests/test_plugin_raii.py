@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.plugins.host import PluginHost
 from pal.foundation.lifecycle_gate import WriterPreferredRWGate
 from pal.shared import RuntimeStatus

@@ -30,7 +30,7 @@ from pal.shared import EventKind, PromptAssemblyContext, TurnDeliveryBinding
 
 if TYPE_CHECKING:
     from pal.core.module_registry import ModuleHandle
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.core.turns import TurnOutcome
     from pal.llm.contracts import LLMGenerationResult
     from pal.shared.tool_protocol import ToolCallIR

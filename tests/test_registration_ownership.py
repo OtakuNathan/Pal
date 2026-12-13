@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from pal.core.capabilities import register_with_core
+from tests.legacy_host.capabilities import register_with_core
 from pal.core.event_source_registry import EventSourceRegistry
 from pal.core.module_registry import ModuleHandle, ModuleRegistry
 from pal.core.registration_formal import registration_edges, ownership_edges, render_registration_relation

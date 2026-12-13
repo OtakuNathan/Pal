@@ -154,7 +154,7 @@ def test_real_anthropic_stream_interrupt_then_next_request_is_replayable(signed_
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, patch
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.llm.ir import GenerationPolicyIR, LLMRequestIR
     from pal.llm.response_blocks import decode_response_blocks
     from pal.llm.shapes import codec_for_shape

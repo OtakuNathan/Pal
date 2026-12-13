@@ -126,6 +126,7 @@ def test_retired_role_composition_cannot_reappear_unnoticed(tmp_path, monkeypatc
 def test_retired_mixed_host_cannot_reappear_unnoticed(tmp_path, monkeypatch):
     _fixture(tmp_path, monkeypatch, "def compose_runtime(): pass")
     paths = ["src/pal/bootstrap/service.py", "src/pal/runtime_app.py", "src/pal/core/native_host.py",
+             "src/pal/core/runtime.py", "src/pal/core/turn_executor.py",
              "src/pal/core/native_profile.py", "src/pal/core/native_effects.py",
              "src/pal/core/native_bridge.py", "src/pal/core/native_control_transactions.py"]
     for name in paths:
@@ -140,7 +141,8 @@ def test_production_tree_cannot_host_another_python_resident():
 
     source = Path(__file__).resolve().parents[1] / "src" / "pal"
     violations = []
-    retired = {"PalRuntimeApp", "build_runtime_app", "legacy_runtime_app", "legacy_host",
+    retired = {"PalCore", "TurnExecutor", "AgentTurnRuntime",
+               "PalRuntimeApp", "build_runtime_app", "legacy_runtime_app", "legacy_host",
                "NativeCoreHost", "StubRuntimeHandle", "RuntimeComposer", "open_runtime"}
     for path in source.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
@@ -173,7 +175,7 @@ assert cases
 _build_report(manifest=manifest, manifest_path=DEFAULT_TOOLS_BENCHMARK,
               generation_hash="empty", tool_contracts=[], runs=[])
 forbidden = {"pal.bootstrap.service", "pal.runtime_app", "pal.core.native_host",
-             "pal.core.runtime", "pal.llm.runtime", "pal.llm.transport", "tests.legacy_runtime_app"}
+             "pal.core.runtime", "tests.legacy_host.runtime", "tests.legacy_host.turn_executor", "pal.llm.runtime", "pal.llm.transport", "tests.legacy_runtime_app"}
 assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
 """
     subprocess.run([sys.executable, "-I", "-c", script, str(source)], check=True, timeout=30)

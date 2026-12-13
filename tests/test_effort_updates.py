@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from pal.core.capabilities import register_with_core
+from tests.legacy_host.capabilities import register_with_core
 from pal.core.turns import LLMPreflightEffect, LLMRequestEffect, TurnContinuation
 from pal.foundation.io import EventEnvelope
 from pal.llm.cache_capabilities import ANTHROPIC_EFFORT_UPDATE_BETA, supports_effort_updates

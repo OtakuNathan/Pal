@@ -4122,7 +4122,7 @@ class PalV2TelegramEndpointTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         from pal.checklist.capabilities import ChecklistIntrospectionProvider
         from pal.checklist.service import ChecklistService
-        from pal.core.turn_executor import TurnExecutor
+        from tests.legacy_host.turn_executor import TurnExecutor
         from pal.execution.contracts import CapabilityCall
 
         for method in ("check", "upsert"):

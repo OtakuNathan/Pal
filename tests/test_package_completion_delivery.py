@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.memory.service import MemoryService
 from tests.turn_fakes import continuation as make_continuation
 from pal.core.core_events import TURN_TOOL_RESULT_COMMITTED

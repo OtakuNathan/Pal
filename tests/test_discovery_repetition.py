@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.turns import ToolCallEffect
 from pal.execution import register_with_core
 from pal.shared.tool_protocol import ToolExecutionResult, new_tool_call

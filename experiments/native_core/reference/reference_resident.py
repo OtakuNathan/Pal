@@ -9,6 +9,8 @@ their actual gate occurrences, and records what the resident actually did.
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 import os
 from concurrent.futures import Future
 import signal
@@ -18,9 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pal.channel.contracts import ChannelEnvelope, EndpointConfig, ResponseHandle
-from pal.core.capabilities import register_with_core as register_core_capabilities
 from pal.core.main_context import MainContext
-from pal.core.runtime import PalCore
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.runtime_state import RuntimeSnapshotCoordinator, runtime_spec_hash
 from pal.core.scheduling import (
@@ -42,6 +42,22 @@ from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptProvider
 from pal.shared import EventKind, SourceKind
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+if "PAL_NATIVE_SINK_REFERENCE_ROOT" in os.environ:
+    # The child has already authenticated the legacy source. Never load
+    # the current checkout's fixture to repair a missing pinned import.
+    from pal.core.capabilities import register_with_core as register_core_capabilities
+    from pal.core.runtime import PalCore
+else:
+    # The isolated demo omits the checkout root. Load only its test package here.
+    _checkout = str(Path(__file__).resolve().parents[3])
+    sys.path.insert(0, _checkout)
+    try:
+        import tests.legacy_host
+    finally:
+        sys.path.remove(_checkout)
+    from tests.legacy_host.capabilities import register_with_core as register_core_capabilities
+    from tests.legacy_host.runtime import PalCore
 
 from reference_arguments import ReferenceArguments
 from reference_dependency import load_dependency

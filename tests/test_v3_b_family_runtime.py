@@ -39,7 +39,7 @@ from pal.llm.compaction_engine import (
     CompactionSnapshot,
 )
 from pal.llm.resident_compaction import PalCompactionPolicy
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import LLMPreflightEffect, MemoryCompactEffect
 from pal.llm import generation_result_from_values
 from pal.llm.conversions import request_ir_from_prompt

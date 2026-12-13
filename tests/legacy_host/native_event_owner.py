@@ -13,7 +13,7 @@ from inspect import isawaitable
 from typing import Literal, Protocol, cast
 
 from pal.control.contracts import ControlAction
-from pal.core.dispatcher import EventDispatcher
+from tests.legacy_host.dispatcher import EventDispatcher
 from pal.core.events import BoundedEventSource, ClassifiedEventSource, EventSource
 from pal.core.main_context import MainContext
 from pal.foundation import EventEnvelope

@@ -32,7 +32,7 @@ from pal.core.compaction_coordinator import (
     CompactionPhase,
     CompactionTrigger,
 )
-from pal.core.runtime import RESIDENT_COMPACTION_SCOPE, PalCore
+from tests.legacy_host.runtime import RESIDENT_COMPACTION_SCOPE, PalCore
 
 from tests.test_cache_warm_deadline import _route
 from tests.test_compaction_gate import (
@@ -178,7 +178,7 @@ def test_x07_refresh_revokes_live_ticket_before_switch(tmp_path):
         assert ticket.phase == CompactionPhase.GENERATING
 
         # The user switches endpoint/settings mid warm-generate.
-        from pal.core.capabilities import register_with_core
+        from tests.legacy_host.capabilities import register_with_core
         from pal.llm.control import LLMControl
         from tests.test_control_plane import _FakeLLMRuntime, _FakeSettingsRepository
         register_with_core(core)

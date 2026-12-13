@@ -10,12 +10,12 @@ from pal.control.contracts import (
     ControlInteractionSpec,
     InteractionResult,
 )
-from pal.core.btw import start_btw
+from tests.legacy_host.btw import start_btw
 from pal.core.control_action_registry import ControlActionSpec
 from pal.execution.tool_facade import LifecycleAccess
 
 if TYPE_CHECKING:
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
 
 
 def _handle_btw(invocation: ControlCommandInvocation) -> ControlAction:

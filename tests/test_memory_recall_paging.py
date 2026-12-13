@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.contracts import ToolCallBudget
 from pal.memory import MemoryService, register_with_core as register_memory
 from pal.memory.repository import L3ProviderSelector

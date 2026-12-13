@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.main import _build_parser
 from pal.control.configuration import CoreConfigurationService
 from pal.bunshin.catalog import BunshinCatalogService

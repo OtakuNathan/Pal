@@ -28,7 +28,7 @@ from pal.artifact.models import (
 )
 from pal.artifact.service import ArtifactManager
 from pal.artifact.repository import ArtifactRepository
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.foundation import PalV2Database
 from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
 from pal.memory.turn_ir import L1TurnIR, L1TurnState

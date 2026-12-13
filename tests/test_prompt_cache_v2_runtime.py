@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core
 from pal.core.turns import LLMRequestEffect, TurnContinuation
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.ir import LLMUsageIR, WireShape

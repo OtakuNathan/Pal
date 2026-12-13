@@ -18,9 +18,9 @@ from pal.core import control_presentation as core_interactions
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
 from pal.control.presentation import markdown_status_block, markdown_status_field
 from pal.core.memory_maintenance import MemoryMaintenanceMixin, SLEEP_REPLY
-from pal.core.control_runtime import CoreControlRuntime
+from tests.legacy_host.control_runtime import CoreControlRuntime
 from pal.core.resident_control_delivery import ResidentControlDelivery
-from pal.core.resident_agent_services import ResidentAgentServices
+from tests.legacy_host.resident_agent_services import ResidentAgentServices
 from pal.core.compaction_coordinator import (
     CompactionGate,
     CompactionPhase,
@@ -34,13 +34,13 @@ from pal.memory.contracts import MemoryCompactResult
 
 RESIDENT_COMPACTION_SCOPE = "pal:resident"
 from pal.control.routing import route_from_channel_envelope
-from pal.core.agent_turn_runtime import AgentTurnRuntime
+from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime
 from pal.core.contracts import CoreRuntimeState, CoreSnapshot
 from pal.core.scheduling import (
     CoreTurnPhase, ResidentTurnKind, SchedulingEvent, TurnLease, admission_reason,
 )
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.dispatcher import EventDispatcher
+from tests.legacy_host.dispatcher import EventDispatcher
 from pal.failure.contracts import FAILURE_RECOVERY, FailureHandlingResult, FailureRecoveryPort
 from pal.failure.presentation import render_failure_feedback_text
 from pal.shared.ports import ServiceRef
@@ -58,7 +58,7 @@ from pal.core.prompt_compiler import PromptCompiler
 from pal.llm.resident_compaction import PalCompactionPolicy
 from pal.core.tool_stagnation import ToolStagnationGuardProcess
 from pal.core.tool_surface import ToolSurface
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turn_events import TURN_END, TURN_START
 from pal.core.turns import EffectRequest, EffectResult, TurnContinuation, TurnOutcome, L1CommitPayload, channel_turn_program
 from pal.core.module_registry import ModuleHandle
@@ -1366,7 +1366,7 @@ class PalCore(MemoryMaintenanceMixin, ResidentControlDelivery, ResidentAgentServ
                 if current_turn_id is None:
                     self.state.resident_drained_event.set()
             await self.control_runtime.notify("core.context_change.started", {"trigger": "reset"})
-            from pal.core.btw import cancel_btw
+            from tests.legacy_host.btw import cancel_btw
 
             if current_turn_id is not None:
                 await self.turn_manager.interrupt_active_turn(reason="reset")

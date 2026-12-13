@@ -29,7 +29,7 @@ from types import SimpleNamespace
 from pal.core.compaction_coordinator import CompactionGate
 from pal.core.contracts import CoreRuntimeState
 from pal.llm.resident_compaction import PalCompactionPolicy
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.turns import MemoryCompactEffect
 from tests.test_compaction_fixtures import _service_with_active
 

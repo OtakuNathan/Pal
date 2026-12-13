@@ -241,7 +241,7 @@ class PalRuntimeApp:
             return
         core.state.scheduler.set_barrier("quiescing:shutdown", True)
         try:
-            from pal.core.btw import cancel_btw
+            from tests.legacy_host.btw import cancel_btw
 
             await cancel_btw(core)
             await core.turn_manager.interrupt_active_turn(

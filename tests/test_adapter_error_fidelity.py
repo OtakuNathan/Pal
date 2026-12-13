@@ -11,7 +11,7 @@ import pytest
 
 from pal.bunshin.scoped_execution import _WORKSPACE_TOOL_SPECS, _workflow_capability
 from pal.bunshin.submission_errors import SubmissionValidationError, submission_error_result
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.contracts import CapabilityCall
 from pal.execution.capability_compiler import _attach_effect_receipt
 from pal.execution.tool_semantics import DIRECT_LOCAL_READ

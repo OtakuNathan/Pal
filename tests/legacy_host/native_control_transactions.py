@@ -12,7 +12,7 @@ from pal.core.core_events import MEMORY_SLEEP
 from pal.core.main_context import MainContext
 from tests.legacy_host.native_bridge import NativeResidentBridge
 from tests.legacy_host.native_control_admission import NativeControlLease
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.llm.compaction_engine import CompactionRunResult
 from pal.memory.contracts import MEMORY
 from pal.shared.maintenance import MaintenanceToken, owns_maintenance

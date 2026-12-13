@@ -12,7 +12,7 @@ from pal.execution.tool_facade import LifecycleAccess
 import asyncio
 from pathlib import Path
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.execution.contracts import ToolCallBudget
 from pal.execution.tool_facade import (

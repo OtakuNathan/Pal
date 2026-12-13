@@ -74,7 +74,7 @@ def test_plugin_directory_and_hub_do_not_expand_plugin_state(tmp_path, monkeypat
     from pal.plugins.host import PluginHost
     from pal.plugins.contracts import PluginRecord, PLUGIN_SOURCE_FIRST_PARTY
     from pal.packages.service import PackageService
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     core = build_core()
     host = PluginHost(core.context, tmp_path, third_party_repository=SimpleNamespace(list_all=lambda: [], get=lambda name: None))
     host.first_party_records["example"] = PluginRecord(

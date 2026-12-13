@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pal.core.dispatcher import EventDispatcher
+from tests.legacy_host.dispatcher import EventDispatcher
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from pal.execution.contracts import CapabilityCall
 from pal.foundation import EventEnvelope

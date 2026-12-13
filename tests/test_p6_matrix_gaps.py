@@ -24,10 +24,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pal.channel import ChannelRuntime, register_with_core as register_channel_with_core
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.llm.compaction_engine import CompactionEngine
 from pal.llm.resident_compaction import PalCompactionPolicy
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.foundation.io import EventEnvelope
 from pal.llm import generation_result_from_values
 from pal.llm.contracts import LLMPreflightAdvice

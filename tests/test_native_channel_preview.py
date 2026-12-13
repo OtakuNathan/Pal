@@ -6,7 +6,7 @@ import pytest
 
 from pal.core.channel_preview import PortableChannelPreview
 from tests.legacy_host.native_effects import NativeRoundEffects
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import ExternalTurnContext
 from pal.llm.ir import LLMResponseDeltaKind
 from pal.shared import ChannelStreamUpdateKind, RuntimeStatus

@@ -13,7 +13,7 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.llm.continuation_policy import NativeCandidate
 from pal.llm.ir import (
     GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR,

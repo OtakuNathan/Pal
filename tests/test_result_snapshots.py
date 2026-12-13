@@ -278,7 +278,7 @@ def test_builtin_shell_streams_snapshot_and_reports_save_failure_honestly(tmp_pa
 
 
 def test_snapshot_read_is_not_source_edit_authority_and_copy_is_not_editable(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     core = build_core()
     runtime = core.context.execution_runtime
@@ -339,7 +339,7 @@ def test_coordinator_restore_rebuilds_l1_owners_then_reset_retires_files(tmp_pat
 
 
 def test_source_read_grants_only_exact_head_tail_preview_offsets(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     from pal.execution.session_state import FileDeliveryManifest
     core = build_core()
@@ -366,7 +366,7 @@ def test_source_read_grants_only_exact_head_tail_preview_offsets(tmp_path):
 
 
 def test_complete_result_and_builtin_definition_obey_output_budget(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     from pal.execution.tool_facade import CompleteResult, EffectOutcome
     from pydantic import create_model, Field
@@ -429,7 +429,7 @@ def test_save_failure_keeps_host_control_and_context_messages(tmp_path, monkeypa
 
 
 def test_long_source_line_has_conditional_shell_edit_guidance(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     core = build_core()
     register_with_core(core.context)
@@ -452,7 +452,7 @@ def test_long_source_line_has_conditional_shell_edit_guidance(tmp_path):
 
 @pytest.mark.parametrize('disk_full', [False, True])
 def test_only_delivered_source_lines_grant_edits(tmp_path, monkeypatch, disk_full):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     core = build_core()
     register_with_core(core.context)

@@ -361,7 +361,7 @@ def test_registered_commit_capability_is_reached_only_after_final_action(setup_r
     reviews, provider, _ = setup_review
     context = build_context()
     core = build_core(context=context)
-    from pal.core.capabilities import register_with_core as register_core
+    from tests.legacy_host.capabilities import register_with_core as register_core
     register_core(core)
     core._deliver_control_delivery_async = AsyncMock(return_value=True)
     handle = register_with_core(context, reviews.memory)
@@ -390,7 +390,7 @@ def test_sequential_handler_edits_only_current_candidate_then_returns_to_it(setu
     reviews, provider, _ = setup_review
     context = build_context()
     core = build_core(context=context)
-    from pal.core.capabilities import register_with_core as register_core
+    from tests.legacy_host.capabilities import register_with_core as register_core
     register_core(core)
     core._deliver_control_delivery_async = AsyncMock(return_value=True)
     handle = register_with_core(context, service=reviews.memory)

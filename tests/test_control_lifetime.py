@@ -6,7 +6,7 @@ import pytest
 
 from pal.control.configuration import CoreConfigurationService
 from pal.control.contracts import ControlAction
-from pal.core.capabilities import register_with_core as register_core
+from tests.legacy_host.capabilities import register_with_core as register_core
 from pal.core.control_action_registry import ControlActionSpec
 from pal.core.module_registry import ModuleHandle, MODULE_TIER_DETACHABLE
 from pal.execution.contracts import CapabilityResult

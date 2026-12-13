@@ -2,8 +2,8 @@
 from tests.core_factory import build_core
 import json
 
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core
 from pal.core.module_registry import ModuleHandle, MODULE_TIER_DETACHABLE
 from pal.execution import register_with_core as register_execution
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider

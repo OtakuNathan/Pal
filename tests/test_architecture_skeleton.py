@@ -39,9 +39,9 @@ from pal.core.control_action_registry import ControlActionSpec
 from pal.control import ControlPlane, register_with_core as register_control_with_core
 from pal.control.prompt import ControlPromptFragmentProvider
 from pal.llm.compaction_engine import CompactionClockKind, CompactionSnapshot
-from pal.core.runtime import MainLoop, PalCore
+from tests.legacy_host.runtime import MainLoop, PalCore
 from pal.core.tool_stagnation import ToolExecutionRecord, ToolStagnationGuardProcess, canonical_result_fingerprint, canonical_tool_signature_hash
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from pal.core.turn_events import TURN_END, TURN_START
@@ -402,9 +402,14 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertTrue(hasattr(shared, "PromptAssemblyContext"))
         self.assertTrue(hasattr(shared, "PromptFragmentProvider"))
 
+    def test_historical_core_introspection_is_fixture_only(self) -> None:
+        module = importlib.import_module("tests.legacy_host.capabilities")
+        for name in ("CoreIntrospectionProvider", "register_with_core", "inspect_core"):
+            self.assertTrue(hasattr(module, name))
+        self.assertIsNone(importlib.util.find_spec("pal.core.capabilities"))
+
     def test_public_modules_export_introspection_surface(self) -> None:
         exports = {
-            "pal.core.capabilities": ("CoreIntrospectionProvider", "register_with_core", "inspect_core"),
             "pal.channel": ("ChannelIntrospectionProvider", "register_with_core", "inspect_channel"),
             "pal.identity": ("IdentityIntrospectionProvider", "register_with_core", "inspect_identity"),
             "pal.llm": ("LLMIntrospectionProvider", "register_with_core", "inspect_llm"),
@@ -438,7 +443,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
     def test_core_does_not_import_models_or_repositories(self) -> None:
         for relative_path in (
             "src/pal/core/contracts.py",
-            "src/pal/core/runtime.py",
+            "tests/legacy_host/runtime.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -485,8 +490,8 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
     def test_agent_turn_layers_use_shared_agent_io_not_concrete_channel_contracts(self) -> None:
         for relative_path in (
             "src/pal/core/turns.py",
-            "src/pal/core/turn_executor.py",
-            "src/pal/core/turn_handler.py",
+            "tests/legacy_host/turn_executor.py",
+            "tests/legacy_host/turn_handler.py",
             "src/pal/control/routing.py",
             "src/pal/control/handler.py",
             "src/pal/proactive/background_dispatch.py",
@@ -513,7 +518,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertTrue(hasattr(importlib.import_module("pal.core.prompt_fragment_registry"), "PromptFragmentRegistry"))
 
     def test_domain_interaction_specs_stay_out_of_core_and_control_sources(self) -> None:
-        core_runtime = (ROOT / "src/pal/core/runtime.py").read_text(encoding="utf-8")
+        core_runtime = (ROOT / "tests/legacy_host/runtime.py").read_text(encoding="utf-8")
         core_prompt = (ROOT / "src/pal/core/prompt.py").read_text(encoding="utf-8")
         llm_model_hooks = (ROOT / "src/pal/llm/model_hooks.py").read_text(encoding="utf-8")
         bunshin_source = (ROOT / "src/pal/bunshin/source.py").read_text(encoding="utf-8")
@@ -1969,11 +1974,11 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertIsNotNone(next_due)
 
     def test_main_loop_type_is_available(self) -> None:
-        self.assertIs(MainLoop, importlib.import_module("pal.core.runtime").MainLoop)
+        self.assertIs(MainLoop, importlib.import_module("tests.legacy_host.runtime").MainLoop)
 
     def test_main_loop_drains_channel_and_bunshin_sources(self) -> None:
         core = build_core()
-        from pal.core.capabilities import register_with_core as register_core
+        from tests.legacy_host.capabilities import register_with_core as register_core
         register_core(core)
         channel_runtime = ChannelRuntime()
         register_channel_with_core(core.context, channel_runtime)

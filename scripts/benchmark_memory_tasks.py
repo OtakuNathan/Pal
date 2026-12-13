@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from jsonschema import Draft202012Validator
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from scripts.legacy_tools_eval import _eval_tool_result_message
 from pal.execution.capabilities import register_with_core as register_execution
 from pal.execution.runtime import ExecutionRuntime

@@ -1,6 +1,6 @@
 """Explicit in-memory composition for runtime tests."""
 from pal.core.main_context import MainContext
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.backend import build_execution_runtime
 
 

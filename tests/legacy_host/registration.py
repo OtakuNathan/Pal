@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pal.core.capabilities import CoreIntrospectionProvider
+from tests.legacy_host.capabilities import CoreIntrospectionProvider
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.core.native_backend import NativeDrainError
 from pal.shared import EventKind
@@ -10,7 +10,7 @@ from tests.legacy_host.native_host import NativeCoreHost
 def register_native_with_core(core: NativeCoreHost) -> ModuleHandle:
     """Mount the real native host, without registering a Python user-turn handler."""
     from pal.control.runtime_contracts import CORE_CONTROL
-    from pal.core.commands import command_specs, interaction_specs
+    from tests.legacy_host.commands import command_specs, interaction_specs
     from pal.core.control_action_registry import ControlActionSpec
     from pal.core.control_handler import CoreControlActionHandler
     from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider

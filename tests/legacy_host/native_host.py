@@ -16,10 +16,10 @@ from pal.channel.runtime import ChannelRuntime
 from pal.control.contracts import ControlAction, ControlRoute
 from pal.control.runtime_contracts import BackgroundObservation, BackgroundObservationRun, ControlBusyError, ControlRuntimeSnapshot
 from pal.control.service import ControlPlane
-from pal.core.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
+from tests.legacy_host.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
 from pal.core.contracts import CoreSnapshot
 from tests.legacy_host.native_control_requests import NativeControlRequests
-from pal.core.control_runtime import ResidentControlRuntimeBusiness
+from tests.legacy_host.control_runtime import ResidentControlRuntimeBusiness
 from pal.core.mailbox import Mailbox
 from pal.core.main_context import MainContext
 from pal.core.memory_maintenance import SLEEP_REPLY
@@ -34,7 +34,7 @@ from tests.legacy_host.native_control_transactions import NativeContextChange, N
 from tests.legacy_host.native_effects import NativeRoundEffects
 from tests.legacy_host.native_event_owner import NativeEventOwner, NativeOwnerReferences
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
-from pal.core.resident_agent_services import ResidentAgentServices
+from tests.legacy_host.resident_agent_services import ResidentAgentServices
 from pal.core.resident_control_delivery import ResidentControlDelivery
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.scheduling import ResidentTurnKind

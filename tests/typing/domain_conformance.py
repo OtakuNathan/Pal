@@ -34,7 +34,7 @@ from pal.lsp.connector import AsyncLspConnector
 from pal.mcp.contracts import McpConnector
 from pal.mcp.connector import AsyncStdioMcpConnector
 from pal.execution.turn_io_contracts import TurnIOPort
-from pal.core.runtime import CoreTurnIOPort
+from tests.legacy_host.runtime import CoreTurnIOPort
 
 
 def connector_conformance(lsp: AsyncLspConnector, mcp: AsyncStdioMcpConnector, turn_io: CoreTurnIOPort) -> None:
@@ -64,7 +64,7 @@ def compaction_conformance(engine: CompactionEngine) -> None:
 from pal.control.contracts import ControlPlanePort
 from pal.control.runtime_contracts import ControlRuntimePort, ControlRequestsPort, ContextChangePort
 from pal.control.service import ControlPlane
-from pal.core.control_runtime import CoreControlRuntime, ContextChange
+from tests.legacy_host.control_runtime import CoreControlRuntime, ContextChange
 from pal.core.control_requests import ControlRequests
 
 

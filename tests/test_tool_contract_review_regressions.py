@@ -13,7 +13,7 @@ from typing import Literal
 import pytest
 
 from pal.bunshin.scoped_execution import BunshinScopedExecutionRuntime
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.runtime import ExecutionRuntime
 from pal.execution.tool_facade import EmptyToolInput, EmptyToolOutput, StrictToolModel, ToolGuidance
 from pal.mcp.compiler import McpCompiler
@@ -227,7 +227,7 @@ def test_dynamic_mcp_names_keep_operation_and_plural_recall(runtime, name):
 
 
 def test_core_configuration_is_mounted_and_callable():
-    from pal.core.capabilities import register_with_core
+    from tests.legacy_host.capabilities import register_with_core
     core = build_core()
     from tests.test_cache_warm_deadline import _Settings
     settings = _Settings()

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.channel import ChannelRuntime
 from pal.channel.contracts import EndpointConfig
 from pal.execution import register_with_core as register_execution

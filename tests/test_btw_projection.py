@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, WireShape
 from pal.llm.projection_contracts import AppendReceipt, AttemptKey, HistoryCommitReceipt, HistoryCursor, LogicalSessionId, OwnerFence
 from pal.llm.projection_session import EndpointProjectionSession, HistoryView
@@ -106,7 +106,7 @@ def test_real_model_runtime_uses_branch_projection_and_isolates_receipts(shape):
     import asyncio
     from pal.core.runtime_config import RuntimeConfig
 
-    from pal.core.btw import start_btw
+    from tests.legacy_host.btw import start_btw
     from pal.llm import EndpointResolver, LLMRuntime
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.projection_session import LeftReplacement

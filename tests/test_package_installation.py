@@ -192,7 +192,7 @@ def test_install_lock_serializes_threads(tmp_path):
 
 
 def test_package_tools_remain_indirect(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.plugins.host import PluginHost
     core = build_core()
     host = PluginHost(core.context, tmp_path)
@@ -208,7 +208,7 @@ def test_package_tools_remain_indirect(tmp_path):
 
 
 def test_live_job_uses_existing_host_and_rolls_back_failed_attach(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.foundation.persistence import PalV2Database
     from pal.plugins.host import PluginHost
     from pal.plugins.models import PluginBundleModel

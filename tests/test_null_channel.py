@@ -11,8 +11,8 @@ from pal.channel import ChannelRuntime, register_with_core as register_channel
 from pal.channel.contracts import ChannelDeliveryError, ChannelStreamUpdate, EndpointConfig
 from pal.channel.repository import ChannelEndpointRepository
 from pal.control.contracts import InteractionButtonSpec, InteractionMessageSpec
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core
 from pal.execution import register_with_core as register_execution
 from pal.foundation.attachment import AttachmentSpec
 from pal.plugins.host import PluginHost

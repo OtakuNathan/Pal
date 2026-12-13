@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from hypothesis import given, strategies as st
 
-from pal.core.runtime import PalCore
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.execution.capabilities import register_with_core
 from pal.execution.contracts import ToolCallBudget
 from pal.execution.runtime import ExecutionRuntime

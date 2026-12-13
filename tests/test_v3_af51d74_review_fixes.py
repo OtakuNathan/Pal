@@ -43,7 +43,7 @@ from pal.llm.runtime import EndpointResolver, LLMRuntime
 from pal.llm.shapes.base import _JSONFrame
 from pal.llm.transport import LLMEndpointSpecStaleError
 from pal.control.contracts import ControlAction
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.memory import MemoryService
 from pal.shared import PromptAssemblyContext
 from pal.shared.json_values import thaw_json

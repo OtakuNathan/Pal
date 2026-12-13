@@ -20,7 +20,7 @@ from pal.llm.compaction_engine import CompactionClockKind, CompactionSnapshot
 from pal.core.main_context import MainContext
 from pal.core.module_registry import ModuleHandle, ModuleRegistry
 from pal.core.runtime_state import RuntimeSnapshotCoordinator, RuntimeSnapshotIdentity
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.execution.runtime import ExecutionRuntime
 from pal.llm import (
     GenerationPolicyIR,

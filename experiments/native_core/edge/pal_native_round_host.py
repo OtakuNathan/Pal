@@ -8,10 +8,19 @@ Only the fixture model transport and fixture capability bodies replace I/O.
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 from contextlib import ExitStack
 from typing import Any
 
-from pal.core.agent_turn_runtime import AgentTurnRuntime, AgentTurnRuntimeState
+# The isolated demo omits the checkout root. Load only its test package here.
+_checkout = str(Path(__file__).resolve().parents[3])
+sys.path.insert(0, _checkout)
+try:
+    import tests.legacy_host
+finally:
+    sys.path.remove(_checkout)
+from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime, AgentTurnRuntimeState
 from pal.core.main_context import MainContext
 from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
 from pal.core.runtime_config import RuntimeConfig

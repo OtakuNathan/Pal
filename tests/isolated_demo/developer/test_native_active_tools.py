@@ -163,7 +163,7 @@ from pal.execution.native_tool_facet import (
     FacetDeliveryHandle, FacetToolDescriptor, FacetToolOutcome,
 )
 
-OWNERS = ("_pal_native_resident", "pal.bootstrap.service", "pal.core.runtime",
+OWNERS = ("_pal_native_resident", "pal.bootstrap.service", "pal.core.runtime", "tests.legacy_host.runtime", "tests.legacy_host.turn_executor",
           "pal.core.turn_executor", "pal.execution.runtime", "pal.llm.runtime",
           "pal.memory.service")
 AUDIT = Path({str(audit_file)!r})

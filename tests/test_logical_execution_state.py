@@ -15,8 +15,8 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
-from pal.core.runtime import PalCore
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import ToolCallEffect, TurnContinuation
 from pal.execution import register_with_core as register_execution_with_core
 from pal.execution.contracts import ToolCallBudget

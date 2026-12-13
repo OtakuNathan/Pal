@@ -1,7 +1,7 @@
 from __future__ import annotations
 from tests.core_factory import build_core
 from tests.control_factory import build_control_plane
-from pal.core.capabilities import register_with_core as register_core
+from tests.legacy_host.capabilities import register_with_core as register_core
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -12,7 +12,7 @@ from pal.control import ControlPlane, ControlCommandSpec, register_with_core as 
 from pal.control.contracts import ControlAction, ControlEvent, ControlRoute, InteractionResult
 from pal.control.catalog import ControlCatalogSource
 from pal.control.interactions import build_control_catalog_payload
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core as register_execution
 from pal.plugins.host import PluginHost
 from pal.plugins.models import PluginBundleModel

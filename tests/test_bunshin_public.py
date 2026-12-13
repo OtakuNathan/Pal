@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 from pal.core.main_context import MainContext
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.capabilities import register_with_core as register_execution_with_core
 from pal.execution.contracts import CapabilityCall
 from pal.memory.capabilities import register_with_core as register_memory_with_core

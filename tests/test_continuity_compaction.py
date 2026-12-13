@@ -142,7 +142,7 @@ def test_replay_keeps_prefix_tools_and_resolved_generation_settings(shape, polic
 
 
 def test_eager_plan_material_reaches_real_compact_without_cache_ack():
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.llm import generation_result_from_values
     from pal.llm.ir import PromptRegionIR
     from pal.memory import MemoryService
@@ -183,7 +183,7 @@ def test_eager_plan_material_reaches_real_compact_without_cache_ack():
 def test_incompatible_manual_thinking_budget_falls_back_or_stops(hot):
     from pal.llm import generation_result_from_values
     from tests.test_runtime_compaction import _attach_hot_cache
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     core = build_core()
     service = _memory_with_turns(2)
     llm = _ScriptedLLM([generation_result_from_values(text=_valid_pal_payload())])

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.plugins.host import PluginHost
 from pal.plugins.lifecycle import PluginScope
 from pal.shared import RuntimeStatus

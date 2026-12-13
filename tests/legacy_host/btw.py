@@ -10,9 +10,9 @@ from uuid import uuid4
 from pal.control.contracts import ControlAction
 from pal.core.main_context import MainContext
 from pal.foundation import EventEnvelope
-from pal.core.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
+from tests.legacy_host.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import (
     EffectResult, LLMPreflightEffect, LLMRequestEffect, MemoryCompactEffect,
     TurnContinuation, TurnOutcome, channel_turn_program,

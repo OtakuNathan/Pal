@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.memory.persistence.checkpoint import ResidentCheckpointStore
 from pal.core.runtime_config import RuntimeConfig
 from pal.execution import register_with_core as register_execution_with_core

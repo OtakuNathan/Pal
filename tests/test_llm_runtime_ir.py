@@ -21,7 +21,7 @@ from pal.core.turn_state import AgentTurnRuntimeState
 from unittest.mock import patch
 
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import LLMRequestEffect
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightRequest
 from pal.llm.endpoint import ShapeEndpointInvoker

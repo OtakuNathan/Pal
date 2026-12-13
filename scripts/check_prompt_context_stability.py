@@ -8,8 +8,8 @@ from tests.core_factory import build_core
 import argparse
 import json
 
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core
 from pal.core.turns import TurnContinuation
 from pal.llm.ir import LLMMessageIR, MessageRole
 from pal.memory import MemoryService, register_with_core as register_memory

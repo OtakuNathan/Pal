@@ -9,7 +9,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import Field
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.execution.contracts import CapabilityResult
 from pal.execution.generated_tool_models import ProactiveCapabilitiesProactiveIntrospectionProviderCreateInput
@@ -209,7 +209,7 @@ def test_dynamic_mcp_aliases_are_stable_bounded_and_do_not_collide_after_truncat
     ('pal.channel.capabilities', 'ChannelIntrospectionProvider', 'manage_endpoint', 'already attached transport is preserved'),
     ('pal.plugins.capabilities', 'PluginsIntrospectionProvider', 'rescan', 'scan_errors'),
     ('pal.execution.capabilities', 'ExecutionIntrospectionProvider', 'show', 'observe_core'),
-    ('pal.core.capabilities', 'CoreIntrospectionProvider', 'observe', 'busy'),
+    ('tests.legacy_host.capabilities', 'CoreIntrospectionProvider', 'observe', 'busy'),
     ('pal.failure.capabilities', 'FailureIntrospectionProvider', 'show', 'file containing full report details'),
     ('pal.skill.capabilities', 'SkillIntrospectionProvider', 'update', "'enabled': true"),
     ('pal.proactive.capabilities', 'ProactiveIntrospectionProvider', 'show_task', 'never executed'),

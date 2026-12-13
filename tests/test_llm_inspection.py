@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.tool_surface import ToolSurface
 from pal.execution import register_with_core as register_execution
 from pal.llm.capabilities import LLMIntrospectionProvider, register_with_core

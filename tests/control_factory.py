@@ -1,6 +1,6 @@
 """Explicit composition of module-owned control declarations for parser tests."""
 from pal.control.service import ControlPlane
-from pal.core import commands as core_commands
+from tests.legacy_host import commands as core_commands
 from pal.control import commands as control_commands
 from pal.llm import commands as llm_commands
 from pal.memory import commands as memory_commands

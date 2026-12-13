@@ -8,10 +8,10 @@ from dataclasses import replace
 import pytest
 
 from pal.core.main_context import MainContext
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.control.contracts import ControlAction, ControlEvent, ControlRoute
 from tests.control_factory import build_control_plane
-from pal.core.btw import BTW_INSTRUCTION, cancel_btw, start_btw
+from tests.legacy_host.btw import BTW_INSTRUCTION, cancel_btw, start_btw
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightAdvice
 from pal.llm.runtime import LLMRuntime
 from pal.llm.capabilities import register_with_core as register_llm
@@ -88,7 +88,7 @@ def make_core(model):
         context.port_registry["llm:llm"] = model
     context.port_registry["channel:channel"] = Output()
     core = build_core(context=context)
-    from pal.core.capabilities import register_with_core
+    from tests.legacy_host.capabilities import register_with_core
     register_with_core(core)
     events = []
     context.core_event_bus.subscribe("turn.start", lambda topic, payload: events.append((topic, payload)))
@@ -102,7 +102,7 @@ def action(text="side question", route=ROUTE):
 
 @pytest.mark.parametrize("phase", ["start", "run"])
 def test_side_question_failure_reply_uses_root_without_stack(monkeypatch, caplog, phase):
-    from pal.core.btw import BtwTurn, BtwTurnExecutor
+    from tests.legacy_host.btw import BtwTurn, BtwTurnExecutor
 
     def fail(*args, **kwargs):
         try:

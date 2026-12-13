@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.lsp import build_lsp_plugin
 from pal.shared.tool_protocol import new_tool_call

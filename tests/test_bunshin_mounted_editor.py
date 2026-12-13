@@ -28,7 +28,7 @@ def exercise_worker_tools():
     from pal.foundation.bwrap_companion import CHANNEL_ENV
     from pal.bunshin.scoped_execution import BunshinScopedExecutionRuntime
     from pal.core.main_context import MainContext
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     from pal.execution.backend import build_execution_runtime
     from pal.shared.tool_protocol import new_tool_call

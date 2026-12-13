@@ -4,7 +4,7 @@ from tests.llm_fakes import NonStreamingLLM
 import asyncio
 from pathlib import Path
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.eval_tools import EvalCase
 from scripts.legacy_tools_eval import _run_case
 from pal.llm.contracts import generation_result_from_values

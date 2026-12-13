@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 from telegramify_markdown import convert
 
 from pal.control import ControlEvent, ControlPlane
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.llm.capabilities import (
     LLMIntrospectionProvider,
     register_with_core as register_llm_with_core,
@@ -414,7 +414,7 @@ class LLMUsageLedgerTests(unittest.TestCase):
         )
         core = build_core()
         register_llm_with_core(core.context, runtime)
-        from pal.core.capabilities import register_with_core as register_core
+        from tests.legacy_host.capabilities import register_with_core as register_core
         from tests.control_factory import build_control_plane
         register_core(core)
         action = build_control_plane().parse_event(

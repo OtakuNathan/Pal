@@ -13,13 +13,13 @@ from pal.channel.contracts import (
     ResponseHandle,
     TurnDeliveryBinding,
 )
-from pal.core.agent_turn_runtime import AgentTurnRuntime, AgentTurnGuardHost
+from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime, AgentTurnGuardHost
 from pal.core.interjection import inject_pending_interjection_async
 from pal.core.contracts import CoreRuntimeState
 from pal.core.main_context import MainContext
-from pal.core.runtime import TurnManager
+from tests.legacy_host.runtime import TurnManager
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import TurnOutcome
 from pal.foundation.io import EventEnvelope
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightAdvice, LLMPreflightRequest

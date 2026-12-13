@@ -561,7 +561,7 @@ from pal import native_launch, main
 native_launch.installed_executable = lambda: Path(binary)
 sys.argv = ["pal", "eval", "tools", *args]
 code = main.main()
-for module in ("pal.runtime_app", "pal.bootstrap.service", "pal.llm.runtime", "pal.core.runtime", "pal.execution.runtime"):
+for module in ("pal.runtime_app", "pal.bootstrap.service", "pal.llm.runtime", "pal.core.runtime", "tests.legacy_host.runtime", "tests.legacy_host.turn_executor", "pal.execution.runtime"):
     assert module not in sys.modules, module
 raise SystemExit(code)
 """

@@ -13,9 +13,9 @@ from pal.checklist.capabilities import (
 )
 from pal.checklist.prompt import ChecklistPromptFragmentProvider
 from pal.checklist.service import ChecklistService
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import MailboxReplyEffect, MailboxReplyStreamUpdateEffect, TurnContinuation, channel_turn_program
 from pal.execution import register_with_core as register_execution_with_core
 from pal.execution.contracts import CapabilityCall

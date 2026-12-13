@@ -2,7 +2,7 @@ from types import SimpleNamespace
 import asyncio
 from unittest.mock import AsyncMock
 
-from pal.core.runtime import PalCore as _PalCoreBootstrap
+from tests.legacy_host.runtime import PalCore as _PalCoreBootstrap
 from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.runtime import ExecutionRuntime
 from pal.shared.tool_protocol import CompleteResult, new_tool_call
@@ -30,7 +30,7 @@ def test_documented_plugin_registration_and_command_reload(tmp_path, monkeypatch
     from tests.core_factory import build_core
     from pal.control import ControlPlane, register_with_core as register_control
     from pal.control.contracts import ControlEvent, ControlRoute
-    from pal.core.capabilities import register_with_core as register_core
+    from tests.legacy_host.capabilities import register_with_core as register_core
     from pal.execution import register_with_core as register_execution
     from pal.foundation.persistence import PalV2Database
     from pal.plugins.host import PluginHost

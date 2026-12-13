@@ -20,7 +20,7 @@ from pal.bunshin.semantic_orchestration.worker_results import _worker_terminal_f
 from pal.bunshin.worker_events import WorkerEventWriter, WorkerEventDeliveryError
 from pal.bunshin.worker_events import run_worker_with_events
 from pal.control.contracts import ControlAction, ControlRoute
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.llm.compaction_engine import CompactionRunResult
 from pal.core.turns import EffectResult
 from pal.execution.contracts import CapabilityResult
@@ -242,7 +242,7 @@ def test_cancelled_workflow_retains_failed_effect_evidence(monkeypatch):
 @pytest.fixture
 def control(monkeypatch):
     core = build_core()
-    from pal.core.capabilities import register_with_core
+    from tests.legacy_host.capabilities import register_with_core
     register_with_core(core)
     monkeypatch.setattr(core, "_deliver_control_delivery_async", AsyncMock(return_value=True))
     route = ControlRoute("test", "socket", control_scope_key="scope")

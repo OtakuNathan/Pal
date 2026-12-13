@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from pal.artifact.capabilities import register_with_core as register_artifact
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole
 from pal.llm.serde import message_to_payload

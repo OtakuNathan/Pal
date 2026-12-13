@@ -216,7 +216,7 @@ def test_request_projection_suspends_grants_without_retiring_results(tmp_path):
 
 def test_local_file_tools_use_the_current_request_projection(tmp_path):
     from types import SimpleNamespace
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     from pal.shared.tool_protocol import new_tool_call
     path = tmp_path / 'source.txt'

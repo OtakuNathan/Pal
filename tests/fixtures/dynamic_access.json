@@ -447,10 +447,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/core/resident_agent_services.py:ResidentAgentServices.send_attachment_for_turn:getattr(channel_runtime, 'queue_attachment', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._deliver_control_delivery_async:getattr(channel_runtime, 'queue_attachment', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -476,42 +472,6 @@
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/core/resident_control_delivery.py:ResidentControlDelivery.publish_control_catalog_async:getattr(channel_runtime, 'queue_endpoint_status', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._channel_turn_is_pending:getattr(envelope, 'event', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._channel_turn_is_pending:getattr(getattr(envelope, 'event', None), 'event_id', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._deliver_busy_retry_notice_async:getattr(channel_envelope.event, 'event_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._deliver_busy_retry_notice_async:getattr(channel_runtime, 'queue_reply', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._deliver_busy_retry_notice_async:getattr(self.state, 'diagnostics', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._tracked_turn_event_payload:getattr(opening_event, 'event_kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._tracked_turn_event_payload:getattr(opening_event, 'source_kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore.bind_async_wakeup_sources:hasattr(channel_runtime, 'on_ready')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore.handle_control_action_async:getattr(channel, 'remember_user_route', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },

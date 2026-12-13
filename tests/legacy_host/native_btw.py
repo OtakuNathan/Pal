@@ -5,8 +5,8 @@ import asyncio
 from typing import Any, Mapping, TYPE_CHECKING
 
 from pal.control.contracts import ControlAction
-from pal.core.btw import BtwServices, prepare_btw_services
-from pal.core.agent_turn_runtime import AgentTurnGuardHost
+from tests.legacy_host.btw import BtwServices, prepare_btw_services
+from tests.legacy_host.agent_turn_runtime import AgentTurnGuardHost
 from pal.core.native_backend import load_native_extension
 from pal.core.tool_stagnation import NativeToolStagnationGuard
 from pal.core.core_events import TURN_END, TURN_START

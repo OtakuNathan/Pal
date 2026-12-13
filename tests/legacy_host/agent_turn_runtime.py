@@ -7,7 +7,7 @@ from pal.core.prompt_compiler import PromptCompiler
 from pal.llm.compaction_engine import CompactionEngine, CompactionPolicy
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.tool_stagnation import ToolStagnationGuard, ToolStagnationGuardProcess
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turn_state import AgentTurnRuntimeState
 from pal.llm.ir import LLMRequestIR
 from pal.shared import PromptAssemblyContext

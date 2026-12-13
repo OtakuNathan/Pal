@@ -20,7 +20,7 @@ from pal.bunshin.verification_builder import (
     compile_verification_invocation_tool_contract,
 )
 from pal.bunshin.work_items import update_checklist_tool_result
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, WireShape
 from pal.llm.shapes.base import ShapeContext
 from pal.llm.shapes.openai_completion import OpenAICompletionCodec
@@ -381,7 +381,7 @@ def test_snapshot_refuses_symlink_swap_during_file_open(verifier, tmp_path):
 
 @pytest.mark.parametrize('exit_code,expected,status_name', [(0, [0], 'PASS'), (1, [0], 'FAIL'), (1, [1], 'PASS')])
 def test_real_published_shell_result_preserves_execution_status(verifier, exit_code, expected, status_name):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     _, workspace, _, _, scoped, _ = verifier
     core = build_core()

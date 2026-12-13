@@ -11,7 +11,7 @@ from pal.channel.contracts import ChannelDeliveryError, ChannelStreamUpdate, End
 from pal.channel.endpoints.socket_endpoint import SocketChannelEndpoint, _SocketSession
 from pal.channel.runtime import ChannelRuntime
 from pal.core.contracts import CoreRuntimeState
-from pal.core.runtime import TurnManager
+from tests.legacy_host.runtime import TurnManager
 from pal.core.turns import TurnContinuation
 from pal.shared import ChannelStreamUpdateKind, QueuedStreamUpdate, TurnDeliveryBinding
 

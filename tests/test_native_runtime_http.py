@@ -386,7 +386,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.memory.native_selection import NativeActiveTurn, NativeSelectedTurn
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.turn_ir import L1TurnState
-    from pal.core.turn_executor import TurnExecutor
+    from tests.legacy_host.turn_executor import TurnExecutor
     from pal.memory.history_root import HistoryRoot
     from pal.memory.native_submission import NativeSubmissionMessages
     from pal.memory import prompt_context
@@ -1128,7 +1128,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     native_position = bool(getattr(native_module, "TURN_POSITION_OWNER_ENABLED", False))
     native_rounds = []
     if native_position:
-        from pal.core.turn_executor import TurnExecutor
+        from tests.legacy_host.turn_executor import TurnExecutor
         original_prepare = TurnExecutor.prepare_llm_round
         original_invoke = TurnExecutor.invoke_tool_effect
 
@@ -1170,7 +1170,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         if hasattr(native_module, "read_response_tool_value"):
             monkeypatch.setattr(NativeIRPin, "read_response_tool_call", no_early_read)
         # Exercise finalization on the answer following the published tool batch.
-        from pal.core.turn_executor import TurnExecutor
+        from tests.legacy_host.turn_executor import TurnExecutor
         finalize = TurnExecutor._finalize_accepted_contribution
         async def final_round(executor, continuation, outcome):
             if continuation.tool_observations:
@@ -1182,7 +1182,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         monkeypatch.setattr(TurnExecutor, "_finalize_accepted_contribution", final_round)
     diagnostic_captures = []
     if getattr(native_module, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", False):
-        from pal.core.turn_executor import TurnExecutor
+        from tests.legacy_host.turn_executor import TurnExecutor
         from pal.memory.history_root import HistoryRoot
         from pal.memory.native_submission import NativeDiagnosticRight
         original_diagnostic = TurnExecutor._llm_failure_context
@@ -1273,15 +1273,15 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
                 return accepted(guard, turn, pin, part, call_id, payload)
             monkeypatch.setattr(NativeToolStagnationGuard, "observe_accepted", observe_pin)
             monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", forbidden)
-            monkeypatch.setattr("pal.core.turn_executor.authored_tool_signature", forbidden)
+            monkeypatch.setattr("tests.legacy_host.turn_executor.authored_tool_signature", forbidden)
         else:
             authored = NativeToolStagnationGuard.observe_authored
             def observe(guard, turn, signature, payload):
                 digest_observed.append(turn)
                 return authored(guard, turn, signature, payload)
             monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", observe)
-        monkeypatch.setattr("pal.core.turn_executor.canonical_tool_signature_hash", forbidden)
-        monkeypatch.setattr("pal.core.turn_executor.canonical_result_fingerprint", forbidden)
+        monkeypatch.setattr("tests.legacy_host.turn_executor.canonical_tool_signature_hash", forbidden)
+        monkeypatch.setattr("tests.legacy_host.turn_executor.canonical_result_fingerprint", forbidden)
     wire = []
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,

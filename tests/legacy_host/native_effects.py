@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
 
 from pal.control.runtime_contracts import BackgroundObservation
-from pal.core.agent_turn_runtime import AgentTurnRuntime
+from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START, TURN_INPUT_ADMITTED
 from pal.core.interjection import interjection_input, prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
 from pal.core.native_backend import load_native_extension
 from tests.legacy_host.native_bridge import NativeInputFull, NativeLease
-from pal.core.turn_executor import PreparedLLMRound, RoundResourcePort
+from tests.legacy_host.turn_executor import PreparedLLMRound, RoundResourcePort
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, NativeToolPosition, ToolCallEffect
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_reason, exception_report

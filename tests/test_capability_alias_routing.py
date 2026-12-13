@@ -7,7 +7,7 @@ from pal.shared.tool_protocol import ToolCallIR, new_tool_call
 import unittest
 from types import SimpleNamespace
 
-from pal.core.runtime import PalCore as _PalCoreBootstrap
+from tests.legacy_host.runtime import PalCore as _PalCoreBootstrap
 from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.runtime import ExecutionRuntime
