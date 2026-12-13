@@ -1,7 +1,8 @@
 # pal-native-core (isolated_demo)
 
-See [MIGRATION.md](MIGRATION.md) for the contract and cutover sequence for the full
-resident runtime, including the separate sidecar RPC boundary.
+Use the [full resident cutover plan](../../docs/native_resident_cutover_plan.md)
+for production ownership and release gates. [MIGRATION.md](MIGRATION.md)
+describes the earlier scheduling experiment.
 
 The standalone C++20 experiment runs the native resident loop against the
 production Python effect implementations and compares both sides. The same
@@ -156,7 +157,28 @@ turn archive metadata, live streaming/presentation timing and unexercised featur
 remain outside this comparison. It does not waive native invariant checks or prove
 complete production parity.
 
-## Deliberately on the Python side
+### Diagnose request differences against legacy 27874658
+
+From the repository root, select the clean pinned checkout explicitly. Use
+a fresh private output directory and the interpreter with the test dependencies.
+
+```sh
+PAL_NATIVE_SINK_REFERENCE_ROOT="$legacy" python experiments/native_core/demo/check_observable.py \
+  --demo "$demo" --output "$output"
+python -m tests.isolated_demo.developer.audit_legacy_provider "$output"
+```
+
+The first command returns 1 when the projection differs. Keep that result.
+The second command reads a complete 13-case matrix and checks the reference
+revision for every process, including both restart processes. It reconstructs
+the expected request and prefix using the reviewed repository guidance and
+the read_tool to man_tool rename. It accounts for the private archive path,
+generated request IDs and the native-only routing handle. It fails on other
+decoded request changes. It does not compare raw traces, streaming, terminal
+delivery or tool execution. A successful diagnosis cannot clear either
+original verdict.
+
+## Python ownership in the isolated fixtures
 
 The standalone fixture executable is intentionally not the full host. Its
 private corpus does not exercise all production module/control or sidecar
@@ -165,8 +187,8 @@ source, compact, reset, `/btw`, maintenance and model-change admission using
 the existing business service ports. The sidecars, provider adapters, Memory,
 prompt IR and their persistence implementations remain independent business
 owners. Bunshin's resident client continues to use RPC, not an embedded role
-runner. See [live/README.md](live/README.md) for the production path; experimental
-driver runs must still use fresh private roots.
+runner. See [live/README.md](live/README.md) for the mixed regression path.
+Use fresh private roots for driver runs.
 
 `contracts/` holds the `python_boundary` public record contracts (`pal_native_corpus.pyi`,
 `pal_native_evidence.pyi`, `pal_native_reference.pyi`): the verified fixture streams and

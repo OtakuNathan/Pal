@@ -95,8 +95,9 @@ incomplete installations fail before Python can construct a resident.
 The retired `--python-core` option reports how to select a separate legacy
 installation. Use a verified legacy recovery point before rollback.
 Keep existing live runtimes on the stable legacy release until acceptance.
-See the
-[native build and verification guide](experiments/native_core/live/README.md).
+See the [standalone bootstrap guide](experiments/native_core/bootstrap/README.md)
+for the candidate executable and the [Portal fixture guide](experiments/native_core/live/README.md)
+for mixed-host regression tests.
 
 For a local, platform-specific candidate, set `PAL_NATIVE_RELEASE_BUILD`
 to the configured Release build directory and run `bash scripts/build_package.sh`.

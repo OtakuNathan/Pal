@@ -25216,3 +25216,68 @@ same four driver-dependent files ran through both batch entry points
 with 46 and 124 passes, previously 21 passes and 149 skips in total.
 The batch launcher tests passed eight cases. This does not retroactively
 change the batch logs at 0b4e94ce.
+
+### Stage 6 — local batches, reference diagnostic and installed pair at a85286c2
+
+The four baseline batches at 0b4e94ce completed. The counts below preserve
+their actual verdicts before driver selection and registration test fixes.
+
+| Batch | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| core-a | 5087 | 0 | 8 |
+| core-b | 4246 | 4 | 1 |
+| bunshin-a | 2634 | 0 | 41 |
+| bunshin-b | 2224 | 0 | 133 |
+
+All four failures were the stale checklist module cases. The additional
+native_turn_guard_driver build beside the mixed image ran all 15 turn
+stagnation cases. Eight auxiliary cases are Responses-specific exclusions.
+Core-a skips include one unsupported shape projection, a native-only assertion
+on the portable fixture and six opt-in live provider cases. No live credentials
+were used. Driver-dependent follow-ups are separate from the original run.
+
+On the a85286c2 source, the complete candidate build passed 132 CTests.
+The core/architecture selection passed 304 tests and mypy passed on 153
+files. The iso361 executable SHA-256 was
+f8a4952cc61b8b11cd558278fd1d8ec3c4966ac5fe25804ef9c014db17393ddc.
+The legacy Compact/import/first-binding case passed with installed
+Memcheck on the rejected restore and both successful resident processes.
+All three reported zero errors and zero definite, indirect and possible
+bytes. The plugin process loss in the previous report remains open.
+
+With all four source pins supplied, the demo sink reported 13 differences
+and one passing illegal-input check. Separately setting the reference root
+to independent 27874658 gave strict and observable exit 1 on all 13 pairs.
+The projection differences are provider system content and its frozen prefix.
+The separate provider diagnostic reconstructed all 83 decoded submissions
+from the pinned requests, including both evidence headers on restart.
+It checked the exact guidance insertion, tool manual rename, generated
+identities and archive path. Seven tests cover accidental mutations and ID
+reuse. The original trace differences, including causal links, remain visible.
+
+The Linux installed CLI benchmark alternated first host across four pairs.
+Each host performed a tool inventory turn then 25 warm turns per pair with
+a local Responses SSE peer. Native mounted the local tool facades. This
+measures client send through terminal reply. Memory is sampled at idle on
+the socket peer only, excluding sidecars. It excludes real inference.
+
+| Metric | 27874658 | iso361 |
+| --- | ---: | ---: |
+| p50 / p95 / p99 ms | 94.33 / 145.29 / 149.83 | 4.79 / 5.74 / 9.26 |
+| Median RSS KiB | 244168 | 169496 |
+| Median PSS KiB | 225677 | 152592 |
+| Median re-encoded request bytes | 66551 | 55996 |
+
+Native had 20 direct tools versus 19, including man_tool in place of
+read_tool and the additional read_result_snapshot. Request sizes differ.
+The timings describe the two compositions as shipped. They cannot isolate
+the language or predict provider latency. See build/cutover-ci-a85286c2
+for pair.log, explained.log, observable/, contract.log and ctest.log.
+
+All three opt-in 104-turn ordinary-dialogue benchmark cases passed separately.
+The authenticated final sequences were 104 for explicit deployment and 312
+for both common-bundle and installed entry. Their reports in the same
+directory include request lengths, executable and image digests and the
+individual turn measurements. The installed entry used 170678 KiB median
+warm RSS compared with 38184 KiB for the common-bundle no-Python case.
+Their plugin surfaces and prompts differ.
