@@ -38,7 +38,10 @@ enum class Action : std::uint32_t {
   frontier = 32,
   profile = 33,
   completion = 34,
-  pending = 35
+  pending = 35,
+  project_documents = 36,
+  fingerprints = 37,
+  project_clusters = 38
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable, constraint };
 struct Receipt {

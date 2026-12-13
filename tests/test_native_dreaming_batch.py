@@ -405,3 +405,103 @@ def test_native_output_matches_strict_schema_before_enrichment(attempt_image):
             if field != "extra":
                 assert generate(json.dumps(sample))["decision"] == "correct"
                 fields[field] = original
+
+
+def test_semantic_projection_preserves_request_bytes_and_cache_keys(attempt_image):
+    from pal.memory.mutations import content_hash
+
+    doc = dict(document_id="case:one", content_revision=23, document_kind="case",
+               title="星云", summary="摘要", search_text="", scope="system",
+               topics=["空", "a", "空", "⭐"], created_at="2026-10-01", use_count=389,
+               payload={"z": {"b": 10**80, "a": [-0.0, 1e-7, True, None]},
+                        "situation_text": "引号\"和换行\n", "result_text": "成功",
+                        "task_text": "查找", "action_text": "确认", 'a"': ["\\", "\x00"]})
+    ref = dict(doc, document_id="fact:two", document_kind="fact", summary="", payload={})
+    group = portable.Cluster("g", "case", (doc,), (ref,))
+    expected = group.payload()
+    (actual, key), = attempt_image.project_clusters([group], "scope")
+    assert json.dumps(actual, ensure_ascii=False) == json.dumps(expected, ensure_ascii=False)
+    assert key == content_hash({"input": expected, "configuration": "scope"})
+    doc["use_count"] += 1
+    assert attempt_image.project_clusters([group], "scope") == [(actual, key)]
+    assert attempt_image.project_clusters([group], "other")[0][1] != key
+    ref["content_revision"] += 1
+    assert attempt_image.project_clusters([group], "scope")[0][1] != key
+
+
+@pytest.mark.parametrize("raw", ["1, \"extra\": 2", "null\x00false", "\ufeff{}", "{"])
+def test_projection_rejects_invalid_opaque_fragments(attempt_image, raw):
+    doc = dict(document_id="a", content_revision=1, document_kind="fact", scope="test",
+               title="", summary="", search_text="", payload={"k": raw})
+    with pytest.raises(ValueError, match="semantic document"):
+        attempt_image._invoke(36, json.dumps([doc]))
+
+
+def test_dreaming_measurement_cannot_rebind_source_or_cache(attempt_image, monkeypatch):
+    from pal.shared.isolated_text import TextCompletion, TextEndpoint, TextMeasurement
+
+    case = portable.DreamingTests()
+    case.setUp()
+    try:
+        group = portable.Cluster("one", "fact", tuple(case.provider.repository.get_document(ref) for ref in case.refs))
+        expected = json.dumps({"clusters": [group.payload()]}, ensure_ascii=False)
+
+        class Model:
+            def capture(self, preferred=None):
+                return TextEndpoint("test", 32768, (), "{}")
+
+            async def measure(self, request):
+                group.members[0]["title"] = "changed after admission"
+                return TextMeasurement(True, 10)
+
+            async def generate(self, request):
+                assert request.user == expected
+                body = dict(clusters=[dict(cluster_id="one", keep_refs=case.refs, merges=[])])
+                return TextCompletion(json.dumps(body), "stop", 1, 1, 0)
+
+        pipeline = NativePipeline(image=attempt_image, model=Model(), config=portable.DreamingConfig(),
+                                  storage=case.storage, session="test")
+        original = pipeline.fingerprint(group)
+        monkeypatch.setattr(portable.Cluster, "payload", lambda self: pytest.fail("legacy projection invoked"))
+        result, = asyncio.run(pipeline.process([group]))
+        assert pipeline._cached(group) is None
+        assert attempt_image.lookup(case.storage, original, group) == result
+    finally:
+        case.tearDown()
+
+
+def test_request_and_cache_identity_match_independent_python_owner(tmp_path, attempt_image):
+    from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+    from pal.shared.isolated_text import TextEndpoint
+
+    facts = {"endpoint_id": "model", "thinking_levels": ["off", "low"], "max_output_tokens": 16000}
+    doc = dict(document_id="fact:alpha", content_revision=5, document_kind="fact", scope="system",
+               title="编译", summary="验证", search_text="", topics=["B", "A", "A"],
+               payload={"nested": {"id": 2**96, "score": 0.00000012}, "origin": "本地"})
+    refs = [dict(doc, document_id="fact:context", title="背景")]
+    expected = _legacy(tmp_path, """
+import json, sys
+from types import SimpleNamespace
+from pal.memory.dreaming.clustering import Cluster
+from pal.memory.dreaming.contracts import DreamingConfig
+from pal.memory.dreaming.pipeline import DreamingPipeline
+
+facts, doc, refs = json.load(sys.stdin)
+model = SimpleNamespace(metadata=lambda **kw: SimpleNamespace(endpoint_id="model", to_payload=lambda: facts))
+pipeline = DreamingPipeline(llm=model, config=DreamingConfig(), storage=None)
+group = Cluster("group", "fact", (doc,), tuple(refs))
+request = pipeline._request({"clusters": [group.payload()]}, kind="fact")
+print(json.dumps([pipeline.config_fingerprint, pipeline.fingerprint(group),
+                  request.messages[0].text, request.messages[-1].text]))
+""", [facts, doc, refs])
+
+    class Model:
+        def capture(self, preferred=None):
+            return TextEndpoint("model", 16000, ("off", "low"), json.dumps(facts))
+
+    pipeline = NativePipeline(image=attempt_image, model=Model(), config=portable.DreamingConfig(),
+                              storage=None, session="local")
+    group = portable.Cluster("group", "fact", (doc,), tuple(refs))
+    (body, key), = attempt_image.project_clusters([group], pipeline.config_fingerprint)
+    request = pipeline._request({"clusters": [body]}, kind="fact")
+    assert [pipeline.config_fingerprint, key, request.system, request.user] == expected

@@ -1218,3 +1218,21 @@ During a real review, Dreaming ABI v4 holds the candidate's shared
 head and private generation after acquiring the lock. An active pin keeps the
 plugin image loaded. Cancellation joins pending acquisition before releasing
 the pin. No Python database connection is needed to keep a candidate alive.
+
+### Dreaming input identity
+
+For each level the adapter detaches source rows before the first model
+await. The Dreaming image projects the same semantic fields for discovery,
+merge, review and pair fingerprints. It owns the topic ordering, search
+text fallback, case fields, member and reference order, and the
+configuration-bound SHA-256 key. Storage counters and rendered text stay
+out of prompts and fingerprints.
+
+The adapter encodes opaque payload values as individual JSON fragments.
+This retains nested insertion order, floating-point spelling and large
+integer IDs. The image verifies each fragment before insertion. The
+canonical JSON codec uses sorted keys and compact separators for cache
+identity, while model requests retain their original field order and
+spacing. Each prepared group uses one key from lookup through save.
+Run the installed-image tests in `tests/test_native_dreaming_batch.py`
+to compare bytes and check changes during an asynchronous measurement.

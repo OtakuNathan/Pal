@@ -10,6 +10,7 @@
 #include "dreaming_plan.hpp"
 #include "dreaming_frontier.hpp"
 #include "dreaming_request.hpp"
+#include "dreaming_projection.hpp"
 #include "dreaming_image.hpp"
 #include "pal_native/text_trim.hpp"
 #include <nlohmann/json.hpp>
@@ -304,8 +305,10 @@ static Receipt pending(J input) noexcept {
   return {Status::ok, orders.dump()};
 }
 static Receipt invoke(Action action, std::string body) noexcept {
+  if(action == Action::project_documents || action == Action::project_clusters) return projection::project(action, std::move(body));
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::fingerprints) return projection::fingerprints(std::move(input));
   if(action == Action::pending) return pending(std::move(input));
   if(action == Action::profile) return request::profile(std::move(input));
   if(action == Action::completion) return request::completion(std::move(input));

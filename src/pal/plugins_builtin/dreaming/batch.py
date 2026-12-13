@@ -2,16 +2,24 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import dataclass, replace
 import json
 
 from pal.foundation.diagnostics import diagnostic_text
 from pal.memory.dreaming.contracts import (
     ClusterResult, DreamingCapacityError, DreamingOutputLimitError,
 )
-from pal.memory.mutations import content_hash
+from pal.memory.dreaming.clustering import Cluster
 from pal.plugins_builtin.dreaming.image import DreamingImage
 from pal.shared.isolated_text import IsolatedTextRequest, TextPolicy
+
+
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    source: Cluster
+    payload: dict
+    key: str
 
 
 class NativePipeline:
@@ -39,27 +47,32 @@ class NativePipeline:
                 raise RuntimeError("dreaming endpoint configuration changed during the run")
 
     def fingerprint(self, cluster):
-        return content_hash({"input": cluster.payload(), "configuration": self.config_fingerprint})
+        return self.image.project_clusters([cluster], self.config_fingerprint)[0][1]
 
     def _cached(self, cluster):
         return self.image.lookup(self.storage, self.fingerprint(cluster), cluster)
 
-    def _save(self, cluster, result, record):
-        self.image.save(self.storage, self.fingerprint(cluster), self.config_fingerprint, cluster, result, record)
+    def _save(self, item: _Prepared, result, record):
+        self.image.save(self.storage, item.key, self.config_fingerprint, item.source, result, record)
 
     def _pending(self, clusters):
         self.assert_configuration()
-        orders = self.image.pending(self.storage, ((self.fingerprint(row), row) for row in clusters))
+        # One detached level binds cache lookup, request bytes, validation and save.
+        clusters = deepcopy(clusters)
+        projected = self.image.project_clusters(clusters, self.config_fingerprint)
+        prepared = [_Prepared(row, body, key) for row, (body, key) in zip(clusters, projected, strict=True)]
+        orders = self.image.pending(self.storage, ((item.key, item.source) for item in prepared))
         results, pending, groups = {}, [], []
-        for cluster, order in zip(clusters, orders, strict=True):
+        for item, order in zip(prepared, orders, strict=True):
+            cluster = item.source
             if "group" in order:
                 groups.append(order["group"])
-                pending.append(cluster)
+                pending.append(item)
             elif "cached" in order:
                 results[cluster.cluster_id] = ClusterResult.model_validate_json(order["cached"])
             else:
                 result = ClusterResult.model_validate(order["result"])
-                self._save(cluster, result, order["record"])
+                self._save(item, result, order["record"])
                 results[cluster.cluster_id] = result
         return results, pending, groups
 
@@ -128,18 +141,18 @@ class NativePipeline:
             batch = pending[step["begin"]:step["end"]]
             item = batch[0]
             if op == "commit":
-                for cluster, row in zip(batch, step["results"], strict=True):
+                for prepared, row in zip(batch, step["results"], strict=True):
                     result = ClusterResult.model_validate(row)
                     record = step["record"]
                     if record is not None:
-                        self._save(cluster, result, record)
-                    results[cluster.cluster_id] = result
+                        self._save(prepared, result, record)
+                    results[prepared.source.cluster_id] = result
                 event = "settled"
             elif "request" in step:
                 order = step["request"]
                 reviewing = order["review"]
-                payload = ({"input": item.payload(), "candidate": ClusterResult.model_validate(step["candidate"]).model_dump()} if reviewing
-                           else {"clusters": [row.payload() for row in batch]})
+                payload = ({"input": item.payload, "candidate": ClusterResult.model_validate(step["candidate"]).model_dump()} if reviewing
+                           else {"clusters": [row.payload for row in batch]})
                 if not order["submit"]:
                     fits = await self._fits(payload, kind=order["kind"], review=reviewing)
                     event = "fits" if fits else "full"
@@ -153,7 +166,7 @@ class NativePipeline:
                     else:
                         event = "generated"
                         if not reviewing:
-                            extra["clusters"] = self.image.sources(batch)
+                            extra["clusters"] = self.image.sources([row.source for row in batch])
             else:
                 raise RuntimeError("unknown Dreaming plan action")
             receipt = {"ticket": step["ticket"], "event": event, **extra}

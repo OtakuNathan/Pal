@@ -11,7 +11,7 @@ from pal.foundation import utc_now
 from pal.foundation.workers import run_worker
 from pal.memory.contracts import L3CommitRequest
 from pal.memory.dreaming.catalog import ReviewAttempt
-from pal.memory.dreaming.clustering import Cluster, semantic_document
+from pal.memory.dreaming.clustering import Cluster
 from pal.memory.dreaming.contracts import (
     BatchResult, ClusterResult, ReviewResult, COMMON_PROMPT, FACT_PROMPT, CASE_PROMPT, REVIEW_PROMPT,
 )
@@ -65,6 +65,26 @@ class DreamingImage:
         delta = dict(input_tokens=response.input_tokens, output_tokens=response.output_tokens, cost=response.cost)
         return json.loads(self._invoke(34, json.dumps(dict(usage=usage, delta=delta, finish=str(response.finish_reason)),
                                                      allow_nan=False)))
+
+    @staticmethod
+    def _documents(documents) -> list[dict]:
+        # Preserve arbitrary payload numbers across the JSON ABI.
+        return [dict(doc, payload={k: json.dumps(v, ensure_ascii=False, allow_nan=False)
+                                   for k, v in (doc.get("payload") or {}).items()}) for doc in documents]
+
+    def project_documents(self, documents) -> list[dict]:
+        rows = self._documents(documents)
+        return json.loads(self._invoke(36, json.dumps(rows, ensure_ascii=False, allow_nan=False)))
+
+    def project_clusters(self, clusters, scope: str) -> list[tuple[dict, str]]:
+        groups = [[row.cluster_id, row.kind, self._documents(row.members), self._documents(row.references)]
+                  for row in clusters]
+        inputs = json.loads(self._invoke(38, json.dumps(groups, ensure_ascii=False, allow_nan=False)))
+        canonical = [json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                     for row in inputs]
+        request = json.dumps(dict(scope=scope, inputs=canonical), ensure_ascii=False)
+        keys = json.loads(self._invoke(37, request))
+        return list(zip(inputs, keys, strict=True))
 
     def pending(self, storage, keyed_clusters):
         rows = [dict(key=key, cluster=self._group(cluster, None)["cluster"]) for key, cluster in keyed_clusters]
@@ -156,9 +176,9 @@ class DreamingImage:
         self.validate(cluster, result)
         source = storage.deletion_source
         # Keep the legacy byte spelling of floating-point values in pair fingerprints.
-        members = {doc["document_id"]: json.dumps(semantic_document(doc), ensure_ascii=False, sort_keys=True,
+        members = {doc["document_id"]: json.dumps(doc, ensure_ascii=False, sort_keys=True,
                                                   separators=(",", ":"), allow_nan=False)
-                   for doc in cluster.members}
+                   for doc in self.project_documents(cluster.members)}
         request = {"path": str(storage.catalog_path), "source": str(source.catalog_path) if source else None,
                    "key": key, "scope": scope, "time": utc_now(), "members": members,
                    "refs": [doc["document_id"] for doc in (*cluster.members, *cluster.references)],
@@ -174,8 +194,9 @@ class DreamingImage:
         texts = [doc["search_text"] for doc in documents.values()]
         terms = json.loads(archive_terms_facet(json.dumps(texts, ensure_ascii=False)))
         rows = {}
-        for (ref, doc), tokens in zip(documents.items(), terms, strict=True):
-            semantic = json.dumps(semantic_document(doc), sort_keys=True, ensure_ascii=False,
+        projected = self.project_documents(documents.values())
+        for (ref, doc), tokens, body in zip(documents.items(), terms, projected, strict=True):
+            semantic = json.dumps(body, sort_keys=True, ensure_ascii=False,
                                   allow_nan=False, separators=(",", ":"))
             rows[ref] = [[doc["document_kind"], doc["scope"], doc.get("task_id")],
                          doc.get("canonical_key") or None, int(doc.get("use_count") or 0), semantic, tokens]
