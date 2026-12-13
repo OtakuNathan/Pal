@@ -3,7 +3,7 @@ import hashlib
 import math
 
 
-def verify_candidate(storage, provider, clusters, replacements):
+def queue_missing(storage, provider, clusters, replacements):
     repo = provider.repository
     expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
     for replacement in replacements:
@@ -18,11 +18,22 @@ def verify_candidate(storage, provider, clusters, replacements):
         source_hash = hashlib.sha256(document["search_text"].encode("utf-8")).hexdigest() if document else None
         if metadata is None or metadata.source_text_hash != source_hash:
             provider._mark_document_pending(ref)
+    return actual
+
+
+def verify_candidate(storage, provider, clusters, replacements):
+    actual = queue_missing(storage, provider, clusters, replacements)
+    repo = provider.repository
     provider.refresh_indexes(limit=8)
     while repo.list_pending_embeddings(limit=8):
         result = provider.refresh_indexes(limit=8)
         if not result.get("refreshed"):
             raise RuntimeError("candidate embedding preparation failed")
+    verify_indexes(storage, provider, actual)
+
+
+def verify_indexes(storage, provider, actual):
+    repo = provider.repository
     if repo.list_failed_embeddings(limit=1):
         raise RuntimeError("candidate has failed embeddings")
     for ref in actual:

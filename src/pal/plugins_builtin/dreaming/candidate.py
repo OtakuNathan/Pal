@@ -10,7 +10,7 @@ from pal.memory import change_capture
 from pal.memory.dreaming.catalog import DreamingCatalog, ReviewAttempt
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.pipeline import DreamingPipeline
-from pal.memory.dreaming.verification import verify_candidate
+from pal.memory.dreaming.verification import queue_missing, verify_indexes
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import EmbeddingValues, open_dreaming_candidate
 from pal.plugins_builtin.dreaming.preview import review_tree
@@ -58,18 +58,22 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
         connection = repo.database.connection()
         before = change_capture.content_digest(connection)
         cursor = change_capture.cursor(connection)
-        while repo.list_pending_embeddings(limit=8):
-            result = provider.refresh_indexes(limit=8)
-            if not result.get("refreshed"):
-                diagnostics.append(dict(result))
-                break
+        if repo.list_pending_embeddings(limit=1):
+            diagnostic = await image.refresh(root, repo.generation_id, embedding)
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
         clusters, replacements, notes = await review_tree(storage, binding, storage, provider, pipeline, config, image=image)
         report = dict(outcome="merged" if replacements else "no_changes", processed_groups=len(clusters),
                       merged_groups=len(replacements), notes=notes, usage=pipeline.usage, endpoints=pipeline.endpoints,
                       config_fingerprint=pipeline.config_fingerprint, preparation_diagnostics=diagnostics,
                       input_records=sum(len(group.members) for group in clusters), groups=len(clusters))
         if replacements:
-            verify_candidate(storage, provider, clusters, replacements)
+            actual = queue_missing(storage, provider, clusters, replacements)
+            diagnostic = await image.refresh(root, repo.generation_id, embedding)
+            if diagnostic is not None:
+                raise RuntimeError("candidate embedding preparation failed: " +
+                                   str(diagnostic.get("last_embedding_error") or "no progress"))
+            verify_indexes(storage, provider, actual)
             report.update(replacements=replacements, generation_id=repo.generation_id, review_attempt=attempt.updated_at)
         pipeline.assert_configuration()
         raw = json.dumps(report, allow_nan=False)

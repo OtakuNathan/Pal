@@ -1,3 +1,4 @@
+#include "dreaming_index.hpp"
 #include "dreaming_run.hpp"
 #include "dreaming_neighbors.hpp"
 #include "dreaming_cache.hpp"
@@ -37,6 +38,7 @@ static Receipt invoke(Action action, std::string body) noexcept {
   if(!input.is_object()) return invalid("invalid dreaming request");
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
   if(action == Action::scheduled || action == Action::record || action == Action::reject) return run::apply(action, std::move(input));
+  if(action == Action::index) return index::refresh(std::move(input));
   if(action == Action::discover) return neighbors::discover_all(std::move(input));
   if(action == Action::seed) return plan::seed(std::move(input));
   if(action == Action::tree) return plan::tree(std::move(input));

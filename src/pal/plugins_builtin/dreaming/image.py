@@ -5,6 +5,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 import json
 
 from pal.foundation import utc_now
+from pal.foundation.workers import run_worker
 from pal.memory.contracts import L3CommitRequest
 from pal.memory.dreaming.catalog import ReviewAttempt
 from pal.memory.dreaming.clustering import Cluster, semantic_document
@@ -143,3 +144,8 @@ class DreamingImage:
             return None
         run_id, raw = json.loads(receipt)
         return run_id, raw
+
+    async def refresh(self, root: Path, generation: str, embedding: tuple) -> dict | None:
+        request = json.dumps({"root": str(root), "generation": generation, "embedding": embedding}, allow_nan=False)
+        receipt = await run_worker(lambda: self._invoke(13, request))
+        return json.loads(receipt) if receipt else None

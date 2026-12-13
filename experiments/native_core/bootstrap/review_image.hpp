@@ -29,6 +29,7 @@ struct ReviewImageV1 {
   std::size_t size;
   std::optional<std::string> (*private_identity)(ReviewProviderSelection) noexcept;
   bool (*private_prepare)(ReviewProviderSelection, bool, ArchiveTokenizer) noexcept;
+  std::optional<RefreshBatch> (*private_pending)(ReviewProviderSelection, std::uint32_t) noexcept;
   std::optional<RefreshBatch> (*private_collect)(ReviewProviderSelection, std::uint32_t) noexcept;
   memory::index_refresh::Receipt (*private_publish)(ReviewProviderSelection, RefreshBatch, RefreshVectors, std::string) noexcept;
   bool (*private_search)(ReviewProviderSelection, std::string, std::uint64_t, RefreshVectors) noexcept;

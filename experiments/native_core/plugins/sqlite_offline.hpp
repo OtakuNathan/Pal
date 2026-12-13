@@ -40,9 +40,9 @@ inline bool prepare(Selection input, bool rebuild, ArchiveTokenizer tokenize) no
     return candidate_index::update(data, catalog, input, id, std::move(replay), std::move(tokenize));
   });
 }
-inline std::optional<RefreshBatch> collect(Selection input, std::uint32_t limit) noexcept {
+inline std::optional<RefreshBatch> queue(Selection input, std::uint32_t limit, bool retry) noexcept {
   if(!limit || limit > 10000) return {};
-  RefreshBatch batch{{input.provider, limit, true}, {}, 0};
+  RefreshBatch batch{{input.provider, limit, retry}, {}, 0};
   if(!candidate(input, false, [&](sqlite3* data, sqlite3* catalog, auto const& id) {
        auto space = vectors::local_space(data, id);
        if(!space || !space->available) return false;
@@ -52,6 +52,8 @@ inline std::optional<RefreshBatch> collect(Selection input, std::uint32_t limit)
     return {};
   return batch;
 }
+inline std::optional<RefreshBatch> collect(Selection input, std::uint32_t limit) noexcept { return queue(std::move(input), limit, true); }
+inline std::optional<RefreshBatch> pending(Selection input, std::uint32_t limit) noexcept { return queue(std::move(input), limit, false); }
 inline index_refresh::Receipt publish(Selection input, RefreshBatch batch, RefreshVectors vectors, std::string error) noexcept {
   std::optional<Json> report;
   if(!candidate(input, true, [&](sqlite3* data, sqlite3* catalog, auto const&) {

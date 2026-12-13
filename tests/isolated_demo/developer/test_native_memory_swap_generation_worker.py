@@ -345,7 +345,7 @@ def test_reviewed_generation_worker(reviewed_root, mode):
 
 
 @pytest.mark.parametrize("mode", ["merge", "unchanged", "late", "withdrawn"])
-def test_plugin_candidate_native_publication(reviewed_root, mode, attempt_image):
+def test_plugin_candidate_native_publication(reviewed_root, mode, attempt_image, monkeypatch):
     import asyncio
     from dataclasses import asdict, fields
     from datetime import datetime, timedelta, timezone
@@ -376,6 +376,12 @@ def test_plugin_candidate_native_publication(reviewed_root, mode, attempt_image)
                     catalog.configure({"enabled": False})
             return await super().respond(request)
 
+    from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+
+    def forbidden_refresh(*args, **kwargs):
+        pytest.fail("Dreaming used the legacy Python index worker")
+
+    monkeypatch.setattr(SQLiteVecL3Plugin, "refresh_indexes", forbidden_refresh)
     model = PortableTextModel(DuringReview(merge=mode != "unchanged"))
     if mode in ("late", "withdrawn"):
         with pytest.raises(RuntimeError, match="changed before handoff"):

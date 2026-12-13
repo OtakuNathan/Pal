@@ -450,6 +450,7 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
 constexpr ReviewImageV1 image{sizeof(ReviewImageV1),
                               memory::offline::identity,
                               memory::offline::prepare,
+                              memory::offline::pending,
                               memory::offline::collect,
                               memory::offline::publish,
                               memory::offline::search,
