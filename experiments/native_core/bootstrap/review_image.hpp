@@ -30,9 +30,20 @@ struct ReviewedMerge {
   std::vector<std::pair<std::string, std::uint64_t>> sources;
 };
 using MergeReceipt = std::optional<std::vector<std::string>>;
+enum class PrivateCheck : unsigned { read, queue_missing, verify };
+struct CandidateAudit {
+  PrivateCheck operation;
+  std::vector<std::string> expected;
+  ArchiveTokenizer tokenize;
+};
+struct CandidateReceipt {
+  bool accepted;
+  std::string documents, diagnostic;
+};
 struct ReviewImageV1 {
 
   std::size_t size;
+  CandidateReceipt (*private_check)(ReviewProviderSelection, CandidateAudit) noexcept;
   MergeReceipt (*private_merge)(ReviewProviderSelection, std::vector<ReviewedMerge>, ArchiveTokenizer) noexcept;
   std::optional<std::string> (*private_identity)(ReviewProviderSelection) noexcept;
   bool (*private_prepare)(ReviewProviderSelection, bool, ArchiveTokenizer) noexcept;

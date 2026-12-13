@@ -19,7 +19,8 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, i
     repo = provider.repository
     merged = []
     notes = []
-    documents, clusters = image.discover(storage, repo, config, pipeline.config_fingerprint)
+    documents = image.snapshot(storage.root.parent, repo.generation_id)
+    clusters = image.discover(storage, repo.generation_id, documents, config, pipeline.config_fingerprint)
     tree = image.level(clusters, documents.get)
     expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
     originals = expected.copy()
@@ -35,18 +36,20 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, i
             before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
         replacements = (image.merge(storage.root.parent, repo.generation_id, batch, results)
                         if any(item.merges for item in results) else [])
+        if replacements:
+            documents = image.snapshot(storage.root.parent, repo.generation_id)
         merged.extend(replacements)
         for item in replacements:
             expected.difference_update(item["source_refs"])
             expected.add(item["new_ref"])
             if changes is not None:
-                changes.append({"before": [before[key] for key in item["source_refs"]], "after": repo.get_document(item["new_ref"])})
-        tree = image.level(clusters, repo.get_document, tree, replacements)
-    if (expected != {row["document_id"] for row in repo.list_projection_rows()}
+                changes.append({"before": [before[key] for key in item["source_refs"]], "after": documents[item["new_ref"]]})
+        tree = image.level(clusters, documents.get, tree, replacements)
+    if (expected != set(documents)
             or source.committed_binding() != binding or originals.intersection(source.deleted_refs())):
         raise RuntimeError("Dreaming review coverage or source changed")
     pipeline.assert_configuration()
-    return clusters, merged, notes
+    return clusters, merged, notes, documents
 
 
 async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str, *,
@@ -80,7 +83,7 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     with closing(open_dreaming_preview(storage)) as provider:
         repo = provider.repository
         storage.purge_forgotten(repo, storage.deleted_refs())
-        clusters, _, notes = await review_tree(source, binding, storage, provider, pipeline, config, image=image, changes=changes)
+        clusters, _, notes, _ = await review_tree(source, binding, storage, provider, pipeline, config, image=image, changes=changes)
     report = {"outcome": "preview" if changes else "no_changes", "processed_groups": len(clusters),
               "merged_groups": len(changes), "notes": notes, "usage": pipeline.usage,
               "endpoints": pipeline.endpoints, "config_fingerprint": pipeline.config_fingerprint}

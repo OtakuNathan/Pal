@@ -111,11 +111,9 @@ class DreamingImage:
             raise RuntimeError("Unknown Dreaming review cache receipt")
         return receipt == "saved"
 
-    def discover(self, storage, repo, config, scope: str):
+    def discover(self, storage, generation: str, documents: dict, config, scope: str):
         if storage.read_only:
             raise PermissionError("memory catalog is read-only")
-        documents = {row["document_id"]: doc for row in repo.list_projection_rows()
-                     if (doc := repo.get_document(row["document_id"])) is not None}
         texts = [doc["search_text"] for doc in documents.values()]
         terms = json.loads(archive_terms_facet(json.dumps(texts, ensure_ascii=False)))
         rows = {}
@@ -124,10 +122,10 @@ class DreamingImage:
                                   allow_nan=False, separators=(",", ":"))
             rows[ref] = [[doc["document_kind"], doc["scope"], doc.get("task_id")],
                          doc.get("canonical_key") or None, int(doc.get("use_count") or 0), semantic, tokens]
-        request = {"path": str(storage.catalog_path), "generation": repo.generation_id,
+        request = {"path": str(storage.catalog_path), "generation": generation,
                    "scope": scope, "limit": config.max_group_members, "neighbors": config.neighbors, "rows": rows}
         response = self._invoke(9, json.dumps(request, ensure_ascii=False, allow_nan=False))
-        return documents, self._groups(documents, response)
+        return self._groups(documents, response)
 
     def scheduled(self, path: Path, run_id: str) -> ReviewAttempt:
         args = {"path": str(path), "attempt": {"run_id": run_id}}
@@ -162,3 +160,19 @@ class DreamingImage:
         request = {"root": str(root), "generation": generation, "batches": batches,
                    "terms": dict(zip(texts, terms, strict=True))}
         return json.loads(self._invoke(14, json.dumps(request, ensure_ascii=False, allow_nan=False)))
+
+    def snapshot(self, root: Path, generation: str) -> dict:
+        return json.loads(self._invoke(15, json.dumps({"root": str(root), "generation": generation})))
+
+    async def verify(self, root: Path, generation: str, embedding: tuple, documents: dict) -> None:
+        args = {"root": str(root), "generation": generation, "embedding": embedding,
+                "expected": list(documents)}
+        self._invoke(16, json.dumps(args, allow_nan=False))
+        diagnostic = await self.refresh(root, generation, embedding)
+        if diagnostic is not None:
+            raise RuntimeError("candidate embedding preparation failed: " +
+                               str(diagnostic.get("last_embedding_error") or "no progress"))
+        texts = list(dict.fromkeys(doc["search_text"] for doc in documents.values()))
+        terms = json.loads(archive_terms_facet(json.dumps(texts, ensure_ascii=False)))
+        args["terms"] = dict(zip(texts, terms, strict=True))
+        self._invoke(17, json.dumps(args, ensure_ascii=False, allow_nan=False))

@@ -65,18 +65,7 @@ static Receipt apply_review(J input) noexcept {
   if(entries.empty()) return {Status::ok, "[]"};
   auto image = index::load(input);
   if(!image) return index::failure("Dreaming SQLite image unavailable");
-  auto tokens = [terms = std::move(input["terms"])](std::string encoded) {
-    auto texts = J::parse(encoded, nullptr, false);
-    if(!texts.is_array()) return std::string{};
-    auto result = J::array();
-    for(auto& text : texts) {
-      if(!text.is_string()) return std::string{};
-      auto found = terms.find(text.get<std::string>());
-      if(found == terms.end()) return std::string{};
-      result.push_back(*found);
-    }
-    return result.dump();
-  };
+  auto tokens = index::tokenizer(std::move(input));
   auto ids = image->private_merge(std::move(entries), std::move(tokens));
   if(!ids || ids->size() != replacements.size()) return index::failure("Dreaming private merge unconfirmed; verify candidate source revisions");
   for(size_t i = 0; i < ids->size(); ++i) replacements[i]["new_ref"] = std::move((*ids)[i]);
@@ -88,7 +77,8 @@ static Receipt invoke(Action action, std::string body) noexcept {
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
   if(action == Action::scheduled || action == Action::record || action == Action::reject) return run::apply(action, std::move(input));
   if(action == Action::merge) return apply_review(std::move(input));
-  if(action == Action::index) return index::refresh(std::move(input));
+  if(action == Action::index || action == Action::snapshot || action == Action::enqueue || action == Action::verify)
+    return index::execute(action, std::move(input));
   if(action == Action::discover) return neighbors::discover_all(std::move(input));
   if(action == Action::seed) return plan::seed(std::move(input));
   if(action == Action::tree) return plan::tree(std::move(input));

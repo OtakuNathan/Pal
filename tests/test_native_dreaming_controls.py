@@ -745,7 +745,8 @@ repo.close()
                 with storage.connection(write=True) as db:
                     db.execute("DELETE FROM dreaming_neighbors")
                     db.executemany("INSERT INTO dreaming_neighbors VALUES(?,?,?)", before)
-                _, groups = image.discover(storage, repo, DreamingConfig(neighbors=2, max_group_members=3), "v1")
+                docs = {row["document_id"]: repo.get_document(row["document_id"]) for row in repo.list_projection_rows()}
+                groups = image.discover(storage, repo.generation_id, docs, DreamingConfig(neighbors=2, max_group_members=3), "v1")
                 with storage.connection() as db:
                     actual = {ref: [key, json.loads(hits)] for ref, key, hits in db.execute("SELECT * FROM dreaming_neighbors")}
                 assert actual == expected[1]

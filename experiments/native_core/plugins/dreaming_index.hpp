@@ -16,7 +16,43 @@ inline std::unique_ptr<oe::Image> load(Json const& request, b::ReviewEmbeddingCo
   auto path = std::filesystem::path(here.dli_fname).parent_path() / "sqlite_vec_l3.so";
   return oe::Image::load(path.string(), {std::move(root), "sqlite_vec_l3", request["generation"].get<std::string>(), std::move(settings)});
 }
-inline Receipt refresh(Json request) noexcept {
+inline b::ArchiveTokenizer tokenizer(Json input) {
+  using J = Json;
+  return [terms = std::move(input["terms"])](std::string encoded) {
+    auto texts = J::parse(encoded, nullptr, false);
+    if(!texts.is_array()) return std::string{};
+    auto result = J::array();
+    for(auto& text : texts) {
+      if(!text.is_string()) return std::string{};
+      auto found = terms.find(text.get<std::string>());
+      if(found == terms.end()) return std::string{};
+      result.push_back(*found);
+    }
+    return result.dump();
+  };
+}
+inline Receipt audit(Action action, Json request, b::ReviewEmbeddingConfiguration settings = {}) noexcept {
+  auto image = load(request, std::move(settings));
+  if(!image) return failure("Dreaming SQLite image unavailable");
+  b::CandidateAudit check{b::PrivateCheck::read, {}, {}};
+  if(action != Action::snapshot) {
+    if(!request["expected"].is_array()) return {Status::invalid, "Missing candidate coverage"};
+    for(auto& item : request["expected"]) {
+      if(!item.is_string()) return {Status::invalid, "Invalid candidate identity"};
+      check.expected.push_back(item.get<std::string>());
+    }
+    check.operation = action == Action::verify ? b::PrivateCheck::verify : b::PrivateCheck::queue_missing;
+    if(action == Action::verify) {
+      if(!request["terms"].is_object()) return {Status::invalid, "Missing candidate terms"};
+      check.tokenize = tokenizer(std::move(request));
+    }
+  }
+  auto result = image->private_check(std::move(check));
+  if(!result.accepted) return failure(std::move(result.diagnostic));
+  return {Status::ok, std::move(result.documents)};
+}
+inline Receipt execute(Action action, Json request) noexcept {
+  if(action == Action::snapshot) return audit(action, std::move(request));
   auto& cfg = request["embedding"];
   if(!request["root"].is_string() || !request["generation"].is_string() || !cfg.is_array() || cfg.size() != 9 || !cfg[0].is_string() || !cfg[1].is_string() ||
      !cfg[2].is_string() || !cfg[3].is_string() || !cfg[4].is_string() || !cfg[5].is_array() || !cfg[6].is_number() || !cfg[7].is_number() ||
@@ -27,6 +63,7 @@ inline Receipt refresh(Json request) noexcept {
   b::ReviewEmbeddingConfiguration settings{cfg[0].get<std::string>(), cfg[1].get<std::string>(), cfg[2].get<std::string>(),
                                            cfg[3].get<std::string>(), cfg[4].get<std::string>(), cfg[5].get<std::vector<std::string>>(),
                                            cfg[6].get<double>(),      cfg[7].get<double>(),      cfg[8].get<double>()};
+  if(action != Action::index) return audit(action, std::move(request), std::move(settings));
   auto plan = b::ollama_query::plan_for(settings);
   auto* routes = std::get_if<o::Routes>(&plan);
   if(!routes || routes->targets.empty()) return failure("Dreaming embedding route unavailable");
