@@ -25565,3 +25565,34 @@ installed resident. The vocabulary suite and live workload/roster test
 passed 294 cases with the 1861330d installation. Without an installation
 these three checks explicitly skip. This focused run does not supersede
 the original batch result.
+
+### Stage 6 — remove mixed-host model control registration
+
+At f3a8d39c Python no longer ships the LLM command parser, panel builder,
+control handler or pal.llm.register_with_core. Historical host tests now
+use tests/legacy_host/llm_*.py. Passive inspection remains available.
+The focused control and boundary selection passed 364 tests, and mypy
+checked 153 files. At f90afec8 all 13 source audit cases passed.
+
+The clean 1861330d build passed all 132 CTests. Reused its build tree
+after advancing the same detached checkout to f3a8d39c with no native
+or build-script changes. Packaging rechecked nine model images and 17
+files, with pal-native SHA-256
+74a0072b601a99d1ce130fe6d0675168412083c91159ce509e01fbba18dff79e.
+The new isolated install had no retired LLM controls or registration.
+The catalogue replay again passed 22 entries, 22 think changes and
+110 local submissions. An initial mixed fixture pin pointed at the new
+checkout instead of the extension's own 40290b56 source and failed setup.
+With that pin corrected the 11 control tests passed, including separate
+mixed and release CLI turns and cross-shape switches, streamed tool
+restart and rejection/disconnect recovery. See build/cutover-ci-f3a8d39c/
+ctrl-all-pins.xml. The separate legacy process used 27874658.
+
+The corrected Bunshin A batch at 4fe8d82b passed 2686 tests with eight
+skips and 13 failures, all strict sink differences. The supplemental
+matrix-scheduler receipt audit now checks every native round for a frozen
+message prefix, preserved closed turns and generation identity. It also
+checks that restart changes only the active turn state and interrupt
+reason. The original strict and observable comparisons are unchanged.
+All 28 mutation and diagnostic tests passed. See the 1861330d build
+directory's history-audit.log for the independent replay audit.

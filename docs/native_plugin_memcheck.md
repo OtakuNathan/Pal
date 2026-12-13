@@ -102,3 +102,25 @@ The local evidence lives under `build/cutover-ci-a85286c2/` in
 `pydantic-origin/fixed-short-vg`. The experiment uses an unpublished
 local dependency build. Do not substitute its result for a release gate
 against the actual resolved dependencies.
+
+### Published version controls
+
+A separate extension-only probe on the same Debian CPython 3.13.5 host
+loaded each CPython 3.13 x86-64 Linux wheel's shared object directly by
+path with Python in isolated mode. Neither Pal nor the Pydantic Python
+package was imported. Valgrind used full leak checking and displayed
+definite, indirect and possible losses. No suppressions were applied.
+
+| Pydantic dependency pair | Core wheel | Definite bytes | Indirect bytes | Possible bytes |
+| --- | --- | ---: | ---: | ---: |
+| 2.10.6 | 2.27.2 | 160 | 0 | 56 |
+| 2.11.10 | 2.33.2 | 160 | 0 | 48 |
+| 2.12.5 | 2.41.5 | 160 | 0 | 48 |
+| 2.13.4 | 2.46.4 | 160 | 0 | 48 |
+| 2.14.4 | 2.50.5 | 240 | 0 | 64 |
+
+The local logs and wheel hashes are under
+`build/cutover-ci-f3a8d39c/dependency-control/`. All five controls lost
+memory. The smallest count still includes two 80-byte allocations.
+These are isolated imports, so the possible-loss counts cannot be
+subtracted from installed resident runs. Release dependencies are unchanged.

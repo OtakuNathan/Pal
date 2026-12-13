@@ -71,6 +71,49 @@ def check_receipts(old, new, incarnation):
             exact(expected, actual)
 
 
+def check_history(old, new, script, saved):
+    """Check frozen native messages even at rounds omitted from the legacy trace."""
+    history = new["history"]
+    boundaries = [entry for entry in history if entry[3] != "round"]
+    for left, right in zip(old["history"], boundaries, strict=True):
+        exact([left[0], left[3]], [right[0], right[3]])
+        for before, after in zip(left[4], right[4], strict=True):
+            exact([before["state"], len(before["messages"])],
+                  [after["state"], len(after["messages"])])
+    if saved is not None:
+        assert script == "restart" and len(history) == 1
+        expected = deepcopy(saved)
+        assert expected[-1]["state"] == "active"
+        assert "interrupt_reason" not in expected[-1]["metadata"]
+        expected[-1]["state"] = "interrupted"
+        expected[-1]["metadata"]["interrupt_reason"] = "resident process restart"
+        exact([[None, None, None, "restore", expected]], history)
+        return None
+
+    rounds = [entry[:3] for entry in new["provider"]]
+    if script == "stop_before_accept":
+        assert len(rounds) == 1
+        rounds = []
+    actual = [entry[:3] for entry in history if entry[3] == "round"]
+    exact([[turn, generation, None] for turn, generation, _ in rounds], actual)
+    for previous, current in zip(history, history[1:]):
+        left, right = previous[4], current[4]
+        if current[3] == "admission":
+            exact(left, right[:-1])
+            continue
+        exact(previous[:2], current[:2])
+        exact(left[:-1], right[:-1])
+        exact(left[-1]["turn_id"], right[-1]["turn_id"])
+        prefix = left[-1]["messages"]
+        exact(prefix, right[-1]["messages"][:len(prefix)])
+        if current[3] == "round":
+            assert len(right[-1]["messages"]) > len(prefix)
+    if script == "restart":
+        assert history[-1][3] == "round"
+        return history[-1][4]
+    return None
+
+
 def read_run(path, index, native):
     from tests.python_boundary_reference.verifier.conftest import (
         HEADER_NAME, LANES, incarnation_dir_name, lane_file_name, parse_pairs, parse_record,
@@ -101,6 +144,7 @@ def audit(directory):
     totals = Counter()
     for row in json.loads((directory / "observable-summary.json").read_text()):
         root = Path(row["run"])
+        saved = None
         for index in range(1, 3 if row["script"] == "restart" else 2):
             try:
                 old = read_run(root / "reference-evidence", index, False)
@@ -108,9 +152,11 @@ def audit(directory):
                 check_generate(old, False)
                 check_generate(new, row["script"] == "stop_before_accept")
                 check_receipts(old, new, index)
+                saved = check_history(old, new, row["script"], saved)
             except (AssertionError, ValueError, KeyError, IndexError) as exc:
                 raise ValueError(f"Unexpected receipt at {row['script']}/{row['wire']} run {index}") from exc
             totals.update({lane: len(new[lane]) for lane in ("provider", "tool", "outbox", "delivery", "closure")})
+        assert saved is None
     assert totals["provider"] == requests
     # The pinned corpus includes one rejected outbox without a delivery
     # and a restart cut with no closure. Missing both sides cannot pass.

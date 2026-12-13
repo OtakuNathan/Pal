@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from tests.isolated_demo.developer.audit_legacy_receipts import check_generate, check_receipts
+from tests.isolated_demo.developer.audit_legacy_receipts import check_generate, check_history, check_receipts
 
 
 @pytest.mark.parametrize("mutation", ["extent", "sequence", "order", "missing", "duplicate"])
@@ -52,3 +52,48 @@ def test_receipts_preserve_identity_values_and_disposition(lane, index, change):
     new[lane][0][index] = change
     with pytest.raises(AssertionError):
         check_receipts(old, new, 1)
+
+
+@pytest.mark.parametrize("mutation", ["rewrite", "truncate", "duplicate", "generation", "lost_round"])
+def test_intermediate_snapshot_cannot_rewrite_a_frozen_message(mutation):
+    def entry(stage, messages):
+        return ["turn-1", 1, None, stage, [{"turn_id": "msg:1", "state": "active", "messages": messages}]]
+
+    start = entry("admission", [{"text": "user"}])
+    middle = entry("round", [{"text": "user"}, {"text": "tool"}])
+    end = entry("round", [{"text": "user"}, {"text": "tool"}, {"text": "reply"}])
+    old = {"history": [deepcopy(start)]}
+    new = {"history": [start, middle, end], "provider": [["turn-1", 1, i] for i in (1, 2)]}
+    check_history(old, new, "restart", None)
+    if mutation == "rewrite":
+        middle[4][0]["messages"][0]["text"] = "rewritten"
+    elif mutation == "truncate":
+        middle[4][0]["messages"].clear()
+    elif mutation == "duplicate":
+        middle[4] = deepcopy(start[4])
+    elif mutation == "generation":
+        middle[1] = 2
+    else:
+        new["history"].pop(1)
+    with pytest.raises(AssertionError):
+        check_history(old, new, "restart", None)
+
+
+@pytest.mark.parametrize("mutation", ["reason", "payload", "identity", "metadata"])
+def test_restart_only_marks_active_turn_interrupted(mutation):
+    saved = [{"turn_id": "msg:1", "state": "active", "metadata": {}, "messages": [{"value": False}]}]
+    restored = deepcopy(saved)
+    restored[0].update(state="interrupted", metadata={"interrupt_reason": "resident process restart"})
+    new = {"history": [[None, None, None, "restore", restored]]}
+    old = deepcopy(new)
+    assert check_history(old, new, "restart", saved) is None
+    if mutation == "reason":
+        restored[0]["metadata"]["interrupt_reason"] = "user"
+    elif mutation == "payload":
+        restored[0]["messages"][0]["value"] = 0
+    elif mutation == "identity":
+        restored[0]["turn_id"] = "other"
+    else:
+        restored[0]["metadata"]["unrelated"] = True
+    with pytest.raises(AssertionError):
+        check_history(old, new, "restart", saved)
