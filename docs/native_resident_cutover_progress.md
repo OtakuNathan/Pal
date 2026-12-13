@@ -25596,3 +25596,69 @@ checks that restart changes only the active turn state and interrupt
 reason. The original strict and observable comparisons are unchanged.
 All 28 mutation and diagnostic tests passed. See the 1861330d build
 directory's history-audit.log for the independent replay audit.
+
+### Stage 6 — retire the role model broker from the wheel
+
+The Python role broker has no production importer. At 7ebc11e3 its 14
+modules moved to tests/legacy_host/role. The previous wire and semantic
+tests still exercise them, including the statically checked role contracts.
+The installed Manager keeps role_root, role_model_front, the role gateway
+and native_role_attempt. Reload checks verify identity of the resident
+contracts and live role modules. Passive LLM inspection now imports the
+inspection facade without the endpoint, database models, generation
+runtime, transport or mixed native model adapters.
+
+Focused results include 315 inspection/boundary tests, 326 historical
+broker, bootstrap and ownership tests, 60 current role tests and mypy
+on 153 files. The 7ebc11e3 repack passed 84 checks covering the active
+roles, installation, inspection, discovery and boundaries. Its private
+catalogue replay passed 22/22 with 22 think changes and 110 submissions.
+Comparing the 1861330d and 7ebc11e3 wheels, the installed Python source
+count fell from 949 to 932. The 17 removals are confined to the former
+LLM controls and role broker. Uncompressed Python source fell by 138354
+bytes. This is a distribution measurement, not resident memory.
+
+At 3639277d the wheel gate shares the retired module inventory with the
+source audit. The clean repack passed all 26 package and audit tests.
+All 1015 uncompressed wheel members matched 7ebc11e3 by name and SHA-256.
+The two manifests differ only in the wheel archive digest. All 17 native
+file records match. The SDK, independent shape, image and dialogue-stream
+selection passed 420 cases. The 11 archive calendar cases skipped in the
+old Core B batch passed separately against the direct build without
+PAL_NATIVE_LIVE_DIR. They previously required a mixed Python extension
+beside the C++ executable.
+
+The corrected Bunshin B batch at 3d2731e9 passed 2354 with three explicit
+performance skips. All three were run separately at 7ebc11e3. Each replay
+compares the 104-turn human transcript, including four warmup turns,
+and verifies the final checkpoint. Both native driver configurations
+ran without libpython and with no direct tools. Installed pal run mounted
+13 direct tools versus 19 on legacy. Its median was 3.35 ms versus
+217.14 ms on the independent legacy checkout. This pair uses different
+tool sets and a non-streaming local server.
+
+A second test mounted local tools and alternated first host for four
+pairs. Each process made one inventory turn then 25 warm turns using
+Responses SSE. The table measures socket send to terminal reply with
+the local model peer, plus idle socket peer memory excluding sidecars.
+
+| Metric | Legacy 27874658 | Native 7ebc11e3 |
+| --- | ---: | ---: |
+| p50 / p95 / p99 ms | 92.79 / 143.83 / 151.52 | 4.76 / 5.63 / 9.05 |
+| Median RSS KiB | 244340 | 169312 |
+| Median PSS KiB | 225902 | 152401 |
+| Median re-encoded request bytes | 66551 | 55996 |
+| Direct tools | 19 | 20 |
+
+These numbers cover the two installed compositions and exclude external
+inference. See build/cutover-ci-7ebc11e3/{pair.log,*dialogue-benchmark.json}.
+The evidence combines several revisions. It is not a green four-batch
+run on one final release commit.
+
+The 3639277d independent installed resident comparison passed 25 tests
+against 27874658, excluding the two explicitly mixed-host parameters.
+Both installed Valgrind failure-window cases remain red on this package.
+Each had three definite losses totaling 240 bytes, zero indirect and
+possible bytes and zero suppressions. The Pydantic extension hash is
+50e8249638442ec59805a212dd71ac00f6d3b6dea9548c586723917aa50cf451.
+See build/cutover-ci-3639277d/{host-parity.xml,installed-vg/}.
