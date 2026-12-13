@@ -91,8 +91,7 @@ def test_service_owner_is_not_a_delivery_reader(monkeypatch):
             from pal.lsp.ipc import LspManagerClient as MountedClient
             monkeypatch.setattr(MountedClient, "rescan_sync", lambda self: other)
             reply = fixture_calls.invoke_tool_facet(d, ("turn", "other", tool["alias"], tool["canonical"], "{}", "indirect", 0, 0, 1))
-            assert reply[:3] == (True, False, "error")
-            assert reply[-1] == ("failed", "unknown", "reconcile_first")
+            assert reply == ("handler_error", "builtin:lsp", "lsp: unconfirmed rescan")
         finally:
             assert facet.close_tool_facet(d) == 0
         assert not client.socket_path.exists() and not client.port_path.exists()

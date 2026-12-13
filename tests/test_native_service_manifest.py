@@ -170,7 +170,7 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
         candidate = stage(1, 2, entry, False)
         assert [row["alias"] for row in candidate["tools"]] == ["second"]
         assert candidate["generation"] == 2
-        assert invoke(1)[3] == "sample-1" and not invoke(2)[1]
+        assert invoke(1)[3] == "sample-1" and invoke(2) == ("unknown_tool", "python.tool_facet", "sample")
         assert invoke(2, "second")[3] == "second-2"
         assert not invoke(0)[0] and not invoke(True)[0]
         assert not stage(2, 3, entry, True)["ok"]
@@ -184,7 +184,7 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
                 assert history[-1] == ("close", "sample-3")
             return
         assert stage(2, 3, entry, True)["ok"]
-        assert invoke(3)[3] == "sample-3" and not invoke(2)[1]
+        assert invoke(3)[3] == "sample-3" and invoke(2) == ("unknown_tool", "python.tool_facet", "sample")
         assert fixture_calls.release_tool_generation(root, 3) == 0  # Candidate rejected.
         assert not stage(2, 3, entry, True)["ok"]
         assert stage(2, 4, entry, True)["ok"]

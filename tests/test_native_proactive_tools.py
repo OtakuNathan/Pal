@@ -569,7 +569,7 @@ def test_edit_failure_cannot_publish_or_retain_private_routes(tmp_path):
                         "dispatch_request": {"delivery_binding": {"reply_target": private}}}
             db.execute("UPDATE proactive_runs SET trigger_metadata=?", (json.dumps(run_data),))
         reply = _invoke(root, "manage_proactive_task", {"name": "original", "operation": "disable"})
-        assert not reply[1] and "fixture refusal" in reply[3], reply
+        assert reply == ("handler_error", "builtin:proactive", "fixture refusal")
         for alias in ("read_proactive_task", "list_proactive_runs"):
             result = _invoke(root, alias, {"name": "original"})
             assert result[1] and "private-999" in result[4] and "private-999" not in result[3]
