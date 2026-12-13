@@ -240,12 +240,49 @@ finally:
         try:
             state = _invoke(d, 1, "inspect_skill_state", {})
             assert json.loads(state[4])["skill_count"] == len(baseline) == 7
+            from pal.skill.builtin_skills import (
+                PAL_SELF_MAINTENANCE_MANUAL, PAL_PLUGIN_DEVELOPMENT_MANUAL, PAL_CHANNEL_PROVIDER_DEVELOPMENT_MANUAL,
+            )
+            # Only the three version-specific handbooks differ from the legacy content.
+            native_manuals = {
+                "pal.self.maintenance": PAL_SELF_MAINTENANCE_MANUAL,
+                "pal.plugin.development": PAL_PLUGIN_DEVELOPMENT_MANUAL,
+                "pal.channel.provider.development": PAL_CHANNEL_PROVIDER_DEVELOPMENT_MANUAL,
+            }
+            assert native_manuals.keys() <= baseline.keys()
             for name, expected in baseline.items():
                 result = _invoke(d, 1, "read_skill", {"name": name, "include_manual": True})
                 assert result[1], name
                 actual = json.loads(result[4])["skill"]
                 assert actual.pop("updated_at") and expected.pop("updated_at")
-                expected["manual_text"] = expected["manual_text"].replace("`read_tool`", "`man_tool`")
+                expected["manual_text"] = native_manuals.get(
+                    name, expected["manual_text"].replace("`read_tool`", "`man_tool`"),
+                )
                 assert actual == expected, name
         finally:
             assert facet.close_tool_facet(d) == 0
+
+
+def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
+    from pal.skill.builtin_skills import PAL_PLUGIN_DEVELOPMENT_MANUAL
+
+    example = PAL_PLUGIN_DEVELOPMENT_MANUAL.split("Example `demo_native.py`:", 1)[1]
+    (tmp_path / "demo_native.py").write_text(example.split("```python\n", 1)[1].split("```", 1)[0])
+    monkeypatch.syspath_prepend(str(tmp_path))
+    root = str(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [SKILL, "demo_native"]}))
+    PluginSettings(tmp_path).set("plugin.enabled:skill", True)
+    assert facet.open_installed_tool_facet(root, "", (("skill", "1.0.0"),)) == 0
+    try:
+        for name, marker in (
+            ("pal.self.maintenance", "Keep the resident running"),
+            ("pal.plugin.development", "register_native_tools"),
+            ("pal.channel.provider.development", "native_registration()"),
+        ):
+            reply = _invoke(root, 1, "inject_skill", {"name": name})
+            assert reply[1] and marker in reply[12][0][0]
+        reply = _invoke(root, 1, "demo_status", {})
+        assert reply[1] and reply[3] == "Demo is ready."
+    finally:
+        assert facet.close_tool_facet(root) == 0

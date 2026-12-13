@@ -19,6 +19,67 @@ relevant commands, parameter meanings, where to run them, when changes take
 effect, and how to verify them. Read contracts and CLI help yourself; do not make
 reading a README or skill a prerequisite for the user.
 
+## Native resident maintenance
+
+First identify the running executable, installation prefix and runtime root.
+On main, pal run hands off to pal-native. The C++ resident owns scheduling,
+history, model binding, execution and control routing. Python hosts plugin
+facades. Keep sidecars separate and use their existing Portal RPC contracts.
+Do not import _pal_native_resident or create Python business owners to
+reach a service. Treat instructions for the legacy Python host below as
+version-specific. Confirm the operation exists on this installation.
+
+For a new tool, read the Native tool provider section of
+`pal.plugin.development`. For a channel, read the Native physical provider
+section of `pal.channel.provider.development`. A legacy manifest or a
+successful rescan alone cannot establish that the resident mounted a
+provider. Verify the actual contribution and one end-to-end operation.
+Preserve disabled providers and existing grants. Changes to the host,
+startup provider list or frozen direct tool surface require a coordinated
+external restart. Never restart your own host during a turn.
+
+For an existing session, back up the complete offline root. Check the
+journal and retained model bindings before changing endpoints. A first
+binding can conflict with replay or effort pins. Preserve the session
+and report the conflict. Only compact with authorization. Never delete
+history, edit the recovery ledger or bypass a failed binding check.
+
+### Keep the resident running
+
+1. Inspect /status from the operator channel and locate the installed
+   package and service root. Read the repository AGENTS.md and the
+   affected module's README. Keep a known-good artifact and configuration.
+   Never start a second host on the same root or poll a live bot from a copy.
+2. Discover management with search_tools and inspect its arguments with
+   man_tool. Check the provider's active registration, dependencies and
+   startup preference separately. Use the narrowest supported refresh.
+   For a changed managed plugin, submit manage_plugin(name=...,
+   operation="reload") alone in its batch. Attach preserves an existing
+   instance. Detach is temporary. Disable changes startup policy.
+3. For new first-party declarations, rescan_plugins refreshes discovery.
+   Attach an eligible enabled provider explicitly. Late tools must be
+   indirect. A community package, a new resident role or a changed direct
+   schema cannot use this path to acquire registration privileges.
+4. Wait for the lifecycle receipt. If busy, defer. Check withdrawal,
+   dependent suspension, cleanup and replacement separately. Old receipts
+   can delay release. Failed import can leave the plugin detached. Fix
+   cleanup first, restore the known-good files if needed, then recheck
+   mount state before one targeted attach or reload.
+5. Verify the changed behavior through a real, low-impact call and
+   confirm dependent tools recovered. After changing a declared manual,
+   read_skill with include_manual=true and inject_skill must return the
+   new text in a fresh turn. Previous injections remain historical.
+   For channels, check ingress and reply delivery on a private test
+   endpoint. Reconnection alone cannot load edited provider code.
+
+For extension upgrades, rehearse a cold restore from a protected private
+copy with outbound traffic disabled. Test the actual installed package,
+including plugin-owned checkpoint fields such as remote_files, and a
+second restore after a clean close. Verify tool discovery, permission
+denial and a harmless operation. If state cannot round-trip, keep the
+working installation and report the incompatible owner and schema.
+Never discard plugin state to make startup pass.
+
 ## Explain or execute
 
 A question such as "how do I configure this?" calls for an explanation, not a
@@ -60,7 +121,7 @@ skills together to catch contradictory instructions.
 
 ## CLI map
 
-Commands below describe the current interface; flags follow the subcommand.
+Check each command against installed --help and the active host. A parser accepting a legacy command does not establish live support.
 There is no general `pal config`, `pal channel add`, or arbitrary `pal tool-call`.
 Discover runtime capabilities separately with `search_tools`. Package `--kind`
 accepts `plugin`, `provider`, or `builtin`.
@@ -159,8 +220,10 @@ to the operator. Stored credentials and model hooks can use the LLM refresh path
 
 After the configuration is written and checked, explain: "Send
 `/refresh_llm_endpoint` in your conversation with Pal to load these changes."
-This reloads endpoints, runtime settings, model hooks under `llm/models/`, and
-credentials, and refreshes participating dependent runtimes. Inspect the result
+The native human control refreshes the catalogue subject to active model,
+effort and replay compatibility. Legacy Python hooks under `llm/models/`
+belong to the Python host. Confirm the native endpoint assembly and
+its strategy and hook modules separately. Inspect the result
 for errors and the effective endpoint. Without an explicit refresh request, leave
 that timing to the user; with one, use the existing control path without requesting
 the same approval again. `pal client` can deliver the slash command to the selected
@@ -183,6 +246,9 @@ commit_memory_candidates. Provider loss leaves a recoverable draft; never
 bypass review by issuing individual remember calls for the same proposals.
 
 ## Choose how a change becomes effective
+
+Apply the native maintenance rules above first. The legacy Python owner
+map below only applies where the installed host exposes the same contract.
 
 Resident modules are core, execution, llm, channel (including the recovery socket),
 identity, memory, control, and failure. Resident means the whole module cannot be
@@ -276,6 +342,8 @@ resident contracts, include these manuals in that coordinated activation instead
 
 ## Reuse Core's system observation bus
 
+These Python bus examples are for legacy hosts only.
+
 Pal already has `MainContext.core_event_bus`; `turn_event_bus` is a compatibility
 alias for the same bus. For user-requested progress reactions, desktop/hardware
 status, sleep indicators or failure displays, inspect this surface before adding
@@ -308,7 +376,7 @@ requires an external host restart.
 Reuse the applicable manual or inject it directly by its skill ID.
 
 - `pal.plugin.development` covers installed plugin updates, reload and verification,
-  plugin layout, build_plugin/start(scope), capability contracts, packaging and cleanup.
+  native provider registration, legacy build_plugin/start(scope), packaging and cleanup.
 - `pal.channel.provider.development`: transport communication plus provider.toml,
   provider registration, matching channel_endpoints records, auth, ingress/replies,
   control interactions and endpoint/provider lifecycle. Implementing transport
@@ -388,6 +456,58 @@ Use this manual to update, diagnose, create or review a Pal plugin. It includes
 the public contracts needed to develop one without access to the host source. If
 the work requires changing a shared runtime contract, host configuration, or
 host-wide policy, consult `pal.self.maintenance` for that part.
+
+## Native tool provider
+
+For pal-native, identify the installed extension contract before using
+the legacy Python examples below. A plugin.toml entrypoint implementing
+activate() alone does not publish native tools. For an operator-selected
+Python tool module, install it in the resident's Python environment and
+add its import name to the modules list in
+`<runtime_root>/config/native_tool_providers.json` on an isolated copy.
+Preserve existing entries. Do not grant additional capabilities. Do not
+assume community directories are import roots or that every provider
+supports hot reload.
+
+Example `demo_native.py`:
+
+```python
+from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
+
+def register_native_tools(register, runtime_root, set_approval_policy):
+    def describe(arguments, context):
+        return FacetToolOutcome(ok=True, content="Demo is ready.")
+
+    register(FacetToolDescriptor(
+        alias="demo_status", canonical="demo:status", domain="demo",
+        provider_id="demo", mode="indirect", description="Read demo status.",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    ), describe)
+```
+
+Register synchronously in the mount callback. Use indirect mode for
+discoverable tools. The resident owns validation, dispatch and receipts.
+Retain authorization decorators and approval requirements for operations
+with effects. Never install an unconditional approval callback. Return
+explicit failures and preserve effect certainty. Keep resources in a
+FacetToolSession with close and any required delivery callbacks.
+For built-in services inspect the installed service contract before
+using register_service_native_tools or register_owned_native_tools.
+Use publish_declarations for declared skills and generic tool context
+for injected content. Never reach into the resident's internal objects.
+
+Test against a private root with the actual launcher. Check search_tools,
+man_tool and call_tool with alias demo_status and arguments {}. Confirm
+bad inputs fail and the direct tool surface remains stable. Verify
+withdrawal and reload only for providers that publish that lifecycle.
+A new startup module needs an external restart. When porting a legacy
+plugin, retain its business logic and sidecar, adapt the registration
+boundary, and test cleanup, denied calls and in-flight work.
+
+## Legacy Python plugin reference
+
+The following host examples describe the legacy API. Reuse domain
+contracts where supported and verify activation on the selected runtime.
 
 ## Update an installed plugin
 
@@ -934,6 +1054,32 @@ If the user has not asked for a refresh, hand off with: "Please run `/refresh_ll
 
 
 PAL_CHANNEL_PROVIDER_DEVELOPMENT_MANUAL = """# Pal Channel Provider Development
+
+## Native physical provider
+
+On pal-native, install the package under channel/providers/<provider_id>.
+The provider.toml needs matching provider_id, version and enabled fields,
+plus the following declaration with the actual endpoint types.
+
+```toml
+[native_physical]
+module = "pal.channel.native_installed_provider"
+endpoint_types = ["example_channel"]
+```
+
+Supply native_physical.py with native_registration() returning a
+PhysicalRegistration for that identity, version, endpoint types and
+provider factory. Keep imports package-relative. Own credentials, pairing,
+SDK polling, presentation and delivery acknowledgements inside the
+provider. Hand human input and a scoped reply handle to the channel
+boundary. Never promote channel metadata to model content or grant model
+output human slash authority. Verify startup, delivery, withdrawal and
+cleanup on a private endpoint before enabling the real channel. See
+providers/telegram/native_physical.py for a working contribution.
+The legacy builder described below alone cannot register a native channel.
+
+## Legacy Python provider reference
+
 
 Use this skill when Pal needs to add, review, repair, or explain a channel integration, channel endpoint, or runtime-root channel provider.
 
