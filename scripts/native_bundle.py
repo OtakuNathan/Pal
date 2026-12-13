@@ -112,10 +112,25 @@ if not nonce or permit.remaining() <= 0 or permit.settle(nonce, "bundle", "probe
     raise SystemExit("execution approval settlement failed")
 if permit.settle(nonce, "bundle", "probe", 1) != 0:
     raise SystemExit("execution approval replay accepted")
+spec = importlib.util.spec_from_file_location("_pal_dreaming", sys.argv[4])
+dreaming = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dreaming)
+for _ in range(2):
+    invoke = dreaming.open_image()
+    try:
+        invoke(30, "{}")
+    except ValueError:
+        pass
+    else:
+        raise SystemExit("Dreaming accepted an unbound candidate pin")
+    plan = invoke(22, "")
+    plan(None)
+    invoke(0, "")
 """
     subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so",
                     prefix / "lib/pal-native/_pal_artifact_metadata.so",
-                    prefix / "lib/pal-native/_pal_execution_approval.so"],
+                    prefix / "lib/pal-native/_pal_execution_approval.so",
+                    prefix / "lib/pal-native/_pal_dreaming.so"],
                    check=True, timeout=30)
 
 

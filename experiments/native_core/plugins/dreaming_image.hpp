@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <string>
 #include <memory>
+#include <variant>
 namespace pal::native_v1::dreaming {
 enum class Action : std::uint32_t {
   validate = 1,
@@ -28,11 +29,11 @@ enum class Action : std::uint32_t {
   plan = 22,
   reserve = 23,
   evidence = 24,
-  preview = 25,
   source_guard = 26,
   revision_terms = 27,
   flush_revisions = 28,
-  preview_candidate = 29
+  preview_candidate = 29,
+  pin_candidate = 30
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {
@@ -44,10 +45,17 @@ public:
   virtual Receipt resume(std::string) noexcept = 0;
   virtual ~BatchPlan() = default;
 };
+class CandidatePin {
+public:
+  virtual Receipt close() noexcept = 0;
+  virtual ~CandidatePin() = default;
+};
+using PinResult = std::variant<std::unique_ptr<CandidatePin>, Receipt>;
 struct Contract {
   std::uint32_t version, size;
   Receipt (*invoke)(Action, std::string) noexcept;
   std::unique_ptr<BatchPlan> (*plan)() noexcept;
+  PinResult (*pin)(std::string) noexcept;
 };
 using Entry = const Contract* (*)() noexcept;
 }

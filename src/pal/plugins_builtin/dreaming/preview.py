@@ -8,8 +8,7 @@ from uuid import uuid4
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.plugins_builtin.dreaming.batch import NativePipeline
 from pal.memory.persistence.atomic_json import atomic_json
-from pal.memory.storage import MemoryStorage
-from pal.plugins_builtin.dreaming.image import DreamingImage
+from pal.plugins_builtin.dreaming.image import DreamingImage, Workspace
 from pal.shared.isolated_text import IsolatedTextModel
 
 
@@ -50,7 +49,7 @@ async def review_tree(root, source_id, storage, generation, pipeline, config, *,
 
 async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str, *,
                   image: DreamingImage, preview_id: str | None = None) -> dict[str, Any]:
-    source = MemoryStorage(root, read_only=True)
+    source = Workspace(root / "memory", read_only=True)
     source_id = await image.source_guard(root)
     directory = source.root / "dry_runs"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -61,8 +60,7 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
         raise ValueError("invalid preview identity")
     target = directory / run_id
     target.mkdir(mode=0o700)
-    storage = MemoryStorage(target)
-    storage.deletion_source = source
+    storage = Workspace(target / "memory", deletion_source=source)
     await image.source_guard(root, source_id)
     generation = await image.preview_candidate(root, source_id, run_id)
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)

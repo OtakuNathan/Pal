@@ -1171,3 +1171,9 @@ has no published head. SQLite backup copies the borrowed source directly to
 the candidate. The SQLite plugin purges inherited tombstones before discovery.
 An existing workspace is rejected, including one left by a failed run.
 The preview never migrates or publishes the active generation.
+
+During a real review, Dreaming ABI v3 holds the candidate's shared
+`readers.lock` through the final review receipt. The native owner checks the
+head and private generation after acquiring the lock. An active pin keeps the
+plugin image loaded. Cancellation joins pending acquisition before releasing
+the pin. No Python database connection is needed to keep a candidate alive.

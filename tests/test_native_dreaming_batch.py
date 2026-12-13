@@ -198,3 +198,44 @@ def test_native_preview_copies_once_and_purges_only_the_private_candidate(attemp
         assert set(attempt_image.snapshot(target, generation)) == {kept}
     finally:
         fixture.tearDown()
+
+
+def test_native_candidate_reader_blocks_collection_until_cancellation(attempt_image, tmp_path):
+    import fcntl
+    from pal.memory.storage import MemoryStorage
+
+    storage = MemoryStorage(tmp_path)
+    source = storage.create_initial()
+
+    async def run():
+        candidate, _ = await attempt_image.reserve(tmp_path, source)
+        lock = storage.path(candidate).parent / "readers.lock"
+        with lock.open("rb") as collector:
+            with pytest.raises(RuntimeError, match="source changed"):
+                async with attempt_image.pin_candidate(tmp_path, "stale", candidate):
+                    pytest.fail("stale source admitted")
+            fcntl.flock(collector, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(RuntimeError, match="pin failed"):
+                async with attempt_image.pin_candidate(tmp_path, source, candidate):
+                    pytest.fail("exclusive collector was bypassed")
+            fcntl.flock(collector, fcntl.LOCK_UN)
+            admitted = asyncio.Event()
+
+            async def review():
+                async with attempt_image.pin_candidate(tmp_path, source, candidate):
+                    admitted.set()
+                    await asyncio.Future()
+
+            task = asyncio.create_task(review())
+            await asyncio.wait_for(admitted.wait(), 5)
+            with pytest.raises(RuntimeError, match="busy"):
+                attempt_image.close()
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(collector, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            fcntl.flock(collector, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            attempt_image.close()
+
+    asyncio.run(run())

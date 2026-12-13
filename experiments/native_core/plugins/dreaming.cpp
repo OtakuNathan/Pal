@@ -250,11 +250,6 @@ static Receipt generation_receipt(Action action, J request) noexcept {
   if(action == Action::reserve) {
     destination = str(request, "candidate");
     op = data::Operation::reserve_snapshot;
-  } else if(action == Action::preview) {
-    auto key = str(request, "preview");
-    if(key.size() != 32 || key.find_first_not_of("0123456789abcdef") != key.npos) return invalid("invalid Dreaming preview identity");
-    destination = root + "/memory/dry_runs/" + key + "/memory/source.sqlite3";
-    op = data::Operation::workspace_snapshot;
   }
   auto receipt = data::run(root, static_cast<unsigned>(op), std::move(source), std::move(destination), 0, str(request, "time"));
   if(receipt.stage != data::Stage::complete || receipt.cleanup ||
@@ -276,7 +271,7 @@ static Receipt invoke(Action action, std::string body) noexcept {
   if(action == Action::preview_candidate) return preview_candidate(std::move(input));
   if(action == Action::revision_terms || action == Action::flush_revisions) return revisions(action, std::move(input));
   if(action == Action::source_guard) return source_guard(std::move(input));
-  if(action == Action::reserve || action == Action::evidence || action == Action::preview) return generation_receipt(action, std::move(input));
+  if(action == Action::reserve || action == Action::evidence) return generation_receipt(action, std::move(input));
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
   if(action == Action::scheduled || action == Action::record || action == Action::reject) return run::apply(action, std::move(input));
   if(action == Action::merge) return apply_review(std::move(input));
@@ -414,8 +409,39 @@ static Receipt transform(Action action, J input) noexcept {
   result["merges"] = std::move(merges);
   return {Status::ok, result.dump()};
 }
-extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v2() noexcept {
-  static constexpr Contract table{2, sizeof(Contract), invoke, batch::make_plan};
+// Keep only the shared reader lock across model awaits. The catalogue and
+// database handles used by individual operations are never retained here.
+class Reader final : public CandidatePin {
+  persistence::Descriptor reader_;
+
+public:
+  explicit Reader(persistence::Descriptor lock) noexcept : reader_(std::move(lock)) {}
+  Receipt close() noexcept override {
+    if(auto error = reader_.close()) return {Status::unavailable, "Dreaming reader release failed " + std::to_string(error)};
+    return {Status::ok, {}};
+  }
+};
+static PinResult pin_candidate(std::string body) noexcept {
+  auto input = J::parse(body, nullptr, false);
+  if(!input.is_object()) return invalid("invalid Dreaming pin");
+  auto root = str(input, "root"), candidate = str(input, "candidate");
+  if(!root.starts_with('/') || root.find('\0') != root.npos || !memory::catalogue::detail::identifier(candidate) ||
+     !memory::catalogue::detail::identifier(str(input, "expected")))
+    return invalid("invalid Dreaming pin identity");
+  memory::data::detail::Files files;
+  auto error = files.open(std::move(root), candidate, false);
+  if(!error) error = files.source_lock();
+  auto reader = std::move(files.reader);
+  auto cleanup = files.close();
+  if(error || cleanup) return Receipt{Status::unavailable, "Dreaming candidate pin failed " + std::to_string(error) + " cleanup " + std::to_string(cleanup)};
+  // Recheck the catalogue after locking so collection or publication that
+  // won the race cannot leave the caller holding a stale descriptor.
+  auto checked = source_guard(std::move(input));
+  if(checked.status != Status::ok) return checked;
+  return std::make_unique<Reader>(std::move(reader));
+}
+extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v3() noexcept {
+  static constexpr Contract table{3, sizeof(Contract), invoke, batch::make_plan, pin_candidate};
   return &table;
 }
 }

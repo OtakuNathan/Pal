@@ -1,7 +1,6 @@
 """Prepare a private generation for native review. Only the resident can publish."""
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -9,10 +8,9 @@ from pathlib import Path
 from pal.memory.dreaming.catalog import DreamingCatalog, ReviewAttempt
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.plugins_builtin.dreaming.batch import NativePipeline
-from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import EmbeddingValues
 from pal.plugins_builtin.dreaming.preview import review_tree
-from pal.plugins_builtin.dreaming.image import DreamingImage
+from pal.plugins_builtin.dreaming.image import DreamingImage, Workspace
 from pal.shared.isolated_text import IsolatedTextModel
 
 
@@ -45,7 +43,7 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
                   catalog: DreamingCatalog, image: DreamingImage) -> ReviewedGeneration | None:
     source = attempt.source
     config = DreamingConfig(**json.loads(attempt.captured))
-    storage = MemoryStorage(root)
+    storage = Workspace(root / "memory")
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     diagnostics = []
     await image.source_guard(root, source)
@@ -53,10 +51,7 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     before, cursor = await image.evidence(root, generation)
     if captured != cursor:
         raise RuntimeError("Dreaming snapshot cursor changed")
-    # Keep the existing collection fence while the isolated model awaits a reply.
-    # The SQLite image owns the embedding configuration and every candidate write.
-    with closing(storage.open(generation, read_only=True)):
-        await image.source_guard(root, source, candidate=generation)
+    async with image.pin_candidate(root, source, generation):
         diagnostic = await image.refresh(root, generation, embedding, bind=True)
         if diagnostic is not None:
             diagnostics.append(diagnostic)
@@ -74,11 +69,11 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
         if replacements:
             after, _ = await image.evidence(root, generation)
             receipt = ReviewedGeneration(attempt.run_id, source, generation, raw, before, after, cursor)
-    observed = await image.evidence(root, source)
-    await image.source_guard(root, source, candidate=generation)
-    if observed != (before, cursor):
-        raise RuntimeError("Dreaming source changed before handoff")
-    if receipt is None:
-        await image.flush_revisions(root, source)
-    catalog.record_review(attempt, raw)
-    return receipt
+        observed = await image.evidence(root, source)
+        await image.source_guard(root, source, candidate=generation)
+        if observed != (before, cursor):
+            raise RuntimeError("Dreaming source changed before handoff")
+        if receipt is None:
+            await image.flush_revisions(root, source)
+        catalog.record_review(attempt, raw)
+        return receipt

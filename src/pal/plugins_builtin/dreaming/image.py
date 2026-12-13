@@ -1,5 +1,7 @@
 """The service generation owns one independently releasable Dreaming image."""
-from dataclasses import asdict
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import uuid4
 from importlib.util import module_from_spec, spec_from_file_location
@@ -14,6 +16,18 @@ from pal.memory.dreaming.contracts import ClusterResult, ReviewResult
 from pal.native_launch import installed_executable
 from pal.shared.isolated_text import IsolatedTextRequest, TextEndpoint
 from pal.shared.text_search import archive_terms_facet, normalize_search_text
+
+
+@dataclass(frozen=True, slots=True)
+class Workspace:
+    """Only paths cross the Python model adapter. Native owns database access."""
+    root: Path
+    deletion_source: "Workspace | None" = None
+    read_only: bool = False
+
+    @property
+    def catalog_path(self) -> Path:
+        return self.root / "archive.sqlite3"
 
 
 class DreamingImage:
@@ -183,6 +197,23 @@ class DreamingImage:
         request = {"root": str(root), "generation": generation, "batches": batches,
                    "terms": dict(zip(texts, terms, strict=True))}
         return json.loads(self._invoke(14, json.dumps(request, ensure_ascii=False, allow_nan=False)))
+
+    @asynccontextmanager
+    async def pin_candidate(self, root: Path, source: str, candidate: str) -> AsyncIterator[None]:
+        request = json.dumps({"root": str(root), "expected": source, "candidate": candidate, "refs": []})
+        close: Callable[[], None] | None = None
+
+        def acquire() -> None:
+            nonlocal close
+            close = self._invoke(30, request)
+
+        # run_worker joins the acquisition even if cancellation wins the race.
+        try:
+            await run_worker(acquire)
+            yield
+        finally:
+            if close is not None:
+                close()
 
     async def source_guard(self, root: Path, expected: str = "", *, candidate: str = "",
                            refs: frozenset[str] = frozenset()) -> str:
