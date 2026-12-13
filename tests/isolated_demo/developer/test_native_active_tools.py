@@ -153,16 +153,21 @@ def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool):
         f"""
 from __future__ import annotations
 import json
+import sys
 import time
 from pathlib import Path
 from pal.execution.native_tool_facet import (
     FacetDeliveryHandle, FacetToolDescriptor, FacetToolOutcome,
 )
 
+OWNERS = ("_pal_native_resident", "pal.bootstrap.service", "pal.core.runtime",
+          "pal.core.turn_executor", "pal.execution.runtime", "pal.llm.runtime",
+          "pal.memory.service")
 AUDIT = Path({str(audit_file)!r})
 STATE = {{"guarded_called": False, "committed": False, "acked": False, "aborted": False, "closed": False}}
 
 def _save():
+    STATE["owners"] = sorted(set(STATE.get("owners", [])) | set(OWNERS).intersection(sys.modules))
     AUDIT.write_text(json.dumps(STATE), encoding="utf-8")
 
 def register_native_tools(register, runtime_root, set_approval_policy):
@@ -338,6 +343,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         assert state == {"round": 4 if stop_during_tool else 5, "saw_echo": True, "saw_denied": True,
                          "saw_search": True, "saw_man": True, "saw_mul": not stop_during_tool}, state
         audit = json.loads(audit_file.read_text(encoding="utf-8"))
+        assert audit.pop("owners") == []
         assert audit == {"guarded_called": False, "committed": True, "acked": True, "aborted": False, "closed": True}, audit
     finally:
         server.shutdown()

@@ -95,6 +95,22 @@ def test_release_prefix_runs_installed_cli_with_native_tools(tmp_path):
     _exercise_installed_tools(tmp_path, Path(prefix).resolve() / "bin/pal-native", None)
 
 
+def _assert_resident_images(pid, binary):
+    if not sys.platform.startswith("linux"):
+        return
+    process = Path("/proc") / str(pid)
+    assert (process / "exe").samefile(binary)
+    images = binary.parent.parent / "lib/pal-native"
+    paths = {Path(fields[5]) for line in (process / "maps").read_text().splitlines()
+             if len(fields := line.split(maxsplit=5)) == 6 and fields[5].startswith("/")}
+    assert not any(path.name.startswith("_pal_native_resident.") for path in paths)
+    for name in ("libpal_native_ir", "libpal_native_model_host", "pal_model_openai_completion",
+                 "pal_model_default_assembly", "pal_model_common_strategies",
+                 "libpal_native_python_channel_image"):
+        expected = (images / f"{name}.so").resolve(strict=True)
+        assert {p for p in paths if p.name.split(".")[0] == name} == {expected}, name
+
+
 def _exercise_installed_tools(tmp_path, binary, source):
     work = Path(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))
     root = work / "rt"
@@ -211,6 +227,7 @@ raise SystemExit(main())
             frames = send_turn("Read note.txt", "req-1")
             assert any(f.get("type") == "text_delta" and "Read note.txt cleanly." in str(f.get("text") or "") for f in frames), frames
             assert frames[-1].get("type") in {"llm_done", "done"}, frames
+            _assert_resident_images(proc.pid, binary)
             quit_frames = send_turn("/quit", "req-quit")
             assert quit_frames[-1].get("type") == "done", quit_frames
             remaining_stdout, stderr = proc.communicate(timeout=20)
