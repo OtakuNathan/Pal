@@ -39,9 +39,11 @@ def _start_model_server(handler_fn):
                     chunks.append(self.rfile.read(size))
                     self.rfile.readline()
                 raw = b"".join(chunks).decode("utf-8")
-            body = json.dumps(handler_fn(json.loads(raw))).encode("utf-8")
+            reply = handler_fn(json.loads(raw))
+            streaming = isinstance(reply, bytes)
+            body = reply if streaming else json.dumps(reply).encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if streaming else "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -55,7 +57,7 @@ def _start_model_server(handler_fn):
     return server, f"http://127.0.0.1:{server.server_address[1]}/v1"
 
 
-def _tool_calls_reply(cid: str, calls: list[tuple[str, str, dict]]):
+def _tool_calls_reply(cid: str, calls: list[tuple[str, str, dict]], *, content=None):
     return {
         "id": cid,
         "object": "chat.completion",
@@ -64,7 +66,7 @@ def _tool_calls_reply(cid: str, calls: list[tuple[str, str, dict]]):
             "index": 0,
             "message": {
                 "role": "assistant",
-                "content": None,
+                "content": content,
                 "tool_calls": [
                     {
                         "id": call_id,
@@ -109,7 +111,7 @@ def _send_socket_turn(sock_path: Path, text: str, request_id: str = "req-1") -> 
             while True:
                 msg = read_sidecar_message_sync(stream)
                 frames.append(msg)
-                if msg.get("type") in {"llm_done", "done", "error"}:
+                if msg.get("type") in {"llm_done", "done", "error"} and msg.get("finish_reason") != "tool_calls":
                     break
     return frames
 
@@ -292,7 +294,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
                 ("call-guard", "py_guarded", {}),
                 ("call-raise", "py_echo", {"msg": "raise"}),
                 ("call-malformed", "py_echo", {"msg": "malformed"}),
-            ])
+            ], content="Checking tools.")
         if r == 2:
             state["saw_echo"] = "py-echo:hello-portal" in dumped
             denied = "delegated-unavailable" if consent == "on_request" else (
@@ -304,7 +306,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             return _tool_calls_reply("c2", [
                 ("call-search", "search_tools", {"query": "mul", "facets": True}),
                 ("invalid-facets", "search_tools", {"facets": "false"}),
-            ])
+            ], content="Searching now.")
         if r == 3:
             text = _message_texts(req)
             state["saw_search"] = ("py_mul" in text and '"families":[{"family":"arithmetic","count":1}]' in text
@@ -357,7 +359,13 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             else:
                 frames = _send_socket_turn(root / "pal.sock", "run portal tools")
                 joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
-                assert "Portal active tools succeeded: 42." in joined_text, frames
+                assert joined_text == "Checking tools.Searching now.Portal active tools succeeded: 42.", frames
+                assert [(f["type"], f.get("finish_reason") or f.get("text")) for f in frames
+                        if f["type"] in {"text_delta", "llm_done"}] == [
+                    ("text_delta", "Checking tools."), ("llm_done", "tool_calls"),
+                    ("text_delta", "Searching now."), ("llm_done", "tool_calls"),
+                    ("text_delta", "Portal active tools succeeded: 42."), ("llm_done", "stop"),
+                ]
         finally:
             release_file.touch()
             if proc.poll() is None:

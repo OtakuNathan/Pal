@@ -129,6 +129,7 @@ public:
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
   void interject(std::string_view, std::string_view, InterjectionAccess) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
+  bool finish_tool_message(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;
   void settled(DialogueTextSettlement) noexcept override;
   Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept override;

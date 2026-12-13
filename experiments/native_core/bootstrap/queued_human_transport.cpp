@@ -394,8 +394,8 @@ public:
   LocalDeliveryAdmission deliver_immediate(HumanReplyRoute route, std::string request, channel::HumanFrames frames) noexcept override {
     return deliver(route, std::move(request), std::move(frames));
   }
-  LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) noexcept override {
-    return send(route, {}, {channel::TextDelta{std::move(text)}}, LocalDeliveryKind::preview);
+  LocalDeliveryAdmission present_preview(HumanReplyRoute route, channel::HumanFrames frames) noexcept override {
+    return send(route, {}, std::move(frames), LocalDeliveryKind::preview);
   }
   std::optional<LocalDeliveryReceipt> take_delivery() noexcept override {
     if(receipts_.empty()) return {};

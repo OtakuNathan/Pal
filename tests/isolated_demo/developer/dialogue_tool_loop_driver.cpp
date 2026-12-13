@@ -330,7 +330,7 @@ public:
 struct ScenarioResult {
   std::vector<std::string> topics;
   std::vector<b::DialogueTextDelivery> outbox;
-  std::vector<b::DialogueTextDelivery> previews;
+  std::vector<b::DialogueTextDelivery> previews, tool_messages;
   std::vector<b::DialogueTextDiagnostic> diagnostics;
   std::vector<b::DialogueTextSettlement> settlements;
   std::vector<std::pair<std::string, n::TraceOp>> submitted;
@@ -373,6 +373,10 @@ struct TestSink final : b::DialogueTextSink {
     auto id = "local-" + delivery.message;
     result.outbox.push_back(std::move(delivery));
     return n::OutboxAccepted{std::move(id)};
+  }
+  bool finish_tool_message(b::DialogueTextDelivery delivery) noexcept override {
+    result.tool_messages.push_back(std::move(delivery));
+    return true;
   }
   void preview(b::DialogueTextDelivery delivery) noexcept override { result.previews.push_back(std::move(delivery)); }
   void diagnose(b::DialogueTextDiagnostic value) noexcept override { result.diagnostics.push_back(std::move(value)); }
@@ -589,7 +593,7 @@ void test_multi_round_and_restore(std::string const& lib_dir) {
   check(res.tool_calls[0].call_id == "call_1" && res.tool_calls[0].position.index == 0 && res.tool_calls[0].position.count == 2);
   check(res.tool_calls[1].call_id == "call_2" && res.tool_calls[1].position.index == 1 && res.tool_calls[1].position.count == 2);
   check(acked);
-  check(res.previews.size() == 1 && res.previews[0].text == "Checking two values...");
+  check(res.previews.empty() && res.tool_messages.size() == 1 && res.tool_messages[0].text == "Checking two values...");
   check(res.outbox.size() == 1 && res.outbox[0].text == "Combined alpha and beta.");
   check(res.tool_began.size() == 1 && res.tool_sealed.size() == 1 && res.tool_ended.size() == 1);
   // Cold restore must cleanly restore the persisted multi-round tool turn!

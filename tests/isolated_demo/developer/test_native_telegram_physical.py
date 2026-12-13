@@ -22,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.23"
+VERSION = "0.3.24"
 
 
 def _endpoint_row(db, *, retain=False):
@@ -374,10 +374,30 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
         assert await queue.render_one(physical.render)
         assert queue.take_receipt() == (1, 0, 6)
         endpoint.application.bot.send_message.assert_not_awaited()
-        assert queue.submit((2, request, token, (("text", "second"), ("complete", "generation", "stop")), 7, "terminal")) == 0
+        # A tool round closes its own streamed message while the route remains open.
+        sent = endpoint.application.bot.send_message
+        for ticket, frames, expected in (
+            (101, (("text", "round"), ("message_end",)), "first round"),
+            (102, (("text", "another round"), ("message_end",)), "another round"),
+        ):
+            assert queue.submit((ticket, request, token, frames, 9, "preview")) == 0
+            assert await queue.render_one(physical.render)
+            assert queue.take_receipt() == (ticket, 0, 9)
+            assert sent.await_args.kwargs["text"] == expected
+        assert sent.await_count == 2
+        # A full prefix can be followed by only a marker. If a preview is
+        # busy, the terminal batch can carry the unsubmitted boundary.
+        assert queue.submit((103, request, token, (("text", "deferred"),), 9, "preview")) == 0
         assert await queue.render_one(physical.render)
-        assert queue.take_receipt() == (2, 0, 7)
-        assert endpoint.application.bot.send_message.await_args.kwargs["text"] == "first second"
+        assert queue.take_receipt() == (103, 0, 9)
+        assert sent.await_count == 2
+        frames = (("message_end",), ("text", "second"), ("complete", "generation", "stop"))
+        assert queue.submit((104, request, token, frames, 9, "terminal")) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (104, 0, 9)
+        assert [call.kwargs["text"] for call in sent.await_args_list] == [
+            "first round", "another round", "deferred", "second",
+        ]
         assert queue.submit_sleep_notice(3, request, target) == 0
         assert await queue.render_one(physical.render)
         assert queue.take_receipt() == (3, 0, SLEEP_NOTICE_EXTENT)
@@ -965,13 +985,30 @@ def test_execution_consent_uses_only_originating_keyboard(tmp_path, allow, polic
     def respond(req):
         requests.append(req)
         if len(requests) == 1:
-            return _tool_calls_reply("r1", [("c1", "guarded", {"value": "demo"})])
-        return _text_reply("done", "Consent checked.")
+            reply = _tool_calls_reply("r1", [("c1", "guarded", {"value": "demo"})], content="Checking consent")
+        else:
+            reply = _text_reply("done", "Consent checked.")
+        if not req.get("stream"):
+            return reply
+        choice = reply["choices"][0]
+        message = choice["message"]
+        deltas = [{"role": "assistant", "reasoning_content": "private"},
+                  {"content": message["content"][:4]}, {"content": message["content"][4:]}]
+        if "tool_calls" in message:
+            deltas.append({"tool_calls": [{"index": 0, **message["tool_calls"][0]}]})
+        chunks = [{"id": reply["id"], "model": "offline", "choices": [{"index": 0, "delta": delta}]}
+                  for delta in deltas]
+        chunks.extend([{"choices": [{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}]},
+                       {"choices": [], "usage": reply["usage"]}])
+        return b"".join(b"data: " + json.dumps(chunk).encode() + b"\n\n" for chunk in chunks) + b"data: [DONE]\n\n"
 
     server, url = _start_model_server(respond)
     try:
         root = tmp_path / "runtime"
-        _endpoint_row(_seed(root, url))
+        db = _seed(root, url)
+        _endpoint_row(db)
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE llm_endpoints SET supports_streaming=?", (int(allow),))
         (root / "config").mkdir()
         (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": ["consent_fixture"]}))
         (tmp_path / "sdk").mkdir()
@@ -1023,6 +1060,10 @@ def register_native_tools(register, root, set_approval_policy):
         result = _installed_run(tmp_path, root, "execution-consent-" + ("accept" if allow else "deny"), derived=True)
         messages = [json.loads(line) for line in result.stdout.splitlines()]
         assert result.returncode == 0 and len(requests) == 2, (messages, result.stderr)
+        assert all(bool(req.get("stream")) == allow for req in requests)
+        assert [m["text"].replace("\\", "") for m in messages if m["event"] == "telegram_send"] == [
+            "Checking consent", "Consent checked.", "Closing native dialogue.",
+        ]
         assert [m["text"] for m in messages if m["event"] == "telegram_consent"] == [
             "Approval no longer available.", "Approval no longer available.",
             "Decision received.", "Approval no longer available.",

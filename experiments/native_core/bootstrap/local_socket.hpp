@@ -93,7 +93,7 @@ public:
   virtual LocalDeliveryAdmission present_attachment(HumanReplyRoute route, TaskAttachment) noexcept {
     return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
   }
-  virtual LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text) noexcept = 0;
+  virtual LocalDeliveryAdmission present_preview(HumanReplyRoute, channel::HumanFrames) noexcept = 0;
   virtual std::optional<LocalDeliveryReceipt> take_delivery() noexcept = 0;
   // A notice gets a fresh transport ticket. Its admission and subsequent
   // physical receipt use the same accounting as a human terminal batch.
@@ -174,6 +174,7 @@ public:
   // Physical send/completion is independent; no provider operation retries.
   [[nodiscard]] LocalDeliveryAdmission present_attachment(HumanReplyRoute, TaskAttachment);
   // A preview is optional local presentation, not terminal admission.
+  [[nodiscard]] LocalDeliveryAdmission present_preview(HumanReplyRoute, channel::HumanFrames);
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();

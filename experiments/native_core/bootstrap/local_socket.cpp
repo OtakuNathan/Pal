@@ -737,18 +737,15 @@ public:
                                  {"mime_type", std::move(file.mime)},
                                  {"caption", std::move(file.caption)}});
   }
-  LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) {
-    if(text.empty() || text.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, LocalDeliveryKind::preview};
-    return present_frame(route, {{"type", "text_delta"}, {"text", std::move(text)}});
-  }
-  LocalDeliveryAdmission present_frame(HumanReplyRoute route, Json frame) {
+  LocalDeliveryAdmission present_frame(HumanReplyRoute route, Json frame) { return present_preview(route, {std::move(frame)}); }
+  LocalDeliveryAdmission present_preview(HumanReplyRoute route, std::vector<Json> frames) {
     constexpr auto kind = LocalDeliveryKind::preview;
     auto* id = outstanding_ && route == *outstanding_ ? &external_id_ : side_route_ && route == *side_route_ ? &side_id_ : nullptr;
     if(!id) return {LocalDeliveryCode::wrong_route, route, 0, kind};
     for(auto& peer : peers_) {
       if(!peer || peer->scope != route.scope) continue;
       if(!peer->outbox.available()) return {LocalDeliveryCode::busy, route, 0, kind};
-      auto packed = encode_batch(profile_, *id, {std::move(frame)});
+      auto packed = encode_batch(profile_, *id, std::move(frames));
       if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route, 0, kind};
       auto bytes = std::get<WireBatch>(std::move(packed));
       if(bytes.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, kind};
@@ -1110,7 +1107,7 @@ std::vector<Json> socket_frames(channel::HumanFrames frames) {
                         : value.mode == channel::InteractionMode::update ? "interactive_update"
                                                                          : "interactive_resolve";
             return {{"type", type}, {"interaction", std::move(*projection)}};
-          } else return {{"type", "message_end"}};
+          } else return {{"type", "llm_done"}, {"finish_reason", "tool_calls"}};
         },
         std::move(frame)));
   }
@@ -1153,7 +1150,9 @@ public:
   LocalDeliveryAdmission present_attachment(HumanReplyRoute route, TaskAttachment file) noexcept override {
     return transport_.present_attachment(route, std::move(file));
   }
-  LocalDeliveryAdmission present_delta(HumanReplyRoute route, std::string text) noexcept override { return transport_.present_delta(route, std::move(text)); }
+  LocalDeliveryAdmission present_preview(HumanReplyRoute route, channel::HumanFrames frames) noexcept override {
+    return transport_.present_preview(route, socket_frames(std::move(frames)));
+  }
   std::optional<LocalDeliveryReceipt> take_delivery() noexcept override { return transport_.take_delivery(); }
   bool output_pending() const noexcept override { return transport_.output_pending(); }
   LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept override {
@@ -1979,9 +1978,17 @@ LocalDeliveryAdmission LocalHumanSocket::present_attachment(HumanReplyRoute rout
   return admitted;
 }
 LocalDeliveryAdmission LocalHumanSocket::present_delta(HumanReplyRoute route, std::string text) {
+  if(text.empty() || text.size() > max_preview) return {LocalDeliveryCode::frame_limit, route, 0, LocalDeliveryKind::preview};
+  return present_preview(route, {channel::TextDelta{std::move(text)}});
+}
+LocalDeliveryAdmission LocalHumanSocket::present_preview(HumanReplyRoute route, channel::HumanFrames frames) {
+  if(frames.empty() || !std::ranges::all_of(frames, [](auto const& frame) {
+       return std::holds_alternative<channel::TextDelta>(frame) || std::holds_alternative<channel::MessageEnd>(frame);
+     }))
+    return {LocalDeliveryCode::invalid_frame, route, 0, LocalDeliveryKind::preview};
   auto* slot = impl_->select(route);
   if(!slot) return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
-  auto admitted = slot->transport->present_delta(route, std::move(text));
+  auto admitted = slot->transport->present_preview(route, std::move(frames));
   if(admitted.route != route || admitted.kind != LocalDeliveryKind::preview || !slot->record(admitted)) {
     impl_->transport_fault_ = true;
     return {LocalDeliveryCode::wrong_route, route};

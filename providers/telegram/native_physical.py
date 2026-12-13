@@ -21,15 +21,15 @@ from pal.channel.native_physical_provider import CommandMenu, IngressOffer, Phys
 from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
 from pal.execution.native_approval import attach_presenter
 from pal.foundation import AttachmentSpec, EventEnvelope
-from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
-from pal.shared.enums import EventKind, SourceKind
+from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ChannelStreamUpdate, ResponseHandle
+from pal.shared.enums import ChannelStreamUpdateKind, EventKind, LLMFinishReason, SourceKind
 
 from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _safe_int
 from .native_approvals import ApprovalCards, PREFIX
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.23"
+_VERSION = "0.3.24"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -411,7 +411,7 @@ class TelegramPhysical(NativeEndpointAdapter):
             raise _rejected("native_presentation_kind")
         key = self._telegram._turn_stream_key(handle)
         text = self._partial.get(key, "")
-        messages: list[str | Projection] = []
+        messages: list[str | Projection | ChannelStreamUpdate] = []
         # Validate the complete frame batch before physical submission.
         # Memory cards are opaque UI only, not action dispatch.
         for frame in frames:
@@ -419,9 +419,11 @@ class TelegramPhysical(NativeEndpointAdapter):
                 text += frame[1]
             elif kind == "terminal" and len(frame) == 3 and frame[0] == "failure":
                 text += frame[2]
-            elif kind == "terminal" and frame == ("message_end",):
-                if text:
-                    messages.append(text)
+            elif frame == ("message_end",):
+                if text.strip():
+                    messages.append(ChannelStreamUpdate(
+                        kind=ChannelStreamUpdateKind.DONE, text=text, finish_reason=LLMFinishReason.TOOL_CALLS.value,
+                    ))
                 text = ""
             elif kind == "terminal" and len(frame) == 3 and frame[0] == "interaction":
                 if text:
@@ -432,20 +434,31 @@ class TelegramPhysical(NativeEndpointAdapter):
                 pass
             else:
                 raise _rejected("native_presentation_frame")
-        if sum(len((item if isinstance(item, str) else item.details).encode("utf-8")) for item in (*messages, text)) > _MAX_BODY:
+        def body_size(item: str | Projection | ChannelStreamUpdate) -> int:
+            body = item if isinstance(item, str) else item.text if isinstance(item, ChannelStreamUpdate) else item.details
+            return len(body.encode("utf-8"))
+
+        if sum(map(body_size, messages)) + body_size(text) > _MAX_BODY:
             raise _rejected("native_presentation_limit")
-        if kind == "preview":
+        if kind == "preview" and text:
             if key not in self._partial and len(self._partial) >= 64:
                 raise _rejected("native_presentation_credit")
             # Telegram's existing delivery policy batches streamed text.
             # This is a nonterminal presentation buffer, not a send receipt.
             self._partial[key] = text
-            return
-        self._partial.pop(key, None)
-        if text:
-            messages.append(text)
+        else:
+            self._partial.pop(key, None)
+            if text:
+                messages.append(text)
         for message in messages:
-            if isinstance(message, str):
+            if isinstance(message, ChannelStreamUpdate):
+                # Keep the reply route until turn termination. A Portal receipt
+                # must include completion of the endpoint's ordered send.
+                delivery = self._telegram.send_stream_update(handle, message)
+                if delivery is None:
+                    raise _rejected("telegram_tool_message_not_scheduled")
+                await delivery
+            elif isinstance(message, str):
                 await self._telegram._send_reply_async(handle, message)
             else:
                 await self._telegram.memory_cards.render(self._telegram, handle, message)

@@ -252,6 +252,15 @@ class LocalResidentTextChannel::Impl {
     std::optional<DialogueTextDiagnostic> diagnostic;
     std::string preview_prefix;
     bool preview_paused = false;
+    // Only unadmitted frames may travel with a later physical batch.
+    channel::HumanFrames deferred;
+    std::size_t deferred_bytes = 0;
+    channel::HumanFrames with_deferred(channel::HumanFrames tail) {
+      if(deferred.empty()) return tail;
+      for(auto& frame : tail) deferred.emplace_back(std::move(frame));
+      deferred_bytes = 0;
+      return std::exchange(deferred, {});
+    }
     std::vector<ReviewResponse> proposals;
     struct FailedProposal {
       CompactProposalDraft draft;
@@ -480,6 +489,7 @@ class LocalResidentTextChannel::Impl {
       bool joined = receipt.kind == LocalDeliveryKind::preview ? receipt.code == LocalDeliveryCode::ok : receipt.written >= receipt.preview_bytes;
       if(joined) ++report_.preview_delivered;
       else ++report_.preview_failed;
+      if(receipt.kind == LocalDeliveryKind::preview && pending_ && receipt.route == pending_->route) flush_tool_messages();
     }
     if(receipt.kind == LocalDeliveryKind::terminal) {
       if(receipt.code == LocalDeliveryCode::ok) ++report_.delivered;
@@ -1419,13 +1429,40 @@ public:
     collect_deliveries();
     for(auto receipt : socket_->interject(pending_->route, std::move(port))) admission(receipt);
   }
+  void flush_tool_messages() {
+    if(!pending_ || pending_->terminal || pending_->deferred.empty()) return;
+    auto admitted = socket_->present_preview(pending_->route, pending_->deferred);
+    admission(admitted);
+    if(admitted.accepted()) {
+      pending_->deferred.clear();
+      pending_->deferred_bytes = 0;
+    }
+  }
+  bool finish_tool_message(DialogueTextDelivery value) noexcept {
+    if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->message != value.message || pending_->binding != value.binding) return false;
+    collect_deliveries();
+    auto& turn = *pending_;
+    // A confirmed tool round ends one public message. Its streamed prefix
+    // belongs to this round alone, even if the next response is identical.
+    if(!value.text.starts_with(turn.preview_prefix)) return false;
+    value.text.erase(0, turn.preview_prefix.size());
+    constexpr std::size_t limit = 16 * 1024 * 1024;
+    if(value.text.size() > limit - turn.deferred_bytes) return false;
+    turn.deferred_bytes += value.text.size();
+    if(!value.text.empty()) turn.deferred.emplace_back(channel::TextDelta{std::move(value.text)});
+    turn.deferred.emplace_back(channel::MessageEnd{});
+    turn.preview_prefix.clear();
+    turn.preview_paused = false;
+    flush_tool_messages();
+    return true;
+  }
   void preview(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || value.text.empty()) return;
     auto* target = pending_ && pending_->message == value.message && pending_->binding == value.binding ? &*pending_
                    : side_route_ && side_route_->presentation.message == value.message && side_route_->presentation.binding == value.binding
                        ? &side_route_->presentation
                        : nullptr;
-    if(!target || target->terminal || target->preview_paused) return;
+    if(!target || target->terminal || target->preview_paused || !target->deferred.empty()) return;
     constexpr std::size_t limit = 16 * 1024 * 1024;
     if(value.text.size() > limit - target->preview_prefix.size()) {
       target->preview_paused = true;
@@ -1511,7 +1548,7 @@ public:
       return DeliveryRejected{"native presentation prefix mismatch"};
     }
     value.text.erase(0, pending_->preview_prefix.size());
-    auto frames = answer_reply(std::move(value.text));
+    auto frames = pending_->with_deferred(answer_reply(std::move(value.text)));
     auto bindings = append_proposals(frames, std::move(pending_->proposals));
     auto observed = socket_->deliver(pending_->route, std::move(pending_->external), std::move(frames));
     for(auto& binding : bindings) publish_binding(pending_->route, std::move(binding), observed.accepted());
@@ -1534,6 +1571,7 @@ public:
                                                 : "Native human request did not produce a reply.";
         frames = value.kind == ExitKind::interrupted && value.memory == MemoryStatus::closed ? interrupted_reply() : error_reply(std::move(description));
       }
+      frames = pending_->with_deferred(std::move(frames));
       for(auto& failed : pending_->failed_proposals) pending_->proposals.push_back(std::move(failed.failure));
       pending_->failed_proposals.clear();
       auto bindings = append_proposals(frames, std::move(pending_->proposals));
@@ -1705,6 +1743,7 @@ OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view b
 void LocalResidentTextChannel::interject(std::string_view binding, std::string_view message, InterjectionAccess port) noexcept {
   impl_->interject(binding, message, std::move(port));
 }
+bool LocalResidentTextChannel::finish_tool_message(DialogueTextDelivery value) noexcept { return impl_->finish_tool_message(std::move(value)); }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }
 void LocalResidentTextChannel::settled(DialogueTextSettlement value) noexcept { impl_->settled(std::move(value)); }

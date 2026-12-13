@@ -829,7 +829,8 @@ class DialogueTextEffects::Impl {
         for(auto const& item : batch->calls) ordered.push_back({item.call_id});
         std::optional<MidTextRef> mid;
         std::variant<std::monostate, MidTextRef> mid_variant{std::monostate{}};
-        if(auto text = answer(batch->accepted); text && text->bytes > 0) {
+        // Background observations deliver a final task notice without a human preview route.
+        if(auto text = answer(batch->accepted); active_->lease.kind == TurnKind::chat && text && text->bytes > 0) {
           mid.emplace(MidTextRef{batch->batch, std::move(*text)});
           mid_variant = *mid;
         }
@@ -1552,10 +1553,9 @@ public:
           if(auto* segment = std::get_if<ir::Text>(&part)) body += segment->text;
         active_->batch->mid_text.reset();
         if(body.size() != text.source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native mid-text extent changed"});
-        else {
-          sink_->preview({active_->binding, active_->message, std::move(body)});
-          complete<PresentUpdate>(UpdatePresented{});
-        }
+        else if(!sink_->finish_tool_message({active_->binding, active_->message, std::move(body)}))
+          fault_pending({FaultKind::outbox_rejected, Extent::not_applied, "native tool message presentation rejected"});
+        else complete<PresentUpdate>(UpdatePresented{});
       }
     } else if(auto* invoke = std::get_if<Request<Invoke>>(&*pending_)) {
       auto const& pos = invoke->input.position;

@@ -131,6 +131,13 @@ The physical Native contribution additionally advertises the explicit
 model-confirmation capability. The native resident owns the pending
 switch, compact/direct policy and exact actor-scoped confirmation.
 Telegram renders the detached target details and confirmation button.
+In 0.3.24 the resident can close an assistant message with `message_end`
+while keeping the turn open. The provider passes that message to the existing
+Telegram stream handler as `DONE(tool_calls)` and awaits the ordered send.
+An unadmitted suffix and its boundary may arrive in the final batch. Only
+the terminal batch retires the reply route. Deploy the provider with the
+matching resident to avoid losing tool-round text.
+
 Since 0.3.23 a resident can also offer a separate Back to models button.
 Going back retires the pending switch and reuses the message for the
 directory. Only confirmation reserves the message for a switch receipt.
