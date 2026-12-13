@@ -2,6 +2,7 @@
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 
+from pal.memory.contracts import L3CommitRequest
 from pal.memory.dreaming.clustering import Cluster
 from pal.memory.dreaming.contracts import ClusterResult
 from pal.native_launch import installed_executable
@@ -64,3 +65,10 @@ class DreamingImage:
                 nodes.append(Cluster(name, bucket.kind, members, bucket.references))
             result.append((index, nodes))
         return result
+
+    def enrich(self, cluster: Cluster, result: ClusterResult) -> ClusterResult:
+        return ClusterResult.model_validate_json(self._invoke(5, self._request(cluster, result)))
+
+    def writes(self, cluster: Cluster, result: ClusterResult) -> list[tuple[L3CommitRequest, int]]:
+        plan = json.loads(self._invoke(6, self._request(cluster, result)))
+        return [(L3CommitRequest(**item["request"]), item["revision"]) for item in plan]

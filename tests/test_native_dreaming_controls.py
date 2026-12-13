@@ -619,3 +619,47 @@ print(json.dumps(result))
             image.seed({"a": docs["a"]}, {"a": ["missing"]}, lambda *_: False, 5)
     finally:
         image.close()
+
+
+@pytest.mark.parametrize("kind", ["fact", "case"])
+def test_dreaming_image_projects_exact_reviewed_write(tmp_path, dreaming_image, kind):
+    from dataclasses import asdict
+    from pal.memory.dreaming.clustering import Cluster
+    from pal.memory.dreaming.contracts import ClusterResult
+    docs = [dict(document_id=ref, document_kind=kind, scope="task", task_id="task",
+                 content_revision=revision, canonical_key=key, search_text=text, topics=["甲", "b"],
+                 payload={"source_event_id": "原始", "data": [ref, 1]})
+            for ref, revision, key, text in (("a", 1, None, "original"), ("b", 4, "key", "summary"))]
+    cluster = Cluster("pair", kind, tuple(docs))
+    result = ClusterResult(cluster_id="pair", keep_refs=[], merges=[dict(
+        source_refs=["a", "b"], reason="duplicate",
+        entry=dict(title="merged", summary="summary", search_text="summary", topics=["甲", "a"]))])
+    factory, _ = dreaming_image
+    image = factory()
+    try:
+        enriched = image.enrich(cluster, result)
+        assert enriched.merges[0].entry.search_text == "summary\noriginal"
+        assert enriched.merges[0].entry.topics == ["a", "b", "甲"]
+        expected = _legacy(tmp_path, """
+import sys, json, contextlib, dataclasses
+from types import SimpleNamespace
+from pal.memory.dreaming import pipeline as pipeline
+from pal.memory.dreaming.clustering import Cluster
+from pal.memory.dreaming.contracts import ClusterResult
+cluster, result = json.load(sys.stdin)
+docs = {d["document_id"]: d for d in cluster["members"]}
+repo = SimpleNamespace(write_transaction=contextlib.nullcontext, get_document=docs.get)
+def capture(provider, request, *, revision):
+    print(json.dumps([dataclasses.asdict(request),revision]))
+    return SimpleNamespace(document_id="new")
+pipeline._insert = capture
+pipeline.retire_document = lambda *a, **k: None
+pipeline.apply_merges(SimpleNamespace(repository=repo),[Cluster(**cluster)],[ClusterResult(**result)])
+""", [asdict(cluster), enriched.model_dump()])
+        [(request, revision)] = image.writes(cluster, enriched)
+        assert [asdict(request), revision] == expected
+        docs[1]["content_revision"] = 2**63 - 1
+        with pytest.raises(ValueError, match="source revision"):
+            image.writes(cluster, enriched)
+    finally:
+        image.close()

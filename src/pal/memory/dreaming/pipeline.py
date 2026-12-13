@@ -66,9 +66,20 @@ def classify(cluster: Cluster) -> str:
     return "No duplicate candidate in this group" if len(cluster.members) < 2 else ""
 
 
+def enrich_result(cluster, result):
+    members = {doc["document_id"]: doc for doc in cluster.members}
+    # Review the exact retrieval text that will be committed.
+    for merge in result.merges:
+        sources = [members[ref] for ref in merge.source_refs]
+        merge.entry.search_text = "\n".join(dict.fromkeys([merge.entry.search_text, *[doc["search_text"] for doc in sources]]))
+        merge.entry.topics = sorted(set(merge.entry.topics).union(*(doc["topics"] for doc in sources)))
+    return result
+
+
 class DreamingPipeline:
     def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None,
-                 validator=validate_result, classifier=classify):
+                 validator=validate_result, classifier=classify, enrich=enrich_result):
+        self.enrich = enrich
         self.validate, self.classify = validator, classifier
         self.model, self.config, self.storage = model, config, storage
         endpoint = config.endpoint_id or model.capture().endpoint_id
@@ -267,12 +278,7 @@ class DreamingPipeline:
                 continue
             for cluster in batch:
                 result = by_id[cluster.cluster_id]
-                members = {doc["document_id"]: doc for doc in cluster.members}
-                # Review the exact retrieval text that will be committed.
-                for merge in result.merges:
-                    sources = [members[ref] for ref in merge.source_refs]
-                    merge.entry.search_text = "\n".join(dict.fromkeys([merge.entry.search_text, *[doc["search_text"] for doc in sources]]))
-                    merge.entry.topics = sorted(set(merge.entry.topics).union(*(doc["topics"] for doc in sources)))
+                result = self.enrich(cluster, result)
                 review_record = {"no_changes": True}
                 if result.merges:
                     review_payload = {"input": cluster.payload(), "candidate": result.model_dump()}
@@ -309,29 +315,36 @@ class DreamingPipeline:
         return [results[cluster.cluster_id] for cluster in clusters]
 
 
-def apply_merges(provider, clusters, results, *, validator=validate_result):
+def write_requests(cluster, result):
+    documents = {doc["document_id"]: doc for doc in cluster.members}
+    for merge in result.merges:
+        sources = [documents[ref] for ref in merge.source_refs]
+        first = sources[0]
+        keys = {doc["canonical_key"] for doc in sources if doc.get("canonical_key")}
+        fields = merge.entry.model_dump()
+        payload = {"source_refs": merge.source_refs, "source_payloads": {doc["document_id"]: doc["payload"] for doc in sources}}
+        if cluster.kind == "case":
+            payload["event_id"] = event_identity(first)
+        request = L3CommitRequest(kind=first["document_kind"], scope=first["scope"], task_id=first["task_id"],
+            canonical_key=next(iter(keys)) if keys else None, payload=payload, **fields)
+        yield request, max(doc["content_revision"] for doc in sources) + 1
+
+
+def apply_merges(provider, clusters, results, *, validator=validate_result, writes=write_requests):
     """Apply reviewed replacements only to an unpublished candidate database."""
     repo = provider.repository
     documents = {doc["document_id"]: doc for cluster in clusters for doc in cluster.members}
     replacements = []
     with repo.write_transaction():
-        for cluster, result in zip(clusters, results):
+        for cluster, result in zip(clusters, results, strict=True):
             validator(cluster, result)
-            for merge in result.merges:
+            for merge, (request, revision) in zip(result.merges, writes(cluster, result), strict=True):
                 sources = [documents[ref] for ref in merge.source_refs]
                 for doc in sources:
                     current = repo.get_document(doc["document_id"])
                     if current is None or current["content_revision"] != doc["content_revision"]:
                         raise RuntimeError("candidate source changed or was deleted")
-                first = sources[0]
-                keys = {doc["canonical_key"] for doc in sources if doc.get("canonical_key")}
-                fields = merge.entry.model_dump()
-                payload = {"source_refs": merge.source_refs, "source_payloads": {doc["document_id"]: doc["payload"] for doc in sources}}
-                if cluster.kind == "case":
-                    payload["event_id"] = event_identity(first)
-                request = L3CommitRequest(kind=first["document_kind"], scope=first["scope"], task_id=first["task_id"],
-                    canonical_key=next(iter(keys)) if keys else None, payload=payload, **fields)
-                created = _insert(provider, request, revision=max(doc["content_revision"] for doc in sources) + 1)
+                created = _insert(provider, request, revision=revision)
                 for doc in sources:
                     retire_document(repo, doc, [created.document_id], reason="dreaming_duplicate_merge")
                 replacements.append({"source_refs": merge.source_refs, "new_ref": created.document_id})

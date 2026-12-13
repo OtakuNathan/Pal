@@ -35,7 +35,7 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, i
         notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
         if changes is not None:
             before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
-        replacements = apply_merges(provider, batch, results, validator=pipeline.validate) if any(item.merges for item in results) else []
+        replacements = apply_merges(provider, batch, results, validator=pipeline.validate, writes=image.writes) if any(item.merges for item in results) else []
         merged.extend(replacements)
         for item in replacements:
             expected.difference_update(item["source_refs"])
@@ -76,7 +76,7 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     storage.migrate(snapshot)
     storage.inherit_deletions(source)
     pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session,
-                                validator=image.validate, classifier=image.classify)
+                                validator=image.validate, classifier=image.classify, enrich=image.enrich)
     changes = []
     with closing(open_dreaming_preview(storage)) as provider:
         repo = provider.repository

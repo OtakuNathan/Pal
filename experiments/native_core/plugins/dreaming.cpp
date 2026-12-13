@@ -56,7 +56,7 @@ static Receipt invoke(Action action, std::string body) noexcept {
     if(docs.size() < 2) return {Status::ok, "No duplicate candidate in this group"};
     return {Status::ok, {}};
   }
-  if(action != Action::validate) return {Status::unavailable, "unknown dreaming action"};
+  if(action != Action::validate && action != Action::enrich && action != Action::writes) return {Status::unavailable, "unknown dreaming action"};
   auto result = field(input, "result");
   if(str(result, "cluster_id") != str(cluster, "cluster_id")) return invalid("unknown cluster id");
   auto keep = field(result, "keep_refs"), merges = field(result, "merges");
@@ -102,7 +102,62 @@ static Receipt invoke(Action action, std::string body) noexcept {
         if(present(field(entry, name))) return invalid("fact merge contains case fields");
   }
   if(!coverage || assigned.size() != docs.size()) return invalid("every primary member must be accounted for exactly once");
-  return {Status::ok, {}};
+  if(action == Action::validate) return {Status::ok, {}};
+  auto writes = J::array();
+  for(auto& merge : merges) {
+    auto& refs = merge["source_refs"];
+    auto& entry = merge["entry"];
+    auto const& first = docs.find(refs.front().get<std::string>())->second;
+    if(action == Action::enrich) {
+      std::set<std::string> topics, seen;
+      std::string text;
+      auto extend = [&](J const& item) {
+        auto raw = item.find("search_text"), tags = item.find("topics");
+        if(raw == item.end() || !raw->is_string() || tags == item.end() || !tags->is_array()) return false;
+        auto const& part = raw->get_ref<const std::string&>();
+        if(seen.insert(part).second) {
+          if(seen.size() > 1) text += '\n';
+          text += part;
+        }
+        for(auto const& tag : *tags) {
+          if(!tag.is_string()) return false;
+          topics.insert(tag.get<std::string>());
+        }
+        return true;
+      };
+      if(!extend(entry)) return invalid("invalid merged retrieval fields");
+      for(auto const& key : refs)
+        if(!extend(docs.find(key.get<std::string>())->second)) return invalid("invalid source retrieval fields");
+      entry["search_text"] = std::move(text);
+      entry["topics"] = topics;
+      continue;
+    }
+    auto payloads = J::object();
+    J canonical = nullptr;
+    uint64_t revision = 0;
+    for(auto const& key : refs) {
+      auto ref = key.get<std::string>();
+      auto const& doc = docs.find(ref)->second;
+      auto version = field(doc, "content_revision");
+      if(!version.is_number_unsigned() || version.get<uint64_t>() >= uint64_t(INT64_MAX) || !doc.contains("payload"))
+        return invalid("invalid Dreaming source revision or payload");
+      revision = std::max(revision, version.get<uint64_t>());
+      auto binding = field(doc, "canonical_key");
+      if(present(binding)) canonical = std::move(binding);
+      payloads[ref] = field(doc, "payload");
+    }
+    J payload = {{"source_refs", refs}, {"source_payloads", std::move(payloads)}};
+    if(kind == "case") payload["event_id"] = event(first);
+    entry["kind"] = kind;
+    entry["scope"] = field(first, "scope");
+    entry["task_id"] = field(first, "task_id");
+    entry["canonical_key"] = std::move(canonical);
+    entry["payload"] = std::move(payload);
+    writes.push_back({{"request", std::move(entry)}, {"revision", revision + 1}});
+  }
+  if(action == Action::writes) return {Status::ok, writes.dump()};
+  result["merges"] = std::move(merges);
+  return {Status::ok, result.dump()};
 }
 extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v1() noexcept {
   static constexpr Contract table{1, sizeof(Contract), invoke};
