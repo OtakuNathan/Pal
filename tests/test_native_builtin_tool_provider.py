@@ -1,6 +1,7 @@
 """Real builtin plugin tools mounted through the native Portal tool facet."""
 from __future__ import annotations
 
+from importlib import import_module
 import json
 from pathlib import Path
 import subprocess
@@ -19,7 +20,6 @@ from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolHandle
 from pal.execution.tool_facade import EmptyToolInput, StructuredToolOutput, ToolGuidance
 from pal.execution.tool_registry import compile_registry_generation
 from pal.execution.tool_semantics import DIRECT_EXTERNAL_WRITE, DIRECT_NONE
-from pal.plugins_builtin.checklist import native_tools as checklist_native_tools
 from pal.plugins_builtin.native_tool_support import NativeToolMountError, mount_native_tool_provider
 from pal.shared import OPERATION_NAMESPACE, RuntimeStatus, capability_action, capability_node
 
@@ -61,7 +61,7 @@ def test_facet_tools_are_the_legacy_compiled_checklist_surface(tmp_path):
     legacy = _legacy_generation()
     registered: dict[str, tuple[FacetToolDescriptor, FacetToolHandler]] = {}
     policies: list = []
-    session = checklist_native_tools.register_native_tools(
+    session = import_module(PROVIDER_MODULE).register_native_tools(
         lambda descriptor, handler: registered.__setitem__(descriptor.alias, (descriptor, handler)), tmp_path, policies.append,
     )
 
@@ -468,6 +468,7 @@ def test_memory_registration_and_review_do_not_import_legacy_owners(tmp_path):
         "modules": ["pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.memory.native_mutations"],
     }))
     script = """
+from importlib import import_module
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from pal.execution import native_tool_facet as facet
@@ -524,6 +525,8 @@ def test_unowned_provider_cannot_republish_builtin_guidance(tmp_path, monkeypatc
 def test_invalid_guidance_rolls_back_the_provider(tmp_path, monkeypatch, invalid):
     from dataclasses import replace
 
+    # A prior plugin reload can retire the module imported at collection time.
+    checklist_native_tools = import_module(PROVIDER_MODULE)
     register = checklist_native_tools.register_native_tools
     closed = []
 
