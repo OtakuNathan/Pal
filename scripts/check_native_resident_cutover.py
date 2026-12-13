@@ -181,6 +181,7 @@ def audit_sources(root: Path) -> SourceAudit:
         "core/native_module_lifecycle.py", "core/native_module_publication.py", "core/native_module_roster.py",
         "core/native_profile.py", "core/native_timers.py",
         "core/native_btw.py", "core/debug_dump.py", "runtime_app.py", "tool_efficiency_benchmark.py",
+        "llm/commands.py", "llm/control.py", "llm/control_presentation.py",
     ):
         path = "src/pal/" + retired
         if (root / path).exists():

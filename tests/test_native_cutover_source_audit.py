@@ -128,6 +128,7 @@ def test_retired_mixed_host_cannot_reappear_unnoticed(tmp_path, monkeypatch):
     paths = ["src/pal/bootstrap/service.py", "src/pal/runtime_app.py", "src/pal/core/native_host.py",
              "src/pal/core/prompt_compiler.py", "src/pal/core/compaction_operation.py",
              "src/pal/core/runtime.py", "src/pal/core/turn_executor.py",
+             "src/pal/llm/commands.py", "src/pal/llm/control.py", "src/pal/llm/control_presentation.py",
              "src/pal/core/native_profile.py", "src/pal/core/native_effects.py",
              "src/pal/core/native_bridge.py", "src/pal/core/native_control_transactions.py"]
     for name in paths:
@@ -143,7 +144,7 @@ def test_production_tree_cannot_host_another_python_resident():
     source = Path(__file__).resolve().parents[1] / "src" / "pal"
     violations = []
     retired = {"CoreScheduler", "reduce_scheduling", "CoreRuntimeState", "AgentTurnRuntimeState", "CompactionGate",
-               "PalCore", "TurnExecutor", "AgentTurnRuntime",
+               "PalCore", "TurnExecutor", "AgentTurnRuntime", "LLMControl",
                "PalRuntimeApp", "build_runtime_app", "legacy_runtime_app", "legacy_host",
                "NativeCoreHost", "StubRuntimeHandle", "RuntimeComposer", "open_runtime"}
     for path in source.rglob("*.py"):
