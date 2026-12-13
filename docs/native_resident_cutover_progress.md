@@ -25527,3 +25527,17 @@ selection passed 29 cases. The extended catalogue audit passed six cases,
 including rejecting an invalid assembly and preserving the source database.
 See installed-catalogue5.log under build/cutover-ci-4753214c. This preview
 does not change persisted admission or establish real provider acceptance.
+
+### Stage 6 — retain the scheduling contract without shipping the Python reducer
+
+Only ResidentTurnKind is consumed by the installed control and package
+notification APIs. Moved the historical reducer and its relation renderer
+to tests/legacy_host/scheduling.py. The generated TLA+ relation changed
+only its source comment. An authenticated reference child still imports the
+independent reducer from its own checkout.
+
+The repository inventory and all 21 Core TLC cases passed, including the
+generated topology, expected negative cases and witness. The focused
+selection with the child pin passed 161 tests and mypy checked 153 files.
+The unpinned reference selection also passed 96 tests. The separate native
+suite checks Jacquard and is unaffected by the Python fixture move.

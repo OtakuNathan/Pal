@@ -1,5 +1,12 @@
 # Core resident turn scheduling
 
+The Python implementation described here lives in
+[`tests/legacy_host/scheduling.py`](../tests/legacy_host/scheduling.py).
+The installed `pal.core.scheduling` exports the shared `ResidentTurnKind`
+classification for plugin and control contracts. Run the separate
+[`scripts/run_native_tlc.py`](../scripts/run_native_tlc.py) suite to check
+the installed graph's Jacquard relations.
+
 ## Extracted implicit machine
 
 The core message pump serializes event dispatch, but handlers used to choose

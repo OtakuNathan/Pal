@@ -142,7 +142,7 @@ def test_production_tree_cannot_host_another_python_resident():
 
     source = Path(__file__).resolve().parents[1] / "src" / "pal"
     violations = []
-    retired = {"CoreRuntimeState", "AgentTurnRuntimeState", "CompactionGate",
+    retired = {"CoreScheduler", "reduce_scheduling", "CoreRuntimeState", "AgentTurnRuntimeState", "CompactionGate",
                "PalCore", "TurnExecutor", "AgentTurnRuntime",
                "PalRuntimeApp", "build_runtime_app", "legacy_runtime_app", "legacy_host",
                "NativeCoreHost", "StubRuntimeHandle", "RuntimeComposer", "open_runtime"}

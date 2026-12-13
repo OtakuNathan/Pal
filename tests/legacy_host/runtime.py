@@ -36,7 +36,7 @@ RESIDENT_COMPACTION_SCOPE = "pal:resident"
 from pal.control.routing import route_from_channel_envelope
 from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime
 from tests.legacy_host.resident_state import CoreRuntimeState, CoreSnapshot
-from pal.core.scheduling import (
+from tests.legacy_host.scheduling import (
     CoreTurnPhase, ResidentTurnKind, SchedulingEvent, TurnLease, admission_reason,
 )
 from pal.core.runtime_config import RuntimeConfig

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pal.core.contracts import PendingControlRequest
-from pal.core.scheduling import CoreScheduler
+from tests.legacy_host.scheduling import CoreScheduler
 from pal.shared.maintenance import MaintenanceToken
 from tests.legacy_host.compaction_coordinator import CompactionTicket
 from tests.legacy_host.turn_state import AgentTurnRuntimeState

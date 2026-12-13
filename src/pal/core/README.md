@@ -151,7 +151,7 @@ Interaction rule:
 - `MainLoop` drains mailbox-backed sources after async wakeups rather than
   pulling module-private queues on an idle timer
 - resident chat and background completion turns share the
-  synchronous scheduler reducer in `scheduling.py`; ownership lasts through
+  synchronous reducer in `tests/legacy_host/scheduling.py`. Ownership lasts through
   task teardown, including post-commit I/O and cancellation. Resident background
   completion yields to queued user input; scheduled Proactive workflows do not
   acquire this resident slot.

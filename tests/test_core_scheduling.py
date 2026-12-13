@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from hypothesis import given, strategies as st
 
-from pal.core.scheduling import (
+from tests.legacy_host.scheduling import (
     CoreScheduler, CoreTurnPhase, ResidentTurnKind, SchedulingEvent,
 )
 from pal.core.turns import TurnContinuation

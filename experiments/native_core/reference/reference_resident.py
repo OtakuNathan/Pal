@@ -22,13 +22,7 @@ from pal.channel.contracts import ChannelEnvelope, EndpointConfig, ResponseHandl
 from pal.core.main_context import MainContext
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.runtime_state import RuntimeSnapshotCoordinator, runtime_spec_hash
-from pal.core.scheduling import (
-    CoreTurnPhase,
-    ResidentTurnKind,
-    SchedulingEvent,
-    TurnLease,
-    reduce_scheduling,
-)
+from pal.core.scheduling import ResidentTurnKind
 from pal.execution.backend import build_execution_runtime
 from pal.failure import FailureRuntime, register_with_core as register_failure
 from pal.foundation import EventEnvelope, PalV2Database
@@ -50,6 +44,7 @@ if LEGACY_REVISION is not None:
     # the current checkout's fixture to repair a missing pinned import.
     from pal.core.capabilities import register_with_core as register_core_capabilities
     from pal.core.runtime import PalCore
+    from pal.core.scheduling import CoreTurnPhase, SchedulingEvent, TurnLease, reduce_scheduling
 else:
     # The isolated demo omits the checkout root. Load only its test package here.
     _checkout = str(Path(__file__).resolve().parents[3])
@@ -60,6 +55,7 @@ else:
         sys.path.remove(_checkout)
     from tests.legacy_host.capabilities import register_with_core as register_core_capabilities
     from tests.legacy_host.runtime import PalCore
+    from tests.legacy_host.scheduling import CoreTurnPhase, SchedulingEvent, TurnLease, reduce_scheduling
 
 from reference_arguments import ReferenceArguments
 from reference_endpoints import (
