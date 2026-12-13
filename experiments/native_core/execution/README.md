@@ -653,3 +653,21 @@ ACK and keeps its published spill. An in-flight job still owns a pin, so
 the action is selected only after its physical completion. The same worker
 dispatch and generation fence apply during quiescence. Terminal failures
 without a remaining consumer are logged and never replayed.
+
+### Facet reads
+
+The standalone Portal image binds one logical store per facet. Each
+accepted read owns a private libuv loop and one reply slot until its
+terminal poll. At most 32 tickets can be live per authority. IDs never
+wrap. The FF source and render jobs move their own data to the worker
+pool. Authorization and publication run on the polling thread, through
+the same store writer used for delivery. No Python callback runs inside
+the service. Closing a busy authority fails. During interpreter teardown
+the destructor cancels and joins abandoned work before releasing its
+leases. Ordinary calls drive libuv with UV_RUN_NOWAIT.
+
+The existing FileReadPhase and FileReadGuards models apply. Run
+`tests/isolated_demo/developer/file_read_models.py` with the pinned TLC
+jar, spec directory and Jacquard emitter for `file_read_phase.inc`.
+The Portal ticket, cancellation and independent presentation checks live
+in `tests/test_native_facet_logical.py`.

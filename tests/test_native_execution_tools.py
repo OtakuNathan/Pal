@@ -112,8 +112,12 @@ finally:
                     str(tmp_path)], check=True, timeout=30)
 
 
-def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path, logical_image):
+def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path, logical_image, monkeypatch):
     """read_file grants edit authority only after delivery commit; aborted reads grant nothing; write_file and run_shell work."""
+    def forbid_python_read(*args, **kwargs):
+        raise AssertionError("the mounted read_file reached the Python reader")
+
+    monkeypatch.setattr("pal.execution.file_read.FileReadTool.invoke", forbid_python_read)
     root = tmp_path / "root"
     root.mkdir()
     _write_provider_manifest(root, ["pal.execution.native_tools"])

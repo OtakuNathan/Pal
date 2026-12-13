@@ -108,3 +108,86 @@ def test_mixed_delivery_history_matches_python(logical_image):
     with pytest.raises(NativeLogicalError) as retired:
         store.file_grant(**scope, file_key="a", digest="")
     assert retired.value.code is LogicalCode.CLOSED
+
+
+def test_facet_reads_match_reference_and_drain(logical_image, tmp_path):
+    import asyncio
+    from pal.execution.file_read import FileReadTool
+
+    state = facet_logical.FacetLogicalState()
+    state.begin_turn(turn_id="turn", execution_lifetime_id="session", input_id="turn", retention_user_turns=5)
+
+    async def compare(index, payload, offset, limit):
+        path = tmp_path / f"read-{index}"
+        if payload is not None:
+            path.write_bytes(payload)
+        expected = FileReadTool(defer_delivery=True).invoke(dict(file_path=str(path), offset=offset, limit=limit))
+        result = await state.read_view(path, session="session", offset=offset, blocks=((offset, limit),),
+                                       multi=False, defer=True, cache_visible=None, display_visible=None)
+        assert result == expected
+
+    async def run():
+        await asyncio.gather(*(compare(i, payload, offset, 2)
+                               for i, (payload, offset) in enumerate(
+                                   (payload, offset) for payload in (
+                                       None, b"", b"abc", b"\xff\xff", b"\xef\xbb\xbfhello\r\nworld\n",
+                                       "甲\n乙\n丙\n丁".encode(), b"x" * 40000,
+                                   ) for offset in (1, 2, 10**30))))
+        state.close()
+
+    asyncio.run(run())
+
+
+def test_native_read_ticket_cancellation_scope_and_consumption(logical_image, tmp_path):
+    import time
+    from pal.execution.native_file_read import read_request
+
+    owner = logical_image("scope")
+    path = tmp_path / "read"
+    path.write_text("visible only after delivery")
+    owner.begin("input", 2)
+    request = read_request(1, path, session="scope", offset=1, blocks=((1, 5),),
+                           multi=False, defer=False, cache_visible=None, display_visible=None)
+    for bad in ((1, b"other", *request[2:]), (*request[:3], "different", *request[4:])):
+        assert owner.start_read(bad)[0] == LogicalCode.INVALID
+    code, ticket, _ = owner.start_read(request)
+    assert code == 0 and ticket
+    assert owner.close() == LogicalCode.FULL
+    deadline = time.monotonic() + 5
+    while (receipt := owner.poll_read(ticket, True)) is None:
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+    assert receipt[0] == 0 and receipt[1][-1]
+    assert owner.poll_read(ticket, False) == (LogicalCode.MISSING, None)
+    assert owner.snapshot(str(path), "") == (0, None)
+    assert owner.close() == 0
+    assert owner.start_read(request)[0] == LogicalCode.CLOSED
+
+
+def test_facet_multirange_and_cancelled_waiter(logical_image, tmp_path):
+    import asyncio
+    from pal.execution.file_read import FileReadTool
+
+    path = tmp_path / "multi"
+    path.write_text("one\ntwo\nthree\nfour\nfive\n")
+    blocks = ((4, 2), (1, 2), (2, 1), (100, 1))
+    expected = FileReadTool(defer_delivery=True).invoke(
+        dict(file_path=str(path), ranges=[dict(offset=a, limit=b) for a, b in blocks]))
+    state = facet_logical.FacetLogicalState()
+    state.begin_turn(turn_id="turn", execution_lifetime_id="session", input_id="turn", retention_user_turns=5)
+
+    async def read():
+        return await state.read_view(path, session="session", offset=1, blocks=blocks, multi=True,
+                                     defer=True, cache_visible=None, display_visible=None)
+
+    async def run():
+        assert await read() == expected
+        path.write_bytes(b"line\n" * 500000)
+        task = asyncio.create_task(read())
+        await asyncio.sleep(0)
+        assert task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        state.close()  # Refuses a pending native job.
+
+    asyncio.run(run())

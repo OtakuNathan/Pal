@@ -1,4 +1,4 @@
-#include "../execution/logical_state.hpp"
+#include "facet_read.hpp"
 
 namespace portal::pal_live {
 namespace logical = ::pal::native_v1::execution::logical;
@@ -15,34 +15,60 @@ using Visible = std::optional<std::set<std::string, std::less<>>>;
 class FileAuthority {
   std::string scope_;
   logical::Store store_;
+  ReadPort port_{lease::access::make_rw(store_)};
+  lease::access::shared_access<ReadPort> route_{lease::access::make_ro(port_)};
+  std::map<unsigned, std::unique_ptr<ReadJob>> reads_;
+  unsigned serial_ = 0;
 
 public:
   explicit FileAuthority(std::string scope) noexcept : scope_(std::move(scope)) {}
   ContextResult begin(std::string input, Turn retention) noexcept {
-    if(store_.retired()) return {logical::Code::closed};
-    return store_.begin({scope_, std::move(input), retention});
+    if(port_->retired()) return {logical::Code::closed};
+    return port_->begin({scope_, std::move(input), retention});
   }
   ContextResult record(Evidence delivery) noexcept {
-    if(store_.retired()) return {logical::Code::closed};
-    return store_.record({scope_, std::move(delivery)});
+    if(port_->retired()) return {logical::Code::closed};
+    return port_->record({scope_, std::move(delivery)});
   }
   GrantResult grant(std::string file, std::string digest, Visible visible) noexcept {
-    if(store_.retired()) return {logical::Code::closed};
-    return store_.file_grant({{scope_, std::move(file), std::move(digest)}, std::move(visible)});
+    if(port_->retired()) return {logical::Code::closed};
+    return port_->file_grant({{scope_, std::move(file), std::move(digest)}, std::move(visible)});
   }
   SnapshotResult snapshot(std::string file, std::string digest) noexcept {
-    if(store_.retired()) return {logical::Code::closed};
-    return store_.file_snapshot({scope_, std::move(file), std::move(digest)});
+    if(port_->retired()) return {logical::Code::closed};
+    return port_->file_snapshot({scope_, std::move(file), std::move(digest)});
   }
   unsigned set_snapshot(std::string file, std::string digest, Line lines, bool complete, bool mutation) noexcept {
-    if(store_.retired()) return static_cast<unsigned>(logical::Code::closed);
+    if(port_->retired()) return static_cast<unsigned>(logical::Code::closed);
     auto source = mutation ? logical::SnapshotSource::mutation : logical::SnapshotSource::delivery;
-    return static_cast<unsigned>(store_.set_snapshot({{scope_, std::move(file), std::move(digest)}, lines, complete, source}).code);
+    return static_cast<unsigned>(port_->set_snapshot({{scope_, std::move(file), std::move(digest)}, lines, complete, source}).code);
   }
   unsigned invalidate(std::string file) noexcept {
-    return static_cast<unsigned>(store_.retired() ? logical::Code::closed : store_.invalidate({scope_, std::move(file)}).code);
+    if(port_->retired()) return static_cast<unsigned>(logical::Code::closed);
+    return static_cast<unsigned>(port_->invalidate({scope_, std::move(file)}).code);
   }
-  unsigned close() noexcept { return static_cast<unsigned>(store_.close()); }
+  ReadTicket start_read(ReadRequest input) noexcept {
+    if(port_->retired()) return {logical::Code::closed};
+    if(input.session != scope_ || input.store.value != 1 || input.path.value != input.file_key) return {logical::Code::invalid};
+    if(reads_.size() >= 32) return {logical::Code::full};
+    if(serial_ == std::numeric_limits<unsigned>::max()) return {logical::Code::overflow};
+    auto job = std::unique_ptr<ReadJob>(new(std::nothrow) ReadJob);
+    if(!job) return {logical::Code::allocation_failed};
+    auto ticket = job->start(++serial_, std::move(input), route_);
+    if(ticket.id) reads_.emplace(ticket.id, std::move(job));
+    return ticket;
+  }
+  ReadPoll poll_read(unsigned id, bool cancel) noexcept {
+    auto it = reads_.find(id);
+    if(it == reads_.end()) return {ReadReceipt{logical::Code::missing}};
+    auto poll = it->second->drive(cancel);
+    if(poll.result) reads_.erase(it);
+    return poll;
+  }
+  unsigned close() noexcept {
+    if(!reads_.empty()) return static_cast<unsigned>(logical::Code::full);
+    return static_cast<unsigned>(port_->close());
+  }
 };
 }
 #define PORTAL_EXPORT_DEF "execution_logical_export.def"
@@ -150,10 +176,11 @@ template <class T> struct Codec<files::Receipt<T>> {
   }
 };
 }
+#include "facet_read_codec.hpp"
 namespace {
 PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_execution_logical", nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
 }
 PyMODINIT_FUNC PyInit__pal_execution_logical() {
   return portal::image::create<portal::exports::FileAuthority>(
-      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 1) == 0; });
+      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 2) == 0; });
 }

@@ -117,12 +117,15 @@ if not permit.retired() or permit.settle(nonce, "bundle", "probe", 1) != 0:
 spec = importlib.util.spec_from_file_location("_pal_execution_logical", sys.argv[5])
 logical = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(logical)
-if logical.EXECUTION_LOGICAL_VERSION != 1:
+if logical.EXECUTION_LOGICAL_VERSION != 2:
     raise SystemExit("incompatible execution logical contract")
 store = logical.FileAuthority("scope")
 evidence = ("result", "file", "digest", 1, ((1, 1, 0, 2, 2),), False, True, "read", "", (), ())
 if store.begin("turn", 5) != (0, ("scope", "turn", 1, 5)) or store.grant("file", "digest", None) != (0, None):
     raise SystemExit("invalid initial file authority")
+invalid_read = (1, b"/unused", "/unused", "another-scope", "1", None, None, (("1", "1"),), False, True)
+if store.start_read(invalid_read) != (1, 0, -1) or store.poll_read(0, False) != (3, None):
+    raise SystemExit("invalid file read scope or ticket isolation")
 if store.record(evidence)[0] or store.grant("file", "digest", None)[1][-1] != ("result",):
     raise SystemExit("invalid file delivery")
 if store.grant("file", "digest", ()) != (0, None) or store.close() or store.record(evidence) != (6, None):

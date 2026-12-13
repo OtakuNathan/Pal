@@ -194,7 +194,7 @@ def _facet_handler(
             meta={"turn_id": str(ctx.get("turn_id") or ""), "call_id": str(ctx.get("call_id") or "")},
         )
         try:
-            result = binding.callable(call)
+            result = binding.async_callable(call) if binding.async_callable is not None else binding.callable(call)
             if inspect.isawaitable(result):
                 return finish(result)
             return project(result)

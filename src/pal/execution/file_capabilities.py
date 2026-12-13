@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Callable, TypeVar, cast
-from pal.execution.contracts import ExecutionRuntimePort
+from pal.execution.contracts import CapabilityResult, ExecutionRuntimePort
 from pal.execution.session_state import LogicalExecutionContext
 from pal.shared.tool_protocol import ToolCallIR
 
@@ -25,6 +25,7 @@ from pal.execution.tool_facade import NextToolHint, ToolGuidance
 from pal.execution.file_edit import FileEditTool
 from pal.execution.file_read import (
     FileReadTool,
+    _prepare_read,
     SessionFileVisibilityCache,
 )
 from pal.execution.file_state import (
@@ -33,7 +34,9 @@ from pal.execution.file_state import (
     SessionFileStateCache,
 )
 from pal.execution.file_write import FileWriteTool
+from pal.execution.file_tool_contracts import _requested_blocks, _used_explicit_ranges
 from pal.execution.native_logical_state import NativeLogicalState
+from pal.execution.facet_logical import FacetLogicalState
 from pal.execution.path_delete import PathDeleteTool
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, ToolRejectedError
 from pal.execution.tool_semantics import (
@@ -338,15 +341,32 @@ def _session_file_tools(owner: object, call: IntrospectionCall):
     )
 
 
+class _FacetReadTool(FileReadTool):
+    async def ainvoke(self, args, **kwargs) -> CapabilityResult:
+        self._check_native_visibility()
+        if not isinstance(self.cache, SessionFileStateCache) or not isinstance(self.cache.backend, FacetLogicalState):
+            raise RuntimeError("file read requires a mounted facet authority")
+        prepared = _prepare_read(args)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        path, offset, limit = prepared
+        return await self.cache.backend.read_view(
+            path, session=self.cache.context.execution_lifetime_id, offset=offset,
+            blocks=_requested_blocks(args, offset, limit), multi=_used_explicit_ranges(args),
+            defer=bool(self.defer_delivery), cache_visible=self.cache.visible_result_ids,
+            display_visible=cast(SessionFileVisibilityCache, self.visibility_cache).visible_result_ids)
+
+
 class FileCapabilityMixin:
     async def _file_async(self, action, call):
         target = call.args.get("target", 0)
         if type(target) is int and target == 0:
             state, visibility, context, defer_delivery = _session_file_tools(self, call)
-            if not isinstance(state.backend, NativeLogicalState):
+            if not isinstance(state.backend, NativeLogicalState) and not (action == "read" and isinstance(state.backend, FacetLogicalState)):
                 return {"read": self.file_read, "edit": self.file_edit, "write": self.file_write}[action](call)
             if action == "read":
-                tool = FileReadTool(cache=state, visibility_cache=visibility,
+                reader = _FacetReadTool if isinstance(state.backend, FacetLogicalState) else FileReadTool
+                tool = reader(cache=state, visibility_cache=visibility,
                     visibility_scope=context.execution_lifetime_id, defer_delivery=defer_delivery)
                 hints = _READ_RECOVERY_HINTS
             elif action == "edit":
@@ -362,7 +382,7 @@ class FileCapabilityMixin:
                                     error_code="unsupported_target")
         return await runtime.execute_remote_file_async(action, call)
 
-    async def file_read_async(self, call):
+    async def file_read_async(self, call: IntrospectionCall) -> IntrospectionResult:
         return await self._file_async("read", call)
 
     async def file_edit_async(self, call):

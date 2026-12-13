@@ -242,7 +242,11 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
         return super().file_read(self._with_runtime(call))
 
     async def file_read_async(self, call: IntrospectionCall) -> IntrospectionResult:
-        return self.file_read(call)
+        target = call.args.get("target", 0)
+        if type(target) is not int or target != 0:
+            raise ToolRejectedError("Remote file access requires the remote execution plugin.",
+                                    error_code="unsupported_target")
+        return await super().file_read_async(self._with_runtime(call))
 
     @_inherit_action(FileCapabilityMixin.file_edit)
     def file_edit(self, call: IntrospectionCall) -> IntrospectionResult:

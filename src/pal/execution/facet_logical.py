@@ -5,6 +5,7 @@ visibility and expiry. No resident extension or process-wide store lookup.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from functools import cache
 from importlib.util import module_from_spec, spec_from_file_location
@@ -17,6 +18,8 @@ from pal.native_launch import installed_executable
 from pal.execution.file_tool_contracts import (
     ContextValue, DeliveryValue, GrantValue, SnapshotValue, _line, _turn, _status, _required_value, _optional_value,
 )
+from pal.execution.contracts import CapabilityResult
+from pal.execution.native_file_read import ReadRequest, ReadResult, present_read, read_request
 from pal.execution.native_logical_state import delivery_wire, _snapshot_from_wire
 from pal.execution.session_state import FileGrant, FileSnapshot, LogicalExecutionContext, _required
 
@@ -28,6 +31,8 @@ class FileAuthority(Protocol):
     def snapshot(self, file: str, digest: str, /) -> tuple[int, SnapshotValue | None]: ...
     def set_snapshot(self, file: str, digest: str, lines: int, complete: bool, mutation: bool, /) -> int: ...
     def invalidate(self, file: str, /) -> int: ...
+    def start_read(self, request: ReadRequest, /) -> tuple[int, int, int]: ...
+    def poll_read(self, ticket: int, cancel: bool, /) -> tuple[int, ReadResult | None] | None: ...
     def close(self) -> int: ...
 
 
@@ -47,7 +52,7 @@ def installed_authority() -> Callable[[str], FileAuthority]:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return bind_native_factory(lambda: ((module.EXECUTION_LOGICAL_VERSION,), module.FileAuthority),
-                               (1,), "Incompatible execution logical image")
+                               (2,), "Incompatible execution logical image")
 
 
 class FacetLogicalState:
@@ -74,6 +79,39 @@ class FacetLogicalState:
             self._scope = scope
         value = self._bound(scope).begin(source, _turn(max(1, int(retention_user_turns))))
         return LogicalExecutionContext(*_required_value("begin turn", value))
+
+    async def read_view(self, path: Path, *, session: str, offset: int, blocks: tuple[tuple[int, int], ...],
+                        multi: bool, defer: bool, cache_visible: frozenset[str] | None,
+                        display_visible: frozenset[str] | None) -> CapabilityResult:
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+        owner = self._bound(session)
+        request = read_request(1, path, session=session, offset=offset, blocks=blocks, multi=multi,
+                               defer=defer, cache_visible=cache_visible, display_visible=display_visible)
+        code, ticket, fd = owner.start_read(request)
+        if code:
+            return present_read(path, code, None)
+        # epoll can watch libuv directly. Nested kqueues cannot reliably
+        # notify on Darwin, so drive its NOWAIT loop from a short timer.
+        interrupted: Exception | asyncio.CancelledError | None = None
+        while (result := owner.poll_read(ticket, interrupted is not None)) is None:
+            try:
+                if fd < 0 or sys.platform != "linux" or interrupted is not None:
+                    await asyncio.sleep(0.001)
+                else:
+                    ready.clear()
+                    loop.add_reader(fd, ready.set)
+                    try:
+                        await ready.wait()
+                    finally:
+                        loop.remove_reader(fd)
+            except (Exception, asyncio.CancelledError) as exc:
+                # Keep the authority alive until both FF stages have joined.
+                if interrupted is None:
+                    interrupted = exc
+        if interrupted is not None:
+            raise interrupted
+        return present_read(path, *result)
 
     def record_delivery(self, *, execution_lifetime_id: str, delivery: dict[str, Any]) -> LogicalExecutionContext:
         value = self._bound(execution_lifetime_id).record(delivery_wire(delivery))
