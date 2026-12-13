@@ -25306,3 +25306,21 @@ The comparison does not clear the process gate.
 On the clean a85286c2 tree, repository inventory passed and the pinned
 Jacquard package job, switch and removal checks verified six safe models
 and 22 expected counterexamples. No production topology changed.
+
+### Stage 6 — rerun of the failed batch and pairing checks
+
+The complete core-b rerun against a85286c2 passed 4251 cases with
+zero skips, errors or failures (33 warnings, 980.31 s). It ran the
+checklist rollback tests in the original batch order and included the
+standalone turn guard. The initial mixed module used for this batch
+came from 0b4e94ce. The earlier core-a and Bunshin batch results still
+refer to their own baseline. This is not one all-green release revision.
+
+Four independent wire cases and eight installed resident cases passed
+against 27874658, covering dialogue and cross-shape switching, streamed
+tool restart, rejection and disconnect recovery, interrupt and both
+interjection paths. Two additional mixed oracle setup checks correctly
+rejected the old module's CMake source directory. After rebuilding the
+extension and images from the same clean a85286c2 worktree, both passed.
+The mixed rerun names exactly match the two setup errors. See
+build/cutover-ci-a85286c2/{core-b,installed,mixed-oracle}.xml.
