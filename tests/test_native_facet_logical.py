@@ -191,3 +191,199 @@ def test_facet_multirange_and_cancelled_waiter(logical_image, tmp_path):
         state.close()  # Refuses a pending native job.
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("action,options,change", [
+    ("write", {}, {"content": "首行\r\n末尾😀"}),
+    ("write", {"limit": 1}, {"content": "refuse partial"}),
+    ("edit", {}, {"edits": [{"old_string": "two", "new_string": "中\nnew"},
+                           {"old_string": "missing", "new_string": "fail"}]}),
+    ("edit", {"limit": 1}, {"edits": [{"old_string": "two", "new_string": "forbidden"}]}),
+    ("edit", {}, {"edits": [{"old_string": "one", "new_string": "two"},
+                            {"old_string": "two", "new_string": "one"}]}),
+    ("edit", {}, {"edits": [{"old_string": "one", "new_string": "first"},
+                            {"old_string": "on", "new_string": "overlap"}]}),
+])
+def test_facet_change_matches_python(logical_image, tmp_path, action, options, change):
+    import asyncio
+    from pal.execution.file_capabilities import FileEditTool, FileWriteTool, _FacetEditTool, _FacetWriteTool
+    from pal.execution.file_read import FileReadTool
+    from pal.execution.file_state import SessionFileStateCache
+
+    path = tmp_path / "源.txt"
+    values = []
+    for native in (False, True):
+        path.write_bytes(b"one\ntwo\nthree\n")
+        state = facet_logical.FacetLogicalState() if native else InMemoryLogicalExecutionState()
+        context = state.begin_turn(turn_id="turn", execution_lifetime_id="scope", input_id="turn", retention_user_turns=5)
+        delivery = FileReadTool(defer_delivery=True).invoke({"file_path": str(path), **options}).context_delivery
+        state.record_delivery(execution_lifetime_id="scope", delivery=dict(delivery, result_id="read-1"))
+        cache = SessionFileStateCache(backend=state, context=context, visible_result_ids=frozenset({"read-1"}))
+        editor, writer = (_FacetEditTool, _FacetWriteTool) if native else (FileEditTool, FileWriteTool)
+        tool = (editor if action == "edit" else writer)(cache=cache)
+        result = asyncio.run(tool.ainvoke({"file_path": str(path), **change}))
+        values.append((result, path.read_bytes()))
+        if native:
+            state.close()
+    assert values[1] == values[0]
+
+
+@pytest.mark.parametrize("fault", ["projection", "render", "protected"])
+def test_facet_change_preserves_applied_receipt(logical_image, tmp_path, fault):
+    import asyncio
+    from pal.execution.file_state import file_commit_port
+    from pal.execution.tool_facade import EffectOutcome, RetryDirective, ToolExecutionError
+
+    state = facet_logical.FacetLogicalState()
+    state.begin_turn(turn_id="turn", execution_lifetime_id="scope", input_id="turn", retention_user_turns=5)
+    authority = state._bound("scope")
+    path = tmp_path / "new"
+    calls = []
+
+    class LostProjection:
+        def __getattr__(self, name):
+            return getattr(authority, name)
+
+        def poll_change(self, ticket, cancel):
+            value = authority.poll_change(ticket, cancel)
+            if value is not None and fault == "projection":
+                raise MemoryError("injected failed result conversion")
+            return value
+
+        def finish_change(self, *args):
+            authority.finish_change(*args)
+            raise MemoryError("injected lost host completion")
+
+    def host(target, **fields):
+        calls.append(target)
+        assert fields["expected_content"] is None
+        target.write_text(fields["new_content"])
+
+    def render(result):
+        raise MemoryError("injected failed presentation")
+
+    state._store = LostProjection()
+    token = file_commit_port.set(host if fault == "protected" else None)
+    try:
+        with pytest.raises(ToolExecutionError) as error:
+            asyncio.run(state.change(path, session="scope", visible=None, present=render, content="replacement"))
+        assert error.value.effect_receipt.outcome == EffectOutcome.APPLIED
+        assert error.value.retry == RetryDirective.DO_NOT_RETRY
+        assert path.read_text() == "replacement"
+        assert calls == ([path] if fault == "protected" else [])
+    finally:
+        file_commit_port.reset(token)
+        state.close()
+
+
+def test_protected_change_never_commits_locally_or_replays(logical_image, tmp_path):
+    import time
+
+    owner = logical_image("scope")
+    owner.begin("turn", 2)
+    path = tmp_path / "protected"
+    request = ("scope", str(path), os.fsencode(tmp_path), 3, None, False, b"new", (), True)
+
+    def prepare():
+        code, ticket, _ = owner.start_change(request)
+        assert code == 0 and ticket
+        deadline = time.monotonic() + 5
+        while (result := owner.poll_change(ticket, False)) is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert result[:2] == (0, None)
+        assert result[2][3][2] == b"new"
+        assert owner.poll_change(ticket, False) == (LogicalCode.MISSING, None, None)
+        return ticket, result[2][0]
+
+    first, a = prepare()
+    second, b = prepare()
+    assert owner.finish_change(first, a, 0, True)[0] == LogicalCode.INVALID
+    assert owner.claim_change(first, b)[0] == LogicalCode.INVALID
+    assert owner.claim_change(first, a) == (0, (True, None))
+    assert owner.claim_change(first, a)[0] == LogicalCode.INVALID
+    assert owner.claim_change(second, b) == (0, (True, None))
+    unclaimed, _ = prepare()
+    assert owner.take_change_effect(unclaimed)[1][6] is False
+    assert owner.finish_change(first, b, 0, True)[0] == LogicalCode.INVALID
+    assert owner.close() == LogicalCode.FULL
+    assert owner.finish_change(first, a, 2, False)[1][3][3:7] == (False, False, 0, False)
+    assert owner.finish_change(first, a, 0, True)[0] == LogicalCode.MISSING
+    assert owner.take_change_effect(first)[1][6] is False
+    assert owner.take_change_effect(first) == (LogicalCode.MISSING, None)
+    # Losing an admitted host receipt cannot prove that no effect occurred.
+    assert owner.take_change_effect(second)[1][3:7] == (False, False, 0, True)
+    assert owner.finish_change(second, b, 0, True)[0] == LogicalCode.MISSING
+    assert not path.exists()
+    assert owner.close() == 0
+
+
+def test_cancel_change_before_admission_never_dispatches_commit(logical_image, tmp_path):
+    import time
+
+    owner = logical_image("scope")
+    owner.begin("turn", 2)
+    path = tmp_path / "not-created"
+    for helper in (False, True):
+        request = ("scope", str(path), os.fsencode(tmp_path), 0, None, False, b"new", (), helper)
+        code, ticket, _ = owner.start_change(request)
+        assert code == 0
+        assert owner.take_change_effect(ticket) == (LogicalCode.FULL, None)
+        deadline = time.monotonic() + 5
+        while (result := owner.poll_change(ticket, True)) is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert result[0] == 0 and result[1][3][5] and result[2] is None
+        assert not owner.take_change_effect(ticket)[1][6]
+        assert not path.exists()
+    assert owner.close() == 0
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="requires procfs to observe the commit worker")
+def test_cancel_after_commit_started_returns_the_physical_effect(logical_image, tmp_path, monkeypatch):
+    import asyncio
+    import fcntl
+    import tempfile
+    from pal.execution.file_state import _mutation_lock_bucket, file_cache_key
+    from pal.execution.tool_facade import EffectOutcome, RetryDirective, ToolExecutionError
+
+    state = facet_logical.FacetLogicalState()
+    state.begin_turn(turn_id="turn", execution_lifetime_id="scope", input_id="turn", retention_user_turns=5)
+    path = tmp_path / "during-commit"
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    bucket = _mutation_lock_bucket(file_cache_key(path))
+    lock_path = tmp_path / "pal-file-locks" / f"bucket-{bucket:03d}.lock"
+    lock_path.parent.mkdir()
+
+    async def run():
+        with lock_path.open("wb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            task = asyncio.create_task(state.change(path, session="scope", visible=None, content="new",
+                                                    present=lambda _: pytest.fail("cancelled change rendered as success")))
+            try:
+                deadline = asyncio.get_running_loop().time() + 5
+                while True:
+                    opened = 0
+                    for fd in Path("/proc/self/fd").iterdir():
+                        try:
+                            opened += os.readlink(fd) == str(lock_path)
+                        except FileNotFoundError:
+                            pass
+                    if opened >= 2:
+                        break
+                    assert not task.done() and asyncio.get_running_loop().time() < deadline
+                    await asyncio.sleep(.001)
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done() and not path.exists()
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            with pytest.raises(ToolExecutionError) as failure:
+                await asyncio.wait_for(task, 5)
+            assert failure.value.error_code == "FILE_CANCELLED"
+            assert failure.value.effect_receipt.outcome == EffectOutcome.APPLIED
+            assert failure.value.retry == RetryDirective.DO_NOT_RETRY
+            assert failure.value.details["directory_synced"] and path.read_text() == "new"
+        state.close()
+
+    asyncio.run(run())

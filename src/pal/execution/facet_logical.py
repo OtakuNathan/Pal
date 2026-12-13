@@ -10,18 +10,34 @@ from collections.abc import Callable
 from functools import cache
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import os
 import sys
-from typing import Any, Protocol
+import tempfile
+from typing import Any, Protocol, TypeAlias, TypeVar
 
 from pal.foundation.native_contracts import bind_native_factory
 from pal.native_launch import installed_executable
 from pal.execution.file_tool_contracts import (
-    ContextValue, DeliveryValue, GrantValue, SnapshotValue, _line, _turn, _status, _required_value, _optional_value,
+    ContextValue, DeliveryValue, LogicalCode, GrantValue, SnapshotValue, _line, _turn, _status, _required_value, _optional_value,
 )
 from pal.execution.contracts import CapabilityResult
+from pal.execution.file_edit_contracts import EditWire
+from pal.execution.file_state import file_commit_port, _mutation_lock_bucket, file_cache_key
+from pal.execution.native_file_commit import CommitResult
+from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
+from pal.execution.native_file_mutation import (
+    HelperPrepared, Mutation, MutationReply, _before_effect, finish_helper_reply, invoke_helper,
+    edit_wire, present_mutation,
+)
 from pal.execution.native_file_read import ReadRequest, ReadResult, present_read, read_request
 from pal.execution.native_logical_state import delivery_wire, _snapshot_from_wire
 from pal.execution.session_state import FileGrant, FileSnapshot, LogicalExecutionContext, _required
+
+
+Change: TypeAlias = tuple[str, str, bytes, int, tuple[str, ...] | None, bool, bytes,
+                          tuple[EditWire, ...], bool]
+ChangeResult: TypeAlias = tuple[int, MutationReply | None, HelperPrepared | None]
+T = TypeVar("T")
 
 
 class FileAuthority(Protocol):
@@ -33,6 +49,11 @@ class FileAuthority(Protocol):
     def invalidate(self, file: str, /) -> int: ...
     def start_read(self, request: ReadRequest, /) -> tuple[int, int, int]: ...
     def poll_read(self, ticket: int, cancel: bool, /) -> tuple[int, ReadResult | None] | None: ...
+    def start_change(self, change: Change, /) -> tuple[int, int, int]: ...
+    def poll_change(self, ticket: int, cancel: bool, /) -> ChangeResult | None: ...
+    def claim_change(self, ticket: int, intent: int, /) -> tuple[int, tuple[bool, MutationReply | None] | None]: ...
+    def finish_change(self, ticket: int, intent: int, kind: int, synced: bool, /) -> tuple[int, MutationReply | None]: ...
+    def take_change_effect(self, ticket: int, /) -> tuple[int, CommitResult | None]: ...
     def close(self) -> int: ...
 
 
@@ -52,7 +73,31 @@ def installed_authority() -> Callable[[str], FileAuthority]:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return bind_native_factory(lambda: ((module.EXECUTION_LOGICAL_VERSION,), module.FileAuthority),
-                               (2,), "Incompatible execution logical image")
+                               (3,), "Incompatible execution logical image")
+
+
+async def _join(poll: Callable[[int, bool], T | None], ticket: int, fd: int) -> tuple[T, Exception | asyncio.CancelledError | None]:
+    loop = asyncio.get_running_loop()
+    ready = asyncio.Event()
+    # epoll can watch libuv directly. Nested kqueues cannot reliably
+    # notify on Darwin, so drive its NOWAIT loop from a short timer.
+    interrupted: Exception | asyncio.CancelledError | None = None
+    while (result := poll(ticket, interrupted is not None)) is None:
+        try:
+            if fd < 0 or sys.platform != "linux" or interrupted is not None:
+                await asyncio.sleep(0.001)
+            else:
+                ready.clear()
+                loop.add_reader(fd, ready.set)
+                try:
+                    await ready.wait()
+                finally:
+                    loop.remove_reader(fd)
+        except (Exception, asyncio.CancelledError) as exc:
+            # Keep the authority alive until all FF stages have joined.
+            if interrupted is None:
+                interrupted = exc
+    return result, interrupted
 
 
 class FacetLogicalState:
@@ -83,35 +128,80 @@ class FacetLogicalState:
     async def read_view(self, path: Path, *, session: str, offset: int, blocks: tuple[tuple[int, int], ...],
                         multi: bool, defer: bool, cache_visible: frozenset[str] | None,
                         display_visible: frozenset[str] | None) -> CapabilityResult:
-        loop = asyncio.get_running_loop()
-        ready = asyncio.Event()
         owner = self._bound(session)
         request = read_request(1, path, session=session, offset=offset, blocks=blocks, multi=multi,
                                defer=defer, cache_visible=cache_visible, display_visible=display_visible)
         code, ticket, fd = owner.start_read(request)
         if code:
             return present_read(path, code, None)
-        # epoll can watch libuv directly. Nested kqueues cannot reliably
-        # notify on Darwin, so drive its NOWAIT loop from a short timer.
-        interrupted: Exception | asyncio.CancelledError | None = None
-        while (result := owner.poll_read(ticket, interrupted is not None)) is None:
-            try:
-                if fd < 0 or sys.platform != "linux" or interrupted is not None:
-                    await asyncio.sleep(0.001)
-                else:
-                    ready.clear()
-                    loop.add_reader(fd, ready.set)
-                    try:
-                        await ready.wait()
-                    finally:
-                        loop.remove_reader(fd)
-            except (Exception, asyncio.CancelledError) as exc:
-                # Keep the authority alive until both FF stages have joined.
-                if interrupted is None:
-                    interrupted = exc
+        result, interrupted = await _join(owner.poll_read, ticket, fd)
         if interrupted is not None:
             raise interrupted
         return present_read(path, *result)
+
+    async def change(self, path: Path, *, session: str, visible: frozenset[str] | None,
+                     present: Callable[[Mutation], CapabilityResult], content: str = "",
+                     edits: list[Any] | None = None) -> CapabilityResult:
+        owner = self._bound(session)
+        lock_root = Path(tempfile.gettempdir()) / "pal-file-locks"
+        bucket = _mutation_lock_bucket(file_cache_key(path))
+        code, ticket, fd = owner.start_change((
+            session, str(path), os.fsencode(lock_root), bucket, tuple(sorted(visible)) if visible is not None else None,
+            edits is not None, content.encode("utf-8"), edit_wire(edits), file_commit_port.get() is not None))
+        _before_effect("submit file change", code)
+        try:
+            result = await self._complete_change(owner, ticket, fd, path, edits, lock_root, bucket)
+            rendered = result if isinstance(result, CapabilityResult) else present(result)
+        except BaseException as exc:
+            # The independent receipt survives a failed Portal projection,
+            # plan decoder or capability renderer. Never repeat the CAS.
+            effect = _required_value("recover file effect", owner.take_change_effect(ticket))
+            if not (effect[3] or effect[6]):
+                raise
+            if isinstance(exc, ToolExecutionError) and exc.effect_receipt is not None:
+                if not effect[3] or exc.effect_receipt.outcome == EffectOutcome.APPLIED:
+                    raise
+            raise ToolExecutionError(
+                "File result unavailable. Read the current file before further edits.",
+                error_code="FILE_RESULT_UNAVAILABLE",
+                retry=RetryDirective.DO_NOT_RETRY if effect[3] else RetryDirective.RECONCILE_FIRST,
+                effect_receipt=EffectReceipt(outcome=EffectOutcome.APPLIED if effect[3] else EffectOutcome.UNKNOWN),
+                details={"file_path": str(path), "applied": effect[3], "directory_synced": effect[4]},
+            ) from exc
+        _required_value("acknowledge file effect", owner.take_change_effect(ticket))
+        return rendered
+
+    @staticmethod
+    async def _complete_change(owner: FileAuthority, ticket: int, fd: int, path: Path, edits: list[Any] | None,
+                               lock_root: Path, bucket: int) -> Mutation | CapabilityResult:
+        (code, value, prepared), interrupted = await _join(owner.poll_change, ticket, fd)
+        _before_effect("complete file change", code)
+        host_error = None
+        if prepared is not None:
+            if interrupted is not None:
+                raise interrupted
+            accepted, refusal = _required_value("claim protected file change", owner.claim_change(ticket, prepared[0]))
+            if not accepted:
+                if refusal is None:
+                    raise RuntimeError("missing protected file refusal")
+                return present_mutation(path, refusal, edits=edits, lock_root=lock_root, bucket=bucket)
+            kind, synced, host_error = invoke_helper(path, prepared)
+            try:
+                code, value = owner.finish_change(ticket, prepared[0], kind, synced)
+            except Exception as exc:
+                # Never replay a host call when its completion export failed.
+                try:
+                    finish_helper_reply(path, prepared, edits, LogicalCode.INDETERMINATE, None, kind, synced, host_error)
+                except Exception as failure:
+                    raise failure from exc
+                raise
+            value, host_error = finish_helper_reply(path, prepared, edits, code, value, kind, synced, host_error)
+        if value is None:
+            raise RuntimeError("missing file mutation receipt")
+        if interrupted is not None and not (value[3][3] or value[3][6]):
+            raise interrupted
+        return present_mutation(path, value, edits=edits, lock_root=lock_root,
+                                bucket=bucket, host_error=host_error)
 
     def record_delivery(self, *, execution_lifetime_id: str, delivery: dict[str, Any]) -> LogicalExecutionContext:
         value = self._bound(execution_lifetime_id).record(delivery_wire(delivery))

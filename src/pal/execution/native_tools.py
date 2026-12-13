@@ -237,15 +237,19 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
         raise ToolRejectedError("Execution inspection requires the native registry owner.",
                                 error_code="missing_registry_owner")
 
+    @staticmethod
+    def _require_local_file(call: IntrospectionCall) -> None:
+        target = call.args.get("target", 0)
+        if type(target) is not int or target != 0:
+            raise ToolRejectedError("Remote file access requires the remote execution plugin.",
+                                    error_code="unsupported_target")
+
     @_inherit_action(FileCapabilityMixin.file_read)
     def file_read(self, call: IntrospectionCall) -> IntrospectionResult:
         return super().file_read(self._with_runtime(call))
 
     async def file_read_async(self, call: IntrospectionCall) -> IntrospectionResult:
-        target = call.args.get("target", 0)
-        if type(target) is not int or target != 0:
-            raise ToolRejectedError("Remote file access requires the remote execution plugin.",
-                                    error_code="unsupported_target")
+        self._require_local_file(call)
         return await super().file_read_async(self._with_runtime(call))
 
     @_inherit_action(FileCapabilityMixin.file_edit)
@@ -254,7 +258,9 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
             return super().file_edit(self._with_runtime(call))
 
     async def file_edit_async(self, call: IntrospectionCall) -> IntrospectionResult:
-        return self.file_edit(call)
+        self._require_local_file(call)
+        with _workspace_write_guard(self.workspace, str(call.args.get("file_path") or "")):
+            return await super().file_edit_async(self._with_runtime(call))
 
     @_inherit_action(FileCapabilityMixin.file_write)
     def file_write(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -262,7 +268,9 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
             return super().file_write(self._with_runtime(call))
 
     async def file_write_async(self, call: IntrospectionCall) -> IntrospectionResult:
-        return self.file_write(call)
+        self._require_local_file(call)
+        with _workspace_write_guard(self.workspace, str(call.args.get("file_path") or "")):
+            return await super().file_write_async(self._with_runtime(call))
 
     @_inherit_action(ShellExecCapabilityMixin.shell)
     def shell(self, call: IntrospectionCall) -> IntrospectionResult:

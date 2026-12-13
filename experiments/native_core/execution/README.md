@@ -654,10 +654,10 @@ the action is selected only after its physical completion. The same worker
 dispatch and generation fence apply during quiescence. Terminal failures
 without a remaining consumer are logged and never replayed.
 
-### Facet reads
+### Facet file operations
 
 The standalone Portal image binds one logical store per facet. Each
-accepted read owns a private libuv loop and one reply slot until its
+accepted operation owns a private libuv loop and one reply slot until its
 terminal poll. At most 32 tickets can be live per authority. IDs never
 wrap. The FF source and render jobs move their own data to the worker
 pool. Authorization and publication run on the polling thread, through
@@ -671,3 +671,16 @@ The existing FileReadPhase and FileReadGuards models apply. Run
 jar, spec directory and Jacquard emitter for `file_read_phase.inc`.
 The Portal ticket, cancellation and independent presentation checks live
 in `tests/test_native_facet_logical.py`.
+
+Mutations use the same FileJob transport and the FileMutationPhase
+relation. For a local file the worker runs observe, plan and commit.
+For a protected file the worker stops after planning. FileAuthority owns
+the intent, checks the ticket and intent together, and rechecks the store
+revision at claim. An unclaimed preparation can be released without an
+effect. A claimed intent with a missing host reply has unknown effect.
+The host completion cannot be replayed or submitted against another job.
+The physical receipt survives plan conversion and is consumed once by
+`take_change_effect`. A ticket continues to count against capacity until
+that acknowledgement. Run `tests/isolated_demo/developer/file_mutation_models.py`
+with the same arguments as the read check and a Jacquard emitter compiled
+for `file_mutation_phase.inc`.

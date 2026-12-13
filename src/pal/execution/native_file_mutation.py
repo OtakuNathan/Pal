@@ -10,7 +10,7 @@ from typing import Any, Protocol, TypeAlias
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_state import file_commit_port, FileContentChangedError, _mutation_lock_bucket, file_cache_key
 from pal.execution.native_file_commit import NativeFileCommit, CommitRequest, CommitResult
-from pal.execution.file_edit_contracts import Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges, EDIT_ERROR_MESSAGES
+from pal.execution.file_edit_contracts import EditWire, Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges, EDIT_ERROR_MESSAGES
 from pal.execution.native_file_io import IoRequest
 from pal.execution.file_tool_contracts import NativeLogicalError, _status, file_write_error_result as _err
 from pal.execution.file_edit_contracts import (
@@ -159,13 +159,17 @@ def mutate(binding: NativeMutationBinding, store: int, path: Path, *, session: s
         bucket=request[4][2], host_error=host_error)
 
 
-def mutation_request(store: int, path: Path, *, session: str, content: str,
-                     edits: list[Any] | None, visible: frozenset[str] | None) -> MutationRequest:
+def edit_wire(edits: list[Any] | None) -> tuple[EditWire, ...]:
     def field(edit: Any, key: str) -> bytes:
         value = edit.get(key) if isinstance(edit, dict) else None
         return value.encode('utf-8') if isinstance(value, str) else b''
-    wire = () if edits is None else tuple((field(edit, 'old_string'), field(edit, 'new_string'),
+    return () if edits is None else tuple((field(edit, 'old_string'), field(edit, 'new_string'),
         bool(edit.get('replace_all', False)) if isinstance(edit, dict) else False, _validate_edit(edit) is None) for edit in edits)
+
+
+def mutation_request(store: int, path: Path, *, session: str, content: str,
+                     edits: list[Any] | None, visible: frozenset[str] | None) -> MutationRequest:
+    wire = edit_wire(edits)
     name, raw = str(path), os.fsencode(path)
     lock_root = Path(tempfile.gettempdir()) / 'pal-file-locks'
     bucket = _mutation_lock_bucket(file_cache_key(path))

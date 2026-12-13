@@ -1,4 +1,4 @@
-#include "facet_read.hpp"
+#include "facet_file_job.hpp"
 
 namespace portal::pal_live {
 namespace logical = ::pal::native_v1::execution::logical;
@@ -8,6 +8,8 @@ using ContextResult = logical::Receipt<logical::Context>;
 using GrantResult = logical::Receipt<std::optional<logical::Grant>>;
 using SnapshotResult = logical::Receipt<std::optional<logical::Snapshot>>;
 using Evidence = std::optional<logical::Delivery>;
+using ClaimReceipt = logical::Receipt<mutation::Claimed>;
+using EffectReceipt = logical::Receipt<exec::file_commit::Result>;
 using Visible = std::optional<std::set<std::string, std::less<>>>;
 
 // One instance per facet lifetime, serialized by its interpreter. No
@@ -15,10 +17,27 @@ using Visible = std::optional<std::set<std::string, std::less<>>>;
 class FileAuthority {
   std::string scope_;
   logical::Store store_;
-  ReadPort port_{lease::access::make_rw(store_)};
-  lease::access::shared_access<ReadPort> route_{lease::access::make_ro(port_)};
-  std::map<unsigned, std::unique_ptr<ReadJob>> reads_;
+  FilePort port_{lease::access::make_rw(store_)};
+  lease::access::shared_access<FilePort> route_{lease::access::make_ro(port_)};
+  std::map<unsigned, std::unique_ptr<FileJob<ReadReceipt>>> reads_;
+  std::map<unsigned, std::unique_ptr<FileJob<MutationReceipt>>> changes_;
+  mutation::Intents intents_;
+  std::map<unsigned, exec::file_cancellation::Control> helpers_;
+  // Reserved before dispatch. Conversion of the much larger plan can
+  // fail after replacement. Keep independent physical facts until ACK.
+  std::map<unsigned, exec::file_commit::Result> effects_;
   unsigned serial_ = 0;
+  auto pending() const noexcept { return reads_.size() + effects_.size(); }
+  template <class Jobs, class Input> FileTicket submit(Jobs& jobs, Input input) noexcept {
+    if(pending() >= 32) return {logical::Code::full};
+    if(serial_ == std::numeric_limits<unsigned>::max()) return {logical::Code::overflow};
+    using Job = typename Jobs::mapped_type::element_type;
+    auto job = std::unique_ptr<Job>(new(std::nothrow) Job);
+    if(!job) return {logical::Code::allocation_failed};
+    auto ticket = job->start(++serial_, std::move(input), route_);
+    if(ticket.id) jobs.emplace(ticket.id, std::move(job));
+    return ticket;
+  }
 
 public:
   explicit FileAuthority(std::string scope) noexcept : scope_(std::move(scope)) {}
@@ -47,16 +66,67 @@ public:
     if(port_->retired()) return static_cast<unsigned>(logical::Code::closed);
     return static_cast<unsigned>(port_->invalidate({scope_, std::move(file)}).code);
   }
-  ReadTicket start_read(ReadRequest input) noexcept {
+  FileTicket start_read(ReadRequest input) noexcept {
     if(port_->retired()) return {logical::Code::closed};
     if(input.session != scope_ || input.store.value != 1 || input.path.value != input.file_key) return {logical::Code::invalid};
-    if(reads_.size() >= 32) return {logical::Code::full};
-    if(serial_ == std::numeric_limits<unsigned>::max()) return {logical::Code::overflow};
-    auto job = std::unique_ptr<ReadJob>(new(std::nothrow) ReadJob);
-    if(!job) return {logical::Code::allocation_failed};
-    auto ticket = job->start(++serial_, std::move(input), route_);
-    if(ticket.id) reads_.emplace(ticket.id, std::move(job));
+    return submit(reads_, std::move(input));
+  }
+  FileTicket start_change(Change input) noexcept {
+    if(port_->retired()) return {logical::Code::closed};
+    if(input.scope != scope_ || input.bucket >= 256 || input.edit == input.edits.empty() || (input.edit && !input.content.value.empty()))
+      return {logical::Code::invalid};
+    auto ticket = submit(changes_, std::move(input));
+    if(ticket.id) effects_.try_emplace(ticket.id);
     return ticket;
+  }
+  MutationPoll poll_change(unsigned id, bool cancel) noexcept {
+    auto it = changes_.find(id);
+    if(it == changes_.end()) return {MutationReceipt{logical::Code::missing}};
+    auto poll = it->second->drive(cancel);
+    if(!poll.result) return {};
+    auto job = std::move(it->second);
+    changes_.erase(it);
+    if(!job->helper || poll.result->code != logical::Code::ok) {
+      if(poll.result->value.context) effects_.find(id)->second = poll.result->value.context->effect;
+      return {std::move(poll.result)};
+    }
+    auto control = job->control();
+    auto held = intents_.hold(std::move(poll.result->value), control);
+    if(held.code != logical::Code::ok) return {MutationReceipt{held.code}};
+    if(held.value.refusal) return {MutationReceipt{logical::Code::ok, std::move(*held.value.refusal)}};
+    helpers_.emplace(id, std::move(control));
+    return {{}, std::move(held.value)};
+  }
+  ClaimReceipt claim_change(unsigned id, Turn intent) noexcept {
+    auto it = helpers_.find(id);
+    if(it == helpers_.end()) return {logical::Code::missing};
+    auto claim = intents_.claim(intent, it->second, [this](auto& value) { return port_.admit(value); });
+    if(claim.code == logical::Code::ok && !claim.value.accepted) helpers_.erase(it);
+    return claim;
+  }
+  MutationReceipt finish_change(unsigned id, Turn intent, Turn kind, bool synced) noexcept {
+    auto it = helpers_.find(id);
+    if(it == helpers_.end()) return {logical::Code::missing};
+    auto result = intents_.finish({intent, kind, synced}, it->second);
+    if(result.code == logical::Code::ok) {
+      helpers_.erase(it);
+      effects_.find(id)->second = result.value.context->effect;
+      mutation::finalize(result.value, [this](auto& value) { return port_.publish(value); });
+    }
+    return result;
+  }
+  EffectReceipt take_change_effect(unsigned id) noexcept {
+    if(changes_.contains(id)) return {logical::Code::full};
+    auto effect = effects_.find(id);
+    if(effect == effects_.end()) return {logical::Code::missing};
+    if(auto helper = helpers_.find(id); helper != helpers_.end()) {
+      // Lost host completion. A claimed intent remains uncertain.
+      intents_.release(helper->second, [&](auto const& context) { effect->second = context.effect; });
+      helpers_.erase(helper);
+    }
+    auto result = effect->second;
+    effects_.erase(effect);
+    return {logical::Code::ok, result};
   }
   ReadPoll poll_read(unsigned id, bool cancel) noexcept {
     auto it = reads_.find(id);
@@ -66,7 +136,7 @@ public:
     return poll;
   }
   unsigned close() noexcept {
-    if(!reads_.empty()) return static_cast<unsigned>(logical::Code::full);
+    if(pending()) return static_cast<unsigned>(logical::Code::full);
     return static_cast<unsigned>(port_->close());
   }
 };
@@ -177,10 +247,11 @@ template <class T> struct Codec<files::Receipt<T>> {
 };
 }
 #include "facet_read_codec.hpp"
+#include "facet_mutation_codec.hpp"
 namespace {
 PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_execution_logical", nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
 }
 PyMODINIT_FUNC PyInit__pal_execution_logical() {
   return portal::image::create<portal::exports::FileAuthority>(
-      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 2) == 0; });
+      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 3) == 0; });
 }

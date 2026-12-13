@@ -415,14 +415,20 @@ The store never retains a Python callback, calls file I/O or suspends.
 Turn context lookup stays with the physical facade, so this adapter uses
 the store's input reducer without a second turn-context map.
 
-Version 2 also admits local reads through the existing FF file service.
+Version 3 admits reads, edits and writes through the existing FF file service.
 The mounted handler prefers the registered async binding. Python retains
 input validation, path resolution, snapshot pinning and presentation.
 The facet loop submits a typed read and awaits its libuv descriptor on
 Linux. On Darwin the loop schedules short timers because nested kqueues
 can miss readiness. Cancellation drains the accepted read before releasing
-its authority. Each operation has one ticket, consumed by its terminal
-poll. An incomplete delivery still grants no edit rights.
+its authority. A read consumes its ticket on terminal poll. An incomplete
+delivery still grants no edit rights.
 
-Edits and writes still use the file capability handlers with the workspace
-guard. The Shell plugin has its own physical backend.
+For a mutation the workspace guard encloses the entire asynchronous call.
+C++ observes the actual bytes, validates the grant and revision, builds
+the edit plan and commits against the observed contents. If the role has
+a mounted editor, only the protected host callback may perform the
+replacement. Its intent must be claimed after Python receives the prepared
+values. The store retains a separate physical receipt until presentation
+finishes, including during cancellation or conversion failure. An applied
+change must not be replayed. The Shell plugin has its own physical backend.

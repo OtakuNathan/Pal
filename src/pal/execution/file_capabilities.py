@@ -23,18 +23,22 @@ from pal.execution.io_tool_models import (
 from pal.execution.tool_facade import NextToolHint, ToolGuidance
 
 from pal.execution.file_edit import FileEditTool
+from pal.execution.native_file_mutation import Mutation
 from pal.execution.file_read import (
     FileReadTool,
     _prepare_read,
     SessionFileVisibilityCache,
 )
 from pal.execution.file_state import (
+    FileState,
+    resolve_file_path,
     FileStateCache,
     FileStateTool,
     SessionFileStateCache,
 )
 from pal.execution.file_write import FileWriteTool
-from pal.execution.file_tool_contracts import _requested_blocks, _used_explicit_ranges
+from pal.execution.file_tool_contracts import _requested_blocks, _used_explicit_ranges, prepare_write_input, present_write
+from pal.execution.file_edit_contracts import edit_batch_error, edit_error_result, prepare_edit_input, present_edit
 from pal.execution.native_logical_state import NativeLogicalState
 from pal.execution.facet_logical import FacetLogicalState
 from pal.execution.path_delete import PathDeleteTool
@@ -357,12 +361,54 @@ class _FacetReadTool(FileReadTool):
             display_visible=cast(SessionFileVisibilityCache, self.visibility_cache).visible_result_ids)
 
 
+class _FacetWriteTool(FileWriteTool):
+    async def ainvoke(self, args, **kwargs) -> CapabilityResult:
+        prepared = prepare_write_input(args, resolve_file_path)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        path, content = prepared
+        if not isinstance(self.cache, SessionFileStateCache) or not isinstance(self.cache.backend, FacetLogicalState):
+            raise RuntimeError("file write requires a mounted facet authority")
+
+        def render(result: Mutation) -> CapabilityResult:
+            return present_write(path, result.plan.content, old_content="", created=result.created,
+                                 parent_result_ids=result.parents, plan=result.plan)
+
+        return await self.cache.backend.change(path, session=self.cache.context.execution_lifetime_id,
+                                               visible=self.cache.visible_result_ids, content=content, present=render)
+
+
+class _FacetEditTool(FileEditTool):
+    async def ainvoke(self, args, **kwargs) -> CapabilityResult:
+        prepared = prepare_edit_input(args)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        file_path, edits, failures = prepared
+        try:
+            path = resolve_file_path(file_path)
+        except (OSError, ValueError) as exc:
+            return edit_error_result(RuntimeStatus.ERROR, str(exc), error_code="READ_FAILED", file_path=file_path)
+        if not isinstance(self.cache, SessionFileStateCache) or not isinstance(self.cache.backend, FacetLogicalState):
+            raise RuntimeError("file edit requires a mounted facet authority")
+
+        def render(result: Mutation) -> CapabilityResult:
+            plan = result.plan
+            failures.update(plan.errors(result.covered))
+            if not plan.match_count:
+                return edit_batch_error(file_path, failures)
+            state = FileState(content="", mtime_ns=0, covered_ranges=result.covered, authority_result_ids=result.parents)
+            return present_edit(file_path, path, edits, failures, state, "", plan.content, list(plan.applied), plan)
+
+        return await self.cache.backend.change(path, session=self.cache.context.execution_lifetime_id,
+                                               visible=self.cache.visible_result_ids, edits=edits, present=render)
+
+
 class FileCapabilityMixin:
     async def _file_async(self, action, call):
         target = call.args.get("target", 0)
         if type(target) is int and target == 0:
             state, visibility, context, defer_delivery = _session_file_tools(self, call)
-            if not isinstance(state.backend, NativeLogicalState) and not (action == "read" and isinstance(state.backend, FacetLogicalState)):
+            if not isinstance(state.backend, (NativeLogicalState, FacetLogicalState)):
                 return {"read": self.file_read, "edit": self.file_edit, "write": self.file_write}[action](call)
             if action == "read":
                 reader = _FacetReadTool if isinstance(state.backend, FacetLogicalState) else FileReadTool
@@ -370,10 +416,12 @@ class FileCapabilityMixin:
                     visibility_scope=context.execution_lifetime_id, defer_delivery=defer_delivery)
                 hints = _READ_RECOVERY_HINTS
             elif action == "edit":
-                tool = FileEditTool(cache=state)
+                editor = _FacetEditTool if isinstance(state.backend, FacetLogicalState) else FileEditTool
+                tool = editor(cache=state)
                 hints = _EDIT_RECOVERY_HINTS
             else:
-                tool = FileWriteTool(cache=state)
+                writer = _FacetWriteTool if isinstance(state.backend, FacetLogicalState) else FileWriteTool
+                tool = writer(cache=state)
                 hints = _WRITE_RECOVERY_HINTS
             return await _file_tool_result_async(tool, call, defer_delivery=defer_delivery, context=context, hints=hints)
         runtime = call.meta.get("execution_runtime")
@@ -385,10 +433,10 @@ class FileCapabilityMixin:
     async def file_read_async(self, call: IntrospectionCall) -> IntrospectionResult:
         return await self._file_async("read", call)
 
-    async def file_edit_async(self, call):
+    async def file_edit_async(self, call: IntrospectionCall) -> IntrospectionResult:
         return await self._file_async("edit", call)
 
-    async def file_write_async(self, call):
+    async def file_write_async(self, call: IntrospectionCall) -> IntrospectionResult:
         return await self._file_async("write", call)
 
     @capability_action(
