@@ -25770,3 +25770,31 @@ and 13 native direct tools. Use it for behavior verification only.
 The private wheel does not change the default dependency graph. No
 four-batch rerun or change to the 13 strict failures is claimed. The
 public-wheel Memcheck failure remains reproducible. No deployment.
+
+### Install the private pair through the packaged installer at 623b0479
+
+The detached build worker advanced to 623b0479. The release used the
+[private wheel pair](native_plugin_memcheck.md) and produced archive
+SHA-256 `4fb3d87e2855cf9315df0baf6271243105bbbfc69037a679d5347d21253929c1`.
+See build/cutover-ci-623b0479/ for the package, sha256, installer.log,
+damaged.log, installed.xml, memcheck.xml, vg/ and source-check.log.
+The executable digest remained 74a0072b… and all 17 native entries
+matched after installation. Pydantic 2.14.4 and pydantic-core 2.50.5+pal.2
+had the expected direct archive receipts. The source check and pip check
+passed. The general release profile still uses public resolution.
+
+The complete installer upgraded a disposable synthetic wizard root under
+a private HOME with --no-service-restart, including both channel providers,
+builtin preparation, schema checks and doctor. Pip used a local package
+directory. Browser preparation acquired Node, Playwright and Chromium.
+Doctor reported zero blockers and one optional Ollama warning. Omitting
+the private core from a second extraction failed before clearing the
+existing venv sentinel. No live service or user configuration was changed.
+
+The focused suite passed 18 tests, including packaging, both fresh-wizard
+tool configurations, reload/restart and installed legacy CLI and cross-shape
+comparisons. The two installed failure-window Memcheck tests again passed
+with zero errors and zero definite, indirect, possible or suppressed loss.
+Each had 1,050,064 reachable bytes. The independent dependency probe still
+reported 1,168 possible bytes. This packaging run does not supersede the
+four-batch evidence or close the 13 strict differential failures.

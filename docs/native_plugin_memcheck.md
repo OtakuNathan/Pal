@@ -193,3 +193,32 @@ local source URIs in the CycloneDX inventory. Builds are not byte
 reproducible. Retain the tested wheel together with its reviewed digest.
 A freshly generated hash only identifies that build and does not confer
 acceptance. The ordinary release bundle still resolves public dependencies.
+
+## Bind the tested pair to a private native bundle
+
+For the private build, use a dedicated directory with the two reviewed
+wheels. The optional build input is a set of required pip arguments. Do
+not point it at a general cache or a directory with alternative versions.
+For the tested Linux x86-64 CPython 3.13 pair, validate the files before
+building from the clean matching source.
+
+```sh
+(
+    cd "$pins" || exit 1
+    sha256sum --check <<'HASHES'
+653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc  pydantic-2.14.4-py3-none-any.whl
+7adc6fde401bfc969c938c94070aec0b4b3804a856da2462aef60e7a74a7af7b  pydantic_core-2.50.5+pal.2-cp313-cp313-manylinux_2_34_x86_64.whl
+HASHES
+) || exit 1
+PAL_NATIVE_RELEASE_BUILD="$build" PAL_NATIVE_RELEASE_WHEELS="$pins" \
+    bash scripts/build_package.sh
+```
+
+The installer checks the complete wheel inventory before touching the
+venv or service. Pip receives each wheel by path alongside Pal. The
+installer checks the resulting direct archive receipts in the destination
+interpreter before copying the executable. Missing or unexpected files
+invalidate the package. The inventory is an integrity check for a trusted
+archive. The build does not certify new input wheels, check every system
+dependency or make installation transactional. Keep an independent
+runtime backup and install to a separate prefix for acceptance.
