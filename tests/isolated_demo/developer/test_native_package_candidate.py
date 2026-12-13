@@ -254,3 +254,55 @@ def test_publication_record_failure_retains_activated_files(build, tmp_path):
     assert "Activated, final package record unavailable" in result["error"]
     assert (root / "plugins/community/demo/.pal-package.json").is_file()
     assert (root / "packages/records/plugin-demo.json").is_dir()
+
+
+def test_legacy_wheel_publication_matches_pinned_installer(build, tmp_path, legacy_root):
+    from datetime import datetime
+    from tests.test_provider_install import _write_provider_wheel
+
+    wheel_file = tmp_path / "example.whl"
+    _write_provider_wheel(wheel_file, extra_members={"pal_provider_example/__pycache__/unused.pyc": "ignored"})
+    root, oracle = tmp_path / "new", tmp_path / "old"
+    script = dedent("""
+        import contextlib, json, sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from pal.packages.service import PackageService
+        class Activation:
+            def gate(self):
+                return contextlib.nullcontext()
+            def before(self, kind, name):
+                return None
+            def after(self, kind, name, state):
+                return 'attached'
+        print(json.dumps(PackageService(Path(sys.argv[2]), activation=Activation()).install(Path(sys.argv[3]))))
+    """)
+    legacy = json.loads(subprocess.check_output(
+        [sys.executable, "-I", "-c", script, legacy_root / "src", oracle, wheel_file], text=True, timeout=20,
+    ))
+    result = publish(build, root, wheel_file, "active")
+    assert result["events"] == ["withdraw", "activate", "release"]
+    actual = result["record"]
+    receipts = []
+    for record, base in ((legacy, oracle), (actual, root)):
+        assert record.pop("updated_at") > 0
+        folder = base / "channel/providers/example"
+        assert not (folder / "__pycache__").exists()
+        assert not (folder / "METADATA").exists()
+        assert (folder / "helper.py").read_text() == "VALUE = 1\n"
+        receipt = json.loads((folder / ".pal-provider-install.json").read_text())
+        assert datetime.fromisoformat(receipt.pop("installed_at")).tzinfo is not None
+        receipts.append((receipt, json.loads((folder / ".pal-package.json").read_text())))
+    assert receipts[0] == receipts[1] and actual == legacy
+
+
+@pytest.mark.parametrize("change", [{"metadata_version": "99"}, {"extra_members": {"../outside": "bad"}}])
+def test_provider_wheel_rejection_precedes_switch(build, tmp_path, change):
+    from tests.test_provider_install import _write_provider_wheel
+
+    wheel_file = tmp_path / "example.whl"
+    _write_provider_wheel(wheel_file, **change)
+    root = tmp_path / "new"
+    result = publish(build, root, wheel_file, "active")
+    assert "error" in result and result["events"] == []
+    assert not (root / "channel/providers/example").exists()

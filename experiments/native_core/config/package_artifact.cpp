@@ -8,6 +8,7 @@
 #include <strings.h>
 #include <locale.h>
 #include <algorithm>
+#include <ctime>
 #include <memory>
 #if TOML_EXCEPTIONS || defined(__EXCEPTIONS)
 #error Package decoding requires explicit outcomes
@@ -114,14 +115,14 @@ struct Tree {
 using Reader = std::unique_ptr<archive, decltype(&archive_read_free)>;
 // Only wheel metadata is retained from a nested ZIP. Drain all members to
 // check sizes, decompression and CRC before returning a verified snapshot.
-std::variant<Files, Failure> decode_zip(std::string_view bytes, bool wheel, std::stop_token stop) {
+std::variant<Files, Failure> decode_zip(std::string_view bytes, bool wheel, std::stop_token stop, bool provider) {
   Reader reader(archive_read_new(), archive_read_free);
   if(!reader || archive_read_support_format_zip_seekable(reader.get()) != ARCHIVE_OK ||
      archive_read_open_memory(reader.get(), bytes.data(), bytes.size()) != ARCHIVE_OK)
     return Failure{"Invalid package ZIP", EINVAL};
   Files files;
   std::set<std::string> names;
-  std::size_t remaining = max_bytes;
+  std::size_t remaining = provider ? max_bytes / 2 : max_bytes;
   std::array<char, 32768> block;
   for(;;) {
     if(stop.stop_requested()) return cancelled();
@@ -141,6 +142,7 @@ std::variant<Files, Failure> decode_zip(std::string_view bytes, bool wheel, std:
     if(names.size() > max_members || size < 0 || static_cast<std::uint64_t>(size) > remaining || (folder && size))
       return Failure{"Package exceeds archive limits", EFBIG};
     if(folder) continue;
+    if(provider && files.size() >= 2048) return Failure{"Provider wheel contains too many files", EFBIG};
     bool keep = !wheel || name.ends_with(".dist-info/METADATA");
     std::string data;
     std::size_t left = static_cast<std::size_t>(size);
@@ -161,7 +163,7 @@ std::variant<Files, Failure> decode_zip(std::string_view bytes, bool wheel, std:
 }
 // Libarchive converts ZIP filenames into LC_CTYPE. Never change the
 // process locale or leave the worker with a different locale after a join.
-std::variant<Files, Failure> unpack(std::string_view bytes, bool wheel, std::stop_token stop) {
+std::variant<Files, Failure> unpack(std::string_view bytes, bool wheel, std::stop_token stop, bool provider = false) {
 #ifdef __APPLE__
   constexpr auto encoding = "UTF-8";
 #else
@@ -175,7 +177,7 @@ std::variant<Files, Failure> unpack(std::string_view bytes, bool wheel, std::sto
     ::freelocale(locale);
     return Failure{"Package UTF-8 locale selection failed", rc};
   }
-  auto result = decode_zip(bytes, wheel, stop);
+  auto result = decode_zip(bytes, wheel, stop, provider);
   if(!::uselocale(previous)) return Failure{"Package locale restoration failed", errno};
   ::freelocale(locale);
   return result;
@@ -307,5 +309,86 @@ Result archive_file(std::string path, std::stop_token stop) {
   auto decoded = unpack(bytes, false, stop);
   if(auto* error = std::get_if<Failure>(&decoded)) return std::move(*error);
   return inspect(std::get<Files>(std::move(decoded)), std::get<std::string>(std::move(sha)), {}, stop);
+}
+}
+
+namespace pal::native_v1::config::packages::artifact {
+namespace {
+std::string trim_value(std::string_view input) {
+  auto start = input.find_first_not_of(" \t\r\n");
+  if(start == input.npos) return {};
+  return std::string(input.substr(start, input.find_last_not_of(" \t\r\n") - start + 1));
+}
+}
+std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_token stop) {
+  if(stop.stop_requested()) return cancelled();
+  if(!path.ends_with(".whl") || path.find('\0') != path.npos || !ir::valid_utf8(path)) return Failure{"Invalid provider wheel path", EINVAL};
+  auto input = read_file(Descriptor(::open(path.c_str(), file_flags)), max_bytes + 16 * 1024 * 1024, stop);
+  if(auto* error = std::get_if<Failure>(&input)) return std::move(*error);
+  auto bytes = std::get<std::string>(std::move(input));
+  auto sha = digest(bytes);
+  if(auto* error = std::get_if<Failure>(&sha)) return std::move(*error);
+  auto decoded = unpack(bytes, false, stop, true);
+  if(auto* error = std::get_if<Failure>(&decoded)) return std::move(*error);
+  auto files = std::get<Files>(std::move(decoded));
+  std::string manifest, metadata;
+  for(auto const& [name, data] : files) {
+    if(name == "provider.toml" || name.ends_with("/provider.toml")) {
+      if(!manifest.empty() || name == "provider.toml" || name.ends_with(".dist-info/provider.toml"))
+        return Failure{"Expected one provider payload manifest", EINVAL};
+      manifest = name;
+    }
+    if(name.ends_with(".dist-info/METADATA")) {
+      if(!metadata.empty()) return Failure{"Expected one provider wheel METADATA", EINVAL};
+      metadata = name;
+    }
+  }
+  if(manifest.empty() || metadata.empty()) return Failure{"Missing provider manifest or wheel metadata", EINVAL};
+  auto prefix = manifest.substr(0, manifest.rfind('/') + 1);
+  auto parsed = toml::parse(std::string_view(files.find(manifest)->second));
+  if(!parsed) return Failure{"Invalid provider manifest TOML", EINVAL};
+  auto field = [&](char const* key) { return trim_value(parsed.table()[key].value<std::string>().value_or("")); };
+  auto id = field("provider_id"), version = field("version"), entry = field("entrypoint");
+  if(!package_id(id) || version.empty() || !safe_path(entry)) return Failure{"Invalid provider wheel declaration", EINVAL};
+  std::string distribution, release;
+  std::string_view text = files.find(metadata)->second;
+  while(!text.empty()) {
+    auto end = text.find('\n');
+    auto line = text.substr(0, end);
+    if(line.empty() || line == "\r") break;
+    if(line.size() >= 5 && !::strncasecmp(line.data(), "Name:", 5)) {
+      if(!distribution.empty()) return Failure{"Duplicate provider distribution", EINVAL};
+      distribution = trim_value(line.substr(5));
+    }
+    if(line.size() >= 8 && !::strncasecmp(line.data(), "Version:", 8)) {
+      if(!release.empty()) return Failure{"Duplicate provider version", EINVAL};
+      release = trim_value(line.substr(8));
+    }
+    if(end == text.npos) break;
+    text.remove_prefix(end + 1);
+  }
+  if(distribution.empty() || !ir::valid_utf8(distribution) || release != version) return Failure{"Provider wheel metadata differs from manifest", EINVAL};
+  ProviderWheel wheel{id, version, std::get<std::string>(std::move(sha)), {}};
+  for(auto& [name, data] : files) {
+    if(!name.starts_with(prefix) || name.ends_with(".pyc") || name.find("/__pycache__/") != name.npos) continue;
+    wheel.host.emplace(name.substr(prefix.size()), std::move(data));
+  }
+  if(!wheel.host.contains(entry)) return Failure{"Missing provider wheel entrypoint", EINVAL};
+  auto now = std::time(nullptr);
+  std::tm utc{};
+  char time[40]{};
+  if(now == std::time_t(-1) || !gmtime_r(&now, &utc) || !std::strftime(time, sizeof(time), "%Y-%m-%dT%H:%M:%S+00:00", &utc))
+    return Failure{"Provider receipt time unavailable", EIO};
+  ir::Json receipt = {{"schema_version", 1},
+                      {"provider_id", id},
+                      {"provider_version", version},
+                      {"distribution", distribution},
+                      {"distribution_version", release},
+                      {"wheel_filename", path.substr(path.find_last_of('/') + 1)},
+                      {"wheel_sha256", wheel.sha256},
+                      {"installed_at", time}};
+  if(ir::validate_wire_json(receipt) || !wheel.host.emplace(".pal-provider-install.json", receipt.dump(2) + "\n").second)
+    return Failure{"Invalid provider wheel receipt", EINVAL};
+  return wheel;
 }
 }

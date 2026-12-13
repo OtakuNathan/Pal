@@ -3962,3 +3962,10 @@ Existing inactive members stay inactive. A requested attachment without
 a registered runtime binding fails and reverses the publication. Discovery
 cannot assign a community package the identity of an installed builtin.
 Release the host only after pending replacement and recovery callbacks.
+
+install_package and prepare_package use the same management-only indirect
+action handler and job owner. A .palpkg supplies a verified cache for
+future preparation. A legacy channel .whl instead supplies a private host
+payload and .pal-provider-install.json alongside the common receipt.
+Legacy provider repair requires the wheel again. The provider generation
+owner must confirm attachment before reporting success for a live member.

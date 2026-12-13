@@ -14,6 +14,11 @@ struct Snapshot {
   Files files;
 };
 using Result = std::variant<Snapshot, Failure>;
+struct ProviderWheel {
+  std::string id, version, sha256;
+  Files host;
+};
+[[nodiscard]] std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_token stop);
 [[nodiscard]] Result cached(CachedArtifact);
 [[nodiscard]] Result archive_file(std::string path, std::stop_token stop = {});
 // Caller holds the runtime installation lock through cache publication.

@@ -1463,7 +1463,8 @@ def test_installed_package_prepare_publishes_and_rolls_back_through_host(plugin_
         assert (backup / "original").is_file()
 
 
-def test_installed_package_prepare_replaces_active_provider_and_restores_on_failure(plugin_inspector):
+@pytest.mark.parametrize("operation", ["install_package", "prepare_package"])
+def test_installed_package_prepare_replaces_active_provider_and_restores_on_failure(plugin_inspector, operation):
     import hashlib
     import zipfile
 
@@ -1485,6 +1486,8 @@ def test_installed_package_prepare_replaces_active_provider_and_restores_on_fail
             payload["host/revision.py"] = revision
             manifest.update(id="fixture-provider", version="1.0.0", hooks=None)
         archive = make_archive(root, provider=True, change=change)
+        if operation == "install_package":
+            return json.loads(invoke(operation, path=str(archive), wait_ms=5000))
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         cached = root / "packages/artifacts" / digest
         with zipfile.ZipFile(archive) as package:
@@ -1514,4 +1517,32 @@ def test_installed_package_prepare_replaces_active_provider_and_restores_on_fail
         assert (target / "revision.py").read_bytes() == b'revision = "updated"\n'
         assert '"attached":true' in invoke("manage_plugin", name="fixture-provider", operation="attach")
         check()
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
+@pytest.mark.parametrize("kind", ["plugin", "provider"])
+def test_installed_install_package_publishes_inactive_generation(plugin_inspector, kind):
+    from tests.isolated_demo.developer.test_native_package_artifact import make_archive
+
+    root, url, invoke, requests = plugin_inspector
+    target = root / ("plugins/community/demo" if kind == "plugin" else "channel/providers/demo")
+
+    def change(payload, manifest):
+        del payload["hooks.py"]
+        manifest["hooks"] = None
+        payload[f"host/{kind}.toml"] += b"enabled_by_default=false\n"
+
+    archive = make_archive(root, provider=kind == "provider", change=change)
+    with installed_services(root, url, "checklist", management=True):
+        for args in ({"name": "demo"}, {"path": ""}, {"path": str(archive), "kind": kind},
+                     {"path": str(archive), "wait_ms": 5001}):
+            assert "invalid_arguments" in invoke("install_package", **args)
+        assert not target.exists()
+        receipt = json.loads(invoke("install_package", path=str(archive), wait_ms=5000))
+        assert receipt["operation"] == "install" and receipt["status"] == "ready", receipt
+        assert json.loads((target / ".pal-package.json").read_text())["id"] == "demo"
+        archive.unlink()
+        repaired = json.loads(invoke("prepare_package", name="demo", kind=kind, wait_ms=5000))
+        assert repaired["status"] == "ready"
+        assert json.loads((root / f"packages/records/{kind}-demo.json").read_text())["activation"] == "installed_inactive"
         assert all(req["tools"] == requests[0]["tools"] for req in requests)

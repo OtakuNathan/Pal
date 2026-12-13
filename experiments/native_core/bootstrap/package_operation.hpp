@@ -5,12 +5,25 @@
 namespace pal::native_v1::bootstrap::package_operation {
 namespace pkg = config::packages;
 using Json = ir::Json;
-struct Prepare {
-  pkg::job::Prepare operation;
+enum class Action { prepare, install };
+struct Request {
+  pkg::job::Operation operation;
   unsigned wait;
 };
-inline std::optional<Prepare> parse_prepare(Json args) {
-  if(!args.is_object() || !args.contains("name") || !args["name"].is_string()) return {};
+inline std::optional<Request> parse(Action action, Json args) {
+  if(!args.is_object()) return {};
+  unsigned wait = 1000;
+  if(auto w = args.find("wait_ms"); w != args.end()) {
+    if(!w->is_number_integer() || *w < 0 || *w > 5000) return {};
+    wait = w->get<unsigned>();
+  }
+  if(action == Action::install) {
+    if(!args.contains("path") || !args["path"].is_string() || args.size() != (args.contains("wait_ms") ? 2u : 1u)) return {};
+    auto path = args["path"].get<std::string>();
+    if(path.empty() || path.find('\0') != path.npos || !ir::valid_utf8(path)) return {};
+    return Request{pkg::job::Install{std::move(path)}, wait};
+  }
+  if(!args.contains("name") || !args["name"].is_string()) return {};
   for(auto const& [key, value] : args.items())
     if(key != "name" && key != "kind" && key != "wait_ms") return {};
   auto name = args["name"].get<std::string>();
@@ -21,12 +34,7 @@ inline std::optional<Prepare> parse_prepare(Json args) {
     else if(*k == "provider") kind = pkg::Kind::provider;
     else if(*k != "plugin") return {};
   }
-  unsigned wait = 1000;
-  if(auto w = args.find("wait_ms"); w != args.end()) {
-    if(!w->is_number_integer() || *w < 0 || *w > 5000) return {};
-    wait = w->get<unsigned>();
-  }
-  return Prepare{{std::move(name), kind}, wait};
+  return Request{pkg::job::Prepare{std::move(name), kind}, wait};
 }
 struct Reply {
   std::string call, alias;
@@ -63,36 +71,62 @@ struct Reply {
     send(std::move(payload), {InvocationKind::complete, ir::Effect::applied});
   }
 };
-using StartPrepare = std::function<Enqueue(std::string, Prepare, package_runtime::Done)>;
-inline NativeToolSpec prepare(StartPrepare start) {
+using Start = std::function<Enqueue(std::string, Request, package_runtime::Done)>;
+inline NativeToolSpec declaration(Action action, Start start) {
+  bool install = action == Action::install;
   NativeToolSpec tool;
-  tool.definition.name = "prepare_package";
-  tool.canonical = "op_plugin_package_prepare";
+  tool.definition.name = install ? "install_package" : "prepare_package";
+  tool.canonical = install ? "op_plugin_package_install" : "op_plugin_package_prepare";
   tool.domain = "plugin";
   tool.mode = execution::Mode::indirect;
   tool.requires_plugin_management = true;
-  tool.definition.description = tool.summary = "Prepare or repair an installed package's dependencies without modifying Pal's Python environment.";
-  tool.definition.input_schema = {
-      {"type", "object"},
-      {"additionalProperties", false},
-      {"required", Json::array({"name"})},
-      {"properties",
-       {{"name", {{"type", "string"}, {"description", "Installed plugin, channel provider, or builtin plugin id; select the matching kind."}}},
-        {"kind", {{"type", "string"}, {"enum", Json::array({"plugin", "provider", "builtin"})}, {"default", "plugin"}}},
-        {"wait_ms",
-         {{"type", "integer"},
-          {"minimum", 0},
-          {"maximum", 5000},
-          {"default", 1000},
-          {"description", "Bounded completion wait, not a job deadline. Longer jobs return a handle and notification availability."}}}}}};
+  if(install) {
+    tool.definition.description = tool.summary =
+        "Install a local plugin or channel provider package, prepare its private dependencies, and activate it through its owner.";
+    tool.definition.input_schema = {
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"required", Json::array({"path"})},
+        {"properties",
+         {{"path", {{"type", "string"}, {"description", "Local .palpkg or legacy provider .whl path."}}},
+          {"wait_ms",
+           {{"type", "integer"},
+            {"minimum", 0},
+            {"maximum", 5000},
+            {"default", 1000},
+            {"description",
+             "Wait briefly for completion; a longer job returns its id and reports whether a completion event is scheduled to wake Pal for the initiating task. Does not set the job's deadline."}}}}}};
+  } else {
+    tool.definition.description = tool.summary = "Prepare or repair an installed package's dependencies without modifying Pal's Python environment.";
+    tool.definition.input_schema = {
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"required", Json::array({"name"})},
+        {"properties",
+         {{"name", {{"type", "string"}, {"description", "Installed plugin, channel provider, or builtin plugin id; select the matching kind."}}},
+          {"kind", {{"type", "string"}, {"enum", Json::array({"plugin", "provider", "builtin"})}, {"default", "plugin"}}},
+          {"wait_ms",
+           {{"type", "integer"},
+            {"minimum", 0},
+            {"maximum", 5000},
+            {"default", 1000},
+            {"description", "Bounded completion wait, not a job deadline. Longer jobs return a handle and notification availability."}}}}}};
+  }
   execution::search::Record rank;
   rank.alias = rank.lower_alias = tool.definition.name;
   rank.domain = tool.domain;
-  rank.alias_words = {"prepare", "package"};
-  rank.alias_action = rank.primary = {"prepare"};
-  rank.objects = {"package", "packages", "dependency", "dependencies"};
-  rank.vocabulary = {"package", "packages", "dependency", "dependencies", "repair"};
-  rank.purpose = {"prepare", "repair", "installed", "package", "dependencies", "without", "modifying", "pal", "python", "environment"};
+  if(install) {
+    rank.alias_words = {"install", "package"};
+    rank.alias_action = rank.primary = {"install"};
+    rank.objects = rank.vocabulary = {"package", "packages", "plugin", "plugins", "provider", "providers"};
+    rank.purpose = {"install", "local", "plugin", "channel", "provider", "package", "prepare", "private", "dependencies", "activate", "through", "owner"};
+  } else {
+    rank.alias_words = {"prepare", "package"};
+    rank.alias_action = rank.primary = {"prepare"};
+    rank.objects = {"package", "packages", "dependency", "dependencies"};
+    rank.vocabulary = {"package", "packages", "dependency", "dependencies", "repair"};
+    rank.purpose = {"prepare", "repair", "installed", "package", "dependencies", "without", "modifying", "pal", "python", "environment"};
+  }
   rank.domain_base = rank.purpose;
   rank.domain_base.insert(rank.domain_base.end(), rank.vocabulary.begin(), rank.vocabulary.end());
   tool.discovery = NativeDiscovery{
@@ -108,19 +142,25 @@ inline NativeToolSpec prepare(StartPrepare start) {
          {"paging", "supported"},
          {"retry_policy", "reconcile_first"}}},
        {"use_when",
-        "An installed plugin, channel provider, or builtin such as web_fetch has missing runtime dependencies; select its package kind. Briefly waits for completion; if a completion notice is scheduled, do not poll."},
-       {"do_not_use_when", "Installing a new artifact; use install_package."}}};
-  tool.handler = NativeToolStart{[start = std::move(start)](ToolCallRequest req, NativeToolDone done) {
-    Reply reply{std::move(req.call_id), "prepare_package", std::move(done)};
-    auto parsed = parse_prepare(std::move(req.arguments));
+        install
+            ? "A plugin or channel provider .palpkg, or legacy provider .whl, is ready to install or upgrade. The call briefly waits for completion; longer jobs report notification availability. A scheduled completion event wakes Pal to continue the initiating task; do not poll."
+            : "An installed plugin, channel provider, or builtin such as web_fetch has missing runtime dependencies; select its package kind. Briefly waits for completion; if a completion notice is scheduled, do not poll."},
+       {"do_not_use_when",
+        install ? "Only dependencies of an installed package need repair; use prepare_package." : "Installing a new artifact; use install_package."}}};
+  tool.handler = NativeToolStart{[action, alias = tool.definition.name, start = std::move(start)](ToolCallRequest req, NativeToolDone done) {
+    Reply reply{std::move(req.call_id), alias, std::move(done)};
+    auto parsed = parse(action, std::move(req.arguments));
     if(!parsed)
-      return reply.send({{"error_code", "invalid_arguments"}, {"error", "Expected a package name, valid kind and wait_ms between 0 and 5000."}},
+      return reply.send({{"error_code", "invalid_arguments"},
+                         {"error", action == Action::install ? "Expected a local package path and wait_ms between 0 and 5000."
+                                                             : "Expected a package name, valid kind and wait_ms between 0 and 5000."}},
                         {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
     auto code = start(std::move(req.turn_id), std::move(*parsed), [reply](pkg::Outcome result) { reply.complete(std::move(result)); });
     if(code != Enqueue::queued)
       reply.send({{"error_code", "package_operation_failed"},
-                  {"error", code == Enqueue::full ? "A package operation is already running; use inspect_package_status before retrying"
-                                                  : "Package preparation unavailable"}},
+                  {"error", code == Enqueue::full       ? "A package operation is already running; use inspect_package_status before retrying"
+                            : action == Action::install ? "Package installation unavailable"
+                                                        : "Package preparation unavailable"}},
                  {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::reconcile_first});
   }};
   return tool;

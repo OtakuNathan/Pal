@@ -164,6 +164,26 @@ Failure reject(Candidate value, persistence::Descriptor records, Failure failure
   return attempt.failed(std::move(failure), retain);
 }
 }
+namespace {
+Opened stage(Fence fence, std::string job, Candidate candidate, std::stop_token stop) {
+  auto files = stage_files({std::move(job), candidate.root, candidate.identity, std::move(candidate.host), candidate.record}, stop);
+  if(auto* failure = std::get_if<Failure>(&files)) return reject(std::move(candidate), std::move(fence.records), std::move(*failure));
+  return Transaction{std::move(fence), std::get<Files>(std::move(files)), std::move(candidate)};
+}
+Opened legacy_provider(Fence fence, std::string root, std::string path, std::string job, std::stop_token stop) {
+  auto result = artifact::provider_wheel(std::move(path), stop);
+  if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
+  auto wheel = std::get<artifact::ProviderWheel>(std::move(result));
+  Record identity{Kind::provider, wheel.id};
+  ir::Json record = {{"kind", "provider"},     {"id", wheel.id},      {"version", wheel.version},
+                     {"sha256", wheel.sha256}, {"status", "running"}, {"environment", nullptr}};
+  Candidate value{root, root + "/channel/providers/" + wheel.id, identity, std::move(wheel.host), std::move(record), {}};
+  Attempt attempt{{}, std::move(value), std::move(fence.records), filename(identity), stop, {}, {}};
+  if(auto error = attempt.save("install")) return std::move(*error);
+  fence.records = std::move(attempt.records);
+  return stage(std::move(fence), std::move(job), std::move(attempt.candidate), stop);
+}
+}
 Opened open(std::string root, Distribution distribution, job::Launch launch, std::stop_token stop) {
   if(!job_id(launch.id) || root.empty() || root.front() != '/') return Failure{"Invalid package submission", EINVAL};
   auto admission = acquire(root, stop);
@@ -176,15 +196,21 @@ Opened open(std::string root, Distribution distribution, job::Launch launch, std
     if(auto* ready = std::get_if<ir::Json>(&result)) return std::move(*ready);
     if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
     snapshot = artifact::cached(std::get<CachedArtifact>(std::move(result)));
-  } else if(auto* install = std::get_if<job::Install>(&launch.operation)) snapshot = artifact::admit(root, std::move(install->path), stop);
-  else return Failure{"Invalid publication operation", EINVAL};
+  } else if(auto* install = std::get_if<job::Install>(&launch.operation)) {
+    auto path = std::move(install->path);
+    if(path.starts_with("~/")) {
+      auto* home = std::getenv("HOME");
+      if(!home || *home != '/') return Failure{"Home directory unavailable", EINVAL};
+      path = std::string(home) + path.substr(1);
+    }
+    if(path.ends_with(".whl")) return legacy_provider(std::move(fence), std::move(root), std::move(path), std::move(launch.id), stop);
+    if(!path.ends_with(".palpkg")) return Failure{"Expected a .palpkg or legacy provider .whl", EINVAL};
+    snapshot = artifact::admit(root, std::move(path), stop);
+  } else return Failure{"Invalid publication operation", EINVAL};
   if(auto* failure = std::get_if<Failure>(&snapshot)) return std::move(*failure);
   auto result = prepare_candidate(std::move(distribution), root, std::get<artifact::Snapshot>(std::move(snapshot)), stop);
   if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
-  auto candidate = std::get<Candidate>(std::move(result));
-  auto files = stage_files({std::move(launch.id), root, candidate.identity, std::move(candidate.host), candidate.record}, stop);
-  if(auto* failure = std::get_if<Failure>(&files)) return reject(std::move(candidate), std::move(fence.records), std::move(*failure));
-  return Transaction{std::move(fence), std::get<Files>(std::move(files)), std::move(candidate)};
+  return stage(std::move(fence), std::move(launch.id), std::get<Candidate>(std::move(result)), stop);
 }
 Receipt Transaction::perform(Ticket ticket, Activation activation, std::stop_token stop) {
   if(ticket.job != files.job) return {ticket, Failure{"Foreign package effect", ESTALE}};

@@ -123,8 +123,8 @@ class CommonTextService final : public LoopService {
       owner->scan_catalogue_.status = "ok";
       owner->scan_catalogue_.errors = ir::Json::array();
     }
-    Enqueue prepare_package(std::string turn, package_operation::Prepare request, package_runtime::Done done,
-                            lease::access::shared_access<LocalResidentTextChannel const> channel) const {
+    Enqueue start_package(std::string turn, package_operation::Request request, package_runtime::Done done,
+                          lease::access::shared_access<LocalResidentTextChannel const> channel) const {
       if(!owner->package_jobs_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
       auto route = owner->effects_.invocation_route(turn);
       package_runtime::Notify notify;
@@ -1851,10 +1851,11 @@ public:
               package_observation::declaration([port = callback_](auto query, auto done) { port->package_status(std::move(query), std::move(done)); },
                                                [port = callback_](auto stamp, auto scope) { port->package_delivered(std::move(stamp), std::move(scope)); }));
           if(!installed_->source_root.empty())
-            tool_options.native_tools.push_back(
-                package_operation::prepare([port = callback_, target](std::string turn, package_operation::Prepare request, package_runtime::Done done) {
-                  return port->prepare_package(std::move(turn), std::move(request), std::move(done), target);
-                }));
+            for(auto action : {package_operation::Action::prepare, package_operation::Action::install})
+              tool_options.native_tools.push_back(package_operation::declaration(
+                  action, [port = callback_, target](std::string turn, package_operation::Request request, package_runtime::Done done) {
+                    return port->start_package(std::move(turn), std::move(request), std::move(done), target);
+                  }));
           tool_options.native_tools.push_back(
               plugin_rescan::declaration([port = callback_](ToolCallRequest req, NativeToolDone done) { port->scan(std::move(req), std::move(done)); }));
         }

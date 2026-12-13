@@ -24793,3 +24793,25 @@ used actual files and the installed resident.
 Community discovery alone cannot attach arbitrary code. Dynamic binding
 of new community services and newly configured endpoint types remains
 open. No online activation and no claim of cross-version factory parity.
+
+### Installed install_package and legacy wheel admission
+
+The installed management provider now exposes install_package indirectly.
+It shares the worker and generation path with prepare_package. The wheel
+reader verifies archive bounds, relative member paths, payload identity,
+entrypoint and distribution metadata before staging only the provider
+payload. The legacy and package receipts are both retained. Independent
+comparisons cover the two receipts, discovery hit and input schema.
+The live two-endpoint fixture now runs through both public actions.
+
+Private iso323 (e9044d6db6a425967763c0410dc8eff46c001794) passed 62 package
+tests, 19 installed/discovery tests with three dependency warnings and
+eight native CTests (iso323/candidate.log, iso323/prep.log, test323.log).
+The independent directory audit still exits 1 (iso323/owners.json).
+There are 17 domains and 98 entries against 19 and 111 on 27874658.
+The 13 outstanding actions are seven channel, four memory, inspect_failure
+and uninstall_plugin. The man_tool rename and recall_memory description
+also differ. Directory counts do not establish activation parity.
+The legacy wheel test supplies controlled activation replies. An installed
+provider must have a usable binding for live activation. Unregistered
+enabled packages still roll back. No deployment.
