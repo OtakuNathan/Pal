@@ -29,10 +29,13 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=True)
     demo = args.demo.resolve()
     env = {**os.environ, "TMPDIR": str(output)}
+    cases = [(script, wire) for script, wire in CASES if not args.case or script in args.case]
+    if args.case and set(args.case) - {script for script, _ in cases}:
+        parser.error("unknown scenario filter")
+    summary = output / "observable-summary.json"
+    summary.write_text("[]")
     results = []
-    for script, wire in CASES:
-        if args.case and script not in args.case:
-            continue
+    for script, wire in cases:
         mode = "measure" if script == "long_history" else "differential"
         result = subprocess.run([str(demo), mode, script, wire], env=env,
                                 text=True, capture_output=True, timeout=180)
@@ -49,8 +52,12 @@ def main() -> int:
         row = {"script": script, "wire": wire, "strict_code": result.returncode,
                "code": observed.returncode, "run": str(root), "out": observed.stdout, "err": observed.stderr}
         results.append(row)
-        print(f"{script}/{wire}: {'MATCH' if row['code']==0 else 'DIFFERENCE'}", flush=True)
-        (output / "observable-summary.json").write_text(json.dumps(results, indent=2))
+        summary.write_text(json.dumps(results, indent=2))
+        verdict = {0: "MATCH", 1: "DIFFERENCE"}.get(observed.returncode)
+        if not verdict or observed.stdout.splitlines()[:1] != [f"observable projection: {verdict}"]:
+            print(f"{script}/{wire}: INVALID EVIDENCE (see {summary})", flush=True)
+            return 2
+        print(f"{script}/{wire}: {verdict}", flush=True)
     return int(any(row["code"] != 0 for row in results))
 
 
