@@ -24744,3 +24744,27 @@ bytes reachable (switch312-vg.log). The macOS branch was not exercised.
 The filesystem fixture and activation reducer run independently. Binding
 the live owner, keeping the install lock through the final receipt and
 testing end-to-end recovery are outstanding. No live deployment.
+
+### FF package publication continuation
+
+The transaction now holds the same install fence from archive admission
+or cached resolution through final storage and owner release. One FF
+worker slot moves exclusive Lease access between the resident and libuv.
+The resident dispatches owner requests from PackageSwitchPhase. A ready
+acknowledgement needs no additional worker admission. The fixture checks
+lock contention in each owner callback, foreign receipts, prior attachment,
+withdrawal refusal, cancellation on both sides of publication, cleanup and
+restore failures and a deliberately obstructed final record. Fresh and
+cached plugin and provider results match the pinned Python package service
+with controlled owner replies, including on-disk receipt bytes.
+
+Private iso318 (9a6eb9a7e0a3ced1dd512959a3c67b3a8271ae5c) passed 59
+package tests with three dependency warnings and eight CTests
+(iso318/candidate.log, test318.log). Unsuppressed Memcheck initially
+reported 1,184 direct and 6,558 indirect bytes lost in OpenSSL worker
+state (iso316/worker-vg.log). After OPENSSL_thread_stop at the end of
+the libuv work callback, two runs with an actual wheel and verification
+hook reported zero errors, zero lost bytes and 200 reachable bytes
+(iso316/worker317-vg.log, iso318/worker-vg.log). These reports cover the
+standalone driver, excluding exec children. The fixture substitutes the
+generation host. Live registration and public action parity remain open.

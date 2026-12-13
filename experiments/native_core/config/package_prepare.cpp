@@ -1,4 +1,4 @@
-#include "package_prepare.hpp"
+#include "package_transaction.hpp"
 #include "package_storage.hpp"
 #include "../persistence/io.hpp"
 #include "../security/archive_redaction.hpp"
@@ -66,8 +66,7 @@ Outcome builtin(int dir, std::string root, std::string name, PreparePorts ports,
   return record;
 }
 }
-Preparation prepare(std::string root, job::Prepare request, PreparePorts ports, std::stop_token stop) {
-  if(!package_id(request.name)) return Failure{"Invalid package id", EINVAL};
+publication::Admission publication::acquire(std::string root, std::stop_token stop) {
   if(root.empty() || root.find('\0') != root.npos) return Failure{"Invalid runtime root", EINVAL};
   if(stop.stop_requested()) return cancelled();
   Descriptor base(::open(root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
@@ -85,7 +84,11 @@ Preparation prepare(std::string root, job::Prepare request, PreparePorts ports, 
   }
   auto records = persistence::open_child(packages.value.get(), "records", true);
   if(!records.failure.ok()) return Failure{"Package records unavailable", records.failure.system};
-  auto dir = records.value.get();
+  return Fence{std::move(lock), std::move(records.value)};
+}
+publication::Resolution publication::resolve(int dir, std::string root, job::Prepare request, PreparePorts ports, std::stop_token stop) {
+  if(!package_id(request.name)) return Failure{"Invalid package id", EINVAL};
+  if(stop.stop_requested()) return cancelled();
   if(request.kind != Kind::builtin) {
     bool plugin = request.kind == Kind::plugin;
     if(!plugin && request.kind != Kind::provider) return Failure{"Unknown package kind", EINVAL};
@@ -103,12 +106,24 @@ Preparation prepare(std::string root, job::Prepare request, PreparePorts ports, 
       if(!record.contains("artifact") || !record["artifact"].is_string() || record["artifact"] == "")
         return Failure{"Legacy provider has no cached package artifact; reinstall its .whl with install_package"};
       if(!record.contains("sha256") || !record["sha256"].is_string()) return Failure{"Invalid cached package digest"};
-      if(!ports.reinstall) return Failure{"Cached package installer unavailable", ENOSYS};
-      if(stop.stop_requested()) return cancelled();
-      return terminal(ports.reinstall(
-          {{request.kind, std::move(request.name)}, std::move(root), record["artifact"].get<std::string>(), record["sha256"].get<std::string>(), stop}));
+      return CachedArtifact{
+          {request.kind, std::move(request.name)}, std::move(root), record["artifact"].get<std::string>(), record["sha256"].get<std::string>(), stop};
     }
   }
-  return terminal(builtin(dir, std::move(root), std::move(request.name), std::move(ports), stop));
+  auto result = builtin(dir, std::move(root), std::move(request.name), std::move(ports), stop);
+  if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
+  return std::get<Json>(std::move(result));
+}
+Preparation prepare(std::string root, job::Prepare request, PreparePorts ports, std::stop_token stop) {
+  auto gate = publication::acquire(root, stop);
+  if(auto* failure = std::get_if<Failure>(&gate)) return std::move(*failure);
+  if(std::holds_alternative<InstallBusy>(gate)) return InstallBusy{};
+  auto reinstall = std::move(ports.reinstall);
+  auto resolved = publication::resolve(std::get<publication::Fence>(gate).records.get(), std::move(root), std::move(request), std::move(ports), stop);
+  if(auto* failure = std::get_if<Failure>(&resolved)) return std::move(*failure);
+  if(auto* result = std::get_if<Json>(&resolved)) return std::move(*result);
+  if(!reinstall) return Failure{"Cached package installer unavailable", ENOSYS};
+  if(stop.stop_requested()) return cancelled();
+  return terminal(reinstall(std::get<CachedArtifact>(std::move(resolved))));
 }
 }

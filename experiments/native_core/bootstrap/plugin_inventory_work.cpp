@@ -1,7 +1,9 @@
+#include "package_publication.hpp"
 #include "plugin_inventory_work.hpp"
 #include "package_job_work.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
+#include <openssl/crypto.h>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native plugin inventory work requires explicit outcomes
 #endif
@@ -53,6 +55,8 @@ template <class Work> class Awaitable final : public flux_foundry::fast_awaitabl
   static void work(uv_work_t* request) noexcept {
     auto* self = static_cast<Awaitable*>(request->data);
     self->result_.emplace(self->input_->apply());
+    // libuv pool threads may outlive process-wide OpenSSL teardown.
+    OPENSSL_thread_stop();
   }
   static void joined(uv_work_t* request, int status) noexcept {
     auto* self = static_cast<Awaitable*>(request->data);
@@ -136,5 +140,11 @@ Enqueue submit_write(uv_loop_s& loop, Port<config::packages::job::Stored> port, 
                           done(job::Stored{id, revision, job::Publication::absent, config::packages::Failure{"package persistence submission failed", *error}});
                         else done(std::get<job::Stored>(std::move(result)));
                       });
+}
+}
+namespace pal::native_v1::bootstrap::package_publication {
+Enqueue submit(uv_loop_s& loop, lane::Port<Work::Result> port, Work work, std::function<void(Joined)> done) noexcept {
+  if(!done) return Enqueue::invalid;
+  return lane::run<Work>({lease::access::make_rw(loop), std::move(work)}, std::move(port), std::move(done));
 }
 }

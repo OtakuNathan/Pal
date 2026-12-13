@@ -1,3 +1,4 @@
+#include "package_publication.hpp"
 #include "package_files.hpp"
 #include "package_switch.hpp"
 #include "package_observation.hpp"
@@ -185,6 +186,93 @@ static void check(std::string root, std::string id, bool failure, bool bound, bo
 namespace rt = pal::native_v1::bootstrap::package_runtime;
 using namespace pal::native_v1;
 namespace pc = pal::native_v1::bootstrap::package_completion;
+namespace flow = bootstrap::package_publication;
+struct ActivationHarness {
+  std::string root, mode;
+  uv_thread_t thread = uv_thread_self();
+  mutable uv_loop_t loop{};
+  mutable std::stop_source stop;
+  mutable std::optional<pkg::Preparation> result;
+  mutable std::vector<std::string> events;
+  mutable flow::ChangedDone duplicate;
+  mutable unsigned reports{};
+  void gated() const {
+    auto current = uv_thread_self();
+    assert(uv_thread_equal(&current, &thread));
+    assert(std::holds_alternative<pkg::InstallBusy>(publication::acquire(root, {})));
+  }
+  Enqueue change(flow::Change req, flow::ChangedDone done) const {
+    gated();
+    using S = publication::Effect;
+    auto target = root + (req.identity.kind == pkg::Kind::provider ? "/channel/providers/" : "/plugins/community/") + req.identity.id;
+    if(req.ticket.effect == S::Withdraw) {
+      events.push_back("withdraw");
+      duplicate = done;
+      if(mode == "stop") stop.request_stop();
+      if(mode == "refuse") return Enqueue::full;
+      done(publication::Membership{fs::exists(target), mode == "active"});
+    } else if(req.ticket.effect == S::Activate) {
+      events.push_back("activate");
+      assert(fs::exists(target + "/.pal-package.json"));
+      duplicate(publication::Membership{});
+      if(mode == "late") stop.request_stop();
+      if(mode == "record") {
+        auto record = root + "/packages/records/plugin-demo.json";
+        std::error_code ec;
+        fs::rename(record, record + ".prior", ec);
+        assert(!ec && fs::create_directory(record, ec));
+      }
+      if(mode == "failure" || mode == "cleanup" || mode == "restore") done(pkg::Failure{"attach failed", EIO});
+      else done(req.prior.attach_after_scan(mode != "disabled") ? publication::Activation::attached : publication::Activation::installed_inactive);
+    } else if(req.ticket.effect == S::Cleanup) {
+      events.push_back("cleanup");
+      assert(fs::exists(target + "/.pal-package.json"));
+      if(mode == "cleanup") done(pkg::Failure{"cleanup failed", EBUSY});
+      else done(publication::Success{});
+    } else {
+      assert(req.ticket.effect == S::Restore);
+      events.push_back("restore");
+      assert(fs::exists(target) == req.prior.existed);
+      if(mode == "restore") done(pkg::Failure{"restore failed", EINVAL});
+      else done(publication::Success{});
+    }
+    return Enqueue::queued;
+  }
+};
+static void publish_test(std::string root, pkg::Distribution host, std::string archive, std::string mode) {
+  ActivationHarness h{root, mode};
+  assert(!uv_loop_init(&h.loop));
+  auto env = lease::access::make_ro(std::as_const(h));
+  flow::Flow service({[env](auto slot, auto work, auto done) { return flow::submit(env->loop, std::move(slot), std::move(work), std::move(done)); },
+                      [env](auto request, auto done) { return env->change(std::move(request), std::move(done)); },
+                      [env](auto job) {
+                        env->gated();
+                        assert(job == std::string(32, 'c'));
+                        env->events.push_back("release");
+                      },
+                      [env](auto error) {
+                        assert(error.system == ESTALE);
+                        ++env->reports;
+                      }});
+  pkg::job::Operation op = Install{archive};
+  if(archive == "plugin" || archive == "provider") op = Prepare{"demo", archive == "plugin" ? pkg::Kind::plugin : pkg::Kind::provider};
+  flow::Open open{root, host, {std::string(32, 'c'), op, 100}};
+  auto finish = [env](pkg::Preparation result) {
+    assert(!env->result);
+    assert(std::holds_alternative<publication::Fence>(publication::acquire(env->root, {})));
+    env->result.emplace(std::move(result));
+  };
+  assert(service.start(open, h.stop.get_token(), finish) == Enqueue::queued);
+  assert(service.start(open, {}, finish) == Enqueue::full);
+  assert(!h.result && service.busy());
+  assert(!uv_run(&h.loop, UV_RUN_DEFAULT));
+  assert(!service.busy() && h.result && !uv_loop_close(&h.loop));
+  assert(h.reports == std::count(h.events.begin(), h.events.end(), "activate"));
+  Json reply = {{"events", h.events}};
+  if(auto* error = std::get_if<pkg::Failure>(&*h.result)) reply["error"] = error->diagnostic;
+  else reply["record"] = std::get<Json>(std::move(*h.result));
+  std::cout << reply.dump() << '\n';
+}
 struct Harness {
   std::string root;
   mutable uv_loop_t loop{};
@@ -562,6 +650,10 @@ static Json notice_test() {
   return {{"id", observed->message.message_id}, {"text", text}, {"kind", observed->message.semantic_kind}, {"origin", observed->origin.turn}};
 }
 int main(int argc, char** argv) {
+  if(argc == 7 && std::string_view(argv[1]) == "publish") {
+    publish_test(argv[2], {argv[3], argv[4]}, argv[5], argv[6]);
+    return 0;
+  }
   if(argc == 6 && std::string_view(argv[1]) == "candidate") {
     auto archive = pkg::artifact::admit(argv[2], argv[5]);
     Json receipt;

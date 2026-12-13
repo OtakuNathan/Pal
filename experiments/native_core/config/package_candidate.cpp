@@ -1,4 +1,4 @@
-#include "package_candidate.hpp"
+#include "package_transaction.hpp"
 #include "package_storage.hpp"
 #include "../persistence/io.hpp"
 #include "../security/archive_redaction.hpp"
@@ -43,9 +43,9 @@ struct Attempt {
     if(auto failure = storage::publish(records.get(), filename, record.dump(), false)) return std::move(failure->failure);
     return {};
   }
-  Failure failed(Failure failure) {
+  Failure failed(Failure failure, bool retain = false) {
     auto& record = candidate.record;
-    if(candidate.environment) {
+    if(candidate.environment && !retain) {
       std::error_code ec;
       fs::remove_all(candidate.environment->root, ec);
       if(ec) failure = {failure.diagnostic + "; candidate environment cleanup failed", ec.value()};
@@ -152,5 +152,70 @@ CandidateResult prepare_candidate(Distribution host, std::string root, artifact:
   for(auto& [path, bytes] : snapshot.files)
     if(path.starts_with("host/")) attempt.candidate.host.emplace(path.substr(5), std::move(bytes));
   return attempt.run();
+}
+}
+
+namespace pal::native_v1::config::packages::publication {
+namespace {
+std::string filename(Record identity) { return (identity.kind == Kind::plugin ? "plugin-" : "provider-") + identity.id + ".json"; }
+Failure reject(Candidate value, persistence::Descriptor records, Failure failure, bool retain = false) {
+  auto name = filename(value.identity);
+  Attempt attempt{{}, std::move(value), std::move(records), std::move(name), {}, {}, {}};
+  return attempt.failed(std::move(failure), retain);
+}
+}
+Opened open(std::string root, Distribution distribution, job::Launch launch, std::stop_token stop) {
+  if(!job_id(launch.id) || root.empty() || root.front() != '/') return Failure{"Invalid package submission", EINVAL};
+  auto admission = acquire(root, stop);
+  if(auto* error = std::get_if<Failure>(&admission)) return std::move(*error);
+  if(std::holds_alternative<InstallBusy>(admission)) return InstallBusy{};
+  auto fence = std::get<Fence>(std::move(admission));
+  artifact::Result snapshot;
+  if(auto* prepare = std::get_if<job::Prepare>(&launch.operation)) {
+    auto result = resolve(fence.records.get(), root, std::move(*prepare), distribution_ports(distribution), stop);
+    if(auto* ready = std::get_if<ir::Json>(&result)) return std::move(*ready);
+    if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
+    snapshot = artifact::cached(std::get<CachedArtifact>(std::move(result)));
+  } else if(auto* install = std::get_if<job::Install>(&launch.operation)) snapshot = artifact::admit(root, std::move(install->path), stop);
+  else return Failure{"Invalid publication operation", EINVAL};
+  if(auto* failure = std::get_if<Failure>(&snapshot)) return std::move(*failure);
+  auto result = prepare_candidate(std::move(distribution), root, std::get<artifact::Snapshot>(std::move(snapshot)), stop);
+  if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
+  auto candidate = std::get<Candidate>(std::move(result));
+  auto files = stage_files({std::move(launch.id), root, candidate.identity, std::move(candidate.host), candidate.record}, stop);
+  if(auto* failure = std::get_if<Failure>(&files)) return reject(std::move(candidate), std::move(fence.records), std::move(*failure));
+  return Transaction{std::move(fence), std::get<Files>(std::move(files)), std::move(candidate)};
+}
+Receipt Transaction::perform(Ticket ticket, Activation activation, std::stop_token stop) {
+  if(ticket.job != files.job) return {ticket, Failure{"Foreign package effect", ESTALE}};
+  if(ticket.effect == Effect::Publish && stop.stop_requested()) return {ticket, cancelled()};
+  if(ticket.effect != Effect::Record) return files.exchange(std::move(ticket));
+  // Cancellation after publication cannot undo a confirmed activation.
+  auto record = candidate.record;
+  record["activation"] = activation == Activation::attached ? "attached" : "installed_inactive";
+  record["stage"] = "complete";
+  record["status"] = "ready";
+  record["updated_at"] = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  if(ir::validate_wire_json(record)) return {ticket, Failure{"Invalid final package receipt", EINVAL}};
+  if(auto error = storage::publish(fence.records.get(), filename(candidate.identity), record.dump(), false)) {
+    auto failure = std::move(error->failure);
+    failure.diagnostic =
+        std::string(error->visible ? "Activated, final package record durability uncertain: " : "Activated, final package record unavailable: ") +
+        failure.diagnostic;
+    return {ticket, std::move(failure)};
+  }
+  candidate.record = std::move(record);
+  return {ticket, Success{}};
+}
+Outcome Transaction::finish(Closed closed) {
+  if(closed.confirmed() && candidate.record.value("status", "") == "ready") return std::move(candidate.record);
+  if(closed.issues.empty()) return Failure{"Missing package publication receipt", EPROTO};
+  auto failure = std::move(closed.issues.front().failure);
+  for(size_t i = 1; i < closed.issues.size(); ++i) failure.diagnostic += "; " + closed.issues[i].failure.diagnostic;
+  if(closed.activated) return failure;
+  if(!closed.installed) {
+    if(auto error = files.discard_candidate()) failure.diagnostic += "; " + error->diagnostic;
+  } else failure.diagnostic += "; installed files retained";
+  return reject(std::move(candidate), std::move(fence.records), std::move(failure), closed.installed);
 }
 }

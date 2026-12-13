@@ -156,3 +156,101 @@ def test_prepublication_matches_legacy(build, legacy_root, tmp_path, provider):
         assert receipt.pop("updated_at") > 0
         receipt["artifact"] = str(Path(receipt["artifact"]).relative_to(runtime))
     assert actual == expected
+
+
+def publish(build, root, source, mode):
+    root.mkdir(exist_ok=True)
+    raw = subprocess.check_output(
+        [build / "native_package_job_driver", "publish", root, sys.executable,
+         _installed_source(), source, mode], text=True, timeout=30,
+    )
+    return json.loads(raw)
+
+
+def host_archive(tmp_path, provider=False):
+    def host(payload, manifest):
+        del payload["hooks.py"]
+        manifest["hooks"] = None
+    return make_archive(tmp_path, provider=provider, change=host)
+
+
+@pytest.mark.parametrize("kind", ["plugin", "provider"])
+def test_publication_and_cached_reinstall_match_legacy(build, legacy_root, tmp_path, kind):
+    archive = host_archive(tmp_path, kind == "provider")
+    root, oracle = tmp_path / "new", tmp_path / "old"
+    script = dedent("""
+        import contextlib, json, sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from pal.packages.service import PackageService
+        class Activation:
+            def gate(self):
+                return contextlib.nullcontext()
+            def before(self, kind, name):
+                return None
+            def after(self, kind, name, state):
+                return "installed_inactive"
+        service = PackageService(Path(sys.argv[2]), activation=Activation())
+        print(json.dumps([service.install(Path(sys.argv[3])), service.prepare('demo', kind=sys.argv[4])]))
+    """)
+    expected = json.loads(subprocess.check_output(
+        [sys.executable, "-I", "-c", script, legacy_root / "src", oracle, archive, kind], text=True, timeout=30,
+    ))
+    target = Path("plugins/community/demo" if kind == "plugin" else "channel/providers/demo")
+    for source, mode, legacy in zip((archive, kind), ("disabled", "inactive"), expected, strict=True):
+        result = publish(build, root, source, mode)
+        assert result["events"] == ["withdraw", "activate", "release"]
+        record = result["record"]
+        assert record == json.loads((root / f"packages/records/{kind}-demo.json").read_text())
+        for data, base in ((record, root), (legacy, oracle)):
+            assert data.pop("updated_at") > 0
+            data["artifact"] = str(Path(data["artifact"]).relative_to(base))
+        assert record == legacy
+        assert (root / target / ".pal-package.json").read_bytes() == (oracle / target / ".pal-package.json").read_bytes()
+    assert publish(build, root, kind, "active")["record"]["activation"] == "attached"
+
+
+@pytest.mark.parametrize("prior", [True, False])
+@pytest.mark.parametrize("mode", ["refuse", "failure", "cleanup", "restore", "stop", "late"])
+def test_publication_failure_and_cancellation(build, tmp_path, prior, mode):
+    archive = host_archive(tmp_path)
+    root = tmp_path / "runtime"
+    target = root / "plugins/community/demo"
+    if prior:
+        target.mkdir(parents=True)
+        (target / "original").touch()
+    result = publish(build, root, archive, mode)
+    record = json.loads((root / "packages/records/plugin-demo.json").read_text())
+    if mode == "late":
+        assert result["record"] == record and record["status"] == "ready"
+        assert record["activation"] == ("installed_inactive" if prior else "attached")
+    else:
+        assert result["error"] == record["error"] and record["status"] == "failed"
+    retained = mode in ("cleanup", "late")
+    assert (target / ".pal-package.json").exists() == retained
+    assert (target / "original").exists() == (prior and not retained)
+    backups = list((root / "packages/previous/plugin/demo").iterdir())
+    assert len(backups) == int(prior and retained)
+    if backups:
+        assert (backups[0] / "original").is_file()
+    effects = ["withdraw"]
+    if mode not in ("refuse", "stop"):
+        effects.append("activate")
+        if mode != "late":
+            effects.append("cleanup")
+    if mode in ("failure", "restore", "stop"):
+        effects.append("restore")
+    assert result["events"] == [*effects, "release"]
+    if mode == "cleanup":
+        assert "cleanup failed" in result["error"] and "installed files retained" in result["error"]
+    if mode == "restore":
+        assert "restore failed" in result["error"]
+
+
+def test_publication_record_failure_retains_activated_files(build, tmp_path):
+    root = tmp_path / "runtime"
+    result = publish(build, root, host_archive(tmp_path), "record")
+    assert result["events"] == ["withdraw", "activate", "release"]
+    assert "Activated, final package record unavailable" in result["error"]
+    assert (root / "plugins/community/demo/.pal-package.json").is_file()
+    assert (root / "packages/records/plugin-demo.json").is_dir()

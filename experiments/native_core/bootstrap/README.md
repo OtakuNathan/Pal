@@ -3943,3 +3943,13 @@ without clobbering a concurrent creation. Revert checks the pinned
 directory identities before reversing the operation. Only discard a
 candidate still in the private slot. These checks assume cooperating
 writers hold the installation lock throughout the switch.
+
+package_publication::Flow coordinates a single job on the resident loop.
+The caller keeps Flow alive through the completion callback. The FF slot
+delivers an opened package, an effect receipt or a final outcome. Each
+worker access ends before the next owner request. The generation port
+returns the previous membership on withdrawal, an activation outcome
+after scan and a cleanup or recovery receipt on failure. Release is keyed
+by job and may follow a failed admission. A caller must only release a
+gate held by that job. Use the publication path for both Install and
+cached Prepare. Builtins return directly after their own durable write.
