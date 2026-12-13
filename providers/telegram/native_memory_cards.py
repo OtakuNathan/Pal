@@ -16,7 +16,9 @@ from typing import Any, Literal, TYPE_CHECKING, cast
 from pal.channel.native_physical_queue import CacheNoticeShow, NativeInteraction, valid_cache_projection
 from pal.shared.agent_io import ChannelDeliveryError, ResponseHandle
 
-from .endpoint import _safe_int
+from .endpoint import (
+    _deliver_interaction_segment, _safe_int, _telegram_interaction_target_is_stale, _telegram_text_segments,
+)
 
 if TYPE_CHECKING:
     from .native_physical import NativeTelegramEndpoint
@@ -175,6 +177,7 @@ class Card:
     prompts: dict[int, str] = field(default_factory=dict)
     selectable: bool = True
     publication_unknown: bool = False
+    inline: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +310,14 @@ class MemoryCards:
 
         scope = scope_of(handle)
         key = (scope, projection.identity)
+        limit = min(max(int(endpoint.endpoint.send_policy.get("max_message_chars") or 4096), 1), 4096)
+        panels = ("model_menu", "model_switch_confirmation", "control_panel")
+        segments = []
+        if (projection.kind in panels and sum(map(len, projection.rows)) <= 96
+                and len(projection.details.encode("utf-16-le")) // 2 <= limit):
+            segments = _telegram_text_segments(projection.details, limit=limit)
+        inline = len(segments) == 1
+        edit_id = None
         retired = [key]
         if projection.kind in ("model_switch_confirmation", "reset_confirmation", "model_menu", "control_panel"):
             related = (("model_switch_confirmation", "model_menu", "control_panel", "reset_confirmation")
@@ -321,14 +332,15 @@ class MemoryCards:
             if previous is not None:
                 previous.selectable = False
                 for message_id in previous.keyboards:
+                    if inline and previous.inline and edit_id is None:
+                        edit_id = message_id
+                        continue
                     await endpoint.application.bot.edit_message_reply_markup(chat_id=scope[0], message_id=message_id, reply_markup=None)
         if projection.mode != "resolve" and len(self._cards) >= _MAX_CARDS:
             raise _bad()
         kwargs: dict[str, Any] = {"chat_id": scope[0]}
         if scope[1] is not None:
             kwargs["message_thread_id"] = scope[1]
-        limit = min(max(int(endpoint.endpoint.send_policy.get("max_message_chars") or 4096), 1), 4096)
-
         task = projection.kind in _TASK_KINDS
 
         async def send_details(text: str) -> None:
@@ -346,7 +358,7 @@ class MemoryCards:
         if projection.kind == "bunshin_architecture_review" and projection.mode == "open":
             digest = hashlib.sha256(projection.details.encode()).hexdigest()
             delivered = endpoint._delivered_details.get((endpoint._typing_key(handle), digest))
-        if not delivered:
+        if not delivered and not inline:
             await send_details(projection.details)
         if projection.mode == "resolve":
             return
@@ -355,6 +367,38 @@ class MemoryCards:
         mapping: dict[str, str] = {}
 
         async def send_keyboard() -> None:
+            if inline:
+                # Only change layout. Callback authority stays with the exact
+                # tokens and rows published by the resident.
+                layout = rows
+                if projection.kind == "model_menu" and rows[-1][0].text == "Back to models":
+                    choices = [row[0] for row in rows[:-1]]
+                    layout = [choices[i:i + 3] for i in range(0, len(choices), 3)] + [rows[-1]]
+                markup = InlineKeyboardMarkup(layout)
+                if edit_id is not None:
+                    try:
+                        await _deliver_interaction_segment(
+                            endpoint.application.bot.edit_message_text, segments[0],
+                            dict(chat_id=scope[0], message_id=edit_id, reply_markup=markup),
+                        )
+                    except Exception as error:
+                        # An unknown outcome must never cause a second send.
+                        from telegram.error import BadRequest
+                        if not isinstance(error, BadRequest) or not _telegram_interaction_target_is_stale(error):
+                            raise
+                    else:
+                        card.inline = True
+                        card.keyboards[edit_id] = dict(mapping)
+                        return
+                sent = await _deliver_interaction_segment(
+                    endpoint.application.bot.send_message, segments[0], dict(kwargs, reply_markup=markup),
+                )
+                message_id = _safe_int(sent.message_id)
+                if message_id is None or message_id <= 0:
+                    raise _bad()
+                card.inline = True
+                card.keyboards[message_id] = dict(mapping)
+                return
             sent = await endpoint.application.bot.send_message(**kwargs, text="Bunshin actions" if task else "Memory review actions" if projection.kind == "memory_candidate_approval" else "Reset confirmation" if projection.kind == "reset_confirmation" else "Model selection" if projection.kind == "model_menu" else "Pal Control Panel" if projection.kind == "control_panel" else "Model switch confirmation",
                                                                        reply_markup=InlineKeyboardMarkup(rows))
             message_id = _safe_int(getattr(sent, "message_id", None))
@@ -373,7 +417,10 @@ class MemoryCards:
                 if opaque in mapping:
                     raise _bad()
                 mapping[opaque] = item.token
-                rendered.append(InlineKeyboardButton(text=item.label, callback_data=opaque))
+                label = item.label
+                if projection.kind == "model_menu" and label.startswith("[active] "):
+                    label = "> " + label.removeprefix("[active] ")
+                rendered.append(InlineKeyboardButton(text=label, callback_data=opaque))
             rows.append(rendered)
         if rows:
             await send_keyboard()

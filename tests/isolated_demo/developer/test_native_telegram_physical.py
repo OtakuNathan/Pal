@@ -22,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.20"
+VERSION = "0.3.21"
 
 
 def _endpoint_row(db, *, retain=False):
@@ -161,7 +161,7 @@ def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     assert result.returncode == 0, (messages, result.stderr)
     assert not [item for item in messages if item["event"] == "telegram_fixture_mismatch"], messages
-    sends = [item["text"].replace("\\", "") for item in messages if item["event"] == "telegram_send"]
+    sends = [item["text"].replace("\\", "") for item in messages if item["event"] in ("telegram_send", "telegram_keyboard")]
     assert len(sends) == 11, sends
     assert "/model" in sends[0] and "/think [<level>]" in sends[0] and "/btw <question>" in sends[0]
     menu, = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
@@ -213,10 +213,11 @@ def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, prov
     sends = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
     assert any("no_confirmation" in item for item in sends), sends
     assert sum("Active model: mirror-offline" in item for item in sends) == 1
-    assert any("Target thinking level: high" in item for item in sends)
+    assert any("Target thinking level: high" in item["text"] for item in records if item["event"] == "telegram_keyboard")
     keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
     assert len(keyboards) == 2 and all(item["labels"] == ["Confirm switch"] for item in keyboards)
-    assert any(item["event"] == "telegram_keyboard_revoked" and item["message_id"] == keyboards[0]["message_id"] for item in records)
+    assert keyboards[0]["message_id"] == keyboards[1]["message_id"]
+    assert [e["message_id"] for e in records if e["event"] == "telegram_edit"] == [keyboards[0]["message_id"]]
     assert len(seen) == 1 and seen[0]["reasoning_effort"] == "high"
     assert "ordinary after exact card confirmation" in json.dumps(seen[0])
     assert "model_switch_" not in json.dumps(seen[0])
@@ -240,6 +241,12 @@ def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
     assert result.returncode == 0, (records, result.stderr)
     callbacks = [item["text"] for item in records if item["event"] == "telegram_menu_callback"]
     assert len(callbacks) == 12, callbacks
+    keyboards = [e for e in records if e["event"] == "telegram_keyboard"]
+    assert len(keyboards) == 7 and len({e["message_id"] for e in keyboards}) == 1
+    edits = [e for e in records if e["event"] == "telegram_edit"]
+    assert len(edits) == 6 and edits[-1]["widths"] == [3, 1]
+    assert "Available models:" in keyboards[0]["text"]
+    assert keyboards[0]["labels"][0] == "> fixture-offline"
     assert all("unavailable" in callbacks[i] for i in (1, 2, 4, 8, 11)), callbacks
     assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 9, 10)), callbacks
     messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
@@ -991,3 +998,34 @@ def register_native_tools(register, root, set_approval_policy):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+def test_model_card_replacement_only_resends_on_proven_stale_target(deleted):
+    from telegram.error import BadRequest
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    cards = module.MemoryCards()
+    bot = SimpleNamespace(
+        send_message=AsyncMock(side_effect=[SimpleNamespace(message_id=41), SimpleNamespace(message_id=42)]),
+        edit_message_text=AsyncMock(side_effect=BadRequest("Message to edit not found") if deleted else TimeoutError()),
+    )
+    endpoint = SimpleNamespace(application=SimpleNamespace(bot=bot), endpoint=SimpleNamespace(send_policy={}))
+    handle = ResponseHandle("tg", {"user_id": 200, "chat_id": 100, "thread_id": 7})
+
+    async def emit(identity):
+        projection = module.Projection("open", "model_menu", identity, identity, "Choose",
+                                       ((module.Button("Choice", identity),),), ())
+        await cards.render(endpoint, handle, projection)
+
+    asyncio.run(emit("model_menu_first"))
+    first = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    if deleted:
+        asyncio.run(emit("model_menu_second"))
+        assert bot.send_message.await_count == 2
+        assert bot.send_message.await_args.kwargs["message_thread_id"] == 7
+    else:
+        with pytest.raises(TimeoutError):
+            asyncio.run(emit("model_menu_second"))
+        assert bot.send_message.await_count == 1
+    assert bot.edit_message_text.await_count == 1
+    assert cards.callback((100, 7, 200), 41, first) is None

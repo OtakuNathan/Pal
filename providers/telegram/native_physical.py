@@ -29,7 +29,7 @@ from .native_approvals import ApprovalCards, PREFIX
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.20"
+_VERSION = "0.3.21"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024

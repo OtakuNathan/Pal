@@ -76,6 +76,11 @@ class Bot:
         identity = self.next_message
         self.next_message += 1
         if isinstance(markup, InlineKeyboardMarkup):
+            if (os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "model-menu-card"
+                    and not getattr(self, "_slow_menu_seen", False)):
+                self._slow_menu_seen = True
+                # A healthy keyboard may take longer than the old native watchdog.
+                await asyncio.sleep(5.4)
             if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-fallback-dismiss":
                 assert "There is no eligible cache anchor to renew" in kwargs["text"].replace("\\", ""), kwargs["text"]
             elif os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-paid-failed":
@@ -83,7 +88,9 @@ class Bot:
             elif os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-paid-reasoning":
                 assert "The provider removed replayed reasoning" in kwargs["text"].replace("\\", ""), kwargs["text"]
             buttons = {button.text: button.callback_data for row in markup.keyboard for button in row}
-            _event("telegram_keyboard", message_id=identity, labels=list(buttons))
+            if any(token.startswith(("mm1:", "cp1:", "mc1:")) for token in buttons.values()):
+                self.app.cards.put_nowait(("text", identity, kwargs["text"]))
+            _event("telegram_keyboard", message_id=identity, labels=list(buttons), text=kwargs["text"])
             self.app.cards.put_nowait(("keyboard", identity, buttons))
         elif isinstance(markup, ForceReply):
             _event("telegram_prompt", message_id=identity)
@@ -103,6 +110,15 @@ class Bot:
         if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card") or mode.startswith("cache-owner-")):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
+
+    async def edit_message_text(self, *, chat_id, message_id, text, reply_markup, parse_mode=None):
+        assert chat_id == 100 and parse_mode in (None, "MarkdownV2")
+        buttons = {button.text: button.callback_data for row in reply_markup.keyboard for button in row}
+        _event("telegram_edit", message_id=message_id, widths=[len(row) for row in reply_markup.keyboard])
+        _event("telegram_keyboard", message_id=message_id, labels=list(buttons), text=text)
+        self.app.cards.put_nowait(("text", message_id, text))
+        self.app.cards.put_nowait(("keyboard", message_id, buttons))
+        return SimpleNamespace(message_id=message_id)
 
     async def edit_message_reply_markup(self, *, chat_id, message_id, reply_markup):
         assert chat_id == 100 and reply_markup is None
@@ -389,7 +405,7 @@ class App:
                                         message=msg, answer=answer, data=token)
                 await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
 
-            model_labels = ["[active] fixture-offline", "mirror-offline"]
+            model_labels = ["> fixture-offline", "mirror-offline"]
             level_labels = ["off", "low", "high", "Back to models"]
             await emit("/model", 20)
             stale_id, stale = await card("Available models:", model_labels)
@@ -573,7 +589,7 @@ class App:
             await emit("/control", 21)
             identity, buttons = await card("Pal controls:", labels)
             await click(identity, buttons["Model"])
-            await card("Available models:", ["[active] fixture-offline"])
+            await card("Available models:", ["> fixture-offline"])
             await emit("/control", 22)
             identity, buttons = await card("Pal controls:", labels)
             await click(identity, buttons["Log"])
