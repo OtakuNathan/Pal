@@ -6,6 +6,8 @@
 namespace pal::native_v1::bootstrap::channel_observation {
 enum class Query { state, list };
 using Observe = std::function<channel::HubObservation()>;
+using ObserveEndpoint = std::function<channel::HubObservation(std::string)>;
+[[nodiscard]] NativeToolSpec endpoint_declaration(ObserveEndpoint, std::string root);
 using ir::Json;
 namespace cfg = channel::configuration;
 

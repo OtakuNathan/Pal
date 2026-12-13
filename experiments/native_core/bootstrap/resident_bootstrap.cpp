@@ -1858,6 +1858,8 @@ public:
         events = std::move(scope.events);
         tool_options.facet = std::move(scope.facet);
         if(installed) {
+          tool_options.native_tools.push_back(
+              channel_observation::endpoint_declaration([target](std::string name) { return target->channel_inventory(std::move(name)); }, root_));
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));

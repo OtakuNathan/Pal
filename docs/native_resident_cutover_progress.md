@@ -24916,3 +24916,23 @@ Five channel actions, four memory actions, the read_tool to man_tool
 rename and the recall_memory description still differ. Inventory tests
 do not establish per-endpoint diagnostics, management or delivery parity.
 No deployment.
+
+### Published channel endpoint details
+
+inspect_channel_endpoint now takes a detached observation of one published
+hub, including live local transport facts. Durable metadata is read on FF
+for that identity only. The slot holds a read lease and releases it before
+destroying the listener. The existing Jacquard lifecycle remains authoritative.
+External physical providers still need an observation contract for auth,
+health and backlog. Those sections are marked unavailable in this build.
+
+The installed iso340 CLI and build IDs matched. The independent legacy
+process comparison checked exact search contracts and both socket_default
+and null details after checking paths and removing timestamps and display
+titles. All 17 installed channel tests passed including detach and reattach,
+stale identity, malformed durable state, missing provider sections and
+invalid arguments. Twelve native CTests passed. Memcheck reported no
+lost bytes or errors for native_local_hub_driver (iso340/hub-vg.log).
+The directory audit is still red with 103/111 entries in 19 domains.
+Channel management, credentials and both send operations, four memory
+actions, the man_tool rename and recall_memory text remain. No deployment.

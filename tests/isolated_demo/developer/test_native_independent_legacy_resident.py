@@ -869,10 +869,13 @@ def test_independent_installed_channel_inventory(legacy_root):
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
     cli = Path(prefix).resolve() / "bin/pal"
-    names = ("inspect_channel_state", "list_channel_endpoints")
+    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint")
+    calls = ({"name": names[0]}, {"name": names[1]},
+             {"name": names[2], "args": {"name": "socket_default"}},
+             {"name": names[2], "args": {"name": "null"}})
 
     def observe(binary):
-        fixture = OperatorProvider(discovery_queries=tuple({"name": name} for name in names), discovery_tool="call_tool")
+        fixture = OperatorProvider(discovery_queries=calls, discovery_tool="call_tool")
         try:
             with tempfile.TemporaryDirectory(prefix="pal-channels-") as tmp:
                 root = Path(tmp) / "r"
@@ -887,7 +890,16 @@ def test_independent_installed_channel_inventory(legacy_root):
                 listing = json.loads(results["call_search_1"].removeprefix("Channel endpoints:\n"))
                 assert state["diagnostics"].pop("observed_at")
                 assert [row["channel_kind"] for row in listing["items"]] == ["null", "socket"]
-                return state, listing
+                details = []
+                for index in (2, 3):
+                    row = json.loads(results[f"call_search_{index}"].removeprefix("Channel endpoint:\n"))
+                    assert row["diagnostics"].pop("observed_at")
+                    assert row["endpoint_id"] == calls[index]["args"]["name"]
+                    if index == 2:
+                        for obj, key in ((row, "binding_key"), (row["auth"], "socket_path"), (row["health"], "socket_path")):
+                            assert obj.pop(key) == str(root / "pal.sock")
+                    details.append(row)
+                return state, listing, details
         finally:
             fixture.close()
 

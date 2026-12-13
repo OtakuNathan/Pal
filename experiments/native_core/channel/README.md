@@ -480,3 +480,15 @@ that still carries visible rows. A provider default route only proves a
 destination is available. Until a physical provider reports pairing
 separately, external pairing is null with a partial diagnostic. Socket
 and discard providers have explicit local pairing semantics.
+
+inspect_channel_endpoint selects exactly one published identity on the
+channel loop. A local socket slot retains a read Lease into its owned
+transport. The lease is dropped before physical retirement. The detached
+detail includes the socket's public path, listener state, session count
+and queued input and output counts. The null sink has no ingress or
+transport queue. Neither endpoint uses a separate hub retention buffer.
+External endpoints retain their actual lifecycle facts. Until their
+physical adapters publish section-specific observations the auth, health
+and backlog sections are explicitly unavailable. A durable read failure
+marks only the configuration section unavailable. Inspection performs
+no probe, reconnect, user delivery or lifecycle transition.

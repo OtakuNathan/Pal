@@ -29,11 +29,24 @@ struct HubDirectoryReceipt {
   std::optional<HubDirectoryRow> row{};
   bool created = false;
 };
-// Public inspection facts never include bindings, reply targets or provider settings.
+// Only an explicitly requested local endpoint exposes its public socket path.
+struct SocketObservation {
+  std::string path;
+  std::size_t sessions{}, inbox{}, outbox{};
+  bool listening{};
+};
+struct EndpointDetails {
+  HubSnapshot lifecycle;
+  std::uint64_t epoch{};
+  std::optional<SocketObservation> socket{};
+  bool diagnostic_present{};
+};
+// The inventory never carries provider settings or reply targets.
 struct EndpointObservation {
   std::string id, provider, kind;
   bool attached{}, published{}, has_destination{};
   std::optional<bool> paired{};
+  std::optional<EndpointDetails> details{};
 };
 struct HubObservation {
   HubCode code;

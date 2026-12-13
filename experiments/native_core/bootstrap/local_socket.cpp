@@ -646,6 +646,16 @@ public:
   bool output_pending() const noexcept {
     return std::ranges::any_of(peers_, [](auto const& peer) { return peer && peer->outbox.pending(); });
   }
+  channel::SocketObservation observe() const {
+    auto reading = phase_.state() == S::Reading || phase_.state() == S::Paused;
+    channel::SocketObservation value{path_, 0, buffered_messages(), 0, reading && initialized_ && path_owned_};
+    for(auto const& peer : peers_)
+      if(peer) {
+        ++value.sessions;
+        if(peer->outbox.pending()) ++value.outbox;
+      }
+    return value;
+  }
   LocalDeliveryAdmission enqueue(Peer& peer, HumanReplyRoute route, std::string id, std::vector<Json> frames, WireBatch joined = {}) {
     auto packed = encode_batch(profile_, std::move(id), std::move(frames));
     if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route};
@@ -1078,6 +1088,7 @@ class SocketHumanTransport final : public HumanPhysicalTransport {
   LocalFramedSocket transport_;
 
 public:
+  channel::SocketObservation observe() const { return transport_.observe(); }
   SocketHumanTransport(uv_loop_t* loop, std::size_t index) : transport_(loop, SocketProfile::human, index) {}
   bool start(std::string root, std::optional<std::string> binding) noexcept override { return transport_.start(std::move(root), std::move(binding)); }
   bool interaction_capable() const noexcept override { return true; }
@@ -1135,6 +1146,7 @@ class LocalHumanSocket::Impl {
   struct Slot {
     channel::PhysicalHubMount hub;
     std::unique_ptr<HumanPhysicalTransport> transport;
+    std::optional<lease::access::shared_access<SocketHumanTransport const>> socket_reader;
     struct OutputCredit {
       std::size_t preview = 0, terminal = 0;
     };
@@ -1286,7 +1298,11 @@ class LocalHumanSocket::Impl {
     auto binding = configured ? std::optional<std::string>(configured->binding) : std::nullopt;
     auto identity = configured ? channel::HubIdentity{std::move(configured->endpoint), "socket", "socket", std::move(configured->binding)}
                                : channel::HubIdentity{"pal:local-human", "local-socket", "local", "pal.sock"};
-    return add(std::move(root), std::move(identity), std::move(binding), std::make_unique<SocketHumanTransport>(loop_, slots_.size()));
+    auto socket = std::make_unique<SocketHumanTransport>(loop_, slots_.size());
+    auto reader = lease::access::make_ro(std::as_const(*socket));
+    if(auto error = add(std::move(root), std::move(identity), std::move(binding), std::move(socket))) return error;
+    slots_.back()->socket_reader.emplace(std::move(reader));
+    return {};
   }
 
 public:
@@ -1614,7 +1630,10 @@ public:
       // Keep the logical HubMount receipts for inspection, but all
       // physical vtables and language references must be destroyed
       // before the factory is permitted to retire/unload its image.
-      for(auto& slot : slots_) slot->transport.reset();
+      for(auto& slot : slots_) {
+        slot->socket_reader.reset();
+        slot->transport.reset();
+      }
       if(!external_factory_->port->retire(!result.failure) && !result.failure) result.failure = LocalHubFailure{LocalHubStage::transport_cleanup};
       factory_retired_ = result;
     }
@@ -1690,7 +1709,7 @@ channel::HubDirectoryView LocalHumanSocket::hub_view() const {
   if(!impl_->on_owner()) return {channel::HubCode::foreign_owner};
   return impl_->directory_.borrow_ro()->list(true);
 }
-channel::HubObservation LocalHumanSocket::channel_inventory() const {
+channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) const {
   using C = channel::HubCode;
   if(!impl_->on_owner()) return {C::foreign_owner};
   if(impl_->factory_retired_ || impl_->transport_fault_) return {C::unavailable};
@@ -1700,7 +1719,9 @@ channel::HubObservation LocalHumanSocket::channel_inventory() const {
   for(auto& row : view.rows) {
     const auto state = row.lifecycle.value;
     auto& id = row.identity;
+    if(!detail.empty() && (id.endpoint != detail || !state.published)) continue;
     if(row.lifecycle.code != C::ok) return {row.lifecycle.code};
+    if(row.lifecycle.ticket) return {C::busy};
     bool attached = state.transport && state.state == channel::HubState::Attached;
     channel::EndpointObservation item{id.endpoint, id.provider, id.kind, attached, state.published};
     if(id.kind == "socket" || id.kind == "null") {
@@ -1710,6 +1731,14 @@ channel::HubObservation LocalHumanSocket::channel_inventory() const {
       auto slot = std::ranges::find_if(impl_->slots_, [&](auto const& candidate) { return candidate->hub.endpoint() == id.endpoint; });
       if(slot == impl_->slots_.end() || !(*slot)->transport) return {C::stale};
       item.has_destination = (*slot)->transport->task_default().has_value();
+    }
+    if(!detail.empty()) {
+      item.details.emplace(channel::EndpointDetails{state, row.lifecycle.epoch, {}, !row.diagnostic.empty()});
+      if(id.kind == "socket") {
+        auto slot = std::ranges::find_if(impl_->slots_, [&](auto const& candidate) { return candidate->hub.endpoint() == id.endpoint; });
+        if(slot == impl_->slots_.end() || !(*slot)->socket_reader || !(*slot)->transport) return {C::stale};
+        item.details->socket = (*(*slot)->socket_reader)->observe();
+      }
     }
     result.rows.push_back(std::move(item));
   }

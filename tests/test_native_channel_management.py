@@ -388,17 +388,29 @@ def test_installed_channel_inventory_tracks_publication_and_storage(plugin_inspe
         assert names() == ["null", "fixture-socket"]
         assert "invalid_arguments" in invoke("inspect_channel_state", name="null")
         assert "invalid_arguments" in invoke("list_channel_endpoints", limit=1)
+        for args in ({}, {"name": ""}, {"name": "　"}, {"name": True}, {"name": "null", "extra": 1}):
+            assert "invalid_arguments" in invoke("inspect_channel_endpoint", **args)
+        assert "unknown_target" in invoke("inspect_channel_endpoint", name="absent")
+        first = json.loads(invoke("inspect_channel_endpoint", name=" null "))
+        assert first["health"]["delivery_mode"] == "discard" and not first["auth"]["requires_auth"]
         assert '"status":"ok"' in invoke("manage_plugin", name="null_channel", operation="detach")
         state = json.loads(invoke("inspect_channel_state"))
         assert state["endpoint_count"] == 2 and state["published_endpoint_count"] == state["attached_count"] == 1
         assert names() == ["fixture-socket"]
+        assert "unknown_target" in invoke("inspect_channel_endpoint", name="null")
         assert '"status":"ok"' in invoke("manage_plugin", name="null_channel", operation="attach")
         assert names() == ["null", "fixture-socket"]
+        second = json.loads(invoke("inspect_channel_endpoint", name="null"))
+        assert second["endpoint_hub"]["transition_epoch"] > first["endpoint_hub"]["transition_epoch"]
         with sqlite3.connect(root / "pal.sqlite3") as db:
             db.execute("UPDATE channel_endpoints SET enabled=7 WHERE endpoint_id='fixture-socket'")
         try:
             state = json.loads(invoke("inspect_channel_state"))
             assert state["health"]["status"] == "degraded" and set(state["state_errors"]) == {"fixture-socket"}
+            detail = json.loads(invoke("inspect_channel_endpoint", name="fixture-socket"))
+            assert detail["health"]["healthy"] and detail["diagnostics"]["partial"]
+            assert "durable_config" in detail["diagnostics"]["unavailable_sections"]
+            assert not json.loads(invoke("inspect_channel_endpoint", name="null"))["diagnostics"]["partial"]
             error = invoke("list_channel_endpoints")
             assert "channel_state_read_failed" in error and "fixture-socket" in error
         finally:
@@ -417,6 +429,10 @@ def test_installed_channel_inventory_does_not_guess_pairing(plugin_inspector):
             "first": "pairing_unavailable", "second": "pairing_unavailable",
         }
         assert "binding-first" not in str(listing) and "binding-second" not in str(listing)
+        detail = json.loads(invoke("inspect_channel_endpoint", name="first"))
+        assert "binding-first" not in str(detail)
+        assert detail["diagnostics"]["partial"] and detail["endpoint_hub"]["transport_present"]
+        assert all(detail[section]["inspection_status"] == "unavailable" for section in ("health", "auth", "backlog"))
         assert [row["name"] for row in listing["items"] if row["paired"] is None] == ["first", "second"]
         assert '"status":"ok"' in invoke("manage_plugin", name="fixture-provider", operation="detach")
         with sqlite3.connect(root / "pal.sqlite3") as db:
