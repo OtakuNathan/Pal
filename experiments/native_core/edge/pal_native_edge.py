@@ -267,7 +267,7 @@ class Session:
     _gate_seen: dict[str, int] = field(default_factory=dict)
     _armed: list[_ArmedFault] = field(default_factory=list)
     _tool_transport_lost: bool = False
-    _causes: dict[str, Any] = field(default_factory=dict)
+    _causes: dict[str, tuple[str | None, int | None, Any]] = field(default_factory=dict)
     _evidence_ok: bool = True
     _evidence_error: str = ""
     _frame_cursor: Iterator[Mapping[str, Any]] | None = None
@@ -284,7 +284,7 @@ class Session:
 
     # ------------------------------------------------------------------ evidence
 
-    def _emit(self, lane: str, write) -> Any:
+    def _emit(self, lane: str, turn: str | None, generation: int | None, write) -> Any:
         """Write one observation; a writer error never changes an effect outcome."""
         if not self._evidence_ok:
             return None
@@ -294,19 +294,22 @@ class Session:
             self._evidence_ok = False
             self._evidence_error = f"{lane}: {error}"
             return None
-        self._causes[f"last_{lane}"] = record
+        # One bounded slot per lane. A later turn may skip a lane entirely.
+        self._causes[lane] = (turn, generation, record)
         return record
 
-    def _causes_for(self, *lanes: str) -> tuple:
-        found = {self._causes[f"last_{lane}"] for lane in lanes if f"last_{lane}" in self._causes}
-        return tuple(sorted(found))
+    def _causes_for(self, turn: str, generation: int, *lanes: str) -> tuple:
+        return tuple(sorted(
+            record for lane, (owner, epoch, record) in self._causes.items()
+            if lane in lanes and owner == turn and epoch == generation
+        ))
 
     def _subject(self, turn: str, generation: int, round_number: int | None) -> tuple:
         return (turn, generation, round_number)
 
     def _history(self, turn: str | None, generation: int | None, boundary: str) -> None:
         self._emit(
-            "history",
+            "history", turn, generation,
             lambda: self.writer.history(
                 (turn, generation, None),
                 boundary,
@@ -327,7 +330,7 @@ class Session:
         fenced: bool,
     ) -> None:
         self._emit(
-            "closure",
+            "closure", turn, generation,
             lambda: self.writer.closure(
                 self._subject(turn, generation, None),
                 exit_kind,
@@ -336,7 +339,7 @@ class Session:
                 fault,
                 extent,
                 fenced,
-                self._causes_for("resident", "tool", "outbox", "delivery"),
+                self._causes_for(turn, generation, "resident", "tool", "outbox", "delivery"),
             ),
         )
 
@@ -532,11 +535,11 @@ class Session:
         if not self._evidence_ok:
             return
         fields = json.loads(fields_json)
-        if not isinstance(fields, list):
+        if not isinstance(fields, list) or len(fields) != 7:
             self._evidence_ok = False
-            self._evidence_error = "resident projection is not a JSON array"
+            self._evidence_error = "resident projection requires a seven-field JSON array"
             return
-        self._emit("resident", lambda: self.writer.resident(fields, ()))
+        self._emit("resident", fields[0], fields[1], lambda: self.writer.resident(fields, ()))
 
     def checkpoint_json(self, reason: str) -> str:
         """Observed clean-shutdown point; never a fabricated saved event."""
@@ -687,7 +690,7 @@ class Session:
             raise SessionFault("schema", "applied", f"generation evidence is missing {missing}")
         handle = self._register(str(draft["handle"]), generation, "draft")
         self._emit(
-            "provider",
+            "provider", turn, generation,
             lambda: self.writer.provider(
                 self._subject(turn, generation, round_number),
                 draft["body"],
@@ -752,10 +755,10 @@ class Session:
         # Invoke's boundary is "named call issued for execution".
         self._progress = "crossed"
         issued = self._emit(
-            "tool",
+            "tool", turn, generation,
             lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "issue", call_id, str(name), arguments,
-                self._causes_for("provider"),
+                self._causes_for(turn, generation, "provider"),
             ),
         )
         if revoked == "revoked":
@@ -767,7 +770,7 @@ class Session:
                 "message": f"tool {name} was refused at the authority check",
             }, False)
             ordered.pop(0)
-            self._emit("tool", lambda: self.writer.tool(
+            self._emit("tool", turn, generation, lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "fault", call_id,
                 str(name), {"stage": "authority_check", "fault": revoked},
                 (issued,) if issued else ()))
@@ -780,7 +783,7 @@ class Session:
             self._tool_transport_lost = True
             self.ports.record_result(turn, call_id, str(name), {"outcome": "uncertain"}, False)
             ordered.pop(0)
-            self._emit("tool", lambda: self.writer.tool(
+            self._emit("tool", turn, generation, lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "fault", call_id,
                 str(name), {"stage": "tool_after_issue", "fault": "transport"},
                 (issued,) if issued else ()))
@@ -792,7 +795,7 @@ class Session:
         self.ports.record_result(turn, call_id, str(name), value, ok)
         ordered.pop(0)
         self._emit(
-            "tool",
+            "tool", turn, generation,
             lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "result" if ok else "fault",
                 call_id, str(name), value, (issued,) if issued else (),
@@ -865,11 +868,11 @@ class Session:
         if rejection in ("outbox_rejected", "revoked"):
             # This is the local decision, before creating a receipt or a delivery slot.
             self._emit(
-                "outbox",
+                "outbox", turn, generation,
                 lambda: self.writer.outbox(
                     self._subject(turn, generation, round_number),
                     "rejected", None, {"binding": opening_binding, "reason": rejection}, body,
-                    self._causes_for("provider", "tool"),
+                    self._causes_for(turn, generation, "provider", "tool"),
                 ),
             )
             return {"status": "ok", "delivery_rejected": "local outbox rejected the reply"}
@@ -881,14 +884,14 @@ class Session:
         fixture_reply_id = f"reply:{self._reply_seq + 1}"
         self._bind_delivery(reply_id, fixture_reply_id)
         accepted = self._emit(
-            "outbox",
+            "outbox", turn, generation,
             lambda: self.writer.outbox(
                 self._subject(turn, generation, round_number),
                 "accepted",
                 reply_id,
                 {"binding": opening_binding},
                 body,
-                self._causes_for("provider", "tool"),
+                self._causes_for(turn, generation, "provider", "tool"),
             ),
         )
         response = self._transport_response(fixture_reply_id)
@@ -911,7 +914,7 @@ class Session:
         # failed local settlement: the outbox receipt above stays as observed.
         self.ports.dispatch_delivery(reply_id, {"stage": stage, "detail": detail})
         self._emit(
-            "delivery",
+            "delivery", turn, generation,
             lambda: self.writer.delivery(
                 self._subject(turn, generation, round_number), stage, reply_id, detail,
                 (accepted,) if accepted else (),

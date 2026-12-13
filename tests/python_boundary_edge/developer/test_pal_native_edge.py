@@ -412,6 +412,35 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(ports.results, [("call:1", False)])
         self.assertIn("tool", writer.lanes())
 
+    def test_reply_and_close_causes_span_rounds_only_within_the_same_turn_and_generation(self):
+        for turn, generation in (("turn:1", 1), ("turn:2", 1), ("turn:1", 2), ("turn:2", 2)):
+            with self.subTest(turn=turn, generation=generation):
+                session, ports, writer, _ = make_session({
+                    "provider_frames": [
+                        {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+                    ],
+                    "tool_responses": [
+                        {"incarnation": 1, "call_id": "call:1", "outcome": "return", "value": {}}
+                    ],
+                })
+                ports.accepted = {"kind": "batch", "handle": "100", "calls": ["call:1"], "mid_text": None}
+                drafted = call(session, "generate", "turn:1", 1, 1, 1)
+                call(session, "accept", "turn:1", 1, 2, 1, drafted["draft"])
+                issued = call(session, "invoke", "turn:1", 1, 3, 1, "100", "call:1")
+                self.assertTrue(issued["tool_ok"])
+                session.observe_resident(json.dumps(["turn:1", 1, 1, "result_recorded", "invoke", 3, ["call:1", True]]))
+                session._register("300", generation)
+                self.assertEqual(call(session, "reply", turn, generation, 4, 2, "300", "terminal")["status"], "ok")
+                call(session, "close_turn", turn, generation, 5, "completed", "done")
+                causes = {lane: payload[-1] for lane, payload in writer.records}
+                same = (turn, generation) == ("turn:1", 1)
+                self.assertEqual(causes["outbox"], ((1, "provider", 1), (1, "tool", 3)) if same else ())
+                self.assertEqual(causes["delivery"], ((1, "outbox", 5),))
+                expected = {(1, "outbox", 5), (1, "delivery", 6)}
+                if same:
+                    expected.update({(1, "resident", 4), (1, "tool", 3)})
+                self.assertCountEqual(causes["closure"], expected)
+
     def test_revoked_capability_never_runs_the_body(self):
         streams = {
             "provider_frames": [

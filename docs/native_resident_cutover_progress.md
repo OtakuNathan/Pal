@@ -25335,3 +25335,30 @@ private dependency build passed both cases without suppressions and passed
 42 focused Pal checks at 19d406c3. The no-Pal subprocess still has 1,168
 possible bytes. No production dependency changed. The published dependency
 gate stays red.
+
+### Stage 6 — keep offline evidence links within their owning turn
+
+The demo session kept one last observation per lane. In stale_teardown,
+turn 2 used no tool but its outbox and closure both cited turn 1 tool
+record 4. Retain the bounded lane slots and match both turn and generation
+before linking them. Results from earlier rounds of the same turn remain
+available. This change affects the offline evidence feed only.
+
+Rebuilt the checkout demo and replayed 13 cases with independent 27874658.
+The previous capture had two cross-turn links among 353 native links. The
+new capture has 351 links and none cross subjects. The focused suite passed
+77 cases including same-turn reuse, generation rollover and receipt mutations.
+
+Run the additional diagnostic from the workspace with
+`python -m tests.isolated_demo.developer.audit_legacy_receipts <matrix-dir>`.
+It rejects the earlier a85286c2 capture at stale_teardown. It checked
+83 provider submissions and their paired Generate marks, 284 tool records,
+10 outbox decisions, 9 delivery receipts and 13 closures in
+`build/cutover-ci-64fa13d6/observable`. The single stop_before_accept
+Generate completion was cancelled/applied on native and ok on legacy.
+Both issued the request. The diagnostic requires this precise distinction.
+
+Neither original verdict changed. Strict traces still differ in internal
+events and links. All 13 observed projections still differ at the system
+prompt and prefix. The receipt diagnostic covers this pinned offline
+matrix only and cannot establish production or arbitrary trace parity.
