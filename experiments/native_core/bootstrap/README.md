@@ -3317,6 +3317,21 @@ failure. The standalone lifecycle driver supplies controlled backends.
 The public mutation routes await real package executors and the resident
 event source.
 
+The worker-side prepare operation in `config/package_prepare.cpp` holds
+the same package installation lock as the legacy installer. Only
+`InstallBusy` is eligible for a scheduled retry before admission. A
+hook returning EWOULDBLOCK has already run and must not be replayed.
+Storage separates raw internal records from redacted inventory. An
+absent plugin record permits builtin lookup. Invalid records, removal
+markers and missing provider records fail before builtin lookup.
+
+The distribution port takes the installed pal/plugins_builtin directory.
+Runtime manifests cannot supply installation entrypoints. The bounded
+TOML reader verifies package identity. Each hook runs only after its
+stage is durable. Missing hooks produce explicit skipped receipts. The
+hook process and cached artifact installer have separate typed ports.
+These ports and lock retry scheduling still need production bindings.
+
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the
 last published predecessor, stages a private file and synchronizes the

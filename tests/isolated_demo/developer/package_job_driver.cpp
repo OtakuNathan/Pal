@@ -1,3 +1,4 @@
+#include "package_prepare.hpp"
 #include "package_runtime.hpp"
 #include <uv.h>
 #include <cassert>
@@ -176,11 +177,105 @@ static void runtime_test(std::string root) {
   h.complete = {};
   assert(uv_loop_close(&h.loop) == 0);
 }
-int main() {
+static void prepare_test(std::string root) {
+  using K = pkg::Kind;
+  pkg::DistributionRoot distribution{root + "/distribution"};
+  std::error_code ec;
+  assert(fs::create_directories(distribution.path + "/skill", ec) && !ec);
+  auto manifest = distribution.path + "/skill/plugin.toml";
+  assert(::symlink("/dev/null", manifest.c_str()) == 0);
+  assert(std::get<pkg::Failure>(pkg::distribution_manifest(distribution, "skill")).system == ELOOP);
+  assert(::unlink(manifest.c_str()) == 0);
+  for(auto bytes : {"[broken", "plugin_id='wrong'\nversion='1'", "plugin_id='skill'\nversion='1'\ninstallation=3"}) {
+    std::ofstream(manifest) << bytes;
+    assert(std::holds_alternative<pkg::Failure>(pkg::distribution_manifest(distribution, "skill")));
+  }
+  std::ofstream(manifest) << "plugin_id='skill'\nversion='1.0.0'";
+  unsigned resolutions = 0;
+  pkg::PreparePorts ports;
+  ports.builtin = [&](std::string name) {
+    ++resolutions;
+    assert(name == "skill");
+    return pkg::distribution_manifest(distribution, std::move(name));
+  };
+  auto run = [&](K kind = K::plugin) { return pkg::prepare(root, {"skill", kind}, ports); };
+  auto record = [&]() {
+    auto result = pkg::inspect(root, pkg::Record{K::builtin, "skill"});
+    return std::get<Json>(result)["items"].at(0);
+  };
+  assert(std::holds_alternative<pkg::Failure>(pkg::prepare(root, {"../skill", K::builtin}, ports)));
+  assert(std::get<pkg::Failure>(run(K::provider)).system == ENOENT && !resolutions);
+  auto initial = std::get<Json>(run());
+  assert(record() == initial && resolutions == 1);
+  auto path = root + "/packages/records/plugin-skill.json";
+  for(auto bytes : {"bad", R"({"status":"uninstalling"})", R"({"status":"cleanup_failed"})", R"({"status":"uninstalled"})", "{}"}) {
+    std::ofstream(path) << bytes;
+    assert(std::holds_alternative<pkg::Failure>(run()) && resolutions == 1);
+  }
+  assert(::unlink(path.c_str()) == 0 && ::symlink("absent", path.c_str()) == 0);
+  assert(std::get<pkg::Failure>(run()).system == ELOOP && resolutions == 1);
+  assert(::unlink(path.c_str()) == 0);
+  std::ofstream(path) << R"({"artifact":"/cached","sha256":"abc"})";
+  ports.reinstall = [&](pkg::CachedArtifact artifact) {
+    assert(artifact.target.id == "skill" && artifact.target.kind == K::plugin && artifact.path == "/cached" && artifact.sha256 == "abc");
+    return Json{{"cached", true}};
+  };
+  assert(std::get<Json>(run())["cached"] == true && resolutions == 1);
+  ports.builtin = [](std::string) { return pkg::BuiltinManifest{"2", "hooks", "wrong"}; };
+  assert(std::holds_alternative<pkg::Failure>(run(K::builtin)) && record() == initial);
+  ports.builtin = [](std::string) { return pkg::BuiltinManifest{"2", "hooks", "pal.install.v1"}; };
+  std::vector<std::string> stages;
+  ports.hook = [&](pkg::HookRequest request) -> pkg::Outcome {
+    assert(request.module == "hooks" && request.root == root);
+    auto current = record();
+    assert(current["stage"] == request.stage && current["status"] == "running");
+    assert(std::holds_alternative<pkg::InstallBusy>(run(K::builtin)));
+    stages.push_back(request.stage);
+    if(request.stage == "prepare") return pkg::Failure{"dependency missing", ENOENT};
+    return Json{{"ok", true}};
+  };
+  assert(std::get<pkg::Failure>(run(K::builtin)).system == ENOENT);
+  assert((stages == std::vector<std::string>{"check", "prepare"}));
+  auto failed = record();
+  assert(failed["status"] == "failed" && failed["stage"] == "prepare" && failed["error"] == "dependency missing" && failed["check_result"]["ok"] == true);
+  std::stop_source source;
+  ports.hook = [&](pkg::HookRequest) {
+    source.request_stop();
+    return Json{{"ok", true}};
+  };
+  assert(std::get<pkg::Failure>(pkg::prepare(root, {"skill", K::builtin}, ports, source.get_token())).system == ECANCELED);
+  assert(record()["status"] == "failed");
+  ports.hook = [](pkg::HookRequest) { return Json{{"ok", 1}}; };
+  assert(std::holds_alternative<pkg::Failure>(run(K::builtin)) && record()["status"] == "failed");
+  ports.hook = [](pkg::HookRequest) { return pkg::Failure{"hook already started", EWOULDBLOCK}; };
+  assert(std::get<pkg::Failure>(run(K::builtin)).system == EWOULDBLOCK && record()["status"] == "failed");
+  ports.hook = [](pkg::HookRequest) { return Json{{"ok", false}, {"error", "not ready"}}; };
+  assert(std::get<pkg::Failure>(run(K::builtin)).diagnostic.find("not ready") != std::string::npos);
+  ports.hook = [](pkg::HookRequest) { return Json{{"ok", true}, {"payload", std::string(1024 * 1024, 'z')}}; };
+  assert(std::get<pkg::Failure>(run(K::builtin)).system == EFBIG && record()["status"] == "failed");
+  ports.hook = [](pkg::HookRequest request) { return Json{{"ok", true}, {"called", request.stage}}; };
+  auto ready = std::get<Json>(run(K::builtin));
+  assert(ready == record() && ready["verify_result"]["called"] == "verify" && ready["status"] == "ready" && !ready.contains("error"));
+}
+int main(int argc, char** argv) {
   char path[] = "/tmp/pal-pkg-XXXXXX";
   auto* directory = mkdtemp(path);
   assert(directory);
   std::string root = directory;
+  if(argc == 3 && std::string_view(argv[1]) == "prepare") {
+    pkg::PreparePorts ports;
+    ports.builtin = [source = pkg::DistributionRoot{argv[2]}](std::string name) { return pkg::distribution_manifest(source, std::move(name)); };
+    auto hook = std::get<pkg::BuiltinManifest>(ports.builtin("sqlite_vec_l3"));
+    assert(hook.protocol == "pal.install.v1" && hook.module == "pal.plugins_builtin.sqlite_vec_l3.installation");
+    auto prepared = std::get<Json>(pkg::prepare(root, {"skill", pkg::Kind::plugin}, ports));
+    assert(prepared == std::get<Json>(pkg::inspect(root, pkg::Record{pkg::Kind::builtin, "skill"}))["items"].at(0));
+    std::cout << prepared.dump() << '\n';
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    assert(!ec);
+    return 0;
+  }
+  prepare_test(root);
   runtime_test(root);
   unsigned serial = 0;
   for(int timing : {0, 1, 2})

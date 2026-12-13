@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 from textwrap import dedent
 
 from tests.isolated_demo.developer.test_native_independent_legacy_wire import legacy_root  # noqa: F401
@@ -79,3 +80,28 @@ def test_package_job_receipts(build, legacy_root, tmp_path):
     assert len(expected) == 10
     # Two schedules for the same timeout, before and after the worker joins.
     assert actual == expected + expected[4:]
+
+
+def test_builtin_prepare_record(build, legacy_root, tmp_path):
+    script = dedent("""
+        import json, sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from pal.packages.service import PackageService
+
+        root = Path(sys.argv[2])
+        result = PackageService(root).prepare("skill")
+        assert result == json.loads((root / "packages/records/builtin-skill.json").read_text())
+        print(json.dumps(result))
+    """)
+    legacy = subprocess.check_output([sys.executable, "-I", "-c", script, str(legacy_root / "src"), str(tmp_path)],
+                                     text=True, timeout=30)
+    source = subprocess.check_output(
+        [sys.executable, "-I", "-c", "from pal.plugins.paths import _source_plugins_root; print(_source_plugins_root())"],
+        text=True, timeout=15,
+    ).strip()
+    assert Path(source).is_absolute()
+    native = subprocess.check_output([build / "native_package_job_driver", "prepare", source], text=True, timeout=15)
+    expected, actual = json.loads(legacy), json.loads(native)
+    assert expected.pop("updated_at") > 0 and actual.pop("updated_at") > 0
+    assert actual == expected

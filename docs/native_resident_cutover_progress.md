@@ -24459,3 +24459,26 @@ Only package_status is wired to this service in the installed tool path.
 The execution backend, delivery of completion events and public install,
 prepare and uninstall bindings remain outstanding. The driver results
 do not establish end-to-end mutation parity.
+
+### Native prepare operation and distribution manifests
+
+The worker can now select a cached package or builtin under the
+installation lock, read distribution TOML and publish the staged builtin
+record. Raw record reads stay separate from redacted status reads.
+InstallBusy is only returned before execution. The standalone driver
+distinguishes the same system error after the hook starts, checks
+cancellation, failed and oversized receipts, removal markers, malformed
+and symlinked inputs and successful recovery.
+
+The independent legacy test compares the returned and committed skill
+record (excluding updated_at) against the native driver reading the
+private wheel. It also checks the installed sqlite_vec_l3 hook declaration.
+Native package CTest passed. Unsuppressed driver Memcheck (job-vg282.log)
+reported zero errors, zero lost bytes and 200 reachable bytes in Lease.
+
+Hook execution and cached reinstall still use controlled ports in the
+driver. The resident still needs process and installer bindings, scheduled
+lock retry, completion events and public mutation tools. No public route
+or live runtime was changed.
+
+The installed focused regression passed 32 tests (iso279/check282.log).

@@ -1,3 +1,4 @@
+#include "package_storage.hpp"
 #include "package_job.hpp"
 #include "../persistence/io.hpp"
 #include <uv.h>
@@ -39,8 +40,21 @@ Stored persist(std::string root, Write request) {
     if(int rc = prior.close()) return fail("job predecessor close failed", rc);
     if(bytes != request.previous) return fail("job predecessor changed", ESTALE);
   }
+  if(auto error = storage::publish(dir, std::move(name), request.content, request.previous.empty()))
+    return fail(std::move(error->failure.diagnostic), error->failure.system, error->visible ? Publication::uncertain : Publication::absent);
+  if(int rc = jobs.value.close()) return fail("job directory close failed", rc, Publication::uncertain);
+  return {std::move(request.id), request.revision, Publication::durable};
+}
+}
+
+namespace pal::native_v1::config::packages::storage {
+std::optional<PublicationError> publish(int dir, std::string name, std::string_view content, bool initial) {
+  using persistence::Descriptor;
+  auto fail = [](std::string diagnostic, int code, bool visible = false) { return PublicationError{Failure{std::move(diagnostic), code}, visible}; };
+  if(name.find('/') != name.npos || name.find('\0') != name.npos || !name.ends_with(".json") || content.empty() || content.size() > 1024 * 1024)
+    return fail("invalid package record", EINVAL);
   unsigned char random[16];
-  if(int rc = uv_random(nullptr, nullptr, random, sizeof random, 0, nullptr)) return fail("job temporary name unavailable", rc);
+  if(int rc = uv_random(nullptr, nullptr, random, sizeof random, 0, nullptr)) return fail("package temporary name unavailable", rc);
   std::string temp = ".pending-";
   constexpr std::string_view digits = "0123456789abcdef";
   for(auto byte : random) {
@@ -48,19 +62,16 @@ Stored persist(std::string root, Write request) {
     temp += digits[byte & 15];
   }
   Descriptor output(::openat(dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
-  if(!output.valid()) return fail("job stage open failed", errno);
+  if(!output.valid()) return fail("package stage open failed", errno);
   int error = 0;
-  if(!persistence::write_all(output.get(), {reinterpret_cast<unsigned char const*>(request.content.data()), request.content.size()}, 0) ||
-     ::fsync(output.get()))
-    error = errno;
+  if(!persistence::write_all(output.get(), {reinterpret_cast<unsigned char const*>(content.data()), content.size()}, 0) || ::fsync(output.get())) error = errno;
   if(int rc = output.close(); rc && !error) error = rc;
-  bool initial = request.previous.empty();
+
   if(!error && (initial ? ::linkat(dir, temp.c_str(), dir, name.c_str(), 0) : ::renameat(dir, temp.c_str(), dir, name.c_str()))) error = errno;
-  if((error || initial) && ::unlinkat(dir, temp.c_str(), 0))
-    return fail("job stage cleanup failed", errno, error ? Publication::absent : Publication::uncertain);
-  if(error) return fail("job publication failed", error);
-  if(::fsync(dir)) return fail("job directory sync failed", errno, Publication::uncertain);
-  if(int rc = jobs.value.close()) return fail("job directory close failed", rc, Publication::uncertain);
-  return {std::move(request.id), request.revision, Publication::durable};
+  if((error || initial) && ::unlinkat(dir, temp.c_str(), 0)) return fail("package stage cleanup failed", errno, !error);
+  if(error) return fail("package publication failed", error);
+  if(::fsync(dir)) return fail("package directory sync failed", errno, true);
+
+  return {};
 }
 }

@@ -1,3 +1,4 @@
+#include "package_storage.hpp"
 #include "package_inventory.hpp"
 #include "../persistence/io.hpp"
 #include "../security/archive_redaction.hpp"
@@ -5,6 +6,10 @@
 #include <algorithm>
 
 namespace pal::native_v1::config::packages {
+bool package_id(std::string_view id) noexcept {
+  return !id.empty() && id.size() <= 128 && id.find_first_of("._-") != 0 &&
+         id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == id.npos;
+}
 bool job_id(std::string_view value) noexcept { return value.size() == 32 && value.find_first_not_of("0123456789abcdef") == value.npos; }
 namespace {
 using persistence::Descriptor;
@@ -99,7 +104,9 @@ std::variant<Files, Failure> files(int directory, bool jobs, std::optional<std::
   if(jobs && rows.size() > 20) rows.resize(20);
   return rows;
 }
-Outcome read_record(int directory, std::string name) {
+}
+Outcome storage::read(int directory, std::string name) {
+  if(name.find('/') != name.npos || name.find('\0') != name.npos || !name.ends_with(".json")) return Failure{"invalid package record name", EINVAL};
   Descriptor file(::openat(directory, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return Failure{"package record open failed", errno};
   struct stat info{};
@@ -120,6 +127,13 @@ Outcome read_record(int directory, std::string name) {
   auto parsed = ir::parse_json(bytes);
   auto* value = std::get_if<Json>(&parsed);
   if(!value || !value->is_object() || ir::validate_wire_json(*value)) return Failure{"expected a JSON object in package record"};
+  return std::move(*value);
+}
+namespace {
+Outcome read_record(int directory, std::string name) {
+  auto raw = storage::read(directory, std::move(name));
+  auto* value = std::get_if<Json>(&raw);
+  if(!value) return raw;
   if(!project(*value)) return Failure{"package diagnostic redaction failed"};
   return std::move(*value);
 }
@@ -131,9 +145,7 @@ Outcome inspect(std::string root, std::variant<Record, Jobs> query, std::optiona
   std::optional<std::string> exact;
   if(auto* target = std::get_if<Record>(&query)) {
     auto const& id = target->id;
-    if(id.empty() || id.size() > 128 || id.find_first_of("._-") == 0 ||
-       id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != id.npos)
-      return Failure{"invalid package name"};
+    if(!package_id(id)) return Failure{"invalid package name"};
     exact = std::string(target->kind == Kind::builtin ? "builtin-" : target->kind == Kind::provider ? "provider-" : "plugin-") + id + ".json";
   } else if(jobs->id && !job_id(*jobs->id)) return Failure{"invalid job id"};
   Descriptor base(::open(root.c_str(), folder_flags));

@@ -15,6 +15,7 @@ struct Failure {
   int system{};
 };
 using Outcome = std::variant<ir::Json, Failure>;
+[[nodiscard]] bool package_id(std::string_view value) noexcept;
 [[nodiscard]] bool job_id(std::string_view value) noexcept;
 // Read committed records only. The package owner supplies live membership,
 // never a status inferred from timestamps or process identifiers.
