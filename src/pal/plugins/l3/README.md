@@ -32,6 +32,32 @@ repositories remain owned across close failures and are retried at binding and
 shutdown. Construction failure releases the unpublished repository's connections
 and reader lease before returning the error.
 
+## Native SQLite image
+
+The built-in SQLite registration loads `sqlite_vec_l3.so` from the verified
+bundle directory. Its `pal_review_image_v1` entry returns a size-checked
+table compiled with the same C++ toolchain as the host. The mounted factory
+holds a loader handle. Each admitted operation retains its own handle until
+its reply is detached, so retirement cannot invalidate an in-flight call.
+A missing or incompatible image refuses the mount.
+
+The image owns the binding proof and exact `mem_ref` reads. It opens the
+published generation read-only, takes the shared reader lock, validates the
+required schema and checks the catalogue again before publishing a result.
+Deletion markers take precedence over a live row or revision. Exact reads
+return task and scope refusals without exposing the payload. They never
+contact the embedding server. The host still delegates free-text retrieval,
+mutations, review and index maintenance to the physical Python provider.
+The independent Ollama client is currently tested against a local HTTP
+fixture and the legacy client. It has no production caller yet.
+
+Run `test_native_sqlite_review_image.py`, `test_native_ollama_codec.py`,
+`test_native_memory_tools.py` and `test_native_memory_provider_lifecycle.py`
+under `tests/isolated_demo/developer/` with `PAL_NATIVE_MODEL_BUILD` set to
+the build directory and `PAL_NATIVE_CATALOGUE_LEGACY_ROOT` set to the
+independent pinned checkout. Build `pal-native` and
+`native_ollama_client_driver` with HTTP, language edge and tests enabled.
+
 The independent Native Resident may bind the existing SQLite provider's
 review facet through `native_review_facade`. Native selects the exact
 committed generation and owns the nine-value embedding configuration.

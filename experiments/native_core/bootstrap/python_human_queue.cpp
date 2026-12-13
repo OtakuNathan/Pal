@@ -1,4 +1,5 @@
 #include "python_human_queue.hpp"
+#include "review_image.hpp"
 #include "../prompt/layout.hpp"
 #include "text_exchange.hpp"
 #include "portal/backends/python_api.h"
@@ -1881,7 +1882,9 @@ public:
     if(!checked(false, [&] {
          auto name = module.c_str();
          auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(name);
-         auto binding = portal::import_from<portal::import_symbols::review_binding_facet, Backend::context_t>(name);
+         if(!has_native_review_image(module, selection.provider)) {
+           auto binding = portal::import_from<portal::import_symbols::review_binding_facet, Backend::context_t>(name);
+         }
          if(index_refresh) { auto refresh = portal::import_from<portal::import_symbols::refresh_facet, Backend::context_t>(name); }
          return true;
        }))
