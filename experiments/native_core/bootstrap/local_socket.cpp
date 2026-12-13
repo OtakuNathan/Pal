@@ -2076,6 +2076,15 @@ bool LocalHumanSocket::close_wakeup(std::function<void()> wake) noexcept {
   return true;
 }
 bool LocalHumanSocket::refresh_menu(channel::CommandMenu menu) noexcept { return impl_->refresh_menu(std::move(menu)); }
+std::string LocalHumanSocket::auth_fields(std::string name) const {
+  if(!impl_->on_owner() || impl_->changing_ || !impl_->admitted()) return {};
+  for(auto const& slot : impl_->slots_) {
+    if(!slot->declaration || slot->declaration->endpoint != name) continue;
+    if(!slot->transport || !slot->credits.empty() || !slot->declaration->accepts || slot->declaration->detached) return {};
+    return slot->transport->auth_fields();
+  }
+  return {};
+}
 void LocalHumanSocket::change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone done) {
   impl_->change_endpoint(std::move(name), action, std::move(done));
 }

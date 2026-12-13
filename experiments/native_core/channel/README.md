@@ -564,3 +564,27 @@ withdraws them before close. An empty JSON array means no credential
 rotation support. An empty response means the ticket is unavailable.
 The query accepts no credential values. It grants no write authority
 and does not imply that the hub has published the endpoint.
+
+### Credential rotation
+
+The installed resident registers set_channel_endpoint_auth_material as
+an indirect action. The owner resolves a published, attached and accepting
+endpoint. For an external transport the Portal query takes its current
+physical ticket and returns only the declared field names. The queue
+rejects this query during active delivery. The resident checks the exact
+key set, trims nonempty strings and supplies the metadata patch to the
+FF channel writer. Socket and discard endpoints record just the sorted
+key names and local pairing state. The default discard endpoint can
+acquire a durable row. No credentials enter the tool result. The original
+call arguments remain subject to the normal model history policy.
+
+A transaction reads the row, preserves unrelated JSON, verifies the
+affected row count and reads the change back before commit. An external
+change reconnects the selected endpoint using its existing provider
+generation. The physical provider reads its own committed configuration
+when opening. A refused activation attempts restoration only if the
+binding, metadata and write timestamp still match. An absent old
+transport must reopen before reporting restoration. Failed or ambiguous
+compensation requires reconciliation. Startup acceptance alone makes
+no claim about remote account authorization. No new hub transitions
+are introduced by this action.

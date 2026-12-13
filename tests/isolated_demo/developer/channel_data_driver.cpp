@@ -26,6 +26,20 @@ int main() {
     auto created = lane.apply(std::move(first));
     assert(created.status.ok() && created.status.extent == d::Extent::committed && created.rows.size() == 1);
     assert(created.rows[0].enabled && created.rows[0].preserve && !created.rows[0].typing && created.rows[0].max_chars == 123);
+    d::Owner owner;
+    assert(owner.configure(path).ok());
+    pal::native_v1::channel::AuthPatch auth{R"({"credential":"test"})"};
+    assert(!owner.set_auth("fixture", "other", "a", auth).status.ok());
+    auto written = owner.set_auth("fixture", "unmounted", "a", auth);
+    assert(written.status.ok() && written.changed && written.undo && written.undo->previous == created.rows[0].metadata);
+    assert(!owner.set_auth("fixture", "unmounted", "b", auth).changed);
+    assert(owner.set_auth("fixture", "unmounted", "c", *written.undo).status.ok());
+    assert(owner.set_auth("fixture", "unmounted", "d", *written.undo).status.code == d::Code::busy);
+    assert(sqlite3_exec(raw, "CREATE TRIGGER no_auth BEFORE UPDATE OF binding_metadata ON channel_endpoints BEGIN SELECT RAISE(IGNORE); END", nullptr, nullptr,
+                        nullptr) == SQLITE_OK);
+    auto auth_refused = owner.set_auth("fixture", "unmounted", "e", auth);
+    assert(!auth_refused.status.ok() && auth_refused.status.extent == d::Extent::rolled_back && !auth_refused.undo);
+    assert(sqlite3_exec(raw, "DROP TRIGGER no_auth", nullptr, nullptr, nullptr) == SQLITE_OK);
     d::Patch change{"fixture", "t2"};
     change.enabled = false;
     change.max_chars.emplace();

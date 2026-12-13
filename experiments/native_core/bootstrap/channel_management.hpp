@@ -7,17 +7,17 @@ namespace pal::native_v1::bootstrap::channel_management {
 using Access = lease::access::shared_access<LocalResidentTextChannel const>;
 using A = ToolPluginAction;
 using Json = ir::Json;
-struct Operation {
+struct EndpointCall {
   Access owner;
   std::string call, name, kind;
   NativeToolDone done;
-  A action;
-  void finish(Json payload, InvocationReceipt receipt) const {
+  std::string alias;
+  void finish(Json payload, InvocationReceipt receipt, std::string prefix = {}) const {
     ToolCallResult out;
     out.provider_id = "builtin:channel";
     auto& result = out.result.value;
     result.call_id = call;
-    result.name = "manage_channel_endpoint";
+    result.name = alias;
     result.ok = receipt.kind == InvocationKind::complete;
     result.status = result.ok ? "ok" : "error";
     result.effect = receipt.effect;
@@ -28,6 +28,7 @@ struct Operation {
     }
     result.content = payload.dump();
     out.result.structured_json = result.content;
+    if(!prefix.empty()) result.content = std::move(prefix) + result.content;
     out.receipt = receipt;
     done(std::move(out));
   }
@@ -38,6 +39,9 @@ struct Operation {
     finish({{"error_code", code}, {"diagnostic", reason}, {"system", system}},
            {InvocationKind::failed, uncertain ? ir::Effect::unknown : ir::Effect::not_started, execution::Retry::reconcile_first});
   }
+};
+struct Operation : EndpointCall {
+  A action;
   void success(ToolPluginReceipt result) const {
     finish({{"attached", result.attached}, {"enabled", result.enabled}, {"changed", result.changed}, {"endpoint_type", kind}},
            {InvocationKind::complete, ir::Effect::applied});
@@ -152,7 +156,7 @@ inline NativeToolSpec declaration(Access owner) {
        {"do_not_use_when",
         "Provider implementation or provider-wide resources changed (use manage_plugin operation=reload). Sending messages or editing credentials. The recovery socket cannot be detached or disabled."}}};
   tool.handler = NativeToolStart{[owner](ToolCallRequest request, NativeToolDone done) {
-    Operation op{owner, std::move(request.call_id), {}, {}, std::move(done), A::attach};
+    Operation op{{owner, std::move(request.call_id), {}, {}, std::move(done), "manage_channel_endpoint"}, A::attach};
     op.start(std::move(request));
   }};
   return tool;

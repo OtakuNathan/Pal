@@ -1,4 +1,5 @@
 #pragma once
+#include "auth_change.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "../persistence/legacy_display.hpp"
 #include <nlohmann/json.hpp>
@@ -267,7 +268,63 @@ public:
   struct Preference {
     Status status;
     bool changed = false;
+    std::optional<AuthUndo> undo{};
   };
+  Preference set_auth(std::string id, std::string kind, std::string stamp, AuthChange change) {
+    if(!text(id) || !text(kind) || !text(stamp)) return {{Code::invalid}};
+    auto opened = open();
+    if(auto* error = std::get_if<Status>(&opened)) return {*error};
+    auto db = std::get<sqlite::Database>(std::move(opened));
+    Preference result{};
+    result.status =
+        transaction(db.get(), [&]() -> Reply {
+          auto old = lookup(db.get(), id);
+          if(!old.status.ok()) return old;
+          bool created = old.rows.empty() && id == "null" && kind == "null" && std::holds_alternative<AuthPatch>(change);
+          if(created) {
+            Row sink;
+            sink.id = id;
+            sink.kind = kind;
+            sink.binding = "/dev/null";
+            sink.created = sink.updated = stamp;
+            old = save(db.get(), std::move(sink));
+            if(!old.status.ok()) return old;
+          }
+          if(old.rows.size() != 1) return {{Code::invalid}};
+          auto const& row = old.rows.front();
+          if(row.kind != kind || row.detached || !row.enabled) return {{Code::invalid}};
+          std::string next;
+          if(auto* patch = std::get_if<AuthPatch>(&change)) {
+            auto merged = merge(row.metadata, std::move(patch->metadata));
+            if(!merged) return {{Code::invalid}};
+            next = std::move(*merged);
+            if(next == row.metadata && !created) return {};
+            if(kind != "socket" && kind != "null") result.undo = AuthUndo{row.binding, row.metadata, next, stamp};
+          } else {
+            auto undo = std::get<AuthUndo>(std::move(change));
+            if(row.metadata != undo.installed || row.updated != undo.stamp || row.binding != undo.binding || !object(undo.previous)) return {{Code::busy}};
+            next = std::move(undo.previous);
+          }
+          auto prepared = prepare(db.get(), "UPDATE channel_endpoints SET binding_metadata=?1,updated_at=?2 WHERE endpoint_id=?3 AND channel_kind=?4",
+                                  {next, stamp, id, kind});
+          if(auto* error = std::get_if<Status>(&prepared)) return {*error};
+          auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+          auto rc = sqlite3_step(stmt.get());
+          if(rc != SQLITE_DONE) return {failure(rc)};
+          if(sqlite3_changes(db.get()) != 1) return {{Code::storage, SQLITE_CONSTRAINT}};
+          stmt.reset();
+          auto read = lookup(db.get(), id);
+          if(!read.status.ok()) return read;
+          if(read.rows.size() != 1) return {{Code::storage, SQLITE_CONSTRAINT}};
+          auto const& after = read.rows.front();
+          if(after.kind != kind || after.binding != row.binding || after.metadata != next || after.updated != stamp || !after.enabled || after.detached)
+            return {{Code::storage, SQLITE_CONSTRAINT}};
+          result.changed = true;
+          return {};
+        }).status;
+    if(!result.status.ok()) return {result.status};
+    return result;
+  }
   Preference set_preference(std::string id, std::string kind, std::string stamp, bool acceptance, bool value) {
     if(!text(id) || !text(kind) || !text(stamp)) return {{Code::invalid}};
     auto opened = open();

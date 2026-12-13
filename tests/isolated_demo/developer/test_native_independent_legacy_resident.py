@@ -869,7 +869,7 @@ def test_independent_installed_channel_inventory(legacy_root):
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
     cli = Path(prefix).resolve() / "bin/pal"
-    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint", "send_channel_message", "send_channel_attachment", "manage_channel_endpoint")
+    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint", "send_channel_message", "send_channel_attachment", "manage_channel_endpoint", "set_channel_endpoint_auth_material")
     calls = ({"name": names[0]}, {"name": names[1]},
              {"name": names[2], "args": {"name": "socket_default"}},
              {"name": names[2], "args": {"name": "null"}},
@@ -915,6 +915,42 @@ def test_independent_installed_channel_inventory(legacy_root):
     for name, left, right in zip(names, before, after, strict=True):
         assert [hit["alias"] for hit in left["hits"]] == [name]
         assert left["hits"] == right["hits"]
+
+
+def test_independent_installed_channel_auth(legacy_root):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    calls = tuple({"name": "set_channel_endpoint_auth_material",
+                   "args": {"name": name, "material": {"fixture": "offline-private"}}}
+                  for name in ("null", "socket_default"))
+
+    def observe(binary):
+        fixture = OperatorProvider(discovery_queries=calls, discovery_tool="call_tool")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-auth-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, binary, fixture, root)
+                if binary:
+                    prepare_native_plugins(binary, root, env, with_local_tools=True)
+                replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(binary), tag="channel-auth")
+                assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
+                results = {row["call_id"]: row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
+                           if row.get("type") == "function_call_output"}
+                values = []
+                for i, call in enumerate(calls):
+                    text = results[f"call_search_{i}"]
+                    assert "offline-private" not in text
+                    value = json.loads(text.removeprefix("Channel endpoint auth material updated:\n"))
+                    assert value["endpoint_id"] == call["args"]["name"] and value["accepted_keys"] == ["fixture"]
+                    if i:
+                        assert value.pop("socket_path") == str(root / "pal.sock")
+                    values.append(value)
+                return values
+        finally:
+            fixture.close()
+
+    assert observe(None) == observe(Path(prefix).resolve() / "bin/pal")
 
 
 def test_independent_installed_channel_attachment(legacy_root, tmp_path):

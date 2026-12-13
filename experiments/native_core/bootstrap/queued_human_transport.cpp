@@ -312,6 +312,10 @@ public:
   bool cache_notice_capable() const noexcept override { return opened_ && !closing_ && port_->cache_notice_capable(); }
   bool cache_hot_result_capable() const noexcept override { return opened_ && !closing_ && port_->cache_hot_result_capable(); }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ || !input_.empty()); }
+  std::string auth_fields() noexcept override {
+    if(!opened_ || closing_ || failure_ || reserved() || !input_.empty() || output_pending() || !cache_routes_.empty()) return {};
+    return port_->auth_fields();
+  }
   IngressFence fence(bool pause) noexcept override {
     if(!opened_ || closing_ || failure_) return IngressFence::failed;
     if(pause && (reserved() || !input_.empty() || output_pending() || !cache_routes_.empty())) return IngressFence::busy;

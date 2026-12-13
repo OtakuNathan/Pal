@@ -25022,3 +25022,21 @@ failed startup and retired tickets. This step does not register the
 operator action. Native admission, durable update, physical reactivation
 and failure compensation still require integration and independent
 comparison. No installed release rebuild or deployment in this step.
+
+### Installed channel credential rotation
+
+The installed resident now offers set_channel_endpoint_auth_material.
+iso351 matched installed and build IDs (26b834da7a5c40eeb5131725cbeaab2b01dd0314).
+27 channel integration tests and three independent comparisons passed,
+including exact discovery and offline socket/discard acknowledgements
+against 27874658. The physical fixture exercised rotation, a repeated
+identical request, startup refusal, restoration, database refusal and
+failed compensation. Sibling transport was retained. No live Telegram
+credential or account was used. No new lifecycle relation was added.
+
+12 focused CTests passed. Memcheck on the endpoint data and local hub
+drivers reported zero errors and zero definite, indirect or possible
+loss. These drivers do not establish process-wide leak freedom.
+The directory audit still exits 1 with 19 owners and 107 vs 111 entries.
+Channel no longer differs. Four memory operations, the recall description
+and the read_tool to man_tool rename remain. No deployment.

@@ -5,6 +5,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(open_channel_generation)
     DECL_CALLABLE(::pal::native_v1::bootstrap::QueueOpenReceipt, std::string, std::string, std::string, std::string, std::string, std::string, ::pal::native_v1::channel::CommandMenu, std::string)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(channel_auth_fields)
+    DECL_CALLABLE(std::string, std::string)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(fence_channel_queue)
     DECL_CALLABLE(int, std::string, int)
 END_CALLABLE_GROUP

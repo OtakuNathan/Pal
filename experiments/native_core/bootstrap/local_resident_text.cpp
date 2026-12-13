@@ -51,7 +51,7 @@ namespace data = channel::endpoint_data;
 struct PreferenceJob {
   uv_loop_t* loop;
   std::string database, name, kind;
-  ToolPluginAction action;
+  std::variant<ToolPluginAction, channel::AuthChange> operation;
 };
 data::Owner::Preference execute(PreferenceJob job) noexcept {
   auto stamp = dialogue_timestamp();
@@ -59,9 +59,12 @@ data::Owner::Preference execute(PreferenceJob job) noexcept {
   data::Owner owner;
   auto status = owner.configure(std::move(job.database));
   if(!status.ok()) return {status};
+  if(auto* auth = std::get_if<channel::AuthChange>(&job.operation))
+    return owner.set_auth(std::move(job.name), std::move(job.kind), std::move(*stamp), std::move(*auth));
+  auto action = std::get<ToolPluginAction>(job.operation);
   using A = ToolPluginAction;
-  return owner.set_preference(std::move(job.name), std::move(job.kind), std::move(*stamp), job.action == A::enable || job.action == A::disable,
-                              job.action == A::enable || job.action == A::attach);
+  return owner.set_preference(std::move(job.name), std::move(job.kind), std::move(*stamp), action == A::enable || action == A::disable,
+                              action == A::enable || action == A::attach);
 }
 struct AttachmentJob {
   uv_loop_t* loop;
@@ -151,12 +154,12 @@ struct PreferenceReceiver {
     void finish(data::Owner::Preference result) const {
       auto status = result.status;
       auto complete = std::exchange(done, {});
-      complete({status.ok(), result.changed, status.extent == data::Extent::unknown, status.system});
+      complete({status.ok(), result.changed, status.extent == data::Extent::unknown, status.system, std::move(result.undo)});
     }
   };
   lease::access::shared_access<Mailbox const> mailbox;
   void emplace(value_type&& reply) noexcept {
-    if(reply.has_value()) mailbox->finish(reply.value());
+    if(reply.has_value()) mailbox->finish(std::move(reply.value()));
     else mailbox->finish({{data::Code::unavailable, reply.error().system, 0, data::Extent::unknown}});
   }
 };
@@ -1293,13 +1296,18 @@ public:
   }
   channel::TaskDestinations task_destinations() const noexcept { return socket_ ? socket_->task_destinations(true) : channel::TaskDestinations{}; }
   void bind_plugin_control(LocalPluginControl port) { plugin_control_ = std::move(port); }
-  void save_endpoint(std::string name, std::string kind, ToolPluginAction action, PreferenceDone done) {
-    if(!on_owner() || preference_.done || action == ToolPluginAction::reload) return done({false, false, false, UV_EBUSY});
+  std::string auth_fields(std::string name) const {
+    if(!on_owner() || !socket_ || preference_.done || report_.system) return {};
+    return socket_->auth_fields(std::move(name));
+  }
+  void save_endpoint(std::string name, std::string kind, std::variant<ToolPluginAction, channel::AuthChange> action, PreferenceDone done) {
+    if(!on_owner() || preference_.done || (std::holds_alternative<ToolPluginAction>(action) && std::get<ToolPluginAction>(action) == ToolPluginAction::reload))
+      return done({false, false, false, UV_EBUSY});
     preference_.done = std::move(done);
     static constexpr auto blueprint =
         flux_foundry::make_blueprint<PreferenceJob, UserRouteWriteError>() | ff_static::await_inline<PreferenceAwaitable>() | flux_foundry::end();
     auto runner = flux_foundry::make_runner_view(blueprint, PreferenceReceiver{lease::access::make_ro(std::as_const(preference_))});
-    if(!runner(PreferenceJob{loop_, root_ + "/pal.sqlite3", std::move(name), std::move(kind), action}))
+    if(!runner(PreferenceJob{loop_, root_ + "/pal.sqlite3", std::move(name), std::move(kind), std::move(action)}))
       preference_.finish({{data::Code::unavailable, UV_ENOMEM}});
   }
   void change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone finish) {
@@ -1676,6 +1684,10 @@ channel::TaskDestinations LocalResidentTextChannel::task_destinations() const no
 void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) { impl_->bind_plugin_control(std::move(port)); }
 void LocalResidentTextChannel::change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone finish) const {
   impl_->change_endpoint(std::move(name), action, std::move(finish));
+}
+std::string LocalResidentTextChannel::auth_fields(std::string name) const { return impl_->auth_fields(std::move(name)); }
+void LocalResidentTextChannel::save_auth(std::string name, std::string kind, channel::AuthChange change, PreferenceDone done) const {
+  impl_->save_endpoint(std::move(name), std::move(kind), std::move(change), std::move(done));
 }
 void LocalResidentTextChannel::save_endpoint(std::string name, std::string kind, ToolPluginAction action, PreferenceDone done) const {
   impl_->save_endpoint(std::move(name), std::move(kind), action, std::move(done));

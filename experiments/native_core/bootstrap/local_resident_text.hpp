@@ -1,4 +1,5 @@
 #pragma once
+#include "../channel/auth_change.hpp"
 #include "dialogue_effects.hpp"
 #include "local_socket.hpp"
 #include "../channel/active_message.hpp"
@@ -92,6 +93,7 @@ using PreparedAttachment = std::variant<TaskAttachment, AttachmentFailure>;
 struct PreferenceReceipt {
   bool saved, changed, uncertain;
   int system;
+  std::optional<channel::AuthUndo> undo{};
 };
 using PreferenceDone = std::function<void(PreferenceReceipt)>;
 using AttachmentReady = std::function<void(PreparedAttachment)>;
@@ -117,7 +119,9 @@ public:
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
   void bind_plugin_control(LocalPluginControl);
   void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
+  [[nodiscard]] std::string auth_fields(std::string) const;
   void change_endpoint(std::string, ToolPluginAction, PluginChangeDone) const;
+  void save_auth(std::string, std::string, channel::AuthChange, PreferenceDone) const;
   void save_endpoint(std::string, std::string, ToolPluginAction, PreferenceDone) const;
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) const noexcept;
   [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) const noexcept;

@@ -773,3 +773,56 @@ def test_native_auxiliary_socket_control_preserves_recovery(plugin_inspector):
         assert not auxiliary.exists()
         assert change("enable")["enabled"]
         check_both()
+
+
+def test_native_channel_auth_rotation(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+
+    def configure(root, conn):
+        _providers(root, conn)
+        source = root / "channel/providers/fixture-provider/native_physical.py"
+        source.write_text(source.read_text().replace('("fixture_provider",), Provider)',
+                                                     '("fixture_provider",), Provider, auth_fields=("token",))').replace(
+            '        self.trace("start")', '''        from pal.channel.native_endpoint_record import read_physical_endpoint
+        token = read_physical_endpoint(self.binding).binding_metadata.get("token")
+        if token == "offline-bad":
+            raise ValueError("fixture refused")
+        self.trace("rotated" if token == "offline-new" else "start")'''))
+
+    def rotate(name, **material):
+        result = invoke("set_channel_endpoint_auth_material", name=name, material=material)
+        assert "offline-" not in result
+        return result
+
+    def record(name):
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            return json.loads(conn.execute("SELECT binding_metadata FROM channel_endpoints WHERE endpoint_id=?", (name,)).fetchone()[0])
+
+    with installed_services(root, url, "checklist", management=True, passive_plugins=("null_channel",), channel_fixture=configure):
+        assert "unknown_target" in rotate("missing", token="offline-private")
+        assert "invalid_material" in rotate("first", token=" ")
+        assert "invalid_material" in rotate("first", token="offline-new", extra="offline-other")
+        assert "accepted_keys" in rotate("null", token="offline-private")
+        assert record("null") == {"auth_keys": ["token"], "paired": True}
+        assert "accepted_keys" in rotate("first", token="  offline-new ")
+        assert record("first") == {"auth_keys": ["token"], "token": "offline-new"}
+        assert "accepted_keys" in rotate("first", token="offline-new")
+        assert (root / "trace").read_text().count("rotated first") == 1
+        assert "channel_auth_activation_failed" in rotate("first", token="offline-bad")
+        assert record("first")["token"] == "offline-new"
+        trace = (root / "trace").read_text()
+        assert trace.count("rotated first") == 2 and "stop second" not in trace
+        assert record("second") == {}
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            conn.execute("CREATE TRIGGER no_auth BEFORE UPDATE OF binding_metadata ON channel_endpoints BEGIN SELECT RAISE(IGNORE); END")
+        assert "channel_auth_write_failed" in rotate("first", token="offline-other")
+        assert record("first")["token"] == "offline-new" and (root / "trace").read_text() == trace
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            conn.execute("DROP TRIGGER no_auth")
+            conn.execute("""CREATE TRIGGER refuse_undo BEFORE UPDATE OF binding_metadata ON channel_endpoints
+                            WHEN old.endpoint_id='first' AND json_extract(old.binding_metadata, '$.token')='offline-bad'
+                            BEGIN SELECT RAISE(IGNORE); END""")
+        result = rotate("first", token="offline-bad")
+        assert "channel_auth_unconfirmed" in result and "reconcile_first" in result
+        assert record("first")["token"] == "offline-bad"
+        assert "stop second" not in (root / "trace").read_text()

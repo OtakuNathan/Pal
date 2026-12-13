@@ -81,6 +81,7 @@ public:
   virtual bool cache_notice_capable() const noexcept { return false; }
   virtual bool cache_hot_result_capable() const noexcept { return false; }
   virtual bool ready() const noexcept = 0;
+  virtual std::string auth_fields() noexcept { return {}; }
   virtual IngressFence fence(bool) noexcept { return IngressFence::unsupported; }
   virtual bool reserved() const noexcept = 0;
   virtual std::size_t buffered_messages() const noexcept = 0;
@@ -155,6 +156,7 @@ public:
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) noexcept;
   void change_provider(std::string, ToolPluginAction, PluginChangeDone);
+  [[nodiscard]] std::string auth_fields(std::string) const;
   void change_endpoint(std::string, ToolPluginAction, PluginChangeDone);
   [[nodiscard]] bool poll_provider_change();
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;

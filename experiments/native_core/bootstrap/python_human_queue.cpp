@@ -998,6 +998,14 @@ public:
     auto result = checked(-1, [&] { return portal::call_submit_sleep_notice(notice_, ticket_, std::move(value)); });
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
   }
+  std::string auth_fields() noexcept override {
+    if(module_ != installed_channel_adapter) return {};
+    return checked(std::string{}, [&] {
+      auto name = module_.c_str();
+      auto port = portal::import_from<portal::import_symbols::channel_auth_fields, Backend::context_t>(name);
+      return portal::call_channel_auth_fields(port, ticket_);
+    });
+  }
   IngressFence fence(bool pause) noexcept override {
     if(module_ != installed_channel_adapter) return IngressFence::unsupported;
     return checked(IngressFence::failed, [&] {
