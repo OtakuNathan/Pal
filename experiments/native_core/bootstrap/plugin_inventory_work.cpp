@@ -1,3 +1,4 @@
+#include "package_removal_flow.hpp"
 #include "package_activation.hpp"
 #include "package_publication.hpp"
 #include "plugin_inventory_work.hpp"
@@ -156,5 +157,11 @@ Enqueue submit(uv_loop_s& loop, lane::Port<Scan::Result> port, Scan scan, Scanne
     if(auto* error = std::get_if<int>(&reply)) return done(pkg::Failure{"Package scan worker unavailable", *error});
     done(std::get<Scan::Result>(std::move(reply)));
   });
+}
+}
+namespace pal::native_v1::bootstrap::package_removal {
+Enqueue submit(uv_loop_s& loop, lane::Port<Work::Result> port, Work work, std::function<void(Joined)> done) noexcept {
+  if(!done) return Enqueue::invalid;
+  return lane::run<Work>({lease::access::make_rw(loop), std::move(work)}, std::move(port), std::move(done));
 }
 }

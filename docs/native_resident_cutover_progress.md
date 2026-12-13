@@ -24829,3 +24829,30 @@ switch324, removal324). Eight CTests passed, including injected removal
 receipts and recovery failure (test324.log). This covers the reducer.
 The public uninstall action still needs durable intent, retained settings,
 retirement, registry cleanup and optional ownership-checked purge.
+
+### Native community package removal
+
+The installed management route now drives uninstall_plugin through the
+verified removal reducer, FF worker and resident membership gate.
+Operation and job identities are independent. Retry preserves the removal
+identity and any unfinished purge request. Preflight rejects conflicting
+ownership, symlinks, stale retirement identities and a replacement at a
+completed removal's path. Ordinary uninstall keeps settings, user data and
+a retired generation. Purge keeps environments referenced by another
+package. An interrupted purge records its progress and can resume after
+the failing path is repaired.
+
+The private iso330 release matched the build ID of the direct executable.
+Eight CTests, 62 package tests and 24 installed integration tests passed
+(test330.log, iso330/candidate.log, iso330/prep.log). The pinned 27874658
+PackageJobs comparison uses its standalone PackageService for an inactive
+community plugin. It compares ordinary removal, repeated removal and
+explicit purge including the job and result objects after checking and
+normalizing IDs, paths and times. It does not cover arbitrary live
+third-party detach callbacks. The installed tests also exercised partial
+purge retry and rejection of a stale recovery record. No deployment.
+
+The independent discovery gate is still red (iso330/owners.json).
+There are 17 domains and 99 entries against 19 and 111. Seven channel
+actions, four memory actions and inspect_failure remain absent. The
+man_tool rename and the recall_memory description remain visible.

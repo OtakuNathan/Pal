@@ -731,7 +731,7 @@ def test_independent_installed_plugin_discovery(legacy_root):
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
-    names = ("list_plugins", "inspect_plugin", "inspect_package_status", "rescan_plugins", "prepare_package", "install_package")
+    names = ("list_plugins", "inspect_plugin", "inspect_package_status", "rescan_plugins", "prepare_package", "install_package", "uninstall_plugin")
     queries = tuple({"domain": "plugin", "query": name} for name in names)
     legacy = run_discovery_queries(legacy_root, None, queries)
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
@@ -801,3 +801,50 @@ def test_independent_installed_package_prepare(legacy_root, plugin_inspector):
             assert len(bytes.fromhex(record.pop("job_id"))) == 16
             assert 0 < record.pop("started_at") <= record["result"].pop("updated_at") <= record.pop("finished_at")
         assert actual == expected
+
+
+def test_independent_installed_plugin_uninstall(legacy_root, plugin_inspector):
+    from tests.test_native_plugin_management import _uninstall_fixture, installed_services
+
+    root, url, invoke, _ = plugin_inspector
+    oracle = root.parent / "legacy-uninstall"
+    oracle.mkdir(mode=0o700)
+    source = dedent("""
+        import json, sys
+        from pathlib import Path
+        from types import SimpleNamespace
+        sys.path.insert(0, sys.argv[1])
+        from pal.packages.jobs import PackageJobs
+        manager = PackageJobs(SimpleNamespace(runtime_root=Path(sys.argv[2]), package_lifecycle=None))
+        from pal.packages.service import PackageService
+        manager.service = PackageService(Path(sys.argv[2]))
+        try:
+            print(json.dumps(manager.start("uninstall", name="demo", purge_data=sys.argv[3]=="1", wait_ms=5000)))
+        finally:
+            manager.shutdown()
+    """)
+    with installed_services(root, url, "checklist", management=True):
+        for base in (oracle, root):
+            _uninstall_fixture(base, ["data/demo"])
+            (base / "data/demo").mkdir(parents=True)
+        operations = {}
+        for purge in (False, False, True):
+            expected = json.loads(subprocess.check_output(
+                [sys.executable, "-I", "-c", source, str(legacy_root / "src"), str(oracle), str(int(purge))],
+                text=True, timeout=20,
+            ))
+            actual = json.loads(invoke("uninstall_plugin", name="demo", purge_data=purge, wait_ms=5000))
+            for base, record in ((oracle, expected), (root, actual)):
+                assert record["status"] == "ready", record
+                assert len(bytes.fromhex(record.pop("job_id"))) == 16
+                assert 0 < record.pop("started_at") <= record["finished_at"]
+                result = record["result"]
+                assert 0 < result.pop("updated_at") <= record.pop("finished_at")
+                operation = result.pop("operation_id")
+                assert len(bytes.fromhex(operation)) == 16
+                assert operations.setdefault(base, operation) == operation
+                retired = base / "packages/previous/plugin/demo" / ("uninstall-" + operation)
+                assert result.pop("retired_path") == str(retired)
+                assert retired.exists() == (not purge)
+                assert (base / "data/demo").exists() == (not purge)
+            assert actual == expected

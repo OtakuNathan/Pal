@@ -1809,11 +1809,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             # The common Resident composition does not link the old CLI
             # consumer or instantiate a second turn loop during cold startup.
             find_package(LibArchive 3.3 REQUIRED)
-            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp config/package_inventory.cpp config/package_artifact.cpp config/package_cache.cpp config/package_candidate.cpp config/package_prepare.cpp config/package_manifest.cpp config/package_hook.cpp config/package_job.cpp bootstrap/package_runtime.cpp bootstrap/package_publication.cpp bootstrap/package_activation.cpp bootstrap/package_completion.cpp bootstrap/memory_review_control.cpp bootstrap/memory_swap_work.cpp bootstrap/plugin_inventory_work.cpp bootstrap/memory_swap_background.cpp bootstrap/memory_swap_generation_background.cpp)
+            add_library(pal_native_resident_bootstrap STATIC bootstrap/resident_bootstrap.cpp config/package_inventory.cpp config/package_artifact.cpp config/package_cache.cpp config/package_retirement.cpp config/package_candidate.cpp config/package_prepare.cpp config/package_manifest.cpp config/package_hook.cpp config/package_job.cpp bootstrap/package_runtime.cpp bootstrap/package_publication.cpp bootstrap/package_activation.cpp bootstrap/package_removal_flow.cpp bootstrap/package_completion.cpp bootstrap/memory_review_control.cpp bootstrap/memory_swap_work.cpp bootstrap/plugin_inventory_work.cpp bootstrap/memory_swap_background.cpp bootstrap/memory_swap_generation_background.cpp)
             target_link_libraries(pal_native_resident_bootstrap PUBLIC pal_native_archive_redaction pal_native_local_channel pal_native_dialogue_presentation
                 PRIVATE pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
             target_link_libraries(pal_native_resident_bootstrap PRIVATE LibArchive::LibArchive)
-            set_source_files_properties(config/package_manifest.cpp config/package_artifact.cpp PROPERTIES
+            set_source_files_properties(config/package_manifest.cpp config/package_artifact.cpp config/package_retirement.cpp PROPERTIES
                 INCLUDE_DIRECTORIES "${PAL_NATIVE_TOMLPLUSPLUS_INCLUDE_DIR}"
                 COMPILE_DEFINITIONS "TOML_EXCEPTIONS=0;TOML_HEADER_ONLY=1")
             target_include_directories(pal_native_resident_bootstrap PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}

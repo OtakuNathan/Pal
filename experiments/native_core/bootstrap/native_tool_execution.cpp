@@ -1897,6 +1897,19 @@ NativeToolExecutionHost::Replacement NativeToolExecutionHost::replacement() cons
             state.replacement_job.clear();
             state.replacement_id.clear();
             return true;
+          },
+          [port](std::string job, std::string id) {
+            auto& state = *port->state;
+            if(job.empty() || job != state.replacement_job || id != state.replacement_id || state.current) return false;
+            auto found = state.entries.find(id);
+            if(found == state.entries.end()) return true;
+            auto& entry = found->second;
+            if(entry.source != pm::Source::third_party || !entry.channel_version.empty() || entry.attached || !entry.cleanup_error.empty() ||
+               state.controls.contains(id) || state.unconfirmed.contains(id))
+              return false;
+            state.entries.erase(found);
+            std::erase(state.order, id);
+            return true;
           }};
 }
 NativeToolExecutionHost::MembershipView NativeToolExecutionHost::memberships() const {

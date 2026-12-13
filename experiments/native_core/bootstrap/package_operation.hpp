@@ -5,7 +5,7 @@
 namespace pal::native_v1::bootstrap::package_operation {
 namespace pkg = config::packages;
 using Json = ir::Json;
-enum class Action { prepare, install };
+enum class Action { prepare, install, uninstall };
 struct Request {
   pkg::job::Operation operation;
   unsigned wait;
@@ -25,9 +25,13 @@ inline std::optional<Request> parse(Action action, Json args) {
   }
   if(!args.contains("name") || !args["name"].is_string()) return {};
   for(auto const& [key, value] : args.items())
-    if(key != "name" && key != "kind" && key != "wait_ms") return {};
+    if(key != "name" && key != "wait_ms" && key != (action == Action::uninstall ? "purge_data" : "kind")) return {};
   auto name = args["name"].get<std::string>();
   if(!pkg::package_id(name)) return {};
+  if(action == Action::uninstall) {
+    if(args.contains("purge_data") && !args["purge_data"].is_boolean()) return {};
+    return Request{pkg::job::Uninstall{std::move(name), args.value("purge_data", false)}, wait};
+  }
   auto kind = pkg::Kind::plugin;
   if(auto k = args.find("kind"); k != args.end()) {
     if(*k == "builtin") kind = pkg::Kind::builtin;
@@ -73,10 +77,10 @@ struct Reply {
 };
 using Start = std::function<Enqueue(std::string, Request, package_runtime::Done)>;
 inline NativeToolSpec declaration(Action action, Start start) {
-  bool install = action == Action::install;
+  bool install = action == Action::install, remove = action == Action::uninstall;
   NativeToolSpec tool;
-  tool.definition.name = install ? "install_package" : "prepare_package";
-  tool.canonical = install ? "op_plugin_package_install" : "op_plugin_package_prepare";
+  tool.definition.name = remove ? "uninstall_plugin" : install ? "install_package" : "prepare_package";
+  tool.canonical = remove ? "op_plugin_mgmt_uninstall" : install ? "op_plugin_package_install" : "op_plugin_package_prepare";
   tool.domain = "plugin";
   tool.mode = execution::Mode::indirect;
   tool.requires_plugin_management = true;
@@ -112,10 +116,27 @@ inline NativeToolSpec declaration(Action action, Start start) {
             {"default", 1000},
             {"description", "Bounded completion wait, not a job deadline. Longer jobs return a handle and notification availability."}}}}}};
   }
+  if(remove) {
+    tool.definition.description = tool.summary =
+        "Uninstall a third-party plugin through detach and remove its installation registration; retain data by default.";
+    auto& properties = tool.definition.input_schema["properties"];
+    properties["name"]["description"] = "Exact installed third-party plugin id from list_plugins.";
+    properties.erase("kind");
+    properties["purge_data"] = {
+        {"type", "boolean"},
+        {"default", false},
+        {"description",
+         "Also delete declared plugin-owned data and retained configuration. Requires [uninstall] data_paths in the plugin manifest; absent declarations reject purge before detach."}};
+  }
   execution::search::Record rank;
   rank.alias = rank.lower_alias = tool.definition.name;
   rank.domain = tool.domain;
-  if(install) {
+  if(remove) {
+    rank.alias_words = {"uninstall", "plugin"};
+    rank.alias_action = rank.primary = {"uninstall"};
+    rank.objects = rank.vocabulary = {"plugin", "plugins"};
+    rank.purpose = {"uninstall", "third", "party", "plugin", "through", "detach", "remove", "installation", "registration", "retain", "data", "default"};
+  } else if(install) {
     rank.alias_words = {"install", "package"};
     rank.alias_action = rank.primary = {"install"};
     rank.objects = rank.vocabulary = {"package", "packages", "plugin", "plugins", "provider", "providers"};
@@ -132,7 +153,7 @@ inline NativeToolSpec declaration(Action action, Start start) {
   tool.discovery = NativeDiscovery{
       "plugins",
       "operation",
-      "package",
+      remove ? "management" : "package",
       std::move(rank),
       {{"tags", Json::array()},
        {"execution",
@@ -142,25 +163,29 @@ inline NativeToolSpec declaration(Action action, Start start) {
          {"paging", "supported"},
          {"retry_policy", "reconcile_first"}}},
        {"use_when",
-        install
+        remove ? "The user wants to remove an installed community plugin, optionally clearing declared owned data."
+        : install
             ? "A plugin or channel provider .palpkg, or legacy provider .whl, is ready to install or upgrade. The call briefly waits for completion; longer jobs report notification availability. A scheduled completion event wakes Pal to continue the initiating task; do not poll."
             : "An installed plugin, channel provider, or builtin such as web_fetch has missing runtime dependencies; select its package kind. Briefly waits for completion; if a completion notice is scheduled, do not poll."},
-       {"do_not_use_when",
-        install ? "Only dependencies of an installed package need repair; use prepare_package." : "Installing a new artifact; use install_package."}}};
+       {"do_not_use_when", remove    ? "Temporary detach or disabling startup. Built-in plugins and channel providers cannot be uninstalled here."
+                           : install ? "Only dependencies of an installed package need repair; use prepare_package."
+                                     : "Installing a new artifact; use install_package."}}};
   tool.handler = NativeToolStart{[action, alias = tool.definition.name, start = std::move(start)](ToolCallRequest req, NativeToolDone done) {
     Reply reply{std::move(req.call_id), alias, std::move(done)};
     auto parsed = parse(action, std::move(req.arguments));
     if(!parsed)
       return reply.send({{"error_code", "invalid_arguments"},
-                         {"error", action == Action::install ? "Expected a local package path and wait_ms between 0 and 5000."
-                                                             : "Expected a package name, valid kind and wait_ms between 0 and 5000."}},
+                         {"error", action == Action::uninstall ? "Expected a plugin name, optional boolean purge_data and wait_ms between 0 and 5000."
+                                   : action == Action::install ? "Expected a local package path and wait_ms between 0 and 5000."
+                                                               : "Expected a package name, valid kind and wait_ms between 0 and 5000."}},
                         {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
     auto code = start(std::move(req.turn_id), std::move(*parsed), [reply](pkg::Outcome result) { reply.complete(std::move(result)); });
     if(code != Enqueue::queued)
       reply.send({{"error_code", "package_operation_failed"},
-                  {"error", code == Enqueue::full       ? "A package operation is already running; use inspect_package_status before retrying"
-                            : action == Action::install ? "Package installation unavailable"
-                                                        : "Package preparation unavailable"}},
+                  {"error", code == Enqueue::full         ? "A package operation is already running; use inspect_package_status before retrying"
+                            : action == Action::uninstall ? "Plugin removal unavailable"
+                            : action == Action::install   ? "Package installation unavailable"
+                                                          : "Package preparation unavailable"}},
                  {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::reconcile_first});
   }};
   return tool;

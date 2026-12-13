@@ -261,6 +261,35 @@ public:
                })
         .status;
   }
+  // An installation may have no bundle table yet. Check the path inside
+  // the deletion transaction so a changed registration is never erased.
+  Reply installation(std::string id, std::string expected_path, bool forget = false) {
+    if(!text(id) || !text(expected_path)) return {{Code::invalid}};
+    auto candidate = open();
+    if(auto* failure = std::get_if<Status>(&candidate)) return {*failure};
+    auto db = std::get<sqlite::Database>(std::move(candidate));
+    auto work = [&]() -> Reply {
+      auto found = prepare(db.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_bundles'");
+      if(auto* error = std::get_if<Status>(&found)) return {*error};
+      auto statement = std::get<sqlite::Statement>(std::move(found));
+      int rc = sqlite3_step(statement.get());
+      if(rc == SQLITE_DONE) return {};
+      if(rc != SQLITE_ROW) return {failure(rc)};
+      statement.reset();
+      auto existing = query(db.get(), "WHERE plugin_id=?1", {id});
+      if(!existing.status.ok() || existing.rows.empty()) return existing;
+      if(existing.rows.size() != 1 || existing.rows.front().path != expected_path) return {{Code::invalid}};
+      if(!forget) return existing;
+      auto removed = execute(db.get(), "DELETE FROM plugin_bundles WHERE plugin_id=?1 AND filesystem_path=?2", {id, expected_path});
+      if(!removed.ok()) return {removed};
+      auto check = query(db.get(), "WHERE plugin_id=?1", {id});
+      if(!check.status.ok()) return check;
+      if(sqlite3_changes(db.get()) != 1 || !check.rows.empty()) return {failure(SQLITE_CONSTRAINT)};
+      return {};
+    };
+    if(forget) return transaction(db.get(), work);
+    return work();
+  }
   Reply apply(Command command) {
     auto candidate = open();
     if(auto* error = std::get_if<Status>(&candidate)) return {*error};

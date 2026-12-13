@@ -88,3 +88,43 @@ void Binding::scanned(flow::Change request, flow::ChangedDone done, Scan::Result
   mount(std::move(request), attach, std::move(receipt), std::move(done));
 }
 }
+namespace pal::native_v1::bootstrap::package_activation {
+Enqueue Binding::remove(pkg::removal::Ticket ticket, std::string id, package_removal::Done done) {
+  namespace r = pkg::removal;
+  if(!done || !ports_.gate.reserve || !ports_.gate.forget || !ports_.members || !ports_.scan || !ports_.publish) return Enqueue::invalid;
+  if(ticket.effect == r::Effect::Reserve) {
+    if(reserved() || !ports_.gate.reserve(ticket.job, id)) return Enqueue::full;
+    job_ = ticket.job;
+    auto live = ports_.members();
+    auto it = live.find(id);
+    if(it != live.end() && (!it->second.third_party || !it->second.channel_version.empty()))
+      done({ticket, pkg::Failure{"Only community plugins may be removed", EINVAL}});
+    else done({ticket, r::Success{}});
+    return Enqueue::queued;
+  }
+  if(!reserved() || job_ != ticket.job) return Enqueue::invalid;
+  if(ticket.effect == r::Effect::Detach) {
+    auto live = ports_.members();
+    auto it = live.find(id);
+    if(it == live.end()) {
+      done({ticket, r::Success{}});
+      return Enqueue::queued;
+    }
+    return ports_.gate.change(job_, std::move(id), ToolPluginAction::detach, [ticket, done = std::move(done)](ToolPluginReceipt result) {
+      if(result.ok && !result.attached && !result.preference_unknown && !result.reconciliation_only) return done({ticket, r::Success{}});
+      pkg::Failure failure{result.diagnostic.empty() ? "Plugin cleanup not confirmed" : std::move(result.diagnostic), EIO};
+      if(result.logical_unload_committed || result.changed || result.preference_unknown) return done({ticket, r::CommittedError{std::move(failure)}});
+      done({ticket, std::move(failure)});
+    });
+  }
+  if(ticket.effect != r::Effect::Forget) return Enqueue::invalid;
+  return ports_.scan(scan_port_, pkg::Kind::plugin, [port = callback_, ticket, id = std::move(id), done = std::move(done)](Scan::Result result) {
+    if(auto* failure = std::get_if<pkg::Failure>(&result)) return done({ticket, std::move(*failure)});
+    auto* roster = std::get_if<p::Roster>(&result);
+    if(!roster || std::ranges::any_of(roster->rows, [&](auto const& row) { return row.manifest.id == id; }) || !port->owner->ports_.gate.forget(ticket.job, id))
+      return done({ticket, pkg::Failure{"Plugin registration removal unconfirmed", EBUSY}});
+    port->owner->ports_.publish(std::move(*roster));
+    done({ticket, r::Success{}});
+  });
+}
+}

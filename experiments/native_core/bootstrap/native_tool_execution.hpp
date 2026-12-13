@@ -132,6 +132,7 @@ public:
     std::function<bool(std::string, std::string)> reserve;
     std::function<Enqueue(std::string, std::string, ToolPluginAction, PluginChangeDone)> change;
     std::function<bool(std::string)> release;
+    std::function<bool(std::string, std::string)> forget;
   };
   [[nodiscard]] Replacement replacement() const;
   using MembershipView = std::function<PluginMemberships()>;

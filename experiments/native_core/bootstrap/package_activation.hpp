@@ -1,4 +1,5 @@
 #pragma once
+#include "package_removal_flow.hpp"
 #include "package_publication.hpp"
 #include "native_tool_execution.hpp"
 #include "../config/channel_provider_roster.hpp"
@@ -42,6 +43,7 @@ public:
   explicit Binding(Ports ports) : ports_(std::move(ports)) {}
   [[nodiscard]] bool reserved() const { return !job_.empty(); }
   [[nodiscard]] Enqueue change(flow::Change, flow::ChangedDone);
+  [[nodiscard]] Enqueue remove(pkg::removal::Ticket, std::string, package_removal::Done);
   void release(std::string job);
 };
 }

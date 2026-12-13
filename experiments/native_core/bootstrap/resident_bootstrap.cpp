@@ -99,7 +99,21 @@ class CommonTextService final : public LoopService {
     }
     Enqueue submit_package(config::packages::job::Launch launch, std::stop_token stop, plugin_inventory_work::PrepareDone done) const {
       if(!owner->package_flow_ || !owner->host_ || !owner->host_->physical_admission_current() || !owner->installed_) return Enqueue::closed;
+      if(std::holds_alternative<config::packages::job::Uninstall>(launch.operation)) {
+        if(!owner->removal_flow_) return Enqueue::closed;
+        return owner->removal_flow_->start({owner->root_, {owner->installed_->python, owner->installed_->source_root}, std::move(launch)}, stop,
+                                           std::move(done));
+      }
       return owner->package_flow_->start({owner->root_, {owner->installed_->python, owner->installed_->source_root}, std::move(launch)}, stop, std::move(done));
+    }
+    Enqueue removal_work(plugin_inventory_work::Port<package_removal::Work::Result> slot, package_removal::Work work,
+                         std::function<void(package_removal::Joined)> done) const {
+      if(!owner->configuration_loop_) return Enqueue::closed;
+      return package_removal::submit(*owner->configuration_loop_, std::move(slot), std::move(work), std::move(done));
+    }
+    Enqueue removal_change(config::packages::removal::Ticket request, std::string id, package_removal::Done done) const {
+      if(!owner->package_binding_ || owner->scan_attempt_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
+      return owner->package_binding_->remove(std::move(request), std::move(id), std::move(done));
     }
     Enqueue package_work(plugin_inventory_work::Port<package_publication::Work::Result> slot, package_publication::Work work,
                          std::function<void(package_publication::Joined)> done) const {
@@ -292,6 +306,7 @@ class CommonTextService final : public LoopService {
   std::optional<package_runtime::Service> package_jobs_;
   std::optional<package_activation::Binding> package_binding_;
   std::optional<package_publication::Flow> package_flow_;
+  std::optional<package_removal::Flow> removal_flow_;
   bool package_shutdown_pending_{};
   plugin_rescan::Catalogue scan_catalogue_;
   std::optional<plugin_rescan::Attempt> scan_attempt_;
@@ -1851,7 +1866,7 @@ public:
               package_observation::declaration([port = callback_](auto query, auto done) { port->package_status(std::move(query), std::move(done)); },
                                                [port = callback_](auto stamp, auto scope) { port->package_delivered(std::move(stamp), std::move(scope)); }));
           if(!installed_->source_root.empty())
-            for(auto action : {package_operation::Action::prepare, package_operation::Action::install})
+            for(auto action : {package_operation::Action::prepare, package_operation::Action::install, package_operation::Action::uninstall})
               tool_options.native_tools.push_back(package_operation::declaration(
                   action, [port = callback_, target](std::string turn, package_operation::Request request, package_runtime::Done done) {
                     return port->start_package(std::move(turn), std::move(request), std::move(done), target);
@@ -1899,6 +1914,11 @@ public:
               tool_host->replacement(), memberships_,
               [port = callback_](auto slot, auto kind, auto done) { return port->package_scan(std::move(slot), kind, std::move(done)); },
               [port = callback_](auto roster) { port->package_catalogue(std::move(roster)); },
+              [port = callback_](auto error) { port->package_failure(std::move(error)); }});
+          removal_flow_.emplace(package_removal::Ports{
+              [port = callback_](auto slot, auto work, auto done) { return port->removal_work(std::move(slot), std::move(work), std::move(done)); },
+              [port = callback_](auto request, auto id, auto done) { return port->removal_change(std::move(request), std::move(id), std::move(done)); },
+              [port = callback_](auto job) { port->package_release(std::move(job)); },
               [port = callback_](auto error) { port->package_failure(std::move(error)); }});
           package_flow_.emplace(package_publication::Ports{
               [port = callback_](auto slot, auto work, auto done) { return port->package_work(std::move(slot), std::move(work), std::move(done)); },
@@ -2161,7 +2181,7 @@ public:
     if(package_jobs_) package_jobs_->stop();
     // A replacement may owe cleanup or restoration on the live host.
     // Do not retire its callback handles before the terminal receipt.
-    if(package_flow_ && package_flow_->busy()) {
+    if((package_flow_ && package_flow_->busy()) || (removal_flow_ && removal_flow_->busy())) {
       package_shutdown_pending_ = true;
       return;
     }

@@ -1,3 +1,4 @@
+#include "package_retirement.hpp"
 #include "package_files.hpp"
 #include <dirent.h>
 #include "../persistence/io.hpp"
@@ -223,5 +224,53 @@ Staged stage_files(Input value, std::stop_token stop) {
   if(!error) return files;
   if(auto cleanup = files.discard_candidate()) return Failure{error->diagnostic + "; " + cleanup->diagnostic, cleanup->system};
   return std::move(*error);
+}
+}
+
+namespace pal::native_v1::config::packages::removal {
+Error Transaction::retire() {
+  if(!installed.valid()) {
+    struct stat current{};
+    if(community.valid() && (::fstatat(community.get(), id.c_str(), &current, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT))
+      return Failure{"Plugin appeared during removal", ESTALE};
+    return {};
+  }
+  if(!publication::matches(community.get(), id, installed.get())) return Failure{"Plugin directory changed before retirement", ESTALE};
+  if(artifact::publish(community.get(), id, archive.get(), retired, false))
+    return Failure{"Cannot retire plugin without replacing an existing generation", errno};
+  int error = ::fsync(archive.get()) ? errno : 0;
+  if(::fsync(community.get()) && !error) error = errno;
+  if(error) return Failure{"Plugin retired but directory sync failed", error};
+  return {};
+}
+Error Transaction::cleanup(std::string relative) {
+  if(!artifact::safe_path(relative) ||
+     !(relative.starts_with("data/") || relative == "packages/previous/plugin/" + id || relative == "packages/environments/plugin/" + id))
+    return Failure{"Invalid plugin cleanup target", EINVAL};
+  int parent = base.get();
+  persistence::Descriptor folder;
+  for(auto slash = relative.find('/'); slash != relative.npos; slash = relative.find('/')) {
+    auto child = persistence::open_child(parent, relative.substr(0, slash).c_str(), false);
+    if(!child.failure.ok()) return Failure{"Plugin cleanup ancestor unavailable", child.failure.system};
+    if(!child.value.valid()) return {};
+    folder = std::move(child.value);
+    parent = folder.get();
+    relative.erase(0, slash + 1);
+  }
+  struct stat st{};
+  if(::fstatat(parent, relative.c_str(), &st, AT_SYMLINK_NOFOLLOW)) {
+    if(errno == ENOENT) return {};
+    return Failure{"Plugin cleanup target unavailable", errno};
+  }
+  bool dir = S_ISDIR(st.st_mode);
+  if(!dir && !S_ISREG(st.st_mode)) return Failure{"Unsafe plugin cleanup target", EINVAL};
+  if(dir) {
+    persistence::Descriptor target(::openat(parent, relative.c_str(), publication::directory));
+    if(!target.valid()) return Failure{"Plugin cleanup directory unavailable", errno};
+    if(auto rc = publication::clear_directory(target.get(), 256)) return Failure{"Plugin data cleanup failed", rc};
+    if(!publication::matches(parent, relative, target.get())) return Failure{"Plugin cleanup target changed", ESTALE};
+  }
+  if(::unlinkat(parent, relative.c_str(), dir ? AT_REMOVEDIR : 0) || ::fsync(parent)) return Failure{"Plugin cleanup not confirmed", errno};
+  return {};
 }
 }

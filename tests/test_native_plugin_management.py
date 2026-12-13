@@ -1546,3 +1546,127 @@ def test_installed_install_package_publishes_inactive_generation(plugin_inspecto
         assert repaired["status"] == "ready"
         assert json.loads((root / f"packages/records/{kind}-demo.json").read_text())["activation"] == "installed_inactive"
         assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
+def _uninstall_fixture(root, paths=None):
+    target = root / "plugins/community/demo"
+    target.mkdir(parents=True, exist_ok=True)
+    manifest = 'plugin_id="demo"\nversion="1"\nentrypoint="demo"\nlifecycle_protocol="raii.v1"\nenabled_by_default=false\n'
+    if paths is not None:
+        manifest += f"[uninstall]\ndata_paths={json.dumps(paths)}\n"
+    (target / "plugin.toml").write_text(manifest)
+    (target / "old").write_text("retained")
+    return target
+
+
+def test_native_uninstall_retention_and_explicit_purge(plugin_inspector):
+    import sqlite3
+
+    root, url, invoke, requests = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        target = _uninstall_fixture(root, ["data/demo"])
+        data = root / "data/demo"
+        data.mkdir(parents=True)
+        (data / "prefs").write_text("mine")
+        env = root / "packages/environments/plugin/demo/env"
+        env.mkdir(parents=True)
+        records = root / "packages/records"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / "plugin-other.json").write_text(json.dumps(dict(id="other", environment=str(env))))
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS plugin_bundles (
+                plugin_id TEXT PRIMARY KEY NOT NULL, entrypoint TEXT NOT NULL,
+                version TEXT NOT NULL, filesystem_path TEXT NOT NULL,
+                enabled INTEGER NOT NULL, attached INTEGER NOT NULL,
+                config_blob JSON NOT NULL, last_load_status TEXT NOT NULL,
+                last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            db.execute("""INSERT INTO plugin_bundles VALUES ('demo','demo','1',?,0,0,'{"custom":1}',
+                        'disabled',NULL,'created','updated')""", (str(target),))
+        invoke("rescan_plugins")
+        assert "demo" in {row["name"] for row in json.loads(invoke("list_plugins"))["items"]}
+        receipt = json.loads(invoke("uninstall_plugin", name="demo", wait_ms=5000))
+        assert receipt["status"] == "ready", receipt
+        record = json.loads((records / "plugin-demo.json").read_text())
+        assert record["status"] == "uninstalled" and record["data_retained"]
+        retired = Path(record["retired_path"])
+        assert not target.exists() and (retired / "old").read_text() == "retained"
+        assert (data / "prefs").is_file()
+        assert "demo" not in {row["name"] for row in json.loads(invoke("list_plugins"))["items"]}
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            assert not db.execute("SELECT * FROM plugin_bundles WHERE plugin_id='demo'").fetchall()
+            retained, = db.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='plugin.retained:demo'").fetchone()
+            assert json.loads(retained) == dict(enabled=False, config={"custom": 1})
+        assert json.loads(invoke("prepare_package", name="demo", wait_ms=5000))["status"] == "failed"
+        again = json.loads(invoke("uninstall_plugin", name="demo", wait_ms=5000))
+        assert again["result"]["operation_id"] == record["operation_id"]
+        purged = json.loads(invoke("uninstall_plugin", name="demo", purge_data=True, wait_ms=5000))
+        assert purged["status"] == "ready" and purged["result"]["data_purged"], purged
+        assert not data.exists() and not retired.exists() and env.is_dir()
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            assert not db.execute("SELECT 1 FROM pal_runtime_settings WHERE setting_key='plugin.retained:demo'").fetchall()
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+
+
+def test_native_uninstall_refuses_unsafe_ownership_before_detach(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        records = root / "packages/records"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / "plugin-other.json").write_text(json.dumps(dict(id="other", data_paths=["data/shared/sub"])))
+        (root / "data").mkdir(exist_ok=True)
+        (root / "data/link").symlink_to(root)
+        for paths in (None, ["data/Core"], ["data/Shared"], ["data/core"], ["data/../other"], ["data/link"], ["data/shared"], ["data/shared/sub/child"]):
+            target = _uninstall_fixture(root, paths)
+            result = json.loads(invoke("uninstall_plugin", name="demo", purge_data=True, wait_ms=5000))
+            assert result["status"] == "failed", (paths, result)
+            assert target.is_dir() and not (records / "plugin-demo.json").exists()
+        assert "invalid_arguments" in invoke("uninstall_plugin", name="demo", purge_data="true")
+        assert "invalid_arguments" in invoke("uninstall_plugin", name="../demo")
+        assert json.loads(invoke("uninstall_plugin", name="checklist", wait_ms=5000))["status"] == "failed"
+        assert json.loads(invoke("uninstall_plugin", name="absent", wait_ms=5000))["result"]["already_uninstalled"]
+
+
+def test_native_uninstall_retries_interrupted_purge(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        target = _uninstall_fixture(root, ["data/demo"])
+        data = root / "data/demo"
+        data.mkdir(parents=True)
+        env = root / "packages/environments/plugin"
+        env.mkdir(parents=True)
+        (env / "demo").symlink_to(root)
+        failure = json.loads(invoke("uninstall_plugin", name="demo", purge_data=True, wait_ms=5000))
+        assert failure["status"] == "failed", failure
+        journal = root / "packages/records/plugin-demo.json"
+        prior = json.loads(journal.read_text())
+        assert prior["status"] == "cleanup_failed" and prior["stage"] == "purging"
+        assert not target.exists() and not data.exists() and root.is_dir()
+        (env / "demo").unlink()
+        again = json.loads(invoke("uninstall_plugin", name="demo", wait_ms=5000))
+        assert again["status"] == "ready", again
+        after = json.loads(journal.read_text())
+        assert after["operation_id"] == prior["operation_id"] and after["data_purged"]
+        assert "pending_cleanup" not in after
+
+
+def test_native_uninstall_rejects_stale_recovery(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        _uninstall_fixture(root, ["data/demo"])
+        data = root / "data/demo"
+        data.mkdir(parents=True)
+        receipt = json.loads(invoke("uninstall_plugin", name="demo", wait_ms=5000))
+        assert receipt["status"] == "ready"
+        journal = root / "packages/records/plugin-demo.json"
+        original = json.loads(journal.read_text())
+        assert original["operation_id"] != receipt["job_id"]
+        for change in (dict(retired_path=str(root)), dict(stage=7), dict(purge_data="true")):
+            journal.write_text(json.dumps(original | change))
+            attempt = json.loads(invoke("uninstall_plugin", name="demo", purge_data=True, wait_ms=5000))
+            assert attempt["status"] == "failed"
+            assert data.exists() and json.loads(journal.read_text()) == original | change
+        journal.write_text(json.dumps(original))
+        new = _uninstall_fixture(root, ["data/demo"])
+        attempt = json.loads(invoke("uninstall_plugin", name="demo", purge_data=True, wait_ms=5000))
+        assert attempt["status"] == "failed"
+        assert data.exists() and new.exists() and Path(original["retired_path"]).exists()

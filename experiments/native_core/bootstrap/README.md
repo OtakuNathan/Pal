@@ -3976,3 +3976,15 @@ run only before confirmed cleanup. If detach reports already committed
 cleanup, retain a recoverable record. Retire precedes registry removal
 and Finalize. An acknowledgement for a previous job is stale even if both
 jobs address the same durable removal id.
+
+uninstall_plugin runs through package_removal::Flow. The job ID identifies
+one FF attempt. The removal record keeps a separate operation ID across
+retries. Package activation reserves the member, requests detach and checks
+the refreshed roster before forgetting membership. The worker retains the
+install lock and directory handles through the final receipt. Ordinary
+uninstall preserves settings and moves the generation under packages/previous.
+Explicit purge checks declared paths against other owners before detach
+and again before deletion. A pending purge survives retries. A failed
+cleanup can have removed some files already. Consult the stage and pending
+path in the package record before retrying. A new installation at the
+same name invalidates a completed removal's authority to purge.
