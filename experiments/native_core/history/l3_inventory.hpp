@@ -3,6 +3,7 @@
 #include "l3_inventory_values.hpp"
 #include "l3_provider_id.hpp"
 #include "embedding_identity.hpp"
+#include "catalogue_metadata.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/json_values.hpp"
 #include "pal_native/runtime_config.hpp"
@@ -70,7 +71,7 @@ inline std::variant<std::string, Fault> committed(sqlite3* db) {
 }
 inline constexpr char active_condition[] = "(document_id IN (SELECT 'fact:' || fact_id FROM memory_facts WHERE lifecycle='active') OR "
                                            "document_id IN (SELECT 'case:' || case_id FROM memory_cases WHERE lifecycle='active'))";
-inline std::variant<Inventory, Fault> inventory(sqlite3* db) {
+inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent = true) {
   auto sql = std::string("WITH active_embeddings AS (SELECT index_status FROM memory_embeddings WHERE ") + active_condition +
              ") SELECT (SELECT count(*) FROM memory_facts WHERE lifecycle='active'),"
              "(SELECT count(*) FROM memory_cases WHERE lifecycle='active'),(SELECT count(*) FROM memory_topics),"
@@ -90,6 +91,7 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db) {
   if(sqlite3_step(raw) != SQLITE_DONE) return Fault{Stage::inventory, sqlite3_extended_errcode(db)};
   stmt.reset();
   Inventory out{counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7], {}};
+  if(!recent) return out;
   sql = std::string("SELECT embedding_id,document_id,embedding_kind,provider_id,model_name,last_error,updated_at FROM memory_embeddings "
                     "WHERE index_status='failed' AND ") +
         active_condition + " ORDER BY updated_at DESC,embedding_id DESC LIMIT 5";
@@ -195,10 +197,53 @@ inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms 
     if(auto error = fd->close()) return Fault{Stage::close, 0, error};
   return std::get<ProviderSnapshot>(std::move(binding));
 }
+// Predict the provider's empty-space claim without actually claiming it.
+// Unattributed vectors, even retired ones, prevent a first claim.
+inline std::variant<bool, Fault> accepts_profile(sqlite3* db, sqlite3* data, std::string generation, EmbeddingIdentity expected) {
+  namespace m = metadata::detail;
+  metadata::Profile target{{"provider_id", expected.provider},
+                           {"model_name", expected.model},
+                           {"model_revision", expected.revision},
+                           {"text_processing_version", expected.processing},
+                           {"configuration_fingerprint", expected.fingerprint}};
+  auto binding = m::read_binding(db, std::move(generation));
+  if(auto* error = std::get_if<int>(&binding)) return Fault{Stage::catalogue, *error};
+  auto row = std::get<std::optional<m::Binding>>(std::move(binding));
+  if(!row || row->provider != "sqlite_vec_l3") return Fault{Stage::binding};
+  auto catalogue = m::parse_profile(db, std::move(row->json));
+  if(auto* error = std::get_if<int>(&catalogue)) return Fault{Stage::catalogue, *error};
+  auto& published = std::get<metadata::Profile>(catalogue);
+  if(!published.empty() && published != target) return false;
+  auto prepared = m::statement(data, "SELECT profile_json FROM memory_embedding_space WHERE singleton=1");
+  if(auto* error = std::get_if<int>(&prepared)) return Fault{Stage::inventory, *error};
+  auto space = std::get<sqlite::Statement>(std::move(prepared));
+  auto code = sqlite3_step(space.get());
+  if(code == SQLITE_DONE) {
+    auto vectors = m::statement(data, "SELECT 1 FROM memory_embeddings UNION ALL SELECT 1 FROM memory_embedding_vec LIMIT 1");
+    if(auto* error = std::get_if<int>(&vectors)) return Fault{Stage::inventory, *error};
+    auto exists = sqlite3_step(std::get<sqlite::Statement>(vectors).get());
+    if(exists != SQLITE_ROW && exists != SQLITE_DONE) return Fault{Stage::inventory, exists};
+    return exists == SQLITE_DONE;
+  }
+  if(code != SQLITE_ROW) return Fault{Stage::inventory, code};
+  auto raw = detail::text_column(space.get(), 0);
+  if(!raw) return Fault{Stage::inventory, SQLITE_CORRUPT};
+  if(auto rc = m::done(space.get()); rc != SQLITE_OK) return Fault{Stage::inventory, rc};
+  auto profile = m::parse_profile(data, std::move(*raw));
+  if(auto* error = std::get_if<int>(&profile)) return Fault{Stage::inventory, *error};
+  return std::get<metadata::Profile>(profile) == target;
+}
 // The supplied root descriptor is a scoped capability from the exact
 // host or offline runtime lease. The committed catalogue read transaction and
 // shared generation-reader lock both stay alive through the snapshot.
-inline Outcome inspect(std::string root, p::Descriptor directory, config::RuntimeConfig config) {
+struct GenerationInventory {
+  std::string generation;
+  Inventory counts;
+  std::optional<std::string> migration;
+  bool compatible{};
+};
+inline std::variant<GenerationInventory, Fault> inspect_generation(std::string root, p::Descriptor directory, std::optional<EmbeddingIdentity> target) {
+  bool maintenance = !target;
   p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
@@ -221,12 +266,19 @@ inline Outcome inspect(std::string root, p::Descriptor directory, config::Runtim
   auto opened = detail::open_read(root + "/memory/generations/" + generation + "/memory.sqlite3", Stage::generation);
   if(auto* fault = std::get_if<Fault>(&opened)) return *fault;
   auto data = std::get<sqlite::Database>(std::move(opened));
-  auto counts = detail::inventory(data.get());
+  auto counts = detail::inventory(data.get(), maintenance);
   if(auto* fault = std::get_if<Fault>(&counts)) return *fault;
-  auto journal = detail::migration(memory.get());
-  if(auto* fault = std::get_if<Fault>(&journal)) return *fault;
-  auto identity = embedding_identity::from_configuration(std::move(config));
-  if(!identity) return Fault{Stage::identity};
+  std::optional<std::string> migration;
+  bool compatible = false;
+  if(maintenance) {
+    auto journal = detail::migration(memory.get());
+    if(auto* fault = std::get_if<Fault>(&journal)) return *fault;
+    migration = std::get<std::string>(std::move(journal));
+  } else {
+    auto profile = accepts_profile(db.get(), data.get(), generation, std::move(*target));
+    if(auto* error = std::get_if<Fault>(&profile)) return *error;
+    compatible = std::get<bool>(profile);
+  }
   if(!detail::same_entry(directory.get(), "memory", memory.get()) || !detail::same_entry(memory.get(), "archive.sqlite3", catalog_file.get()) ||
      !detail::same_entry(memory.get(), "generations", generations.get()) || !detail::same_entry(generations.get(), generation.c_str(), selected.get()) ||
      !detail::same_entry(selected.get(), "readers.lock", readers.get()) || !detail::same_entry(selected.get(), "memory.sqlite3", source.get()))
@@ -235,6 +287,14 @@ inline Outcome inspect(std::string root, p::Descriptor directory, config::Runtim
   if(auto fault = detail::close_read(std::move(db))) return *fault;
   for(auto* fd : {&source, &readers, &selected, &generations, &catalog_file, &memory, &directory})
     if(auto error = fd->close()) return Fault{Stage::close, 0, error};
-  return Snapshot{std::move(generation), std::get<Inventory>(std::move(counts)), std::move(*identity), std::get<std::string>(std::move(journal))};
+  return GenerationInventory{std::move(generation), std::get<Inventory>(std::move(counts)), std::move(migration), compatible};
+}
+inline Outcome inspect(std::string root, p::Descriptor directory, config::RuntimeConfig config) {
+  auto result = inspect_generation(std::move(root), std::move(directory), std::nullopt);
+  if(auto* fault = std::get_if<Fault>(&result)) return *fault;
+  auto value = std::get<GenerationInventory>(std::move(result));
+  auto identity = embedding_identity::from_configuration(std::move(config));
+  if(!identity || !value.migration) return Fault{Stage::identity};
+  return Snapshot{std::move(value.generation), std::move(value.counts), std::move(*identity), std::move(*value.migration)};
 }
 }

@@ -4007,3 +4007,28 @@ delivery and abort callbacks as ordinary spill files. File failure leaves
 the summaries available with a partial diagnostic. An empty window creates
 no file. This observation path does not perform repair, authorize retries
 or infer service health. Reports do not survive a resident restart.
+
+### Installed memory observation
+
+inspect_memory_state uses the ordinary indirect execution route. The
+resident reads the L1 table's total with an empty index range, observes
+exact mounted provider tickets and detaches values for FF. No history
+messages, mutable directory or provider objects cross to the worker.
+The compatibility L2 count is zero. The provider list includes only
+actual mounts, so the portable placeholder null_l3 is absent unless
+mounted.
+
+The worker checks the committed SQLite generation under the catalogue
+read transaction and shared reader lock. It counts only active document
+embeddings and skips maintenance journal and error samples. The access
+estimate checks the provider write interface and embedding identity in
+both databases. Empty unclaimed space is eligible only without existing
+embedding rows or vectors. Observation never claims a profile. This
+estimate cannot promise that a later write will succeed. The SQLite
+facet creates providers per operation and has no retained embedding
+error string. The empty last_error field carries no transport health
+guarantee. Failed embedding counts still come from storage.
+
+A busy generation reports a partial observation. A conflicting binding
+cannot supply another provider's counts. No-provider observation opens
+no storage. Other providers need their own inventory projection.

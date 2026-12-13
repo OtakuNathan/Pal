@@ -167,6 +167,7 @@ struct DialogueStatus {
   std::size_t pending_snapshot_retirements{};
   std::optional<CheckpointObservation> history{};
   std::optional<std::string> history_timezone{};
+  std::optional<std::size_t> l1_count{};
 };
 using ModelObservation = model::inspection::Observation;
 [[nodiscard]] std::optional<std::string> dialogue_timestamp();

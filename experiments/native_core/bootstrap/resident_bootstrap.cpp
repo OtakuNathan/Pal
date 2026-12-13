@@ -6,6 +6,7 @@
 #include "channel_attachment.hpp"
 #include "channel_management.hpp"
 #include "channel_auth.hpp"
+#include "memory_observation.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -219,6 +220,32 @@ class CommonTextService final : public LoopService {
       if(owner->review_bound()) append(owner->review_selection_->provider, *owner->review_mount_);
       for(auto const& mount : owner->detached_review_mounts_) append(mount.provider, mount.membership);
       return plugin_observation::Snapshot{std::move(*declarations), std::move(live), owner->scan_catalogue_.status, owner->scan_catalogue_.errors};
+    }
+    std::optional<memory_observation::Snapshot> inspect_memory() const {
+      auto observed = owner->effects_.status();
+      auto* status = std::get_if<DialogueStatus>(&observed);
+      if(!status || owner->swap_busy() || owner->review_retirement_failed_) return {};
+      memory_observation::Snapshot view;
+      view.turns = status->l1_count;
+      if(owner->review_selection_) {
+        if(!owner->review_bound()) return {};
+        auto const& selected = *owner->review_selection_;
+        view.active = selected.provider;
+        view.generation = selected.generation;
+        view.embedding.embedding_ollama_model_name = selected.embedding.model;
+        view.embedding.embedding_model_revision = selected.embedding.revision;
+        view.embedding.embedding_text_processing_version = selected.embedding.processing;
+        view.embedding.embedding_ollama_local_base_url = selected.embedding.local_url;
+        view.embedding.embedding_ollama_remote_base_urls = selected.embedding.remote_urls;
+        view.read_only = !owner->review_provider_->make_mutation();
+        view.mounted.push_back(view.active);
+      }
+      for(auto const& mount : owner->detached_review_mounts_) {
+        if(!owner->exact_review_mount(mount.provider, mount.membership)) return {};
+        view.mounted.push_back(mount.provider);
+      }
+      std::ranges::sort(view.mounted);
+      return view;
     }
     std::variant<ModelObservation, DialogueFault> inspect_model() const { return owner->effects_.inspect_model(); }
     failure_observation::Window failures() const { return owner->failure_reports_.recent(); }
@@ -1873,6 +1900,7 @@ public:
           tool_options.native_tools.push_back(channel_management::auth_declaration(target));
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
+          tool_options.native_tools.push_back(memory_observation::declaration([port = callback_] { return port->inspect_memory(); }, root_));
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
           tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->inspect_model(); }));
           for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})

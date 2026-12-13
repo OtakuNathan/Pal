@@ -25040,3 +25040,22 @@ loss. These drivers do not establish process-wide leak freedom.
 The directory audit still exits 1 with 19 owners and 107 vs 111 entries.
 Channel no longer differs. Four memory operations, the recall description
 and the read_tool to man_tool rename remain. No deployment.
+
+### Installed memory observation
+
+iso353 matched installed and build IDs (8887d784548f80ffdfc719a99eae143767abc74e).
+The independent installed resident tests against 27874658 passed for an
+empty store, records without vector provenance and a mismatched embedding
+profile. The initial implementation inferred writability from the mutation
+interface alone. The seeded comparison caught the error and the current
+reader also checks both stored profiles and unclaimed space. The comparison
+asserts the exact provider roster difference (no synthetic null_l3 mount)
+before comparing the remainder. Discovery matches for inspect_memory_state.
+
+55 focused installed observation and L3 tests passed, including consecutive
+turn counts under lock contention, recovery and a changed catalogue profile.
+12 native CTests passed and the FF inventory driver passed Memcheck.
+No new lifecycle transition or deployment. The independent directory audit
+still exits 1 at 108 vs 111 entries in 19 domains. Memory history, dreaming
+and approved candidate commit remain, along with the recall description
+and the read_tool to man_tool rename.

@@ -996,3 +996,69 @@ def test_independent_installed_channel_attachment(legacy_root, tmp_path):
                 assert text == "Queued attachment for delivery: note.txt."
             finally:
                 fixture.close()
+
+
+@pytest.mark.parametrize("scenario", ["unattributed", "empty", "different_profile"])
+def test_independent_installed_memory_state(legacy_root, scenario):
+    from tests.isolated_demo.developer.test_native_l3_inventory import seed
+
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    name = "inspect_memory_state"
+
+    def observe(binary):
+        fixture = OperatorProvider(discovery_queries=({"name": name},), discovery_tool="call_tool")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-memory-state-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, binary, fixture, root)
+                if binary:
+                    prepare_native_plugins(binary, root, env, with_local_tools=True)
+                if scenario == "unattributed":
+                    seed(root)
+                elif scenario == "different_profile":
+                    from pal.memory.storage import MemoryStorage
+                    storage = MemoryStorage(root)
+                    storage.create_initial()
+                    repo = storage.open()
+                    try:
+                        repo.database.execute_sql("INSERT INTO memory_embedding_space VALUES (1,?,NULL)",
+                                                  (json.dumps({"model_name": "foreign"}),))
+                    finally:
+                        repo.close()
+                replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(binary), tag="memory-state")
+                assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
+                text, = [row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
+                         if row.get("type") == "function_call_output" and row["call_id"] == "call_search_0"]
+                assert text.startswith("Memory hub:\n"), text
+                state = json.loads(text.removeprefix("Memory hub:\n"))
+                assert state["diagnostics"].pop("observed_at")
+                assert state["diagnostics"]["partial"] is False and state["l1_count"] == 1
+                expected = {
+                    "fact_count": 1, "case_count": 1, "topic_count": 2, "ready_embeddings": 1,
+                    "pending_embeddings": 1, "stale_embeddings": 1, "failed_embeddings": 7,
+                }
+                if scenario != "unattributed":
+                    expected = dict.fromkeys(expected, 0)
+                assert state["active_provider"]["counts"] == expected
+                assert state["active_provider"]["read_only"] is (scenario != "empty")
+                assert "fixture 错误" not in text
+                return state
+        finally:
+            fixture.close()
+
+    before, after = observe(None), observe(cli)
+    # Only the selected SQLite provider has an actual installed mount in this fixture.
+    assert before["available_l3_providers"] == ["null_l3", "sqlite_vec_l3"]
+    assert after["available_l3_providers"] == ["sqlite_vec_l3"]
+    before["available_l3_providers"].remove("null_l3")
+    assert before == after
+    if scenario != "unattributed":
+        return
+    queries = ({"domain": "memory", "query": name},)
+    legacy, = run_discovery_queries(legacy_root, None, queries)
+    native, = run_discovery_queries(legacy_root, cli, queries)
+    assert [hit["alias"] for hit in legacy["hits"]] == [name]
+    assert legacy["hits"] == native["hits"]

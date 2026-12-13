@@ -1804,6 +1804,13 @@ public:
     else if(turn_) activity = "in_turn (processing a turn)";
     else if(compact_ || handoff_ || phase == S::Resetting) activity = "memory_maintenance (sleeping)";
     else activity = "control";
+    std::optional<std::size_t> count;
+    if(memory_)
+      count = memory_->read([](ColdMemory const& state) -> std::optional<std::size_t> {
+        auto range = state.records->index_range({0, 0});
+        if(!range.outcome) return {};
+        return range.total;
+      });
     return DialogueStatus{std::move(activity),
                           (turn_ ? 1u : 0u) + (side_.busy() ? 1u : 0u),
                           settings_observed_ ? observed_active_ : std::nullopt,
@@ -1811,7 +1818,9 @@ public:
                           {},
                           usage_observed_.view(),
                           passive_modules_ ? passive_modules_->pending_snapshot_retirements() : 0,
-                          journal_ ? std::optional{journal_->observation()} : std::nullopt};
+                          journal_ ? std::optional{journal_->observation()} : std::nullopt,
+                          {},
+                          count};
   }
   DialogueStep start() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
