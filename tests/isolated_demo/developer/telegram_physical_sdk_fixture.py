@@ -156,6 +156,24 @@ class App:
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
+        if mode.startswith("execution-consent-"):
+            await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Check consent.", 11)), None)
+            await self.handler(SimpleNamespace(callback_query=None, effective_message=message("/quit", 13)), None)
+            kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)
+            assert kind == "keyboard"
+            await asyncio.sleep(.1)
+            async def selected(text):
+                _event("telegram_consent", text=text)
+            label = "Approve once" if mode.endswith("accept") else "Reject"
+            attempts = [(201, 7, identity), (200, 8, identity), (200, 7, identity + 1),
+                        (200, 7, identity), (200, 7, identity)]
+            for serial, (actor, thread, mid) in enumerate(attempts):
+                origin = message("", mid)
+                origin.message_thread_id = thread
+                query = SimpleNamespace(id=f"decision-{serial}", from_user=SimpleNamespace(id=actor),
+                                        message=origin, answer=selected, data=buttons[label])
+                await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
+            return
         if mode in ("task-memory-invalid", "task-rebind"):
             return
         if mode == "task-memory":

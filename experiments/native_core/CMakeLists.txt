@@ -1824,9 +1824,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 # The Manager needs two Portal contracts and no resident/model runtime.
                 Python3_add_library(_pal_bunshin_guards MODULE live/role_guards_module.cpp live/role_guards.cpp)
                 Python3_add_library(_pal_artifact_metadata MODULE live/artifact_metadata_module.cpp live/artifact_metadata.cpp)
+                Python3_add_library(_pal_execution_approval MODULE live/execution_approval_module.cpp)
+                target_include_directories(_pal_execution_approval PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/control ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
                 target_include_directories(_pal_artifact_metadata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/artifact ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
                 target_link_libraries(_pal_bunshin_guards PRIVATE pal_native_runtime_key)
-                foreach(image IN ITEMS _pal_bunshin_guards _pal_artifact_metadata)
+                foreach(image IN ITEMS _pal_bunshin_guards _pal_artifact_metadata _pal_execution_approval)
                     target_include_directories(${image} PRIVATE ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
                         ${CMAKE_CURRENT_SOURCE_DIR}/live ${CMAKE_CURRENT_SOURCE_DIR}/include)
                     target_compile_definitions(${image} PRIVATE JSON_NOEXCEPTION)
@@ -2170,8 +2172,8 @@ if(TARGET pal-native)
             LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
     endif()
     if(TARGET pal_native_python_channel_image)
-        add_dependencies(pal-native _pal_bunshin_guards _pal_artifact_metadata)
-        install(TARGETS pal_native_python_channel_image _pal_bunshin_guards _pal_artifact_metadata
+        add_dependencies(pal-native _pal_bunshin_guards _pal_artifact_metadata _pal_execution_approval)
+        install(TARGETS pal_native_python_channel_image _pal_bunshin_guards _pal_artifact_metadata _pal_execution_approval
             LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
     endif()
     if(PAL_NATIVE_BUILD_TESTS)

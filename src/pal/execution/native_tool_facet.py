@@ -23,10 +23,12 @@ import logging
 from pathlib import Path
 import stat
 import threading
+import time
 import tomllib
 import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
+from pal.execution import native_approval
 from pal.execution.discovery_terms import DOMAIN_ALIASES, search_domain_catalog
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.plugins.native_imports import registration_imports
@@ -76,6 +78,8 @@ class FacetToolDescriptor:
     tags: tuple[str, ...] = ()
     provider_id: str = "python.plugin"
     requires_approval: bool = False
+    # Explicit human consent is additive to the existing policy callback.
+    consent: Literal["none", "required", "on_request"] = field(default="none", kw_only=True)
     namespace: str = ""
     family: str = ""
     module_id: str = "python"
@@ -345,6 +349,9 @@ class _RootToolSession:
     active_turns: dict[str, tuple[str, str, str, str] | None] = field(default_factory=dict)
     task_destinations: dict[str, dict[str, tuple[str, str, str, str]]] = field(default_factory=dict)
     delivery_reader: bool = False
+    consent_enabled: bool = False
+    presenters: dict[str, native_approval.Presentation | None] = field(default_factory=dict)
+    approvals: dict[tuple[int, str, str], native_approval.Invocation] = field(default_factory=dict)
     reader: str = ""
     events: _EventRegistration | None = None
     artifacts: FacetArtifactPort | None = None
@@ -535,6 +542,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             raise ValueError("invalid tool registration")
         if type(descriptor.requires_approval) is not bool or type(descriptor.inspect_registry) is not bool:
             raise ValueError("invalid tool authority flags")
+        if descriptor.consent not in ("none", "on_request", "required"):
+            raise ValueError("invalid execution consent mode")
+        if descriptor.consent != "none":
+            session.consent_enabled = True
+            session.delivery_reader = True
         if descriptor.mode not in {"direct", "indirect"}:
             raise ValueError("invalid tool visibility")
         if descriptor.inspect_registry and (
@@ -884,7 +896,7 @@ def describe_tool_facet(root: str) -> str:
         initial = owner.bindings.get(1) if owner else None
     if not initial or not owner:
         return _refusal("initial tool facet not open for root")
-    return _describe(initial, turn_destinations=any(service.turn_destinations for service in owner.service_providers.values()))
+    return _describe(initial, turn_destinations=owner.consent_enabled or any(service.turn_destinations for service in owner.service_providers.values()))
 
 
 def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str:
@@ -1104,6 +1116,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             attach and any(staged.tools[a].artifact_consumer for a in staged.aliases[entry])
         ):
             _bind_artifact_consumers(staged)
+        if staged.consent_enabled and not owner.consent_enabled:
+            raise ValueError("adding human consent requires a cold route binding")
         table = _bindings(staged)
         description = _describe(table)
         with _LOCK:
@@ -1131,6 +1145,9 @@ def release_tool_generation(root: str, generation: int) -> int:
         if owner is None or generation not in owner.bindings or len(owner.bindings) < 2:
             return 1
         retired = owner.bindings.pop(generation)
+        for (gen, _, _), pending in owner.approvals.items():
+            if gen == generation:
+                pending.close()
         closing = [
             (entry, owner.close_callbacks.pop(entry))
             for entry in reversed(retired.aliases)
@@ -1196,6 +1213,12 @@ def invoke_control_generation(root: str, generation: int, wire: str) -> str:
 
 def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
     return invoke_tool_generation(root, 1, request)
+
+
+def _consent_refusal(tool: _RegisteredTool, decision: native_approval.Decision) -> ToolFacetReply:
+    error = json.dumps({"ok": False, "error": {"code": "approval_" + decision.value, "retry": "do_not_retry"}})
+    return (True, False, "rejected", error, error, tool.descriptor.provider_id, "", False, False,
+            None, None, None, (), ("rejected", "not_started", "do_not_retry"))
 
 
 def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest) -> ToolFacetReply:
@@ -1268,7 +1291,39 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
             })
             return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "do_not_retry"))
 
+    consent = registered.descriptor.consent
+    approval_key = generation, turn_id, call_id
+    invocation = None
+    if consent != "none":
+        with _LOCK:
+            origin = session.active_turns.get(turn_id)
+
+            def current() -> bool:
+                with _LOCK:
+                    return bool(call_id and origin and _SESSIONS.get(key) is session
+                                and session.active_turns.get(turn_id) is origin
+                                and session.bindings.get(generation) is table
+                                and session.approvals.get(approval_key) is invocation)
+
+            if approval_key in session.approvals:
+                return _consent_refusal(registered, native_approval.Decision.CANCELLED)
+            invocation = native_approval.Invocation(
+                key, origin, session.presenters.get(turn_id), current,
+                (generation, turn_id, call_id, alias, canonical, mode, arguments_json),
+            )
+            session.approvals[approval_key] = invocation
     try:
+        if invocation is not None:
+            if consent == "required":
+                prompt = native_approval.Prompt(
+                    f"Allow {alias} once?\n{json.dumps(parsed_args, ensure_ascii=True, sort_keys=True)}",
+                    time.time() + 120,
+                )
+                decision = run_on_facet_loop(key, invocation.request(prompt))
+                if decision is not native_approval.Decision.APPROVED:
+                    return _consent_refusal(registered, decision)
+            else:
+                context["request_approval"] = invocation.request
         scope = table.scopes.get(alias)
         if scope is None:
             outcome = registered.handler(parsed_args, context)
@@ -1278,6 +1333,12 @@ def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest
     except Exception as exc:
         err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
         return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("failed", "unknown", "reconcile_first"))
+
+    finally:
+        if invocation is not None:
+            with _LOCK:
+                invocation.close()
+                session.approvals.pop(approval_key, None)
 
     # Validate the complete Portal reply before publishing a delivery token.
     # A failed conversion must leave no reservation for a future turn to find.
@@ -1390,13 +1451,22 @@ def lifecycle_tool_facet(
             for row in destinations:
                 if (type(row) is not tuple or len(row) != 4 or any(type(s) is not str or "\x00" in s for s in row)
                         or not all(row[:3]) or row[0] in defaults
-                        or (not row[3] and not passive)):
+                        or (not row[3] and not passive and not session.consent_enabled)):
                     return 1
-                defaults[row[0]] = row
+                # The native manifest supplies passive destinations too. Keep
+                # them out of control readers when only consent needs the origin.
+                if row[3] or passive:
+                    defaults[row[0]] = row
             if defaults:
                 session.task_destinations[turn_id] = defaults
             session.active_turns[turn_id] = route if endpoint and session.delivery_reader else None
+            if session.consent_enabled:
+                session.presenters[turn_id] = native_approval.pin(key, session.active_turns[turn_id])
         elif kind in (3, 4):
+            session.presenters.pop(turn_id, None)
+            for (_, pending_turn, _), pending in session.approvals.items():
+                if pending_turn == turn_id:
+                    pending.close()
             session.active_turns.pop(turn_id, None)
             session.task_destinations.pop(turn_id, None)
         elif kind != 2:
@@ -1524,6 +1594,9 @@ def close_tool_facet(root: str) -> int:
     key = _canonical_root(root)
     with _LOCK:
         session = _SESSIONS.pop(key, None)
+        if session is not None:
+            for pending in session.approvals.values():
+                pending.close()
     if session is None:
         return 0
     ok = True

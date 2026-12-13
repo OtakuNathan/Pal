@@ -272,3 +272,8 @@ its exact message and topic instead.
 
 The resident passes the private route through physical ABI 39 to the
 owned task facade for that turn. The tool accepts no chat or user IDs.
+
+The native physical endpoint presents Execution consent requests on the
+originating chat and topic. Only the original actor's callback on the exact
+card can answer once. Text replies and model output cannot approve a request.
+Oversized details are delivered as a plain text document before the keyboard.

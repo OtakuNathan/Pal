@@ -19,15 +19,17 @@ from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
 from pal.channel.native_endpoint_record import read_physical_endpoint
 from pal.channel.native_physical_provider import CommandMenu, IngressOffer, PhysicalBinding, PhysicalProvider, PhysicalRegistration
 from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
+from pal.execution.native_approval import attach_presenter
 from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
 from pal.shared.enums import EventKind, SourceKind
 
 from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _safe_int
+from .native_approvals import ApprovalCards, PREFIX
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.19"
+_VERSION = "0.3.20"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -48,6 +50,7 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         if self.data_root is None or self.runtime_root is None:
             raise ValueError("Telegram physical endpoint root unavailable")
         self.memory_cards = MemoryCards()
+        self.approval_cards = ApprovalCards(self)
 
     async def _expire_persisted_cache_deadlines_async(self) -> None:
         # These projections belong to the old control composition. Do not
@@ -140,6 +143,13 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
                 return
             thread = _safe_int(getattr(message, "message_thread_id", None))
             message_id = _safe_int(getattr(message, "message_id", None))
+            data = getattr(query, "data", None)
+            if isinstance(data, str) and data.startswith(PREFIX):
+                accepted = bool(getattr(query, "id", None)) and self.approval_cards.select(
+                    chat_id, thread, user_id, message_id, data,
+                )
+                await query.answer("Decision received." if accepted else "Approval no longer available.")
+                return
             selection = self.memory_cards.callback((chat_id, thread, user_id), message_id, getattr(query, "data", None))
             correlation = str(getattr(query, "id", "") or "")
             if selection is None or message_id is None or not correlation:
@@ -235,6 +245,7 @@ class TelegramPhysical(NativeEndpointAdapter):
         # not a new bot installation. Preserve the existing SDK backlog.
         endpoint.drop_pending_updates_on_start = False
         self._telegram = endpoint
+        self._detach_approval = None
         self._command_menu = binding.command_menu
         self._partial: dict[tuple[str, str, str, str], str] = {}
         super().__init__(binding, endpoint, offer, self._project, self._present)
@@ -255,6 +266,20 @@ class TelegramPhysical(NativeEndpointAdapter):
                 {"commands": [{"command": name, "description": description}
                               for name, description in self._command_menu]}
             )
+
+        self._detach_approval = attach_presenter(
+            self.binding.runtime_root, self.binding.endpoint, self.binding.kind, self._telegram.approval_cards.present,
+        )
+
+    def _close_approvals(self) -> None:
+        if self._detach_approval is not None:
+            self._detach_approval()
+            self._detach_approval = None
+        self._telegram.approval_cards.close()
+
+    async def quiesce(self) -> None:
+        self._close_approvals()
+        await super().quiesce()
 
     async def refresh_menu(self, menu: CommandMenu) -> None:
         self._command_menu = menu
@@ -406,6 +431,7 @@ class TelegramPhysical(NativeEndpointAdapter):
                 await self._telegram.memory_cards.render(self._telegram, handle, message)
 
     async def stop(self) -> None:
+        self._close_approvals()
         await super().stop()
         self._partial.clear()
         self._telegram.memory_cards.clear()

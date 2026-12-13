@@ -488,7 +488,15 @@ def register_native_tools(register, runtime_root, set_approval_policy):
 Register synchronously in the mount callback. Use indirect mode for
 discoverable tools. The resident owns validation, dispatch and receipts.
 Retain authorization decorators and approval requirements for operations
-with effects. Never install an unconditional approval callback. Return
+with effects. Never install an unconditional approval callback.
+Set consent="required" on FacetToolDescriptor for human approval before
+dispatch. Use consent="on_request" only if the plugin must first prepare
+an operation without effects. Import Prompt and Decision from
+pal.execution.native_approval, await context["request_approval"] with
+Prompt(exact_operation_text, expiry_unix_seconds) and proceed only on
+Decision.APPROVED for the unchanged operation. Never reuse a decision.
+The channel owns delivery. A missing human route cannot grant consent.
+Return
 explicit failures and preserve effect certainty. Keep resources in a
 FacetToolSession with close and any required delivery callbacks.
 For built-in services inspect the installed service contract before

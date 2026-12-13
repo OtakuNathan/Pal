@@ -312,3 +312,19 @@ The owner validates the indirect binding and snapshots counts after the
 native and provider surfaces merge. Discovery and snapshot builtins count
 once in the direct surface. The role capability allowlist stays unchanged.
 Rebuild and install the executable and language image together.
+
+### Human consent on the resident tool facet
+
+The existing authorization policy runs first. A descriptor can additionally
+require consent before dispatch (`consent="required"`) or ask after a
+side-effect-free preparation (`consent="on_request"`). The latter gives a
+trusted adapter one awaitable in `context["request_approval"]`. The adapter
+must freeze the operation, present its full details, check for
+`Decision.APPROVED` and revalidate before committing. Use required mode when
+the host must enforce approval independently of the handler.
+
+Execution pins the physical route at turn start. A single native permit
+binds the generation, invocation, arguments, route and prompt to a deadline.
+The channel presents a card and returns a decision. It cannot dispatch a tool.
+A missing route, late reply or replaced presenter cannot grant access. First
+enabling consent requires a cold start with turn destinations enabled.

@@ -1,0 +1,6 @@
+BEGIN_CLASS(pal_live, ExecutionApproval)
+    DECL_CONSTRUCTOR(std::string, std::string, unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string, unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

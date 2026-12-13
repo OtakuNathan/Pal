@@ -65,7 +65,7 @@ def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) ->
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
-    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "libpal_native_python_channel_image", "pal_model_common_strategies",
+    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "libpal_native_python_channel_image", "pal_model_common_strategies",
                   "pal_model_openai_completion", "pal_model_openai_response",
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():
@@ -100,9 +100,15 @@ if (metadata.ARTIFACT_READ_REPOSITORY_ENABLED, metadata.ARTIFACT_WRITE_REPOSITOR
     raise SystemExit("incompatible artifact metadata contracts")
 if not callable(metadata.ArtifactReadRepository) or not callable(metadata.ArtifactWriteRepository):
     raise SystemExit("missing artifact metadata export")
+spec = importlib.util.spec_from_file_location("_pal_execution_approval", sys.argv[3])
+approval = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(approval)
+if approval.EXECUTION_APPROVAL_VERSION != 1 or not callable(approval.ExecutionApproval):
+    raise SystemExit("incompatible execution approval contract")
 """
     subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so",
-                    prefix / "lib/pal-native/_pal_artifact_metadata.so"],
+                    prefix / "lib/pal-native/_pal_artifact_metadata.so",
+                    prefix / "lib/pal-native/_pal_execution_approval.so"],
                    check=True, timeout=30)
 
 

@@ -22,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.19"
+VERSION = "0.3.20"
 
 
 def _endpoint_row(db, *, retain=False):
@@ -58,6 +58,8 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     if mode in {"cache-owner-paid-cancel", "cache-owner-hot-cancel"}:
         env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
     args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
+    if mode.startswith("execution-consent-"):
+        args.append("--enable-tools")
     if deployment is not None:
         args.extend(("--deployment", str(deployment)))
     if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1":
@@ -906,3 +908,86 @@ def test_actual_installed_paid_hot_compact(tmp_path, provider, request):
         assert state["drafts"][0]["decision"] == "skipped", state
         assert state["route"]["endpoint_id"] == "telegram-fixture"
         assert next(e for e in events if e["event"] == "ready")["review_provider_bound"]
+
+
+@pytest.mark.parametrize("allow", [True, False])
+@pytest.mark.parametrize("policy", ["required", "on_request"])
+def test_execution_consent_uses_only_originating_keyboard(tmp_path, allow, policy):
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _start_model_server, _tool_calls_reply, _text_reply, _message_texts,
+    )
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("r1", [("c1", "guarded", {"value": "demo"})])
+        return _text_reply("done", "Consent checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        _endpoint_row(_seed(root, url))
+        (root / "config").mkdir()
+        (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": ["consent_fixture"]}))
+        (tmp_path / "sdk").mkdir()
+        # A build-tree run has no installed prefix. Stage the actual Portal
+        # image beside the fixture without changing the host interpreter.
+        bootstrap = ""
+        image = _build() / "_pal_execution_approval.so"
+        if image.is_file():
+            folder = tmp_path / "lib/pal-native"
+            folder.mkdir(parents=True)
+            shutil.copy2(image, folder)
+            bootstrap = """
+from pathlib import Path
+from pal.execution import native_approval
+native_approval.installed_executable = lambda: Path(__file__).parents[1] / 'bin/pal-native'
+"""
+        (tmp_path / "sdk/consent_fixture.py").write_text(bootstrap + f"POLICY = {policy!r}\n" + """
+import time
+from pal.execution.native_approval import Decision, Prompt
+from pal.execution.native_tool_facet import FacetReceipt
+from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
+from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
+
+def register_native_tools(register, root, set_approval_policy):
+    def handler(args, context):
+        if POLICY == "on_request":
+            async def prepare():
+                request = context["request_approval"]
+                prompt = Prompt("Review prepared " + args["value"], time.time() + 30)
+                result = await request(prompt)
+                assert await request(prompt) is Decision.CANCELLED
+                return result
+            if context["run_async"](prepare()) is not Decision.APPROVED:
+                return FacetToolOutcome(False, "approval_denied",
+                    receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.DO_NOT_RETRY))
+        else:
+            assert "request_approval" not in context
+        with (root/'calls').open('a') as out:
+            out.write(args['value'])
+        return FacetToolOutcome(True, 'guarded effect delivered')
+    register(FacetToolDescriptor(
+        alias='guarded', canonical='op_demo_guarded', description='Check consent', consent=POLICY,
+        input_schema={'type': 'object', 'properties': {'value': {'type': 'string'}}},
+    ), handler)
+""")
+        result = _installed_run(tmp_path, root, "execution-consent-" + ("accept" if allow else "deny"), derived=True)
+        messages = [json.loads(line) for line in result.stdout.splitlines()]
+        assert result.returncode == 0 and len(requests) == 2, (messages, result.stderr)
+        assert [m["text"] for m in messages if m["event"] == "telegram_consent"] == [
+            "Approval no longer available.", "Approval no longer available.",
+            "Decision received.", "Approval no longer available.",
+        ]
+        assert sum(m["event"] == "telegram_keyboard_revoked" for m in messages) == 1
+        if allow:
+            assert (root / "calls").read_text() == "demo"
+            assert "guarded effect delivered" in _message_texts(requests[-1])
+        else:
+            assert not (root / "calls").exists()
+            assert "approval_denied" in _message_texts(requests[-1])
+        assert "pal:consent:" not in json.dumps(requests)
+    finally:
+        server.shutdown()
+        server.server_close()
