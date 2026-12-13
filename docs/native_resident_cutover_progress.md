@@ -25968,3 +25968,59 @@ describe these workloads only.
 | p50 / p95 / p99 (ms) | 107.42 / 163.97 / 205.59 | 4.55 / 5.62 / 11.40 |
 | Median RSS / PSS (KiB) | 244940 / 219741 | 169716 / 140399 |
 | Median re-encoded request bytes | 66551 | 55996 |
+
+### Local acceptance of df70b1b2 and the review snapshot
+
+The four unmodified batches in ciDF70/ exercised a clean production
+checkout. Later development commits for acceptance changed tests and
+documentation only. Local review branch `experiment/native-core-human`
+has commit `3ceb469ffbfb8acc386f0af92f58d3e33a26cfd0` directly on the
+candidate. All changed files match the human formatter output. The
+tested binary was built from the compact parent.
+
+| Batch | Passed | Skipped | Raw failures |
+| --- | ---: | ---: | ---: |
+| core-a | 5097 | 8 | 0 |
+| core-b | 4254 | 0 | 0 |
+| bunshin-a | 2556 | 3 | 0 |
+| bunshin-b | 2509 | 8 | 13 |
+
+The raw exit status remains 1. Each failed assertion checked the strict
+exit code of a different pinned demo scenario. The direct recheck
+(verified-ci.log) used the very same evidence paths from JUnit and
+the batch's own demo binary. All 13 met the approved behavioral contract,
+with the same receipt totals as matrix/behavior.json. The unedited
+reports and evidence are archived in raw-ci-reports.tgz with SHA-256
+`604f14a86a25e0d100298378dcfe8cf704b09790f5bde6c160e8716bada5aaf8`.
+Keep the original path context when inspecting private archive references.
+Six real-provider tests were not run. Eight cases require Responses-only
+Compact, one shape lacks session projection and one test requires another
+ownership configuration. Three explicit performance cases passed separately.
+
+The same batch reports include 220 SDK cases, 71 independent shape cases,
+87 L/R projection cases, 27 independent resident cases, 24 active tool
+cases, 63 plugin management cases, 13 Manager boundary cases and 10 native
+role cases. The separate mixed endpoint regression (endpoint.log) passed
+22/22 as did the installed loopback test. The post-batch independent wire
+suite passed eight cases. Each shape reused at least 1,050,000 bytes while
+sealing under 10,000 bytes on each of two warm requests. The checks cover
+local annotation changes and a new user message. Reused bytes measure
+encoder reuse, not the number of physical CPU cache reads.
+
+The additional local allocation probe in profile_alloc.py used glibc
+libmemusage with default Python allocators. It sampled the resident only,
+with the same first tool and local tools as pair.json. Two runs per length
+and implementation in alloc3.jsonl compare one and 25 warm turns. The
+difference of means divided by 24 estimates incremental malloc, calloc
+and realloc calls and requested bytes per turn. Legacy measured 30,085
+calls and 42,032,007 bytes, native 18,335 calls and 2,017,559 bytes.
+These are allocator totals, not live memory or Python object counts.
+The first probe included a child process and the next bypassed the plugin
+launcher. Both were rejected. The reported probe isolated legacy startup
+from children, used the installed launcher, required a single summary
+per host and checked zero allocation failures.
+
+Local candidate acceptance does not activate the host. Preserve the
+independent legacy installation. The read-only current catalogue still
+requires reviewed bindings and a cold session rehearsal before any
+external change. No live request, restart or push was performed here.
