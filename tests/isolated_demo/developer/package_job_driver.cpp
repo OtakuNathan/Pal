@@ -1,3 +1,4 @@
+#include "package_switch.hpp"
 #include "package_observation.hpp"
 #include "package_prepare.hpp"
 #include "package_artifact.hpp"
@@ -14,6 +15,52 @@ namespace pkg = pal::native_v1::config::packages;
 using namespace pkg::job;
 namespace fs = std::filesystem;
 namespace lane = pal::native_v1::bootstrap::plugin_inventory_work;
+namespace publication = pkg::publication;
+static void switch_test() {
+  using S = publication::Effect;
+  using E = publication::Event;
+  using T = publication::Ticket;
+  using R = publication::Rejected;
+  using Ok = publication::Success;
+  auto check = [](std::initializer_list<std::pair<S, E>> path, bool installed, bool activated) {
+    publication::Owner owner;
+    std::string id(32, 'a');
+    assert(std::get<R>(owner.begin("bad")) == R::invalid);
+    auto step = owner.begin(id);
+    assert(std::get<R>(owner.begin(id)) == R::invalid);
+    std::vector<S> errors;
+    for(auto [effect, event] : path) {
+      auto ticket = std::get<T>(step);
+      assert(ticket.job == id && ticket.effect == effect);
+      assert(std::get<R>(owner.receive({{std::string(32, 'b'), effect}, Ok{}})) == R::stale);
+      pkg::Failure error{"io", EIO};
+      publication::Receipt receipt{ticket, Ok{}};
+      if(effect != S::Publish && effect != S::Revert) assert(std::get<R>(owner.receive({ticket, publication::AppliedError{error}})) == R::invalid);
+      if(event != E::Ok) errors.push_back(effect);
+      if(event == E::Fail) receipt.result = error;
+      if(event == E::AppliedError) receipt.result = publication::AppliedError{error};
+      step = owner.receive(receipt);
+      assert(std::get<R>(owner.receive(receipt)) == R::stale);
+    }
+    auto result = std::get<publication::Closed>(step);
+    assert(result.installed == installed && result.activated == activated && result.confirmed() == errors.empty());
+    assert(result.issues.size() == errors.size());
+    for(size_t i = 0; i < errors.size(); ++i) assert(result.issues[i].effect == errors[i] && result.issues[i].failure.system == EIO);
+  };
+  auto w = std::pair{S::Withdraw, E::Ok}, p = std::pair{S::Publish, E::Ok}, a = std::pair{S::Activate, E::Fail}, c = std::pair{S::Cleanup, E::Ok};
+  check({{S::Withdraw, E::Fail}}, false, false);
+  check({w, p, a, {S::Cleanup, E::Fail}}, true, false);
+  check({w, p, a, c, {S::Revert, E::Fail}}, true, false);
+  check({w, {S::Publish, E::AppliedError}, {S::Revert, E::Fail}}, true, false);
+  for(auto end : {E::Ok, E::Fail}) {
+    check({w, p, {S::Activate, E::Ok}, {S::Record, end}}, true, true);
+    check({w, {S::Publish, E::Fail}, {S::Restore, end}}, false, false);
+    for(auto revert : {E::Ok, E::AppliedError}) {
+      check({w, p, a, c, {S::Revert, revert}, {S::Restore, end}}, false, false);
+      check({w, {S::Publish, E::AppliedError}, {S::Revert, revert}, {S::Restore, end}}, false, false);
+    }
+  }
+}
 struct Mailbox {
   uv_thread_t thread = uv_thread_self();
   mutable std::optional<Stored> receipt;
@@ -535,6 +582,7 @@ int main(int argc, char** argv) {
     assert(!ec);
     return 0;
   }
+  switch_test();
   prepare_test(root);
   runtime_test(root);
   auto fixture = root + "/fixture";

@@ -20,14 +20,17 @@ def main() -> int:
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cxx", default="c++")
+    parser.add_argument("--switch", action="store_true", help="check prepared package publication")
     args = parser.parse_args()
+    family = "PackageSwitch" if args.switch else "PackageJob"
+    definition = "package_switch_phase.inc" if args.switch else "package_job_phase.inc"
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((ROOT / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
     if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
         parser.error("TLC jar does not match project pin")
     tool = jacquard / "tools/tla.py"
-    phase = SPEC / "PackageJobPhase.tla"
-    safety = SPEC / "PackageJobSafety.tla"
+    phase = SPEC / f"{family}Phase.tla"
+    safety = SPEC / f"{family}Safety.tla"
 
     def run(*values):
         subprocess.run([str(value) for value in values], check=True)
@@ -45,13 +48,13 @@ def main() -> int:
         work = Path(directory)
         emitter = work / "phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
-            '-DSM_DEF="package_job_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+            f'-DSM_DEF="{definition}"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
         run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check",
             "--terminals", '{"Done"}')
         check(phase, "phase")
         check(safety, "safety", True)
         source = safety.read_text()
-        for name, before, after, invariant in (
+        mutants = (
             ("wrong_receipt", "receipt'=1", "receipt'=2", "ExactReceipt"),
             ("double_launch", "launched+1", "launched+2", "SingleWorker"),
             ("parallel_writes", 'state="Joined" -> outstanding', 'state="Joined" -> outstanding+1', "SingleWrite"),
@@ -60,7 +63,17 @@ def main() -> int:
             ("duplicate_notice", "THEN sent+1", "THEN sent+2", "NoticeOnce"),
             ("missing_ack", "acknowledged+1", "acknowledged", "NoEarlyClose"),
             ("false_success", 'event\'="Finish"', 'event\'="Finish" \\/ event\'="Fail"', "Confirmed"),
-        ):
+        )
+        if args.switch:
+            mutants = (
+                ("foreign", """receipt'="current" """, """receipt'="foreign" """, "ExactReceipt"),
+                ("no_withdraw", 'state="Withdraw"', 'state="Activate"', "WithdrawFirst"),
+                ("no_cleanup", 'state="Cleanup"', 'state="Restore"', "CleanupFirst"),
+                ("lost_files", 'state="Publish"', 'state="Restore"', "KeepFiles"),
+                ("no_revert", 'state="Revert"', 'state="Restore"', "RestorePrevious"),
+                ("early_success", 'state="Record"', 'state="Activate"', "Confirmed"),
+            )
+        for name, before, after, invariant in mutants:
             if before not in source:
                 raise RuntimeError(f"missing mutant source: {name}")
             mutant = work / name

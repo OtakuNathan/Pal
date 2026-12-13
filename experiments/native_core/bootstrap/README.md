@@ -3926,3 +3926,11 @@ The caller must keep the installation fence until the generation owner
 has activated or rolled back and the final record is durable. The driver
 currently stops at this boundary. Public third-party preparation remains
 unavailable until the live switch and rollback path is bound.
+
+Run experiments/native_core/spec/check_package_job.py with --jacquard,
+--jar and --output, then repeat with --switch and a separate output.
+The switch accepts exactly one receipt per job and outstanding effect.
+Failure after rename reports AppliedError. Failed activation requires
+owner cleanup before file reversal. A refused cleanup keeps the new
+files in place. A failed final record keeps the activated generation
+and reports an unconfirmed result. Neither outcome authorizes a retry.

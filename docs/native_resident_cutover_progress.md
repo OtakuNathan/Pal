@@ -24713,3 +24713,14 @@ The driver exercises a candidate before publication. It does not exercise
 live replacement. The public prepare_package still refuses a validated
 third-party cache until publication, activation and rollback are wired.
 No live deployment.
+
+### Package activation and recovery contract
+
+The Jacquard PackageSwitchPhase relation drives one publication attempt.
+The driver covered all 16 terminal paths, refusing foreign, repeated and
+inapplicable receipts. The two generated relations and their safety
+models passed TLC with the pinned jar. All six switch and eight job
+mutants produced the required counterexamples (switch309, job-tlc309).
+Eight focused native tests passed (test309.log). This verifies effect
+ordering with simulated receipts. Live attachment and the filesystem
+effects are separate obligations.
