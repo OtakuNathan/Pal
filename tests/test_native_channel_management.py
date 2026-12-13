@@ -445,3 +445,42 @@ def test_installed_channel_inventory_does_not_guess_pairing(plugin_inspector):
         finally:
             with sqlite3.connect(root / "pal.sqlite3") as db:
                 db.execute("UPDATE channel_endpoints SET enabled=1 WHERE endpoint_id='first'")
+
+
+def test_installed_channel_message_uses_only_mounted_destination(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+
+    def configure(root, conn):
+        _providers(root, conn)
+        source = root / "channel/providers/fixture-provider/native_physical.py"
+        source.write_text(source.read_text().replace(
+            '("fixture_provider",), Provider)',
+            """("fixture_provider",), Provider, task_notice=True,
+        task_destination=lambda p: ("scope-" + p.binding.endpoint, '{"peer":"private-target"}'))"""
+        ).replace('        if kind == "terminal":', '''        if kind == "task_notice":
+            import json
+            assert handle.reply_target == {"peer":"private-target"}
+            with (self.root / "notices").open("a") as log:
+                print(json.dumps([self.binding.endpoint, *frames]), file=log)
+        if kind == "terminal":'''))
+
+    with installed_services(root, url, "checklist", management=True, channel_fixture=configure):
+        def send(name, message, **extra):
+            return invoke("send_channel_message", name=name, message=message, **extra)
+
+        assert "slash_command_not_allowed" in send("first", "　 /reset")
+        assert "message_required" in send("first", "　 ")
+        assert "channel_name_required" in send(" ", "hello")
+        assert "channel_not_found" in send("unknown", "hello")
+        assert "active_send_unsupported" in send("fixture-socket", "hello")
+        assert "invalid_arguments" in send("first", "hello", target="other")
+        assert not (root / "notices").exists()
+        body = "  hello /reset\n"
+        result = json.loads(send(" second ", body))
+        assert result["channel_id"] == "second" and result["status"] == "accepted"
+        assert '"status":"ok"' in invoke("manage_plugin", name="fixture-provider", operation="detach")
+        assert "channel_not_found" in send("second", "too late")
+        notices = [json.loads(line) for line in (root / "notices").read_text().splitlines()]
+        assert notices == [["second", ["task_notice", "scope-second", result["message_id"], body]]]
+        assert "private-target" not in json.dumps(requests)
+        assert all(t["function"]["name"] != "send_channel_message" for t in requests[0]["tools"])

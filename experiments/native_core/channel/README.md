@@ -492,3 +492,15 @@ physical adapters publish section-specific observations the auth, health
 and backlog sections are explicitly unavailable. A durable read failure
 marks only the configuration section unavailable. Inspection performs
 no probe, reconnect, user delivery or lifecycle transition.
+
+### Active text delivery
+
+The installed resident publishes send_channel_message via call_tool only.
+NativeToolStart reserves a continuation on the owner loop before admission.
+Only the endpoint name and ordinary text come from the caller. The owner
+checks the published hub and obtains a default destination from the live
+generation. It rejects slash commands and replies to the current websocket
+peer. The null sink accepts and discards text. A reply-only endpoint without
+a default refuses active delivery. The message ID identifies local admission.
+Physical delivery has a separate queue ticket and receipt. An uncertain
+submission requires reconciliation before any further attempt.

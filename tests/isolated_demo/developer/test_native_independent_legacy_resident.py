@@ -869,10 +869,11 @@ def test_independent_installed_channel_inventory(legacy_root):
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
     cli = Path(prefix).resolve() / "bin/pal"
-    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint")
+    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint", "send_channel_message")
     calls = ({"name": names[0]}, {"name": names[1]},
              {"name": names[2], "args": {"name": "socket_default"}},
-             {"name": names[2], "args": {"name": "null"}})
+             {"name": names[2], "args": {"name": "null"}},
+             {"name": names[3], "args": {"name": "null", "message": "offline"}})
 
     def observe(binary):
         fixture = OperatorProvider(discovery_queries=calls, discovery_tool="call_tool")
@@ -899,7 +900,11 @@ def test_independent_installed_channel_inventory(legacy_root):
                         for obj, key in ((row, "binding_key"), (row["auth"], "socket_path"), (row["health"], "socket_path")):
                             assert obj.pop(key) == str(root / "pal.sock")
                     details.append(row)
-                return state, listing, details
+                from uuid import UUID
+                accepted = json.loads(results["call_search_4"].removeprefix("Channel message accepted:\n"))
+                assert UUID(accepted.pop("message_id")).version == 4
+                assert accepted == {"channel_id": "null", "status": "accepted"}
+                return state, listing, details, accepted
         finally:
             fixture.close()
 

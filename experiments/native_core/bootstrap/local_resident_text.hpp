@@ -1,6 +1,7 @@
 #pragma once
 #include "dialogue_effects.hpp"
 #include "local_socket.hpp"
+#include "../channel/active_message.hpp"
 #include "task_event.hpp"
 #include "../control/command_lexer.hpp"
 
@@ -101,6 +102,7 @@ public:
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
   // A null source requests withdrawal at the route publication boundary.
+  [[nodiscard]] channel::MessageAdmission send_message(channel::ActiveMessage) const;
   [[nodiscard]] channel::HubObservation channel_inventory(std::string detail = {}) const;
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
   void bind_plugin_control(LocalPluginControl);

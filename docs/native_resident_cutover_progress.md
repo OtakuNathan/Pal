@@ -24936,3 +24936,22 @@ lost bytes or errors for native_local_hub_driver (iso340/hub-vg.log).
 The directory audit is still red with 103/111 entries in 19 domains.
 Channel management, credentials and both send operations, four memory
 actions, the man_tool rename and recall_memory text remain. No deployment.
+
+### Active text through a mounted endpoint
+
+The installed native graph now owns send_channel_message. It reuses the
+published hub, provider-selected default, ticket queue and physical receipts.
+No new lifecycle machine or Python channel business owner was introduced.
+The iso341 audit counted 104 entries across 19 domains. The remaining
+seven operations are attachment delivery, endpoint management and auth,
+and four memory actions. The man_tool rename and recall_memory description
+also differ. The directory gate remains red.
+
+After moving submission behind NativeToolStart admission, iso342 matched
+build IDs and passed 18 installed channel tests, one independent legacy
+comparison and 12 focused CTests. The comparison covered search and a null
+sink receipt after validating the UUID. The private physical fixture checked
+one exact text delivery, target isolation, invalid inputs and provider
+detach. Its socket is fixture-socket, distinct from the oracle socket_default.
+No live provider delivery, websocket peer turn, fault-injected ambiguous
+submission or full release gate was exercised here. No deployment.

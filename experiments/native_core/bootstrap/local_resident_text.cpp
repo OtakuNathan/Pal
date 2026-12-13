@@ -1167,6 +1167,38 @@ public:
     }
     return opening;
   }
+  channel::MessageAdmission send_message(channel::ActiveMessage msg) {
+    using A = channel::MessageAdmission;
+    if(!on_owner() || !socket_ || phase_.state() != S::Serving) return A::unavailable;
+    auto view = socket_->channel_inventory(msg.endpoint);
+    if(view.code != channel::HubCode::ok) return A::unavailable;
+    if(view.rows.empty()) return A::missing;
+    if(view.rows.size() != 1 || !view.rows.front().attached) return A::unavailable;
+    if(view.rows.front().kind == "websocket_bridge" && pending_ && pending_->message == msg.turn && socket_->endpoint(pending_->route) == msg.endpoint)
+      return A::peer_reply;
+    auto destinations = socket_->task_destinations(true);
+    for(auto& route : destinations.routes) {
+      if(route.endpoint != msg.endpoint || route.channel != view.rows.front().kind) continue;
+      if(route.channel == "null") return A::accepted;
+      if(route.scope.empty()) return A::unsupported;
+      auto sent = socket_->task_notice(std::move(route), std::move(msg.id), TaskContent{std::move(msg.text)});
+      admission(sent);
+      switch(sent.code) {
+      case LocalDeliveryCode::ok:
+        return A::accepted;
+      case LocalDeliveryCode::wrong_route:
+        return A::unsupported;
+      case LocalDeliveryCode::busy:
+        return A::busy;
+      case LocalDeliveryCode::invalid_frame:
+      case LocalDeliveryCode::frame_limit:
+        return A::invalid;
+      default:
+        return A::uncertain;
+      }
+    }
+    return A::unavailable;
+  }
   channel::HubObservation channel_inventory(std::string detail) const {
     if(!on_owner() || !socket_) return {channel::HubCode::unavailable};
     return socket_->channel_inventory(std::move(detail));
@@ -1528,6 +1560,7 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
 }
+channel::MessageAdmission LocalResidentTextChannel::send_message(channel::ActiveMessage msg) const { return impl_->send_message(std::move(msg)); }
 channel::HubObservation LocalResidentTextChannel::channel_inventory(std::string detail) const { return impl_->channel_inventory(std::move(detail)); }
 channel::TaskDestinations LocalResidentTextChannel::task_destinations() const noexcept { return impl_->task_destinations(); }
 void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) { impl_->bind_plugin_control(std::move(port)); }
