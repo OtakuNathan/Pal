@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from pal.memory.dreaming.clustering import neighborhoods
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
 from pal.memory.persistence.atomic_json import atomic_json
@@ -20,8 +19,7 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, i
     repo = provider.repository
     merged = []
     notes = []
-    documents, neighbors, checked = neighborhoods(repo, config, storage=storage, review_scope=pipeline.config_fingerprint)
-    clusters = image.seed(documents, neighbors, checked, config.max_group_members)
+    documents, clusters = image.discover(storage, repo, config, pipeline.config_fingerprint)
     tree = image.level(clusters, documents.get)
     expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
     originals = expected.copy()

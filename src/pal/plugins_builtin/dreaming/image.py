@@ -7,6 +7,7 @@ from pal.memory.contracts import L3CommitRequest
 from pal.memory.dreaming.clustering import Cluster, semantic_document
 from pal.memory.dreaming.contracts import ClusterResult
 from pal.native_launch import installed_executable
+from pal.shared.text_search import archive_terms_facet
 
 
 class DreamingImage:
@@ -41,9 +42,13 @@ class DreamingImage:
                       [[other, checked(ref, other)] for other in neighbors[ref]]]
                 for ref, doc in documents.items()}
         request = json.dumps({"rows": rows, "limit": limit}, ensure_ascii=False, allow_nan=False)
+        return self._groups(documents, self._invoke(3, request))
+
+    @staticmethod
+    def _groups(documents, response):
         return [Cluster(name, kind, tuple(documents[key] for key in members),
                         tuple(documents[key] for key in references))
-                for name, kind, members, references in json.loads(self._invoke(3, request))]
+                for name, kind, members, references in json.loads(response)]
 
     def level(self, clusters: list[Cluster], lookup, prior=None, replacements=()):
         if prior is None:
@@ -99,3 +104,21 @@ class DreamingImage:
         if receipt not in ("saved", "deleted"):
             raise RuntimeError("Unknown Dreaming review cache receipt")
         return receipt == "saved"
+
+    def discover(self, storage, repo, config, scope: str):
+        if storage.read_only:
+            raise PermissionError("memory catalog is read-only")
+        documents = {row["document_id"]: doc for row in repo.list_projection_rows()
+                     if (doc := repo.get_document(row["document_id"])) is not None}
+        texts = [doc["search_text"] for doc in documents.values()]
+        terms = json.loads(archive_terms_facet(json.dumps(texts, ensure_ascii=False)))
+        rows = {}
+        for (ref, doc), tokens in zip(documents.items(), terms, strict=True):
+            semantic = json.dumps(semantic_document(doc), sort_keys=True, ensure_ascii=False,
+                                  allow_nan=False, separators=(",", ":"))
+            rows[ref] = [[doc["document_kind"], doc["scope"], doc.get("task_id")],
+                         doc.get("canonical_key") or None, int(doc.get("use_count") or 0), semantic, tokens]
+        request = {"path": str(storage.catalog_path), "generation": repo.generation_id,
+                   "scope": scope, "limit": config.max_group_members, "neighbors": config.neighbors, "rows": rows}
+        response = self._invoke(9, json.dumps(request, ensure_ascii=False, allow_nan=False))
+        return documents, self._groups(documents, response)

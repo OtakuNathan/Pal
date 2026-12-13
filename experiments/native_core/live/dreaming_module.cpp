@@ -10,6 +10,9 @@ constexpr auto tag = "pal.dreaming.v1";
 struct Mount {
   void* handle{};
   Contract contract{};
+  // The bound capsule pins Mount. Count physical calls under the GIL so a
+  // concurrent release cannot unload the code while SQLite runs without it.
+  std::size_t calls{};
   Mount() = default;
   Mount(Mount const&) = delete;
   Mount& operator=(Mount const&) = delete;
@@ -35,6 +38,10 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
   Py_ssize_t length{};
   if(!PyArg_ParseTuple(args, "is#", &action, &body, &length)) return nullptr;
   if(action == 0) {
+    if(mount->calls) {
+      PyErr_SetString(PyExc_RuntimeError, "Dreaming generation busy");
+      return nullptr;
+    }
     if(!mount->close()) {
       PyErr_SetString(PyExc_RuntimeError, "Dreaming unload failed");
       return nullptr;
@@ -45,7 +52,13 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
     PyErr_SetString(PyExc_RuntimeError, "Dreaming generation retired");
     return nullptr;
   }
-  auto result = mount->contract.invoke(static_cast<Action>(action), std::string(body, length));
+  auto request = std::string(body, length);
+  auto invoke = mount->contract.invoke;
+  ++mount->calls;
+  auto* thread = PyEval_SaveThread();
+  auto result = invoke(static_cast<Action>(action), std::move(request));
+  PyEval_RestoreThread(thread);
+  --mount->calls;
   if(result.status != Status::ok) {
     PyErr_SetString(result.status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError, result.text.c_str());
     return nullptr;

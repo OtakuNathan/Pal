@@ -123,7 +123,7 @@ def dreaming_image(tmp_path, monkeypatch):
     bundle = Path(source) / "lib/pal-native" if source else Path(build)
     target = prefix / "lib/pal-native"
     target.mkdir(parents=True)
-    for name in ("dreaming.so", "_pal_dreaming.so"):
+    for name in ("dreaming.so", "_pal_dreaming.so", "vec0.so"):
         shutil.copyfile(bundle / name, target / name)
     monkeypatch.setattr(image, "installed_executable", lambda: prefix / "bin/pal-native")
     monkeypatch.setattr(native_launch, "installed_executable", lambda: prefix / "bin/pal-native")
@@ -705,5 +705,65 @@ def test_dreaming_native_cache_atomicity_and_tombstones(tmp_path, dreaming_image
             db.execute("INSERT INTO deleted_memories VALUES('b','now')")
         assert not image.save(storage, "deleted", "scope", cluster, result, {"no_changes": True})
         assert image.lookup(storage, "deleted", cluster) is None
+    finally:
+        image.close()
+
+
+def test_dreaming_discovery_matches_pinned_hybrid_index(tmp_path, dreaming_image):
+    from contextlib import closing
+    from pal.memory.storage import MemoryStorage
+    from pal.memory.dreaming.contracts import DreamingConfig
+    from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED
+
+    root = tmp_path / "private"
+    root.mkdir()
+    _legacy(root, SEED.split("for name in")[0] + """
+from pal.memory.repository import serialize_vector
+for i, text in enumerate(["接口 规范", "API 接口", "接口 测试", "测试 API", "测试规范", "其他"]):
+    result = provider.commit(L3CommitRequest(kind='fact', title=str(i), summary=text, search_text=text,
+        topics=["test" if i%2 else "API"], payload={"example":1e-7}))
+    assert result.status == 'ok'
+repo = provider.repository
+for i,(key,) in enumerate(repo.database.execute_sql("SELECT embedding_id FROM memory_embeddings ORDER BY document_id").fetchall()):
+    repo.upsert_vector_blob(embedding_id=key, vector_blob=serialize_vector([float(i),1.]), dimension=2,
+                            profile=provider.migration_identity)
+    repo.mark_embedding_ready(embedding_id=key, norm=1.)
+provider.close()
+print("true")
+""", {})
+    oracle = """
+from pal.memory.storage import MemoryStorage
+from pal.memory.dreaming.clustering import discover_clusters
+from pal.memory.dreaming.contracts import DreamingConfig
+import json,sys
+from pathlib import Path
+storage = MemoryStorage(Path(sys.argv[1]))
+repo = storage.open()
+groups = discover_clusters(repo,DreamingConfig(neighbors=2,max_group_members=3),storage=storage,review_scope="v1")
+with storage.connection() as db:
+    print(json.dumps([[[g.cluster_id,[d["document_id"] for d in g.members],[d["document_id"] for d in g.references]]
+                       for g in groups], {ref:[key,json.loads(hits)] for ref,key,hits in db.execute("SELECT * FROM dreaming_neighbors")}]))
+repo.close()
+"""
+    storage = MemoryStorage(root)
+    factory, _ = dreaming_image
+    image = factory()
+    try:
+        with closing(storage.open()) as repo:
+            for iteration in range(3):
+                if iteration == 2:
+                    repo.database.execute_sql("UPDATE memory_facts SET summary='changed',content_revision=2 WHERE title='1'")
+                with storage.connection() as db:
+                    before = list(db.execute("SELECT * FROM dreaming_neighbors"))
+                expected = _legacy(root, oracle, {})
+                with storage.connection(write=True) as db:
+                    db.execute("DELETE FROM dreaming_neighbors")
+                    db.executemany("INSERT INTO dreaming_neighbors VALUES(?,?,?)", before)
+                _, groups = image.discover(storage, repo, DreamingConfig(neighbors=2, max_group_members=3), "v1")
+                with storage.connection() as db:
+                    actual = {ref: [key, json.loads(hits)] for ref, key, hits in db.execute("SELECT * FROM dreaming_neighbors")}
+                assert actual == expected[1]
+                assert [[g.cluster_id, [d["document_id"] for d in g.members],
+                         [d["document_id"] for d in g.references]] for g in groups] == expected[0]
     finally:
         image.close()

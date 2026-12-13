@@ -1,3 +1,4 @@
+#include "dreaming_neighbors.hpp"
 #include "dreaming_cache.hpp"
 #include "dreaming_plan.hpp"
 #include "dreaming_image.hpp"
@@ -34,6 +35,7 @@ static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
+  if(action == Action::discover) return neighbors::discover_all(std::move(input));
   if(action == Action::seed) return plan::seed(std::move(input));
   if(action == Action::tree) return plan::tree(std::move(input));
   auto cluster = field(input, "cluster");
