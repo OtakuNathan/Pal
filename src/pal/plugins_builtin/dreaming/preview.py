@@ -71,15 +71,15 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     storage.deletion_source = source
     storage.initialize()
     snapshot = storage.root / "source.sqlite3"
-    with closing(source.open(binding[0], read_only=True)) as reader:
-        if source.committed_binding() != binding:
-            raise RuntimeError("Dreaming source changed before snapshot")
-        source.snapshot(reader, snapshot)
+    if source.committed_binding() != binding:
+        raise RuntimeError("Dreaming source changed before snapshot")
+    await image.preview_snapshot(root, binding[0], run_id)
     storage.migrate(snapshot)
     storage.inherit_deletions(source)
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     changes = []
-    with closing(open_dreaming_preview(storage)) as provider:
+    generation, _ = await image.reserve(target, storage.current())
+    with closing(open_dreaming_preview(storage, generation)) as provider:
         repo = provider.repository
         storage.purge_forgotten(repo, storage.deleted_refs())
         clusters, _, notes, _ = await review_tree(source, binding, storage, provider, pipeline, config, image=image, changes=changes)

@@ -1,6 +1,7 @@
 """The service generation owns one independently releasable Dreaming image."""
 from dataclasses import asdict
 from pathlib import Path
+from uuid import uuid4
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 
@@ -182,6 +183,21 @@ class DreamingImage:
         request = {"root": str(root), "generation": generation, "batches": batches,
                    "terms": dict(zip(texts, terms, strict=True))}
         return json.loads(self._invoke(14, json.dumps(request, ensure_ascii=False, allow_nan=False)))
+
+    async def reserve(self, root: Path, source: str) -> tuple[str, int]:
+        candidate = "gen_" + uuid4().hex
+        request = json.dumps({"root": str(root), "source": source, "candidate": candidate, "time": utc_now()})
+        receipt = json.loads(await run_worker(lambda: self._invoke(23, request)))
+        return candidate, receipt["cursor"]
+
+    async def evidence(self, root: Path, generation: str) -> tuple[str, int]:
+        request = json.dumps({"root": str(root), "source": generation})
+        receipt = json.loads(await run_worker(lambda: self._invoke(24, request)))
+        return receipt["digest"], receipt["cursor"]
+
+    async def preview_snapshot(self, root: Path, source: str, key: str) -> None:
+        request = json.dumps({"root": str(root), "source": source, "preview": key})
+        await run_worker(lambda: self._invoke(25, request))
 
     def snapshot(self, root: Path, generation: str) -> dict:
         return json.loads(self._invoke(15, json.dumps({"root": str(root), "generation": generation})))

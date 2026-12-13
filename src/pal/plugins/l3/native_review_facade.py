@@ -527,15 +527,13 @@ def swap_generation_facet(root: str, provider_id: str, source_provider: str, sou
             repo.close()
 
 
-def open_dreaming_preview(storage: MemoryStorage) -> SQLiteVecL3Plugin:
+def open_dreaming_preview(storage: MemoryStorage, candidate: str) -> SQLiteVecL3Plugin:
     """Open the private dry-run copy without attaching an L2 or a live writer."""
     if storage.read_only or storage.root.parent.parent.name != "dry_runs" or storage.deletion_source is None:
         raise ValueError("Dreaming requires a private preview workspace")
-    reader = storage.open(read_only=True)
-    try:
-        repo = storage.candidate(reader)
-    finally:
-        reader.close()
+    if not _published_files(storage, candidate) or storage.is_published(candidate):
+        raise RuntimeError("Dreaming preview candidate unavailable")
+    repo = storage.open(candidate)
     try:
         return SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo)
     except BaseException:
@@ -543,17 +541,15 @@ def open_dreaming_preview(storage: MemoryStorage) -> SQLiteVecL3Plugin:
         raise
 
 
-def open_dreaming_candidate(storage: MemoryStorage, source: str, values: EmbeddingValues) -> SQLiteVecL3Plugin:
-    """Borrow only a published reader. The returned provider owns a new private copy."""
+def open_dreaming_candidate(storage: MemoryStorage, source: str, candidate: str, values: EmbeddingValues) -> SQLiteVecL3Plugin:
+    """Attach the embedding provider only to the reserved private generation."""
     binding = (source, "sqlite_vec_l3")
     if storage.read_only or storage.committed_binding() != binding or not _published_files(storage, source):
         raise RuntimeError("Dreaming source binding unavailable")
     embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*values))
-    reader = storage.open(source, read_only=True)
-    try:
-        repo = storage.candidate(reader)
-    finally:
-        reader.close()
+    if candidate == source or not _published_files(storage, candidate) or storage.is_published(candidate):
+        raise RuntimeError("Dreaming candidate unavailable")
+    repo = storage.open(candidate)
     try:
         if storage.committed_binding() != binding or storage.is_published(repo.generation_id):
             raise RuntimeError("Dreaming candidate binding changed")

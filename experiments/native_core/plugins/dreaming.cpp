@@ -1,5 +1,6 @@
 #include "dreaming_batch_plan.hpp"
 #include "dreaming_index.hpp"
+#include "../history/generation_data.hpp"
 #include "dreaming_run.hpp"
 #include "dreaming_neighbors.hpp"
 #include "dreaming_cache.hpp"
@@ -132,9 +133,39 @@ static Receipt model_policy(Action action, J input) noexcept {
   }
   return {Status::ok, {}};
 }
+static Receipt generation_receipt(Action action, J request) noexcept {
+  namespace data = memory::data;
+  auto root = str(request, "root"), source = str(request, "source");
+  if(!root.starts_with('/') || root.find('\0') != root.npos || source.empty()) return invalid("invalid Dreaming source");
+  auto op = data::Operation::digest;
+  std::string destination;
+  if(action == Action::reserve) {
+    destination = str(request, "candidate");
+    op = data::Operation::reserve_snapshot;
+  } else if(action == Action::preview) {
+    auto key = str(request, "preview");
+    if(key.size() != 32 || key.find_first_not_of("0123456789abcdef") != key.npos) return invalid("invalid Dreaming preview identity");
+    destination = root + "/memory/dry_runs/" + key + "/memory/source.sqlite3";
+    op = data::Operation::workspace_snapshot;
+  }
+  auto receipt = data::run(root, static_cast<unsigned>(op), std::move(source), std::move(destination), 0, str(request, "time"));
+  if(receipt.stage != data::Stage::complete || receipt.cleanup ||
+     (op == data::Operation::digest ? receipt.digest.size() != 64 : receipt.candidate != data::Extent::committed) ||
+     (op == data::Operation::reserve_snapshot && receipt.catalogue != data::Extent::committed))
+    return {Status::unavailable, "Dreaming generation operation failed " + J{{"stage", receipt.stage},
+                                                                             {"system", receipt.system},
+                                                                             {"sqlite", receipt.sqlite},
+                                                                             {"crypto", receipt.crypto},
+                                                                             {"cleanup", receipt.cleanup},
+                                                                             {"catalogue", receipt.catalogue},
+                                                                             {"candidate", receipt.candidate}}
+                                                                               .dump()};
+  return {Status::ok, J{{"cursor", receipt.cursor}, {"digest", std::move(receipt.digest)}}.dump()};
+}
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::reserve || action == Action::evidence || action == Action::preview) return generation_receipt(action, std::move(input));
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
   if(action == Action::scheduled || action == Action::record || action == Action::reject) return run::apply(action, std::move(input));
   if(action == Action::merge) return apply_review(std::move(input));

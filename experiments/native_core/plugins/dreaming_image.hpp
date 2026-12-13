@@ -25,7 +25,10 @@ enum class Action : std::uint32_t {
   fits = 19,
   batch = 20,
   review = 21,
-  plan = 22
+  plan = 22,
+  reserve = 23,
+  evidence = 24,
+  preview = 25
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {

@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-from pal.memory import change_capture
 from pal.memory.dreaming.catalog import DreamingCatalog, ReviewAttempt
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.plugins_builtin.dreaming.batch import NativePipeline
@@ -50,12 +49,14 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     binding = (source, "sqlite_vec_l3")
     diagnostics = []
-    with closing(open_dreaming_candidate(storage, source, embedding)) as provider:
+    if storage.committed_binding() != binding:
+        raise RuntimeError("Dreaming source binding unavailable")
+    generation, captured = await image.reserve(root, source)
+    before, cursor = await image.evidence(root, generation)
+    if captured != cursor:
+        raise RuntimeError("Dreaming snapshot cursor changed")
+    with closing(open_dreaming_candidate(storage, source, generation, embedding)) as provider:
         repo = provider.repository
-        # Both facts refer to the same backup, never to separate reads of a moving head.
-        connection = repo.database.connection()
-        before = change_capture.content_digest(connection)
-        cursor = change_capture.cursor(connection)
         if repo.list_pending_embeddings(limit=1):
             diagnostic = await image.refresh(root, repo.generation_id, embedding)
             if diagnostic is not None:
@@ -70,13 +71,15 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
             report.update(replacements=replacements, generation_id=repo.generation_id, review_attempt=attempt.updated_at)
         pipeline.assert_configuration()
         raw = json.dumps(report, allow_nan=False)
-        receipt = ReviewedGeneration(attempt.run_id, source, repo.generation_id, raw, before,
-                                     change_capture.content_digest(connection), cursor) if replacements else None
-    with closing(storage.open(source, read_only=True)) as reader:
-        current = reader.database.connection()
-        if change_capture.cursor(current) != cursor or change_capture.content_digest(current) != before:
-            raise RuntimeError("Dreaming source changed before handoff")
-        if receipt is None:
+        receipt = None
+        if replacements:
+            after, _ = await image.evidence(root, generation)
+            receipt = ReviewedGeneration(attempt.run_id, source, generation, raw, before, after, cursor)
+    observed = await image.evidence(root, source)
+    if storage.committed_binding() != binding or observed != (before, cursor):
+        raise RuntimeError("Dreaming source changed before handoff")
+    if receipt is None:
+        with closing(storage.open(source, read_only=True)) as reader:
             storage.flush_revisions(reader)
     catalog.record_review(attempt, raw)
     return receipt
