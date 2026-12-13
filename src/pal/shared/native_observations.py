@@ -43,7 +43,7 @@ class Subscription:
         if len(self._pending) >= self.limit:
             self.dropped += len(self._pending)
             self._pending.clear()
-            if topic != "runtime.snapshot":
+            if topic != "runtime.snapshot" and self.root in _states:
                 self._pending.append(("runtime.snapshot", _states[self.root], None))
         self._pending.append((topic, event, state))
         if not self._scheduled:
@@ -62,6 +62,8 @@ class Subscription:
                     self.state_handler(deepcopy(state))
                 except Exception:
                     _log.exception("runtime state observer failed")
+                if self._closed:
+                    return
             try:
                 self.handler(topic, deepcopy(event))
             except Exception:
