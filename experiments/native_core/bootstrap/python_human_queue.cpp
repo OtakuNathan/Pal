@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cstdio>
 #include <thread>
+#include <dlfcn.h>
 #include "../execution/admission.hpp"
 namespace pal::native_v1::bootstrap {
 struct AdmittedInvocation {
@@ -1883,6 +1884,14 @@ public:
 // Lazy image-owned interpreter. The native physical owner lane invokes
 // both creation and retirement. The injected test host may instead borrow
 // its explicitly initialized interpreter.
+// The loader already authenticated this image. Sibling Portal modules
+// belong to its bundle even when the Python launcher lives elsewhere.
+bool publish_image_location() noexcept {
+  Dl_info image{};
+  if(!::dladdr(reinterpret_cast<void const*>(&publish_image_location), &image) || !image.dli_fname || image.dli_fname[0] != '/') return false;
+  portal::image::Object value(PyUnicode_DecodeFSDefault(image.dli_fname));
+  return value && PySys_SetObject("_pal_language_image", value.get()) == 0;
+}
 class PythonLanguagePorts final : public LanguagePortFactory {
   std::optional<LanguageRuntimeOptions> options_;
   PyThreadState* saved_ = nullptr; // CPython ABI token, restored exactly once
@@ -1909,7 +1918,7 @@ class PythonLanguagePorts final : public LanguagePortFactory {
       return false;
     }
     auto* paths = PySys_GetObject("path"); // local borrowed CPython ABI value
-    bool valid = paths && PyList_Check(paths);
+    bool valid = paths && PyList_Check(paths) && publish_image_location();
     for(auto it = options_->search_paths.rbegin(); valid && it != options_->search_paths.rend(); ++it) {
       portal::image::Object value(PyUnicode_DecodeFSDefault(it->c_str()));
       valid = value && PyList_Insert(paths, 0, value.get()) == 0;

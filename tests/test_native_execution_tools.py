@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from tests import native_facet_calls as fixture_calls
+from tests.test_native_facet_logical import logical_image  # noqa: F401
 import asyncio
 import contextlib
 import json
@@ -85,11 +86,18 @@ assert actual is CapabilityCall
                    check=True, timeout=30)
 
 
-def test_standalone_execution_registration_does_not_load_other_tool_models(tmp_path: Path):
+def test_standalone_execution_registration_does_not_load_other_tool_models(tmp_path: Path, logical_image):
     _write_provider_manifest(tmp_path, ["pal.execution.native_tools"])
     script = """
 import sys
 sys.path.insert(0, sys.argv[1])
+import os
+from pathlib import Path
+from pal.execution import facet_logical
+if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+    facet_logical.installed_executable = lambda: Path(prefix) / "bin/pal-native"
+elif build := os.environ.get("PAL_NATIVE_MODEL_BUILD"):
+    sys._pal_language_image = str(Path(build).absolute() / "libpal_native_python_channel_image.so")
 from pal.execution.native_tool_facet import open_tool_facet, close_tool_facet
 assert open_tool_facet(sys.argv[2]) == 0
 try:
@@ -104,7 +112,7 @@ finally:
                     str(tmp_path)], check=True, timeout=30)
 
 
-def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path):
+def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path, logical_image):
     """read_file grants edit authority only after delivery commit; aborted reads grant nothing; write_file and run_shell work."""
     root = tmp_path / "root"
     root.mkdir()
@@ -204,7 +212,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         assert close_tool_facet(str(root)) == 0
 
 
-def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path: Path):
+def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path: Path, logical_image):
     """A role root's role_pack.json filters mounted execution tools and enforces workspace write scopes."""
     # Read-only reviewer pack: only op_file_read is mounted.
     reviewer_root = tmp_path / "reviewer"

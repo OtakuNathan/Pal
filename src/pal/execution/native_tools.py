@@ -2,7 +2,7 @@
 
 Mounts ``read_file``, ``edit_file``, ``write_file``, and ``run_shell`` on the
 native Portal tool facet without constructing ``MainContext`` or
-``ExecutionRuntime``. One ``InMemoryLogicalExecutionState`` is owned per opened
+``ExecutionRuntime``. One Portal file authority is owned per opened
 runtime root, bound to the facet session's active turn scope, and file read or
 mutation authority is granted only when the C++ kernel commits the result into
 the conversation via the delivery handle.
@@ -26,6 +26,7 @@ from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION
 from pal.execution.inspection_contract import execution_inspection
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_capabilities import FileCapabilityMixin
+from pal.execution.facet_logical import FacetLogicalState
 from pal.execution.native_tool_facet import (
     FacetApprovalPolicy,
     FacetDeliveryHandle,
@@ -36,7 +37,6 @@ from pal.execution.native_tool_facet import (
 )
 from pal.execution.session_state import (
     DEFAULT_RESULT_RETENTION_USER_TURNS,
-    InMemoryLogicalExecutionState,
     LogicalExecutionContext,
 )
 from pal.execution.shell_exec import ShellExecCapabilityMixin
@@ -81,7 +81,7 @@ class _FacetExecutionRuntime:
     """Minimal ExecutionRuntimePort for file and shell tools on one facet session."""
 
     runtime_root: Path
-    logical_state: InMemoryLogicalExecutionState = field(default_factory=InMemoryLogicalExecutionState)
+    logical_state: FacetLogicalState = field(default_factory=FacetLogicalState)
     result_snapshots: Any = None
     execution_sessions: _FacetExecutionSessions = field(default_factory=_FacetExecutionSessions)
     scope: str = ""

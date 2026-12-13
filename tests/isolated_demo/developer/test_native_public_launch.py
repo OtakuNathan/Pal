@@ -101,7 +101,10 @@ def _assert_resident_images(pid, binary):
     from experiments.native_core.live.benchmark_runtime import mapped_images, verify_images
 
     assert (Path("/proc") / str(pid) / "exe").samefile(binary)
-    verify_images(mapped_images(pid), binary, tools=True)
+    images = mapped_images(pid)
+    verify_images(images, binary, tools=True)
+    library = binary.resolve().parent.parent / "lib/pal-native"
+    assert str(library / "_pal_execution_logical.so") in images
 
 
 def _exercise_installed_tools(tmp_path, binary, source):

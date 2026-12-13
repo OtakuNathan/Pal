@@ -65,7 +65,7 @@ def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) ->
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
-    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
+    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
                   "pal_model_openai_completion", "pal_model_openai_response",
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():
@@ -114,6 +114,19 @@ if not nonce or permit.remaining() <= 0 or permit.settle(nonce, "bundle", "probe
     raise SystemExit("execution approval settlement failed")
 if not permit.retired() or permit.settle(nonce, "bundle", "probe", 1) != 0:
     raise SystemExit("execution approval replay accepted")
+spec = importlib.util.spec_from_file_location("_pal_execution_logical", sys.argv[5])
+logical = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(logical)
+if logical.EXECUTION_LOGICAL_VERSION != 1:
+    raise SystemExit("incompatible execution logical contract")
+store = logical.FileAuthority("scope")
+evidence = ("result", "file", "digest", 1, ((1, 1, 0, 2, 2),), False, True, "read", "", (), ())
+if store.begin("turn", 5) != (0, ("scope", "turn", 1, 5)) or store.grant("file", "digest", None) != (0, None):
+    raise SystemExit("invalid initial file authority")
+if store.record(evidence)[0] or store.grant("file", "digest", None)[1][-1] != ("result",):
+    raise SystemExit("invalid file delivery")
+if store.grant("file", "digest", ()) != (0, None) or store.close() or store.record(evidence) != (6, None):
+    raise SystemExit("invalid file authority visibility or retirement")
 spec = importlib.util.spec_from_file_location("_pal_dreaming", sys.argv[4])
 dreaming = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dreaming)
@@ -162,7 +175,8 @@ for _ in range(2):
     subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so",
                     prefix / "lib/pal-native/_pal_artifact_metadata.so",
                     prefix / "lib/pal-native/_pal_execution_approval.so",
-                    prefix / "lib/pal-native/_pal_dreaming.so"],
+                    prefix / "lib/pal-native/_pal_dreaming.so",
+                    prefix / "lib/pal-native/_pal_execution_logical.so"],
                    check=True, timeout=30)
 
 

@@ -86,6 +86,18 @@ def _fragments(values: tuple[Fragment, ...]) -> tuple[Fragment, ...]:
     return tuple((_line(a), _line(b), _line(c), _line(d)) for a, b, c, d in values)
 
 
+def delivery_wire(delivery: dict[str, Any]) -> DeliveryValue | None:
+    manifest = FileDeliveryManifest.from_dict(delivery)
+    wire: DeliveryValue | None = None
+    if manifest is not None and manifest.file_key and manifest.digest:
+        wire = (_delivery_result_id(delivery, manifest=manifest), manifest.file_key, manifest.digest,
+                _line(manifest.total_lines), tuple((_line(s.start_line), _line(s.end_line), _line(s.visible_start_in_line),
+                                                    _line(s.visible_end_in_line), _line(s.line_length)) for s in manifest.spans),
+                manifest.empty_file, manifest.complete_file, manifest.operation, manifest.before_digest,
+                _ranges(manifest.inherited_ranges), manifest.parent_result_ids)
+    return wire
+
+
 def _snapshot_to_wire(value: FileSnapshot) -> SnapshotValue:
     return (value.file_key, value.digest, _line(value.total_lines), value.complete,
             _turn(value.created_user_turn), _turn(value.expires_at_user_turn), value.source == "mutation")
@@ -226,14 +238,7 @@ class NativeLogicalState:
 
     def record_delivery(self, *, execution_lifetime_id: str, delivery: dict[str, Any]) -> LogicalExecutionContext:
         session = _required(execution_lifetime_id, "execution_lifetime_id")
-        manifest = FileDeliveryManifest.from_dict(delivery)
-        wire: DeliveryValue | None = None
-        if manifest is not None and manifest.file_key and manifest.digest:
-            wire = (_delivery_result_id(delivery, manifest=manifest), manifest.file_key, manifest.digest,
-                    _line(manifest.total_lines), tuple((_line(s.start_line), _line(s.end_line), _line(s.visible_start_in_line),
-                                                        _line(s.visible_end_in_line), _line(s.line_length)) for s in manifest.spans),
-                    manifest.empty_file, manifest.complete_file, manifest.operation, manifest.before_digest,
-                    _ranges(manifest.inherited_ranges), manifest.parent_result_ids)
+        wire = delivery_wire(delivery)
         return LogicalExecutionContext(*_required_value("record delivery", self._binding.logical_record(self._store, (session, wire))))
 
     def file_grant(self, *, execution_lifetime_id: str, file_key: str, digest: str,

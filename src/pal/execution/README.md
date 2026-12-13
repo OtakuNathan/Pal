@@ -396,3 +396,25 @@ result contract. A transform has exactly two fields.
 The native execution driver checks the receipt and JSON together. The
 installed active-tools test exercises a veto, a missing presenter, a
 throwing handler and a malformed return across the physical boundary.
+
+### Built-in file delivery authority
+
+The standalone Execution facade loads `_pal_execution_logical.so` at
+registration. The embedded interpreter takes its library directory from
+the mapped physical language image. Standalone Python uses the installed
+CLI prefix. A missing or incompatible binding fails registration. The
+role sandbox uses the existing read-only library mount.
+
+One `FileAuthority` owns a C++ logical store for the active facet scope.
+The facade resolves the active turn and sends typed evidence through
+Portal. Repeated input IDs reuse the existing turn. Only committed
+deliveries grant visibility. The store computes covered lines, inherited
+ranges, source dependencies, fragment unions and snapshot expiry.
+The GIL serializes short synchronous calls in the facet interpreter.
+The store never retains a Python callback, calls file I/O or suspends.
+Turn context lookup stays with the physical facade, so this adapter uses
+the store's input reducer without a second turn-context map.
+
+This contract covers delivery and file identity. The built-in file
+handlers still perform physical reads, edits and writes through the file
+capability interface. The Shell plugin has its own physical backend.

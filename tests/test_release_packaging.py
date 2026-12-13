@@ -129,7 +129,7 @@ def _native_fixture(tmp_path):
     binary.write_bytes(b"fixture")
     libraries = prefix / "lib/pal-native"
     libraries.mkdir(parents=True)
-    for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
+    for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
                  "pal_model_openai_completion", "pal_model_openai_response",
                  "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         (libraries / (name + ".so")).write_bytes(b"image")
@@ -155,7 +155,7 @@ def test_native_release_detects_component_and_wheel_changes_before_install(tmp_p
     assert checked == [prefix, venv]
     assert (venv / "lib/pal-native/link.so").readlink() == link.readlink()
     checked.clear()
-    for path in (wheel, binary, libraries / "_pal_bunshin_guards.so", libraries / "_pal_artifact_metadata.so", libraries / "_pal_execution_approval.so",
+    for path in (wheel, binary, libraries / "_pal_bunshin_guards.so", libraries / "_pal_artifact_metadata.so", libraries / "_pal_execution_approval.so", libraries / "_pal_execution_logical.so",
                  libraries / "dreaming.so", libraries / "_pal_dreaming.so", libraries / "sqlite_vec_l3.so",
                  libraries / "pal_model_openai_response.so"):
         original = path.read_bytes()

@@ -1,0 +1,24 @@
+BEGIN_CLASS(pal_live, FileAuthority)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ContextResult, std::string, ::portal::pal_live::Turn)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(record)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ContextResult, ::portal::pal_live::Evidence)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(grant)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::GrantResult, std::string, std::string, ::portal::pal_live::Visible)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::SnapshotResult, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(set_snapshot)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string, ::portal::pal_live::Line, bool, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(invalidate)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
