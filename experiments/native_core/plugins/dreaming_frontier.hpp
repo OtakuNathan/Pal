@@ -104,4 +104,57 @@ inline Receipt reduce(Json input) noexcept {
   frame["outcome"] = frame["replacements"].empty() ? "no_changes" : (input["preview"] == true ? "preview" : "merged");
   return {Status::ok, frame.dump()};
 }
+// Reconstruct the complete replacement chain at handoff. A settled set
+// alone cannot prove that an earlier replacement was not reused or lost.
+inline Receipt finish(Json input) noexcept {
+  auto& frame = input["frame"];
+  auto& review = input["review"];
+  auto& usage = input["usage"];
+  auto& endpoints = input["endpoints"];
+  if(!frame.is_object() || !frame["nodes"].is_array() || !frame["nodes"].empty() || !frame["groups"].is_number_unsigned() || !frame["notes"].is_array() ||
+     !frame["replacements"].is_array() || !usage.is_object() || !usage["cost"].is_number() || !id(input["config_fingerprint"]) || !endpoints.is_object() ||
+     !endpoints["merge"].is_string() || !endpoints["review"].is_string())
+    return invalid();
+  for(auto key : {"calls", "input_tokens", "output_tokens"})
+    if(!usage[key].is_number_unsigned()) return invalid();
+  bool preview = review.is_null();
+  if(!preview && (!review.is_object() || !id(review["generation"]) || !id(review["stamp"]) || !review["diagnostics"].is_array())) return invalid();
+  auto current = identities(std::move(input["originals"]));
+  auto expected = identities(std::move(input["documents"]));
+  auto settled = identities(std::move(frame["settled"]));
+  auto& writes = frame["replacements"];
+  if(!current || !expected || !settled || *expected != *settled || frame["input_records"] != current->size() || frame["merged_groups"] != writes.size())
+    return mismatch();
+  auto outcome = writes.empty() ? "no_changes" : (preview ? "preview" : "merged");
+  if(frame["outcome"] != outcome) return mismatch();
+  Keys issued = *current;
+  for(auto& write : writes) {
+    if(!write.is_object() || !id(write["new_ref"]) || !write["source_refs"].is_array() || write["source_refs"].size() < 2) return mismatch();
+    auto next = write["new_ref"].get<std::string>();
+    if(!issued.insert(next).second) return mismatch();
+    for(auto const& source : write["source_refs"])
+      if(!id(source) || !current->erase(source.get<std::string>())) return mismatch();
+    current->insert(std::move(next));
+  }
+  if(*current != *expected) return mismatch();
+  bool publish = !preview && !writes.empty();
+  Json report = {{"outcome", outcome},
+                 {"processed_groups", frame["groups"]},
+                 {"merged_groups", writes.size()},
+                 {"notes", std::move(frame["notes"])},
+                 {"usage", std::move(usage)},
+                 {"endpoints", std::move(endpoints)},
+                 {"config_fingerprint", std::move(input["config_fingerprint"])}};
+  if(!preview) {
+    report["preparation_diagnostics"] = std::move(review["diagnostics"]);
+    report["input_records"] = frame["input_records"];
+    report["groups"] = frame["groups"];
+    if(publish) {
+      report["replacements"] = std::move(writes);
+      report["generation_id"] = std::move(review["generation"]);
+      report["review_attempt"] = std::move(review["stamp"]);
+    }
+  }
+  return {Status::ok, Json{{"publish", publish}, {"report", std::move(report)}}.dump()};
+}
 }

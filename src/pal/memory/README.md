@@ -1236,3 +1236,12 @@ identity, while model requests retain their original field order and
 spacing. Each prepared group uses one key from lookup through save.
 Run the installed-image tests in `tests/test_native_dreaming_batch.py`
 to compare bytes and check changes during an asynchronous measurement.
+
+At review completion the image folds the ordered replacement receipts over
+the original IDs. Each donor must still be present. A retired ID cannot
+become a successor, and a successor can donate to a later merge only once.
+The resulting IDs must equal both the settled frontier and the final
+private snapshot. The image emits the report and requests publication
+only for a changed, non-preview review bound to a candidate and attempt.
+The adapter performs the requested verification and transports the report.
+Resident publication still rechecks the source under the write fence.

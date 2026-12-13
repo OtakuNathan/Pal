@@ -55,16 +55,16 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
         diagnostic = await image.refresh(root, generation, embedding, bind=True)
         if diagnostic is not None:
             diagnostics.append(diagnostic)
-        frame, report, documents = await review_tree(root, source, storage, generation, pipeline, config, image=image)
-        replacements = frame["replacements"]
-        report.update(preparation_diagnostics=diagnostics, input_records=frame["input_records"], groups=frame["groups"])
-        if replacements:
+        publish, report, documents = await review_tree(
+            root, source, storage, generation, pipeline, config, image=image,
+            review=dict(generation=generation, stamp=attempt.updated_at, diagnostics=diagnostics),
+        )
+        if publish:
             await image.verify(root, generation, embedding, documents)
-            report.update(replacements=replacements, generation_id=generation, review_attempt=attempt.updated_at)
         pipeline.assert_configuration()
         raw = json.dumps(report, allow_nan=False)
         receipt = None
-        if replacements:
+        if publish:
             after, _ = await image.evidence(root, generation)
             receipt = ReviewedGeneration(attempt.run_id, source, generation, raw, before, after, cursor)
         observed = await image.evidence(root, source)

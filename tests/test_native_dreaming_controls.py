@@ -989,3 +989,35 @@ def test_native_frontier_binds_reviewed_sources_and_completed_groups(attempt_ima
     assert not empty and final["outcome"] == "merged" and final["replacements"] == [receipt]
     assert final["notes"] == [{"level": 2, "cluster_id": node.cluster_id, "notes": ["keep"]}]
     assert final["settled"] == sorted(after)
+
+
+def test_dreaming_handoff_replays_all_successors_and_distinguishes_preview(attempt_image):
+    first = dict(source_refs=["a", "b"], new_ref="x")
+    last = dict(source_refs=["x", "c"], new_ref="y")
+    frame = dict(nodes=[], groups=1, input_records=4, notes=[], replacements=[first, last],
+                 merged_groups=2, outcome="merged", settled=["y", "d"])
+    review = dict(generation="candidate", stamp="attempt", diagnostics=[])
+    profile = dict(usage=dict(calls=4, cost=0., input_tokens=10, output_tokens=2),
+                   endpoints=dict(merge="model", review="reviewer"), config_fingerprint="config")
+
+    def finish(value, *, target=review, documents=("d", "y")):
+        return attempt_image.finish_review(value, "abcd", documents, **profile, review=target)
+
+    publish, report = finish(frame)
+    assert publish and report["generation_id"] == "candidate"
+    assert report["review_attempt"] == "attempt" and report["replacements"] == [first, last]
+    publish, report = finish(dict(frame, outcome="preview"), target=None)
+    assert not publish and report["outcome"] == "preview" and "generation_id" not in report
+    unchanged = dict(frame, replacements=[], merged_groups=0, outcome="no_changes", settled=list("abcd"))
+    publish, report = finish(unchanged, documents="abcd")
+    assert not publish and report["groups"] == 1 and "replacements" not in report
+    with pytest.raises(ValueError, match="frontier"):
+        finish(dict(frame, nodes=[[0, []]]))
+    for bad in ([last, first], [first, dict(last, source_refs=["a", "c"])],
+                [first, dict(last, new_ref="a")], [first, dict(last, source_refs=["x", "x"])]):
+        with pytest.raises(RuntimeError, match="coverage"):
+            finish(dict(frame, replacements=bad))
+    with pytest.raises(RuntimeError, match="coverage"):
+        finish(frame, target=None)
+    with pytest.raises(RuntimeError, match="coverage"):
+        finish(frame, documents=["y"])

@@ -155,6 +155,13 @@ class DreamingImage:
                  for index, nodes in frame["nodes"] for name, refs in nodes]
         return frame, batch
 
+    def finish_review(self, frame, originals, documents, *, usage, endpoints, config_fingerprint,
+                      review=None) -> tuple[bool, dict]:
+        request = dict(frame=frame, originals=list(originals), documents=list(documents), usage=usage,
+                       endpoints=endpoints, config_fingerprint=config_fingerprint, review=review)
+        receipt = json.loads(self._invoke(39, json.dumps(request, ensure_ascii=False, allow_nan=False)))
+        return receipt["publish"], receipt["report"]
+
     def enrich(self, cluster: Cluster, result: ClusterResult) -> ClusterResult:
         return ClusterResult.model_validate_json(self._invoke(5, self._request(cluster, result)))
 

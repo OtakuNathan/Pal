@@ -12,11 +12,14 @@ from pal.plugins_builtin.dreaming.image import DreamingImage, Workspace
 from pal.shared.isolated_text import IsolatedTextModel
 
 
-async def review_tree(root, source_id, storage, generation, pipeline, config, *, image: DreamingImage, changes=None):
+async def review_tree(root, source_id, storage, generation, pipeline, config, *, image: DreamingImage, changes=None,
+                      review=None):
     documents = image.snapshot(storage.root.parent, generation)
     clusters = image.discover(storage, generation, documents, config, pipeline.config_fingerprint)
     originals = frozenset(documents)
     previewing = changes is not None
+    if previewing != (review is None):
+        raise ValueError("Dreaming requires exactly one preview or review destination")
     frame, batch = image.frontier(clusters, documents, preview=previewing)
     while batch:
         await image.source_guard(root, source_id, refs=originals)
@@ -34,10 +37,11 @@ async def review_tree(root, source_id, storage, generation, pipeline, config, *,
         del before
     await image.source_guard(root, source_id, refs=originals)
     pipeline.assert_configuration()
-    report = dict(outcome=frame["outcome"], processed_groups=frame["groups"], merged_groups=frame["merged_groups"],
-                  notes=frame["notes"], usage=pipeline.usage, endpoints=pipeline.endpoints,
-                  config_fingerprint=pipeline.config_fingerprint)
-    return frame, report, documents
+    publish, report = image.finish_review(
+        frame, originals, documents, usage=pipeline.usage, endpoints=pipeline.endpoints,
+        config_fingerprint=pipeline.config_fingerprint, review=review,
+    )
+    return publish, report, documents
 
 
 async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str, *,
