@@ -432,3 +432,18 @@ replacement. Its intent must be claimed after Python receives the prepared
 values. The store retains a separate physical receipt until presentation
 finishes, including during cancellation or conversion failure. An applied
 change must not be replayed. The Shell plugin has its own physical backend.
+
+### Mounted local process action
+
+The mounted `run_shell` action validates the local request and uses
+`facet_process.run_local` to await a private native owner. Python presents
+the resulting bytes, digests and exit information through the existing tool
+contract. Cancelling an await drains the owner before propagating the
+cancellation. The model receives a single tool result. The synchronous
+file and shell declarations retain the action metadata and reject direct
+execution. A missing private image fails binding. The legacy supervisor
+remains available for comparison outside the mounted provider.
+
+Exercise parity with `tests/test_native_facet_process.py` and mounted
+delivery with `tests/test_native_execution_tools.py`. The separate Shell
+plugin still owns its target selection and external workers.

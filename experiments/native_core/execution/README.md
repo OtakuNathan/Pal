@@ -684,3 +684,20 @@ The physical receipt survives plan conversion and is consumed once by
 that acknowledgement. Run `tests/isolated_demo/developer/file_mutation_models.py`
 with the same arguments as the read check and a Jacquard emitter compiled
 for `file_mutation_phase.inc`.
+
+### Local process owner
+
+The private Portal image `_pal_execution_process` exports a one-use
+`LocalProcess`. FF workers prepare descriptors, spawn the child and collect
+output. No worker waits for the child's lifetime. The owner returns a wake
+descriptor and deadline or a terminal receipt. A PID belongs to this job
+until reaping. Stop requests first check for exit, then signal the process
+group at most once. Collection follows reaping. On Linux the worker binds
+the cwd directory before spawn so a missing directory is a launch error
+and a command exiting with 127 still has a started receipt.
+
+Run `spec/check_execution_worker.py` with the pinned Jacquard tree and TLC
+jar for generated phase conformance, safety and negative controls. The
+`native_local_process_driver` target exercises launch refusal, normal exit,
+timeout, cancellation and abandoned owners under Valgrind. The model checks
+ordering. OS behavior and output bytes require the driver and process tests.

@@ -48,6 +48,31 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="pal-execution-worker-") as temp:
         work = Path(temp)
+        process = "local_process_phase.inc"
+        emitter = work / "process"
+        emit(DSL, process, emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Settled"}')
+        relation = SPEC / "LocalProcessPhase.tla"
+        safety = SPEC / "LocalProcessSafety.tla"
+        check(relation, relation.stem)
+        check(safety, safety.stem, (relation,))
+        for name, transition in [
+            ("double_stop", "ON(Stopping, Stop, Stopping)"),
+            ("late_signal", "ON(Collecting, Stop, Stopping)"),
+            ("release_live", "ON(Running, Deliver, Settled)"),
+            ("spawn_again", "ON(Running, Spawn, Running)"),
+        ]:
+            mutant = work / name
+            mutant.mkdir()
+            source = (DSL / process).read_text()
+            (mutant / process).write_text(source.replace("END_MACHINE", f"  {transition}\nEND_MACHINE"))
+            image = mutant / "emitter"
+            emit(mutant, process, image)
+            run(sys.executable, tool, "generate", "--emitter", image, "--output", mutant,
+                "--terminals", '{"Settled"}')
+            check(safety, name, (mutant / relation.name,), "OwnedChild")
+
         delivery = "tool_delivery_phase.inc"
         emitter = work / "delivery"
         emit(DSL, delivery, emitter)

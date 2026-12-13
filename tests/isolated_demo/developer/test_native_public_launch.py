@@ -105,6 +105,7 @@ def _assert_resident_images(pid, binary):
     verify_images(images, binary, tools=True)
     library = binary.resolve().parent.parent / "lib/pal-native"
     assert str(library / "_pal_execution_logical.so") in images
+    assert str(library / "_pal_execution_process.so") in images
 
 
 def _exercise_installed_tools(tmp_path, binary, source):

@@ -27,6 +27,7 @@ from pal.execution.inspection_contract import execution_inspection
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_capabilities import FileCapabilityMixin
 from pal.execution.facet_logical import FacetLogicalState
+from pal.execution.facet_process import ProcessFactory, installed_process, run_local
 from pal.execution.native_tool_facet import (
     FacetApprovalPolicy,
     FacetDeliveryHandle,
@@ -226,6 +227,7 @@ def _inherit_action(source: Callable[..., Any]) -> Callable[[_F], _F]:
 @dataclass
 class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
     runtime: _FacetExecutionRuntime
+    process: ProcessFactory | None = None
     workspace: dict[str, Any] | None = None
 
     def _with_runtime(self, call: IntrospectionCall) -> IntrospectionCall:
@@ -246,7 +248,7 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
 
     @_inherit_action(FileCapabilityMixin.file_read)
     def file_read(self, call: IntrospectionCall) -> IntrospectionResult:
-        return super().file_read(self._with_runtime(call))
+        raise ToolRejectedError("Mounted execution requires asynchronous dispatch.", error_code="async_dispatch_required")
 
     async def file_read_async(self, call: IntrospectionCall) -> IntrospectionResult:
         self._require_local_file(call)
@@ -254,8 +256,7 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
 
     @_inherit_action(FileCapabilityMixin.file_edit)
     def file_edit(self, call: IntrospectionCall) -> IntrospectionResult:
-        with _workspace_write_guard(self.workspace, str(call.args.get("file_path") or "")):
-            return super().file_edit(self._with_runtime(call))
+        raise ToolRejectedError("Mounted execution requires asynchronous dispatch.", error_code="async_dispatch_required")
 
     async def file_edit_async(self, call: IntrospectionCall) -> IntrospectionResult:
         self._require_local_file(call)
@@ -264,8 +265,7 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
 
     @_inherit_action(FileCapabilityMixin.file_write)
     def file_write(self, call: IntrospectionCall) -> IntrospectionResult:
-        with _workspace_write_guard(self.workspace, str(call.args.get("file_path") or "")):
-            return super().file_write(self._with_runtime(call))
+        raise ToolRejectedError("Mounted execution requires asynchronous dispatch.", error_code="async_dispatch_required")
 
     async def file_write_async(self, call: IntrospectionCall) -> IntrospectionResult:
         self._require_local_file(call)
@@ -274,10 +274,12 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
 
     @_inherit_action(ShellExecCapabilityMixin.shell)
     def shell(self, call: IntrospectionCall) -> IntrospectionResult:
-        return super().shell(self._with_runtime(call))
+        raise ToolRejectedError("Mounted execution requires asynchronous dispatch.", error_code="async_dispatch_required")
 
     async def shell_async(self, call: IntrospectionCall) -> IntrospectionResult:
-        return await super().shell_async(self._with_runtime(call))
+        if self.process is None:
+            raise ToolRejectedError("Local process capability unavailable.", error_code="missing_process_owner")
+        return await run_local(self.process, dict(call.args))
 
 
 def _file_delivery_custody(runtime: _FacetExecutionRuntime, *, invalidate_on_abort: bool) -> Callable[[CapabilityResult], FacetDeliveryHandle | None]:
@@ -327,7 +329,8 @@ def register_native_tools(
     if not actions:
         return FacetToolSession(close=None)
     runtime = _FacetExecutionRuntime(runtime_root=Path(runtime_root))
-    provider = _NativeExecutionProvider(runtime=runtime, workspace=workspace)
+    provider = _NativeExecutionProvider(runtime=runtime, workspace=workspace,
+                                        process=installed_process() if "run_shell" in actions else None)
     all_custody: dict[str, Callable[[CapabilityResult], FacetDeliveryHandle | None]] = {
         "read_file": _file_delivery_custody(runtime, invalidate_on_abort=False),
         "edit_file": _file_delivery_custody(runtime, invalidate_on_abort=True),

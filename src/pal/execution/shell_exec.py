@@ -104,7 +104,7 @@ class _ShellExecution:
 
 
 @dataclass(eq=False)
-class _ShellProcessSupervisor:
+class _ShellRequest:
     argv: list[str]
     cwd: str | None
     timeout_ms: int
@@ -115,6 +115,10 @@ class _ShellProcessSupervisor:
     started: bool = field(default=False, init=False)
     returncode: int | None = field(default=None, init=False)
     execution: _ShellExecution | None = field(default=None, init=False, repr=False)
+
+
+@dataclass(eq=False)
+class _ShellProcessSupervisor(_ShellRequest):
     _proc: subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     _cancel_requested: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
     _state_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
@@ -346,6 +350,16 @@ class ShellExecTool:
         self,
         args: dict[str, object],
     ) -> tuple[str, str | None, int, _ShellProcessSupervisor] | CapabilityResult:
+        prepared = self.prepare_request(args)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        cmd, cwd, timeout_ms, request = prepared
+        return cmd, cwd, timeout_ms, _ShellProcessSupervisor(
+            request.argv, cwd, timeout_ms, request.output_root, request.stdin_bytes)
+
+    def prepare_request(
+        self, args: dict[str, object],
+    ) -> tuple[str, str | None, int, _ShellRequest] | CapabilityResult:
         target = args.get("target", 0)
         stdin = args.get("stdin")
         error = ""
@@ -385,7 +399,7 @@ class ShellExecTool:
             minimum=1,
             maximum=self.max_timeout_ms,
         )
-        supervisor = _ShellProcessSupervisor(
+        supervisor = _ShellRequest(
             argv=self._build_shell_command(cmd),
             cwd=cwd,
             timeout_ms=timeout_ms,
@@ -459,7 +473,7 @@ class ShellExecTool:
         cwd: str | None,
         timeout_ms: int,
         exc: OSError,
-        supervisor: _ShellProcessSupervisor,
+        supervisor: _ShellRequest,
     ) -> CapabilityResult:
         if supervisor.execution is not None:
             completed = ShellExecTool._execution_result(cmd, cwd, timeout_ms, supervisor.execution)

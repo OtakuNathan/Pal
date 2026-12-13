@@ -120,6 +120,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
     monkeypatch.setattr("pal.execution.file_read.FileReadTool.invoke", forbid_python_io)
     monkeypatch.setattr("pal.execution.file_write.FileWriteTool.invoke", forbid_python_io)
     monkeypatch.setattr("pal.execution.file_edit.FileEditTool.invoke", forbid_python_io)
+    monkeypatch.setattr("pal.execution.shell_exec._ShellProcessSupervisor.run", forbid_python_io)
     root = tmp_path / "root"
     root.mkdir()
     _write_provider_manifest(root, ["pal.execution.native_tools"])

@@ -13,7 +13,8 @@ from pathlib import Path
 import os
 import sys
 import tempfile
-from typing import Any, Protocol, TypeAlias, TypeVar
+from types import ModuleType
+from typing import Any, Literal, Protocol, TypeAlias, TypeVar
 
 from pal.foundation.native_contracts import bind_native_factory
 from pal.native_launch import installed_executable
@@ -57,21 +58,27 @@ class FileAuthority(Protocol):
     def close(self) -> int: ...
 
 
-@cache
-def installed_authority() -> Callable[[str], FileAuthority]:
+def execution_image(kind: Literal["logical", "process"]) -> ModuleType:
     language = vars(sys).get("_pal_language_image")
     directory = (Path(language).parent if language is not None
                  else installed_executable().parent.parent / "lib/pal-native")
-    image = directory / "_pal_execution_logical.so"
+    name = f"_pal_execution_{kind}"
+    image = directory / f"{name}.so"
     if not image.is_absolute():
-        raise ImportError("Invalid execution logical image directory")
+        raise ImportError(f"Invalid execution {kind} image directory")
     if image.is_symlink() or image.parent.is_symlink() or image.parent.parent.is_symlink() or not image.is_file():
-        raise ImportError("Missing installed execution logical image")
-    spec = spec_from_file_location("_pal_execution_logical", image)
+        raise ImportError(f"Missing installed execution {kind} image")
+    spec = spec_from_file_location(name, image)
     if spec is None or spec.loader is None:
-        raise ImportError("Cannot load execution logical image")
+        raise ImportError(f"Cannot load execution {kind} image")
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+@cache
+def installed_authority() -> Callable[[str], FileAuthority]:
+    module = execution_image("logical")
     return bind_native_factory(lambda: ((module.EXECUTION_LOGICAL_VERSION,), module.FileAuthority),
                                (3,), "Incompatible execution logical image")
 
