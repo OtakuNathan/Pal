@@ -56,6 +56,7 @@ def test_actual_live_memory_provider_lifecycle(tmp_path, provider, mode):
 
     async def run():
         build = _build()
+        env = _edge_environment()
         if mode in ("missing-image", "wrong-image"):
             import shutil
 
@@ -66,9 +67,12 @@ def test_actual_live_memory_provider_lifecycle(tmp_path, provider, mode):
                     shutil.copy2(item, private / item.name, follow_symlinks=False)
             if mode == "wrong-image":
                 shutil.copyfile(next(build.glob("libpal_native_python_channel_image.*")), private / "sqlite_vec_l3.so")
+            # A build-tree executable may have an absolute RUNPATH. Resolve
+            # its model host from the private bundle under test as well.
+            env["DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"] = str(private)
             build = private
         proc = await asyncio.create_subprocess_exec(*_native_image_args(build, root, registry),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_edge_environment())
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
         stderr = asyncio.create_task(proc.stderr.read())
         try:
             if mode in ("missing-image", "wrong-image"):

@@ -24,8 +24,11 @@ from tests.isolated_demo.developer.test_native_memory_review_control import _leg
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _installed_language_args
 
 
-@pytest.mark.parametrize("writes,window", [(False, 32768), (True, 32768), pytest.param(True, 4096, id="small")])
-def test_resident_memory_tools(tmp_path, writes, window):
+@pytest.mark.parametrize("writes,window,search", [
+    (False, 32768, False), (True, 32768, False), pytest.param(True, 4096, False, id="small"),
+    pytest.param(False, 32768, True, id="lexical"),
+])
+def test_resident_memory_tools(tmp_path, writes, window, search):
     root = tmp_path / "runtime"
     requests = []
 
@@ -68,6 +71,7 @@ def test_resident_memory_tools(tmp_path, writes, window):
                 ("bad", "recall_memory", {"limit": True}),
                 ("foreign", "recall_memory", {"provider_id": "unmounted", "mem_ref": ref}),
                 ("exact", "recall_memory", {"mem_ref": ref, "kind": "fact"}),
+                *([("search", "recall_memory", {"queries": ["first", "清单"], "kind": "fact"})] if search else []),
             ])
         return _text_reply("mem2", "Recall finished.")
 
@@ -82,6 +86,11 @@ def test_resident_memory_tools(tmp_path, writes, window):
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
         _legacy(root, SEED, {})
+        if search:
+            # Unbound vector space exercises lexical-only retrieval without
+            # sending a request to any embedding server.
+            with closing(sqlite3.connect(root / "memory/generations/initial/memory.sqlite3")) as db, db:
+                db.execute("DELETE FROM memory_embedding_space")
         before = _index_rows(root)
         ref = before[0][0]
         manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
@@ -140,6 +149,8 @@ def test_resident_memory_tools(tmp_path, writes, window):
         assert "invalid_arguments" in results["bad"]
         assert "unavailable" in results["foreign"] and ref not in results["foreign"]
         assert ref in results["exact"] and "lookup_status: found" in results["exact"]
+        if search:
+            assert "first" in results["search"] and "second" not in results["search"], results
         assert _index_rows(root) == before
     finally:
         server.shutdown()

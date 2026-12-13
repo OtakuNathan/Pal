@@ -297,6 +297,21 @@ template <> struct CheckedPython::converter<recall::Query> {
                          strings(std::move(value.topic_scope)), value.kind ? text(std::move(*value.kind)) : Py_NewRef(Py_None), value.limit);
   }
 };
+template <> struct CheckedPython::converter<b::VectorSnapshot> {
+  static optional<b::VectorSnapshot> from(context_t& ctx, PyObject* row) {
+    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 5 || !PyBool_Check(PyTuple_GET_ITEM(row, 0)) || !PyBool_Check(PyTuple_GET_ITEM(row, 1))) return {};
+    std::array<std::string, 3> fields;
+    for(std::size_t i = 0; i < fields.size(); ++i) {
+      auto* field = PyTuple_GET_ITEM(row, i + 2);
+      if(!PyUnicode_CheckExact(field)) return {};
+      auto text = string_value(ctx, field);
+      if(!text) return {};
+      fields[i] = std::move(*text);
+    }
+    return b::VectorSnapshot{PyTuple_GET_ITEM(row, 0) == Py_True, PyTuple_GET_ITEM(row, 1) == Py_True, std::move(fields[0]), std::move(fields[1]),
+                             std::move(fields[2])};
+  }
+};
 template <> struct CheckedPython::converter<recall::FacetReply> {
   static optional<recall::FacetReply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 5 || !PyBool_Check(PyTuple_GET_ITEM(row, 0))) return {};
@@ -1210,6 +1225,15 @@ class PythonReviewFactory final : public ReviewProviderFactory {
 public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
+  VectorProbe vector_probe() noexcept override {
+    return [module = module_, selection = selection_](std::string text, int limit) {
+      return checked(VectorSnapshot{}, [&] {
+        auto name = module.c_str();
+        auto port = portal::import_from<portal::import_symbols::vector_probe_facet, Backend::context_t>(name);
+        return portal::call_vector_probe_facet(port, selection.root, selection.generation, std::move(text), limit, selection.embedding);
+      });
+    };
+  }
   ArchiveTokenizer archive_tokenizer() noexcept override {
     return [](std::string input) {
       return checked(std::string{}, [&] {

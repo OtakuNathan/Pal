@@ -173,8 +173,11 @@ public:
        error || ::fstat(file.get(), &after) || ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
       return {};
     auto* api = entry();
-    if(!api || api->size != sizeof(ReviewImageV1) || !api->binding || !api->exact) return {};
+    if(!api || api->size != sizeof(ReviewImageV1) || !api->binding || !api->exact || !api->search) return {};
     return std::unique_ptr<ImageBinding>(new(std::nothrow) ImageBinding(std::move(pin), *api, std::move(selection)));
+  }
+  memory::recall::FacetReply search(memory::recall::Query query, ArchiveTokenizer tokenizer, VectorProbe probe) noexcept {
+    return api_.search(std::move(selection_), std::move(query), std::move(tokenizer), std::move(probe));
   }
   memory::recall::FacetReply exact(memory::recall::Query query) noexcept { return api_.exact(std::move(selection_), std::move(query)); }
   std::unique_ptr<ImageBinding> operation(std::string path) const noexcept {
@@ -186,14 +189,15 @@ public:
 };
 class MountedRecall final : public memory::recall::Operation {
   std::unique_ptr<ImageBinding> image_;
-  std::unique_ptr<memory::recall::Operation> search_;
+  ArchiveTokenizer tokenizer_;
+  VectorProbe probe_;
 
 public:
-  MountedRecall(std::unique_ptr<ImageBinding> image, std::unique_ptr<memory::recall::Operation> search)
-      : image_(std::move(image)), search_(std::move(search)) {}
+  MountedRecall(std::unique_ptr<ImageBinding> image, ArchiveTokenizer tokenizer, VectorProbe probe)
+      : image_(std::move(image)), tokenizer_(std::move(tokenizer)), probe_(std::move(probe)) {}
   memory::recall::FacetReply invoke(memory::recall::Query query) noexcept override {
     if(!query.mem_ref.empty()) return image_->exact(std::move(query));
-    return search_->invoke(std::move(query));
+    return image_->search(std::move(query), std::move(tokenizer_), std::move(probe_));
   }
 };
 class MountedReview final : public ReviewProviderFactory {
@@ -209,9 +213,9 @@ public:
   std::unique_ptr<memory::mutation::Operation> make_mutation() noexcept override { return effects_->make_mutation(); }
   std::unique_ptr<memory::recall::Operation> make_recall() noexcept override {
     auto image = image_->operation(path_);
-    auto search = effects_->make_recall();
-    if(!image || !search) return {};
-    return std::unique_ptr<memory::recall::Operation>(new(std::nothrow) MountedRecall(std::move(image), std::move(search)));
+    if(!image) return {};
+    return std::unique_ptr<memory::recall::Operation>(new(std::nothrow)
+                                                          MountedRecall(std::move(image), effects_->archive_tokenizer(), effects_->vector_probe()));
   }
   std::unique_ptr<ReviewProviderOperation> make() noexcept override { return effects_->make(); }
   std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override { return effects_->make_refresh(); }

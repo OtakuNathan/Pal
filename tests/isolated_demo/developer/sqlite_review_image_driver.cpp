@@ -3,7 +3,7 @@
 #include <iostream>
 using namespace pal::native_v1;
 int main(int argc, char** argv) {
-  if(argc != 8) return 1;
+  if(argc != 8 && argc != 10) return 1;
   auto* lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
   if(!lib) return 2;
   auto entry = reinterpret_cast<bootstrap::ReviewImageEntry>(dlsym(lib, "pal_review_image_v1"));
@@ -18,7 +18,23 @@ int main(int argc, char** argv) {
   query.scope = argv[6];
   if(*argv[7]) query.kind = argv[7];
   auto proof = api->binding(selection);
-  auto result = api->exact(std::move(selection), std::move(query));
+  memory::recall::FacetReply result;
+  if(argc == 8) result = api->exact(std::move(selection), std::move(query));
+  else {
+    query.mem_ref.clear();
+    if(*argv[4]) query.queries.emplace_back(argv[4]);
+    if(*argv[8]) query.topic_scope.emplace_back(argv[8]);
+    query.limit = 5;
+    auto tokenize = [](std::string) {
+      std::string line;
+      std::getline(std::cin, line);
+      return line;
+    };
+    auto vector = [scores = std::string(argv[9])](std::string, int limit) {
+      return bootstrap::VectorSnapshot{limit == 20, true, scores, R"({"healthy":true})", {}};
+    };
+    result = api->search(std::move(selection), std::move(query), std::move(tokenize), std::move(vector));
+  }
   if(dlclose(lib)) return 5;
   if(proof.ready != result.accepted) return 6;
   if(!result.accepted) return 7;

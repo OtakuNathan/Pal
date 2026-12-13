@@ -1861,7 +1861,11 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                     ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/prompt)
                 target_compile_definitions(pal_native_python_human_queue PUBLIC JSON_NOEXCEPTION)
                 target_link_libraries(pal_native_python_human_queue PUBLIC Python3::Python nlohmann_json::nlohmann_json SQLite::SQLite3)
-                add_library(sqlite_vec_l3 MODULE plugins/sqlite_vec_l3.cpp)
+                set(PAL_SEARCH_CASE "${CMAKE_CURRENT_BINARY_DIR}/generated/search_case.inc")
+                add_custom_command(OUTPUT "${PAL_SEARCH_CASE}"
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/plugins/generate_search_case.py" "${PAL_SEARCH_CASE}"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/plugins/generate_search_case.py" "${Python3_EXECUTABLE}" VERBATIM)
+                add_library(sqlite_vec_l3 MODULE plugins/sqlite_vec_l3.cpp "${PAL_SEARCH_CASE}")
                 set_target_properties(sqlite_vec_l3 PROPERTIES PREFIX "" SUFFIX ".so" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
                 target_include_directories(sqlite_vec_l3 PRIVATE ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
                     ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_BINARY_DIR}/generated)

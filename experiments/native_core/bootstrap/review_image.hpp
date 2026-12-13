@@ -10,6 +10,7 @@ inline bool has_native_review_image(std::string_view module, std::string_view pr
 struct ReviewImageV1 {
   std::size_t size;
   ReviewBindingProof (*binding)(ReviewProviderSelection) noexcept;
+  memory::recall::FacetReply (*search)(ReviewProviderSelection, memory::recall::Query, ArchiveTokenizer, VectorProbe) noexcept;
   memory::recall::FacetReply (*exact)(ReviewProviderSelection, memory::recall::Query) noexcept;
 };
 using ReviewImageEntry = ReviewImageV1 const* (*)() noexcept;

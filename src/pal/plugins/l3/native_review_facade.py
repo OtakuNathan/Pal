@@ -94,6 +94,48 @@ RecallQuery = tuple[str, str, str, str, str, str, tuple[str, ...], tuple[str, ..
 RecallReply = tuple[bool, str, str, str, str]
 
 
+def vector_probe_facet(root: str, generation: str, text: str, limit: int,
+                       embedding_values: EmbeddingValues) -> tuple[bool, bool, str, str, str]:
+    """Return detached vector evidence for one published read-only generation."""
+    provider_id = "sqlite_vec_l3"
+    refused = (False, False, "", "", "Memory vector binding unavailable")
+    if not generation or not 1 <= limit <= 40:
+        return refused
+    try:
+        storage = MemoryStorage(Path(root), read_only=True)
+        binding = (generation, provider_id)
+        if storage.committed_binding() != binding or not _published_files(storage, generation):
+            return refused
+        embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
+        repository = storage.open(generation, read_only=True)
+        provider = None
+        try:
+            if repository.generation_id != generation or storage.committed_binding() != binding:
+                return refused
+            provider = SQLiteVecL3Plugin(
+                service=_ReadWithoutL2(), repository=repository, provider_id=provider_id,
+                embedding_provider=embedding, use_default_embedding=False, read_only=True,
+            )
+            available = provider._vector_reads and not provider._indexing
+            if not available:
+                health = {"healthy": False, "detail": "generation index is rebuilding or its embedding identity differs"}
+            else:
+                health = provider._embedding_health() if text else {"healthy": True}
+            scores = provider._vector_candidates(text, limit=limit) if available else {}
+            reason = str(provider.last_embedding_error or health.get("last_error") or "").strip()
+        finally:
+            if provider is None:
+                repository.close()
+            else:
+                provider.close()
+        if storage.committed_binding() != binding:
+            return refused
+        return True, available, encode_json_value(scores), encode_json_value(health), reason
+    except Exception as error:
+        logging.getLogger(__name__).error("Memory vector probe failed (%s)", type(error).__name__)
+        return refused
+
+
 def recall_facet(root: str, generation: str, request: RecallQuery, embedding_values: EmbeddingValues,
                  *, _expected_provider: str = "sqlite_vec_l3") -> RecallReply:
     """Execute a prepared query on exactly the published read-only generation."""

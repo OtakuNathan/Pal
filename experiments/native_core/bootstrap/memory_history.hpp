@@ -1,5 +1,6 @@
 #pragma once
 #include "review_provider.hpp"
+#include "../history/search_terms.hpp"
 #include "tool_facet.hpp"
 #include "../history/revision_archive.hpp"
 #include "../persistence/legacy_display.hpp"
@@ -31,79 +32,6 @@ inline std::optional<Query> parse(Json args) {
     else return {};
   }
   return result;
-}
-// Same lexical order as the provider's FTS writer. ASCII requires no dictionary.
-inline std::optional<Json> ascii_terms(std::string_view text) {
-  Json terms = Json::array();
-  std::set<std::string> seen;
-  std::string token;
-  auto emit = [&] {
-    while(!token.empty() && (token.back() == '.' || token.back() == '_' || token.back() == '-')) token.pop_back();
-    if(!token.empty() && seen.insert(token).second) terms.push_back(token);
-    token.clear();
-  };
-  for(unsigned char c : text) {
-    if(c >= 128) return {};
-    if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    if((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) token += char(c);
-    else if(c == '.' || c == '_' || c == '-') {
-      if(!token.empty()) token += char(c);
-    } else emit();
-  }
-  emit();
-  return terms;
-}
-inline std::optional<Json> terms(Json texts, ArchiveTokenizer tokenize) {
-  Json rows = Json::array(), batch = Json::array();
-  std::vector<std::size_t> positions;
-  for(auto& value : texts) {
-    auto local = ascii_terms(value.get_ref<std::string const&>());
-    if(local) rows.push_back(std::move(*local));
-    else {
-      positions.push_back(rows.size());
-      batch.push_back(std::move(value));
-      rows.push_back(nullptr);
-    }
-  }
-  if(batch.empty()) return rows;
-  if(!tokenize) return {};
-  auto reply = Json::parse(tokenize(batch.dump()), nullptr, false);
-  if(!reply.is_array() || reply.size() != positions.size()) return {};
-  for(std::size_t i = 0; i < positions.size(); ++i) {
-    if(!reply[i].is_array()) return {};
-    for(auto const& word : reply[i]) {
-      if(!word.is_string()) return {};
-      auto const& term = word.get_ref<std::string const&>();
-      if(term.empty() || term.find('"') != term.npos || term.find('\0') != term.npos) return {};
-    }
-    rows[positions[i]] = std::move(reply[i]);
-  }
-  return rows;
-}
-inline Json phrases(Json words) {
-  Json queries = Json::array();
-  if(words.empty()) return queries;
-  std::set<std::string> seen;
-  auto add = [&](std::size_t start, std::size_t size) {
-    std::string phrase = "\"";
-    for(std::size_t i = 0; i < size; ++i) {
-      if(i) phrase += ' ';
-      phrase += words[start + i].get_ref<std::string const&>();
-    }
-    phrase += '"';
-    if(seen.insert(phrase).second) queries.push_back(std::move(phrase));
-  };
-  add(0, words.size());
-  if(words.size() == 1) return queries;
-  for(std::size_t size : {4, 3, 2})
-    for(std::size_t i = 0; i + size <= words.size(); ++i) add(i, size);
-  std::string any;
-  for(auto const& term : words) {
-    if(!any.empty()) any += " OR ";
-    any += '"' + term.get<std::string>() + '"';
-  }
-  queries.push_back(std::move(any));
-  return queries;
 }
 inline std::optional<std::string> lexical(std::string raw) {
   auto doc = display::parse(raw);
@@ -192,11 +120,12 @@ inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> b
       texts.push_back(std::move(*text));
       rows.push_back(std::move(row));
     }
-    auto tokens = terms(std::move(texts), std::move(binding->tokenize));
+    auto tokens = memory::search_terms::terms(std::move(texts), std::move(binding->tokenize));
     if(!tokens) return fail("archive_tokenization_failed");
     for(std::size_t i = 0; i < rows.size(); ++i) rows[i].push_back(std::move((*tokens)[i + 1]));
     payload["terms"] = std::move((*tokens)[0]);
-    payload["queries"] = phrases(payload["terms"]);
+    payload["queries"] = Json::array();
+    for(auto& query : memory::search_terms::weighted(payload["terms"])) payload["queries"].push_back(std::move(query.first));
     payload["rows"] = std::move(rows);
     payload["limit"] = query->limit;
   }

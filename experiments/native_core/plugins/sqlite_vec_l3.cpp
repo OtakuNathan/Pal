@@ -1,5 +1,6 @@
 #include "../bootstrap/review_image.hpp"
-#include "sqlite_documents.hpp"
+#include "sqlite_ranking.hpp"
+#include "sqlite_search_text.hpp"
 namespace {
 using namespace pal::native_v1;
 using namespace bootstrap;
@@ -69,6 +70,89 @@ memory::recall::FacetReply exact(ReviewProviderSelection input, memory::recall::
   if(proof.code != ReviewBindingCode::complete || !proof.ready || !reply) return refused;
   return std::move(*reply);
 }
-constexpr ReviewImageV1 image{sizeof(ReviewImageV1), binding, exact};
+std::string join_terms(std::vector<std::string> values, char delimiter) noexcept {
+  std::string result;
+  for(auto& value : values) {
+    auto stripped = text::strip(std::move(value));
+    if(stripped.empty()) continue;
+    if(!result.empty()) result += delimiter;
+    result += stripped;
+  }
+  return result;
+}
+memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall::Query query, ArchiveTokenizer tokenize, VectorProbe probe) noexcept {
+  using Json = ir::Json;
+  namespace rank = memory::ranking;
+  memory::recall::FacetReply refused{false, input.provider, {}, {}, "Memory search could not be confirmed"};
+  if(query.provider != input.provider || input.generation.empty() || !query.mem_ref.empty() || query.limit < 1 || query.limit > 10 || !probe) return refused;
+  auto text = join_terms(query.queries, '\n');
+  auto vector_input = join_terms({text, join_terms(query.topic_scope, ' ')}, '\n');
+  auto limit = std::max(query.limit * 4, 16);
+  if(!utf8::valid_utf8(vector_input)) return refused;
+  auto normalized = memory::search_text::normalize(text, false);
+  auto lowered = memory::search_text::lower(normalized);
+  if(!lowered) return refused;
+  auto tokens = memory::search_terms::terms(Json::array({normalized}), std::move(tokenize));
+  if(!tokens) return refused;
+  Json topics = Json::array();
+  for(auto& item : query.topic_scope) {
+    auto topic = memory::search_text::lower(memory::search_text::normalize(item, true));
+    if(!topic) return refused;
+    if(!topic->empty()) topics.push_back(std::move(*topic));
+  }
+  // Do not hold a SQLite snapshot during the optional external request.
+  auto evidence = probe(vector_input, limit);
+  if(!evidence.accepted || !ir::valid_utf8(evidence.diagnostic)) return refused;
+  auto scores = Json::parse(evidence.scores, nullptr, false);
+  auto health = Json::parse(evidence.health, nullptr, false);
+  if(!scores.is_object() || !health.is_object() || !health.contains("healthy") || !health["healthy"].is_boolean() || (!evidence.available && !scores.empty()) ||
+     ir::validate_wire_json(health))
+    return refused;
+  rank::Scores vectors;
+  for(auto it = scores.begin(); it != scores.end(); ++it) {
+    if(!it->is_number() || !std::isfinite(it->get<double>())) return refused;
+    vectors.emplace(it.key(), it->get<double>());
+  }
+  std::optional<memory::recall::FacetReply> reply;
+  auto proof = inspect(input, [&](sqlite3* data) noexcept {
+    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+    auto* catalog = std::get_if<sqlite::Database>(&opened);
+    if(!catalog) return false;
+    auto head = db::committed_binding(catalog->get());
+    auto* active = std::get_if<l3::ProviderSnapshot>(&head);
+    if(!active || active->generation != input.generation || active->provider != input.provider) return false;
+    auto sources = rank::candidates(data, std::move(*lowered), std::move((*tokens)[0]), std::move(topics), limit, std::move(vectors));
+    if(!sources) return false;
+    auto result = rank::score(data, catalog->get(), input.generation, query, *sources);
+    if(db::close_read(std::move(*catalog)) || !result || ir::validate_wire_json(*result)) return false;
+    std::string mode;
+    auto add = [&](std::string_view name) {
+      if(!mode.empty()) mode += '+';
+      mode += name;
+    };
+    if(!sources->vectors.empty()) add("vector");
+    if(!sources->topics.empty()) add("topic");
+    if(!sources->lexical.empty()) add("lexical");
+    bool degraded = !vector_input.empty() && !evidence.diagnostic.empty();
+    Json metadata = {
+        {"index_refresh", {{"refreshed", 0}, {"vector_available", evidence.available}, {"read_only", true}}},
+        {"embedding_health", health},
+        {"refreshed_embeddings", 0},
+        {"generation_id", input.generation},
+        {"vector_available", evidence.available},
+        {"candidate_count", (*result)["candidate_count"]},
+        {"candidate_sources", {{"vector", sources->vectors.size()}, {"topic", sources->topics.size()}, {"fts_jieba", sources->fts}, {"like", sources->like}}},
+        {"retrieval_mode", mode.empty() ? "none" : mode},
+        {"fusion_strategy", "ranked-hybrid-v1"},
+        {"degraded", degraded},
+        {"degraded_reason", degraded ? evidence.diagnostic : ""},
+        {"embedding_healthy", health["healthy"]}};
+    reply = memory::recall::FacetReply{true, input.provider, (*result)["hits"].dump(), metadata.dump(), {}};
+    return true;
+  });
+  if(proof.code != ReviewBindingCode::complete || !proof.ready || !reply) return refused;
+  return std::move(*reply);
+}
+constexpr ReviewImageV1 image{sizeof(ReviewImageV1), binding, search, exact};
 }
 extern "C" __attribute__((visibility("default"))) pal::native_v1::bootstrap::ReviewImageV1 const* pal_review_image_v1() noexcept { return &image; }

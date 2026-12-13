@@ -46,8 +46,12 @@ published generation read-only, takes the shared reader lock, validates the
 required schema and checks the catalogue again before publishing a result.
 Deletion markers take precedence over a live row or revision. Exact reads
 return task and scope refusals without exposing the payload. They never
-contact the embedding server. The host still delegates free-text retrieval,
-mutations, review and index maintenance to the physical Python provider.
+contact the embedding server. For free-text retrieval the same image
+owns weighted FTS queries, short-text matching, topic lookup, document
+loading and ranked fusion. The shared archive tokenizer supplies batch
+terms. The physical Python provider still supplies vector candidates and
+health through `vector_probe_facet` and performs mutations, review and
+index maintenance.
 The independent Ollama client is currently tested against a local HTTP
 fixture and the legacy client. It has no production caller yet.
 
