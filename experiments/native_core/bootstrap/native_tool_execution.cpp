@@ -373,6 +373,10 @@ struct FacetState {
     std::function<void(std::uint64_t)> retired;
   };
   mutable std::map<std::uint64_t, Pins> pins;
+  // Owner-loop delivery handles may outlive their original admission and
+  // submit settlement while the FF gate is already closed to new invocations.
+  mutable std::size_t deliveries{};
+  bool drained() const noexcept { return calls.drained() && !deliveries; }
   using TransformKey = std::pair<std::string, std::string>;
   mutable std::map<TransformKey, ToolFacetInvokeRequest> suspended;
   FacetAccess access = lease::access::make_ro<lease::access::shared>(std::as_const(*this));
@@ -408,7 +412,7 @@ struct FacetState {
     }
   }
   void notify_drained() const noexcept {
-    if(!calls.drained()) return;
+    if(!drained()) return;
     // All physical work and escaped delivery closures have released custody.
     // Destroy the language-owned facet before any waiter may unload its image.
     auto departing = std::move(drain);
@@ -424,23 +428,49 @@ struct FacetState {
   }
 };
 
-// One admission owns one pin until libuv closes the job. Only a result
-// with a delivery token can extend it beyond close. Moving the ticket
-// transfers both obligations without acquiring another generation pin.
-struct FacetReceiptCustody {
+struct DeliveryPin;
+// One invocation admission runs through the libuv close callback.
+struct InvocationPin {
   FacetAccess state;
   std::uint64_t generation;
-  FacetReceiptCustody(FacetAccess value, std::uint64_t id) : state(std::move(value)), generation(id) { ++state->pins[generation].count; }
-  FacetReceiptCustody(FacetReceiptCustody const&) = delete;
-  FacetReceiptCustody& operator=(FacetReceiptCustody const&) = delete;
-  FacetReceiptCustody(FacetReceiptCustody&& prior) noexcept : state(std::move(prior.state)), generation(std::exchange(prior.generation, 0)) {}
-  FacetReceiptCustody& operator=(FacetReceiptCustody&&) = delete;
-  ~FacetReceiptCustody() {
-    if(!generation) return;
+  InvocationPin(FacetAccess value, std::uint64_t id) : state(std::move(value)), generation(id) { ++state->pins[generation].count; }
+  InvocationPin(InvocationPin const&) = delete;
+  InvocationPin& operator=(InvocationPin const&) = delete;
+  [[nodiscard]] DeliveryPin delivery() const noexcept;
+  ~InvocationPin() {
     state->release_generation(generation);
     state->complete();
   }
 };
+
+// Each independently retained delivery callback and queued delivery job
+// borrows the same facet via Lease. Only the owner loop copies or drops a
+// handle. A worker borrows the job and never touches the generation ledger.
+struct DeliveryPin {
+  FacetAccess state;
+  std::uint64_t generation;
+  DeliveryPin(DeliveryPin const& prior) : state(prior.state), generation(prior.generation) { retain(); }
+  DeliveryPin(DeliveryPin&& prior) noexcept : state(std::move(prior.state)), generation(std::exchange(prior.generation, 0)) {}
+  DeliveryPin& operator=(DeliveryPin const&) = delete;
+  DeliveryPin& operator=(DeliveryPin&&) = delete;
+  ~DeliveryPin() {
+    if(!generation) return;
+    // Retirement may re-enter quiesce or destroy the host. Retain the drain
+    // obligation until the generation callback has returned.
+    state->release_generation(generation);
+    if(--state->deliveries == 0) state->notify_drained();
+  }
+
+private:
+  friend struct InvocationPin;
+  DeliveryPin(FacetAccess access, std::uint64_t id) noexcept : state(std::move(access)), generation(id) { retain(); }
+  void retain() noexcept {
+    if(!generation) return;
+    ++state->pins.find(generation)->second.count;
+    ++state->deliveries;
+  }
+};
+DeliveryPin InvocationPin::delivery() const noexcept { return DeliveryPin(state, generation); }
 
 } // namespace
 
@@ -525,11 +555,11 @@ struct NativeToolExecutionHost::Impl {
   };
   struct DeliveryJob final : Completion<DeliveryJob, int> {
     uv_async_t async{};
-    std::shared_ptr<FacetReceiptCustody> custody;
+    DeliveryPin custody;
+    explicit DeliveryJob(DeliveryPin pin) : custody(std::move(pin)) {}
     DeliveryDone done;
-    static void submit(uv_loop_t* loop, std::shared_ptr<FacetReceiptCustody> custody, std::string token, ToolFacetDeliveryAction action,
-                       DeliveryDone done) noexcept {
-      auto job = std::unique_ptr<DeliveryJob>(new(std::nothrow) DeliveryJob{});
+    static void submit(uv_loop_t* loop, DeliveryPin custody, std::string token, ToolFacetDeliveryAction action, DeliveryDone done) noexcept {
+      auto job = std::unique_ptr<DeliveryJob>(new(std::nothrow) DeliveryJob{std::move(custody)});
       if(!job) return done(false);
       job->async.data = job.get();
       job->result = -1;
@@ -545,7 +575,6 @@ struct NativeToolExecutionHost::Impl {
          }))
         return done(false);
       job->done = std::move(done);
-      job->custody = std::move(custody);
       auto* pending = job.release();
       flux_foundry::task_wrapper_sbo task{
           [access = lease::access::make_rw<lease::access::shared>(*pending), token = std::move(token), action]() mutable noexcept {
@@ -556,12 +585,12 @@ struct NativeToolExecutionHost::Impl {
                 handle = &entry.async;
                 FacetReplyOwner<int> port(new(std::nothrow) Reply(handle));
                 if(!port) return arrive(handle);
-                entry.custody->state->facet->start_delivery(std::move(token), action, std::move(port));
+                entry.custody.state->facet->start_delivery(std::move(token), action, std::move(port));
               });
             }
             arrive(handle);
           }};
-      if(!pending->custody->state->worker->submit(std::move(task))) {
+      if(!pending->custody.state->worker->submit(std::move(task))) {
         arrive(&pending->async);
         arrive(&pending->async);
       }
@@ -570,8 +599,7 @@ struct NativeToolExecutionHost::Impl {
 
   struct FacetWorkJob : Completion<FacetWorkJob, ToolFacetInvokeReply> {
     uv_async_t async{};
-    FacetReceiptCustody admission;
-    std::shared_ptr<FacetReceiptCustody> delivery;
+    InvocationPin admission;
     FacetWorkJob(FacetAccess state, std::uint64_t generation) : admission(std::move(state), generation) {}
     ToolFacetInvokeRequest invoke_req;
     std::optional<TransformPolicy> transform_policy;
@@ -1074,8 +1102,7 @@ struct NativeToolExecutionHost::Impl {
            if(!reply.delivery_token || reply.delivery_token->empty()) return finish(true);
            auto& facet = self->admission.state->facet;
            if(!facet || !facet->asynchronous_delivery()) return finish(facet && facet->settle_delivery(*reply.delivery_token, ToolFacetDeliveryAction::abort));
-           self->delivery = std::make_shared<FacetReceiptCustody>(std::move(self->admission));
-           DeliveryJob::submit(handle->loop, self->delivery, std::move(*reply.delivery_token), ToolFacetDeliveryAction::abort, std::move(finish));
+           DeliveryJob::submit(handle->loop, self->admission.delivery(), std::move(*reply.delivery_token), ToolFacetDeliveryAction::abort, std::move(finish));
          };
          if(!self->admission.state->alive.load(std::memory_order_acquire) || !cb)
            return abort_unpublished({FaultKind::stale, Extent::uncertain, "tool consumer retired"});
@@ -1127,22 +1154,21 @@ struct NativeToolExecutionHost::Impl {
          out.success_hint = std::move(reply.success_hint);
          out.contexts = std::move(reply.contexts);
          if(reply.delivery_token && !reply.delivery_token->empty()) {
-           auto custody = std::make_shared<FacetReceiptCustody>(std::move(self->admission));
-           self->delivery = custody;
+           auto custody = self->admission.delivery();
            auto token = *reply.delivery_token;
-           if(custody->state->facet->asynchronous_delivery()) {
+           if(custody.state->facet->asynchronous_delivery()) {
              out.physical_delivery = [loop = handle->loop, custody, token = std::move(token)](ToolFacetDeliveryAction action, DeliveryDone done) {
                DeliveryJob::submit(loop, custody, token, action, std::move(done));
              };
            } else {
              out.commit_delivery = [custody, token]() noexcept {
-               return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
+               return custody.state->facet && custody.state->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
              };
              out.abort_delivery = [custody, token]() noexcept {
-               return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
+               return custody.state->facet && custody.state->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
              };
              out.acknowledge = [custody, token]() noexcept {
-               return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
+               return custody.state->facet && custody.state->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
              };
            }
          }
@@ -1386,7 +1412,7 @@ NativeToolExecutionHost::~NativeToolExecutionHost() {
   auto owner = std::move(impl_->facet_owner_);
   owner->alive.store(false, std::memory_order_release);
   (void)owner->calls.request_close();
-  if(!owner->calls.drained()) owner->drain = std::move(owner);
+  if(!owner->drained()) owner->drain = std::move(owner);
 }
 
 NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) noexcept {

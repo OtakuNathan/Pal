@@ -360,3 +360,11 @@ closer returns an explicit rollback obligation to the host. A failed close
 retains its cleanup obligation and refuses reattachment. At final shutdown
 the host joins the facet thread once, after all admissions drain and the
 loop runs the remaining aborts and closers in order.
+
+The host owns the physical facet until quiescence. Each invocation keeps
+its FF admission through libuv close. Each delivery callback and pending
+delivery job holds its own generation pin and borrows the facet via Lease.
+Create, copy, call and release callbacks on the owner loop. The worker
+borrows only its queued job. Closing admission still allows an outstanding
+result to settle. Drain completes after the last job closes and the last
+callback releases its pin, including copies kept after the host retires.

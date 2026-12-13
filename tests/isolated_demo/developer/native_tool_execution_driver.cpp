@@ -777,8 +777,9 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     check(uv_loop_close(&loop) == 0);
   }
 
-  {
+  for(bool deferred : {false, true}) {
     Stats retained;
+    retained.deferred = deferred;
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
@@ -795,13 +796,34 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     });
     uv_run(&loop, UV_RUN_DEFAULT);
     check(held.has_value() && !joined && retained.destroyed.load() == 0);
-    check(held->commit_delivery());
-    auto acknowledge = held->acknowledge;
-    held.reset();
-    check(!joined);
-    acknowledge();
+    if(deferred) {
+      auto dispatch = held->physical_delivery;
+      held.reset();
+      bool committed = false, acknowledged = false;
+      dispatch(b::ToolFacetDeliveryAction::commit, [&](bool ok) { committed = ok; });
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(committed && !joined);
+      auto last = dispatch;
+      dispatch = {};
+      host.reset();
+      last(b::ToolFacetDeliveryAction::acknowledge, [&](bool ok) {
+        check(!joined && !retained.destroyed.load());
+        acknowledged = ok;
+      });
+      // The queued ACK is now the only handle pinning the retired generation.
+      last = {};
+      check(!joined && !retained.destroyed.load());
+      uv_run(&loop, UV_RUN_DEFAULT);
+      check(acknowledged);
+    } else {
+      check(held->commit_delivery());
+      auto acknowledge = held->acknowledge;
+      held.reset();
+      check(!joined);
+      acknowledge();
+      acknowledge = {};
+    }
     check(retained.committed.load() == 1 && retained.acked.load() == 1);
-    acknowledge = {};
     check(joined && retained.destroyed.load() == 1 && retained.aborted.load() == 0);
     check(uv_loop_close(&loop) == 0);
   }
