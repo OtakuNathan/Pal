@@ -1,3 +1,4 @@
+#include "mounted_review.hpp"
 #include <lease/lease.hpp>
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
@@ -34,15 +35,14 @@ int swap_worker(std::string root, std::string id, std::string mode) {
   if(config.code != n::config::LoadCode::loaded) return 2;
   auto const& cfg = config.value;
   auto ports = b::make_python_language_ports({});
-  auto factory = ports->create_review(
-      "pal.plugins.l3.native_review_facade",
+  auto factory = b::mounted_review::mount(
       {root,
        "sqlite_vec_l3",
        selected->generation,
        {cfg.embedding_ollama_model_name, cfg.embedding_model_revision, cfg.embedding_text_processing_version, cfg.embedding_ollama_keep_alive,
         cfg.embedding_ollama_local_base_url, cfg.embedding_ollama_remote_base_urls, cfg.embedding_ollama_local_timeout_seconds,
         cfg.embedding_ollama_remote_timeout_seconds, cfg.embedding_ollama_fallback_cooldown_seconds}},
-      true);
+      true, ports->archive_tokenizer());
   if(!factory) return 2;
   if(mode == "recall") {
     namespace recall = n::memory::recall;

@@ -1,3 +1,4 @@
+#include "sqlite_generation.hpp"
 #include "sqlite_batch.hpp"
 #include "sqlite_space.hpp"
 #include "sqlite_mutation.hpp"
@@ -395,6 +396,56 @@ review::FacetReply review_effect(ReviewProviderSelection input, review::FacetReq
   if(!proof.ready) return change::unavailable();
   return result;
 }
-constexpr ReviewImageV1 image{sizeof(ReviewImageV1), review_effect, mutate, describe, prepare, apply, embedding_input, binding, search, exact};
+namespace sf = memory::swap_facet;
+sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Request request, ArchiveTokenizer tokenize) noexcept {
+  using Kind = sf::Kind;
+  auto fail = [&](std::string reason, sf::Code code = sf::Code::refused) { return sf::Reply{code, input.provider, {}, {}, {}, std::move(reason)}; };
+  if(input.root != source.root || input.provider != "sqlite_vec_l3" || !db::generation_name(source.generation) || source.provider.empty() ||
+     (!input.generation.empty() && (input.generation != source.generation || input.provider != source.provider)) ||
+     (request.kind == Kind::describe ? !request.candidate.empty() : !db::generation_name(request.candidate) || request.candidate == source.generation))
+    return fail("Invalid physical generation request.");
+  auto expected = request.kind == Kind::bind ? request.candidate : source.generation;
+  auto head = l3::providers(input.root, Descriptor(::open(input.root.c_str(), directory_flags)), observation_ms);
+  auto* current = std::get_if<l3::ProviderSnapshot>(&head);
+  if(!current || current->generation != expected || current->provider != (request.kind == Kind::bind ? input.provider : source.provider))
+    return fail("Physical generation head changed.");
+  if(request.kind == Kind::lexical) {
+    auto encoded = memory::candidate_index::archive(std::move(request.payload), std::move(tokenize));
+    if(!encoded) return fail("Physical lexical contribution unavailable.", sf::Code::unconfirmed);
+    return {sf::Code::complete, input.provider, request.candidate, {}, std::move(*encoded), {}};
+  }
+  if(request.kind != Kind::replay && !request.payload.empty()) return fail("Unexpected physical generation payload.");
+  memory::data::detail::Files live;
+  if(live.open(input.root, expected, false) || live.source_lock() || live.close()) return fail("Physical generation storage unavailable.");
+  auto id = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
+  if(!id) return fail("Physical generation embedding configuration unavailable.");
+  input.generation = request.kind == Kind::describe ? source.generation : request.candidate;
+  if(request.kind == Kind::bind) {
+    auto proof = inspect(
+        input,
+        [&](sqlite3* data) {
+          auto catalog = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
+          auto* opened = std::get_if<sqlite::Database>(&catalog);
+          if(!opened) return false;
+          auto space = memory::indexing::verify(data, opened->get(), input, *id);
+          auto config = change::configuration(input.embedding, *id);
+          return space && space->available && !ir::validate_wire_json(config) &&
+                 memory::indexing::execute(data, "INSERT OR REPLACE INTO memory_embedding_configuration VALUES(1,?1)", {config.dump()}) &&
+                 !db::close_read(std::move(*opened));
+        },
+        true);
+    if(!proof.ready) return fail("Physical generation binding differs from committed identity.", sf::Code::unconfirmed);
+  } else if(request.kind != Kind::describe) {
+    std::optional<ir::Json> replay;
+    if(request.kind == Kind::replay) {
+      replay = ir::Json::parse(request.payload, nullptr, false);
+      if(!replay->is_array()) return fail("Invalid physical replay documents.");
+    } else if(request.kind != Kind::prepare) return fail("Invalid physical generation request.");
+    if(!memory::candidate_index::prepare(input, std::move(source), *id, std::move(replay), std::move(tokenize)))
+      return fail("Physical generation operation unconfirmed; inspect before resuming.", sf::Code::unconfirmed);
+  }
+  return {sf::Code::complete, input.provider, input.generation, memory::indexing::profile(*id).dump(), {}, {}};
+}
+constexpr ReviewImageV1 image{sizeof(ReviewImageV1), generation, review_effect, mutate, describe, prepare, apply, embedding_input, binding, search, exact};
 }
 extern "C" __attribute__((visibility("default"))) pal::native_v1::bootstrap::ReviewImageV1 const* pal_review_image_v1() noexcept { return &image; }

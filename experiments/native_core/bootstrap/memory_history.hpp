@@ -1,3 +1,4 @@
+#include "../history/revision_text.hpp"
 #pragma once
 #include "review_provider.hpp"
 #include "../history/search_terms.hpp"
@@ -33,21 +34,7 @@ inline std::optional<Query> parse(Json args) {
   }
   return result;
 }
-inline std::optional<std::string> lexical(std::string raw) {
-  auto doc = display::parse(raw);
-  if(!doc || doc->kind != display::Kind::object) return {};
-  std::string text;
-  for(auto key : {"title", "summary", "search_text", "rendered"}) {
-    auto it = std::ranges::find(doc->keys, key);
-    if(it == doc->keys.end()) continue;
-    auto const& node = doc->children[it - doc->keys.begin()];
-    if(node.kind == display::Kind::constant && node.text == "None") continue;
-    if(node.kind != display::Kind::string) return {};
-    if(!text.empty()) text += '\n';
-    text += node.text;
-  }
-  return text;
-}
+using memory::revision_text::lexical;
 // Preserve arbitrary-width integers in opaque document fields.
 inline std::optional<std::string> present(std::vector<std::string> rows) {
   std::string body = R"({"historical":true,"items":[)";

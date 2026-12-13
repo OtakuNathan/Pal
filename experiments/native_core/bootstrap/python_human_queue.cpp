@@ -1201,6 +1201,15 @@ public:
     });
   }
 };
+ArchiveTokenizer archive_terms_port() noexcept {
+  return [](std::string input) {
+    return checked(std::string{}, [&] {
+      auto name = "pal.shared.text_search";
+      auto port = portal::import_from<portal::import_symbols::archive_terms_facet, Backend::context_t>(name);
+      return portal::call_archive_terms_facet(port, std::move(input));
+    });
+  };
+}
 class PythonReviewFactory final : public ReviewProviderFactory {
   std::string module_;
   ReviewProviderSelection selection_;
@@ -1210,15 +1219,7 @@ class PythonReviewFactory final : public ReviewProviderFactory {
 public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
-  ArchiveTokenizer archive_tokenizer() noexcept override {
-    return [](std::string input) {
-      return checked(std::string{}, [&] {
-        auto name = "pal.shared.text_search";
-        auto port = portal::import_from<portal::import_symbols::archive_terms_facet, Backend::context_t>(name);
-        return portal::call_archive_terms_facet(port, std::move(input));
-      });
-    };
-  }
+  ArchiveTokenizer archive_tokenizer() noexcept override { return archive_terms_port(); }
   std::unique_ptr<mutation::Operation> make_mutation() noexcept override {
     if(selection_.generation.empty()) return {};
     if(!mutation_available_)
@@ -1877,17 +1878,19 @@ public:
       return code == 0 ? ChannelRelease::released : code == 1 ? ChannelRelease::busy : ChannelRelease::failed;
     });
   }
-  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
+  ArchiveTokenizer archive_tokenizer() noexcept override {
     if(!initialize()) return {};
+    return archive_terms_port();
+  }
+  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
+    if(has_native_review_image(module, selection.provider) || !initialize()) return {};
     if(!checked(false, [&] {
          auto name = module.c_str();
-         if(!has_native_review_image(module, selection.provider)) {
+         {
            auto port = portal::import_from<portal::import_symbols::review_facet, Backend::context_t>(name);
            auto binding = portal::import_from<portal::import_symbols::review_binding_facet, Backend::context_t>(name);
          }
-         if(index_refresh && !has_native_review_image(module, selection.provider)) {
-           auto refresh = portal::import_from<portal::import_symbols::refresh_facet, Backend::context_t>(name);
-         }
+         if(index_refresh) { auto refresh = portal::import_from<portal::import_symbols::refresh_facet, Backend::context_t>(name); }
          return true;
        }))
       return {};
