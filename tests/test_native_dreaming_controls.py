@@ -828,3 +828,57 @@ def test_native_dreaming_model_policy(attempt_image):
     for invalid in ([a], [b, b], [a, b.model_copy(update={"keep_refs": ["a"]})]):
         with pytest.raises(ValueError):
             image.validate_batch(batch, invalid)
+
+
+def test_preview_discovery_matches_independently_prepared_legacy_workspace(tmp_path, attempt_image):
+    """Each owner prepares its own workspace from the same indexed source."""
+    import asyncio
+    from pal.memory.dreaming.contracts import DreamingConfig
+    from pal.memory.storage import MemoryStorage
+    from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED
+
+    expected = _legacy(tmp_path, SEED.split("for name in")[0] + """
+from dataclasses import replace
+from pal.memory.dreaming.contracts import DreamingConfig
+from pal.memory.dreaming.service import DreamingService
+from pal.memory.repository import serialize_vector
+from pal.memory.service import MemoryService
+repo = provider.repository
+for i in range(8):
+    text = "unique" + str(i)
+    result = provider.commit(L3CommitRequest(kind="fact", title=text, summary=text, search_text=text))
+    assert result.status == "ok"
+    key = result.document_id + ":primary"
+    repo.upsert_vector_blob(embedding_id=key, vector_blob=serialize_vector([float(i), 1.0]), dimension=2,
+                            profile=provider.migration_identity)
+    repo.mark_embedding_ready(embedding_id=key, norm=1.)
+assert repo.ensure_vec_index_synced(provider_id=provider.profile["provider_id"],
+    model_name=provider.profile["model_name"], dimension=2)
+private = MemoryStorage(root / "oracle")
+private.deletion_source = storage
+private.initialize()
+snapshot = private.root / "source.sqlite3"
+storage.snapshot(repo, snapshot)
+private.migrate(snapshot)
+private.inherit_deletions(storage)
+owner = replace(provider, repository=private.open(), service=MemoryService(), read_only=False)
+private.purge_forgotten(owner.repository, private.deleted_refs())
+service = DreamingService(storage=private, provider=owner, llm=None,
+                          config=DreamingConfig(neighbors=2, max_group_members=3))
+groups = service._prepare("test", "probe")
+print(json.dumps([[g.cluster_id, [d["document_id"] for d in g.members],
+                   [d["document_id"] for d in g.references]] for g in groups]))
+owner.close()
+provider.close()
+""", {})
+    storage = MemoryStorage(tmp_path)
+    key = "b" * 32
+    target = storage.root / "dry_runs" / key
+    target.mkdir(parents=True)
+    candidate = asyncio.run(attempt_image.preview_candidate(tmp_path, storage.current(), key))
+    docs = attempt_image.snapshot(target, candidate)
+    config = DreamingConfig(neighbors=2, max_group_members=3)
+    groups = attempt_image.discover(MemoryStorage(target), candidate, docs, config, "probe")
+    assert any(len(members) > 1 for _, members, _ in expected)
+    assert [[g.cluster_id, [d["document_id"] for d in g.members],
+             [d["document_id"] for d in g.references]] for g in groups] == expected
