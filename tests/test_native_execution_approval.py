@@ -1,37 +1,74 @@
 from tests import native_facet_calls as fixture_calls
 import asyncio
 import time
+import os
+from pathlib import Path
 
 import pytest
 
 from pal.execution import native_approval as consent
 
 
-def test_installed_permit_binds_operation_and_retires_once():
+@pytest.fixture
+def approval_image(monkeypatch):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if prefix:
+        monkeypatch.setattr(consent, "installed_executable", lambda: Path(prefix) / "bin/pal-native")
+    clear_factory = consent.installed_permit.cache_clear
+    clear_factory()
     try:
-        factory = consent.installed_permit()
-    except ImportError:
-        pytest.skip("requires installed resident approval image")
-    identity, digest = "1"*32, "2"*64
+        yield prefix
+    finally:
+        clear_factory()
+
+
+def test_installed_permit_binds_operation_and_retires_once(approval_image):
+    if not approval_image:
+        pytest.skip("requires PAL_NATIVE_RELEASE_TEST_PREFIX with the candidate approval image")
+    factory = consent.installed_permit()
+    now = time.time()
+    ids = set()
     for decision in range(5):
-        permit = factory(identity, digest, 5000)
-        assert permit.settle(identity, digest, decision) == decision
-        assert permit.settle(identity, digest, 1) == 0
-    for wrong in [(identity, "3"*64), ("4"*32, digest)]:
-        permit = factory(identity, digest, 5000)
-        assert permit.settle(*wrong, 1) == 4
-        assert permit.settle(identity, digest, 1) == 0
-    permit = factory(identity, digest, 1)
-    time.sleep(.01)
-    assert permit.settle(identity, digest, 1) == 3
+        permit = factory("op", "确认", now + 600)
+        identity = permit.identity()
+        assert len(bytes.fromhex(identity)) == 16 and identity not in ids
+        ids.add(identity)
+        assert 0 < permit.remaining() <= 300
+        assert now + 300 <= permit.expires_at() <= time.time() + 300
+        assert permit.settle(identity, "op", "确认", decision) == decision
+        assert permit.settle(identity, "op", "确认", 1) == 0
+    for operation, prompt, change_id in [("other", "abc", False), ("op", "def", False),
+                                          ("opa", "bc", False), ("op", "abc", True)]:
+        permit = factory("op", "abc", now + 10)
+        identity = permit.identity()
+        assert permit.settle("wrong" if change_id else identity, operation, prompt, 1) == 4
+        assert permit.settle(identity, "op", "abc", 1) == 0
+    for prompt, deadline in [(" ", now + 10), ("abc", float("inf")), ("abc", float("nan"))]:
+        permit = factory("op", prompt, deadline)
+        assert permit.remaining() < 0 and not permit.identity()
+        assert permit.settle("", "op", prompt, 1) == 0
+    assert factory("op", "abc", 0.0).remaining() == 0
+    permit = factory("op", "abc", time.time() + .05)
+    identity = permit.identity()
+    time.sleep(.06)
+    assert permit.settle(identity, "op", "abc", 1) == 3
 
 
 @pytest.mark.parametrize("case", ["replaced", "withdrawn", "cancelled", "timeout", "invalid"])
-def test_stale_presentation_cannot_grant(tmp_path, monkeypatch, case):
+def test_stale_presentation_cannot_grant(tmp_path, monkeypatch, case, approval_image):
     class Permit:
-        def settle(self, identity, digest, value):
+        def __init__(self, operation, prompt, deadline):
+            self.deadline = deadline
+        def remaining(self):
+            return self.deadline - time.time()
+        def expires_at(self):
+            return self.deadline
+        def identity(self):
+            return "id"
+        def settle(self, identity, operation, prompt, value):
             return value
-    monkeypatch.setattr(consent, "installed_permit", lambda: lambda *args: Permit())
+    if not approval_image:
+        monkeypatch.setattr(consent, "installed_permit", lambda: Permit)
 
     async def exercise():
         valid = True

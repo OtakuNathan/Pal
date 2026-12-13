@@ -12,13 +12,9 @@ from enum import Enum
 from functools import cache
 from importlib.util import module_from_spec, spec_from_file_location
 from typing import Protocol
-import hashlib
 import json
 import logging
-import math
 from pathlib import Path
-import secrets
-import time
 
 from pal.foundation.native_contracts import bind_native_factory
 from pal.native_launch import installed_executable
@@ -83,11 +79,14 @@ def pin(root: str, route: Route | None) -> Presentation | None:
 
 
 class Permit(Protocol):
-    def settle(self, identity: str, binding: str, decision: int, /) -> int: ...
+    def identity(self) -> str: ...
+    def remaining(self) -> float: ...
+    def expires_at(self) -> float: ...
+    def settle(self, identity: str, operation: str, prompt: str, decision: int, /) -> int: ...
 
 
 @cache
-def installed_permit() -> Callable[[str, str, int], Permit]:
+def installed_permit() -> Callable[[str, str, float], Permit]:
     image = installed_executable().parent.parent / "lib/pal-native/_pal_execution_approval.so"
     if image.is_symlink() or image.parent.is_symlink() or image.parent.parent.is_symlink() or not image.is_file():
         raise ImportError("Missing installed execution approval image")
@@ -97,7 +96,7 @@ def installed_permit() -> Callable[[str, str, int], Permit]:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return bind_native_factory(lambda: ((module.EXECUTION_APPROVAL_VERSION,), module.ExecutionApproval),
-                               (1,), "Incompatible execution approval image")
+                               (2,), "Incompatible execution approval image")
 
 
 _WIRE = (Decision.UNAVAILABLE, Decision.APPROVED, Decision.DENIED, Decision.EXPIRED, Decision.CANCELLED)
@@ -112,7 +111,7 @@ class Invocation:
         self.route = route
         self.owner = owner
         self.valid = valid
-        self.digest = hashlib.sha256(json.dumps(identity, ensure_ascii=True).encode()).hexdigest()
+        self.identity = identity
         self.used = False
         self.closed = False
         self.pending: asyncio.Task[Decision] | None = None
@@ -129,21 +128,16 @@ class Invocation:
         self.used = True
         if not self.route or not self.owner or pin(self.root, self.route) is not self.owner:
             return Decision.UNAVAILABLE
-        if not prompt.text.strip() or not math.isfinite(prompt.expires_at):
-            return Decision.UNAVAILABLE
-        remaining = min(300.0, prompt.expires_at - time.time())
-        if remaining <= 0:
-            return Decision.EXPIRED
-        deadline = time.monotonic() + remaining
-        card = Card(secrets.token_hex(16), self.route[3], self.route[2],
-                    prompt.text, min(prompt.expires_at, time.time() + remaining))
-
-        # Bind both the caller and the normalized operation presented to the user.
-        binding = hashlib.sha256(json.dumps((self.digest, self.root, self.route, card.text,
-                                             card.expires_at), ensure_ascii=True).encode()).hexdigest()
         try:
-            permit = installed_permit()(card.identity, binding, math.ceil(remaining * 1000))
-        except (ImportError, RuntimeError, OSError) as exc:
+            operation = json.dumps((self.identity, self.root, self.route), ensure_ascii=True, separators=(",", ":"))
+            permit = installed_permit()(operation, prompt.text, float(prompt.expires_at))
+            remaining = permit.remaining()
+            if remaining < 0:
+                return Decision.UNAVAILABLE
+            if remaining == 0:
+                return Decision.EXPIRED
+            card = Card(permit.identity(), self.route[3], self.route[2], prompt.text, permit.expires_at())
+        except (ImportError, RuntimeError, OSError, OverflowError, ValueError, TypeError) as exc:
             _LOG.error("Execution approval image unavailable (%s)", type(exc).__name__)
             return Decision.UNAVAILABLE
 
@@ -177,7 +171,5 @@ class Invocation:
             self.pending = None
             if self.closed or not self.valid() or pin(self.root, self.route) is not self.owner:
                 decision = Decision.CANCELLED
-            if time.monotonic() >= deadline or time.time() >= prompt.expires_at:
-                decision = Decision.EXPIRED
-            settled = permit.settle(card.identity, binding, _WIRE.index(decision))
+            settled = permit.settle(card.identity, operation, card.text, _WIRE.index(decision))
         return _WIRE[settled]

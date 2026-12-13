@@ -332,6 +332,9 @@ the host must enforce approval independently of the handler.
 
 Execution pins the physical route at turn start. A single native permit
 binds the generation, invocation, arguments, route and prompt to a deadline.
+The native approval image issues the random card ID, binds the displayed text
+and operation with SHA-256, and checks both wall and monotonic deadlines at
+settlement. The presentation timer only bounds the wait on the channel loop.
 The channel presents a card and returns a decision. It cannot dispatch a tool.
 A missing route, late reply or replaced presenter cannot grant access. First
 enabling consent requires a cold start with turn destinations enabled.
