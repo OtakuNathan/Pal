@@ -1,4 +1,5 @@
 #include "package_hook.hpp"
+#include "package_artifact.hpp"
 #include "package_storage.hpp"
 #include "../persistence/io.hpp"
 #include <chrono>
@@ -173,6 +174,10 @@ PreparePorts distribution_ports(Distribution distribution) {
   return {
       [root = DistributionRoot{distribution.source_root + "/pal/plugins_builtin"}](std::string name) { return distribution_manifest(root, std::move(name)); },
       [host = std::move(distribution)](HookRequest request) { return hook(host, std::move(request)); },
-      {}};
+      [](CachedArtifact request) -> Outcome {
+        auto checked = artifact::cached(std::move(request));
+        if(auto* failure = std::get_if<Failure>(&checked)) return std::move(*failure);
+        return Failure{"Cached package installer unavailable", ENOSYS};
+      }};
 }
 }

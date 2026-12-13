@@ -1,5 +1,6 @@
 #include "package_observation.hpp"
 #include "package_prepare.hpp"
+#include "package_artifact.hpp"
 #include "package_runtime.hpp"
 #include <uv.h>
 #include <cassert>
@@ -463,6 +464,28 @@ static Json notice_test() {
   return {{"id", observed->message.message_id}, {"text", text}, {"kind", observed->message.semantic_kind}, {"origin", observed->origin.turn}};
 }
 int main(int argc, char** argv) {
+  if((argc == 4 && std::string_view(argv[1]) == "admit") || (argc == 3 && std::string_view(argv[1]) == "archive") ||
+     (argc == 7 && std::string_view(argv[1]) == "cache")) {
+    auto result = argc == 4 ? pkg::artifact::admit(argv[2], argv[3])
+                  : argc == 3
+                      ? pkg::artifact::archive_file(argv[2])
+                      : pkg::artifact::cached(
+                            {{std::string_view(argv[3]) == "plugin" ? pkg::Kind::plugin : pkg::Kind::provider, argv[4]}, argv[2], argv[5], argv[6], {}});
+    Json record;
+    if(auto* failure = std::get_if<pkg::Failure>(&result)) record = {{"error", failure->diagnostic}, {"system", failure->system}};
+    else {
+      auto snapshot = std::get<pkg::artifact::Snapshot>(std::move(result));
+      record = {{"id", snapshot.target.id},
+                {"kind", snapshot.target.kind == pkg::Kind::plugin ? "plugin" : "provider"},
+                {"version", snapshot.version},
+                {"sha256", snapshot.sha256},
+                {"entries", snapshot.files.size()},
+                {"wheel", snapshot.wheel.value_or("")},
+                {"hooks", snapshot.hooks.value_or("")}};
+    }
+    std::cout << record.dump() << '\n';
+    return 0;
+  }
   auto observation = notice_test();
   if(argc == 2 && std::string_view(argv[1]) == "notice") {
     std::cout << observation.dump() << '\n';

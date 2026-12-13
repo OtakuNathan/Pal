@@ -1387,3 +1387,27 @@ def test_installed_package_prepare_shutdown_joins_lock_wait(plugin_inspector):
         assert receipt["job_id"] == handle["job_id"] and receipt["status"] == "failed"
         assert receipt["notification"] == "failed"
         assert not (folder / "records/builtin-checklist.json").exists()
+
+
+def test_installed_package_prepare_validates_cached_bytes(plugin_inspector):
+    import hashlib
+    import zipfile
+
+    from tests.isolated_demo.developer.test_native_package_artifact import make_archive
+
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        archive = make_archive(root)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        cached = root / "packages/artifacts" / digest
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(cached)
+        record = root / "packages/records/plugin-demo.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        original = json.dumps(dict(id="demo", kind="plugin", status="ready", artifact=str(cached), sha256=digest))
+        record.write_text(original)
+        (cached / "hooks.py").write_text("changed")
+        result = json.loads(invoke("prepare_package", name="demo", wait_ms=5000))
+        assert result["status"] == "failed" and result["error"] == "Package file checksums do not match"
+        assert record.read_text() == original
+        assert not (root / "plugins/community/demo").exists()

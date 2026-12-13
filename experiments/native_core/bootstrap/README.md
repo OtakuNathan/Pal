@@ -3396,9 +3396,32 @@ a retry timer before the service receives shutdown. The producer checks
 the stop latch before accepting the notification.
 
 Builtin preparation and the plugin fallback for a missing installation
-record use the installed manifest and hook runner. A cached third-party
+record use the installed manifest and hook runner. The third-party
+path validates the cache before delegating to the installer. A verified
 artifact still returns an explicit installer-unavailable failure.
 Reinstallation, install_package and uninstall_plugin remain open.
+
+#### Package artifact admission
+
+The package worker owns a snapshot of the checked bytes. The cache
+reader binds the installed package id, kind and digest directory before
+it traverses the tree using directory descriptors. The ZIP reader uses
+libarchive with a thread-local UTF-8 locale. Both sources check the
+manifest, SHA-256 inventory, runtime entrypoint and wheel metadata.
+Checksums establish consistency with the manifest. They do not
+authenticate the author or prove that an independently modified cache
+came from the original archive.
+
+The fresh archive path requires the caller to hold the install lock.
+It compares an existing extraction against the supplied archive,
+stages a private directory, syncs its contents and atomically publishes
+or exchanges the directory. This path is exercised by the driver.
+No hook runs during admission. Limits are 256 MiB expanded, 4096 tree
+entries including implicit directories, 128 directory levels and
+272 MiB for the input ZIP. The checks apply before publication.
+Memory use can include the compressed input, the expanded bytes and
+an existing cache snapshot during comparison. A future streaming
+implementation should preserve the same checked byte ownership.
 
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the

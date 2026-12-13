@@ -54,6 +54,13 @@ the selected Pal interpreter. The interpreter must import the pinned Pal source
 and its Python dependencies; it serves both the native owner and the separate
 reference process.
 
+Building the resident bootstrap also requires libarchive 3.3 or newer
+with ZIP support, OpenSSL Crypto and toml++ headers. On Debian install
+`libarchive-dev` for the headers and linker metadata. Use the CMake
+`LibArchive_INCLUDE_DIR` and `LibArchive_LIBRARY` cache entries for
+a private installation. The executable requires the corresponding
+libarchive runtime at launch.
+
 ```sh
 cmake -S experiments/native_core -B build/native_core -G Ninja \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<flux-foundry checkout root> \

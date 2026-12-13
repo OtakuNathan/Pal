@@ -24653,3 +24653,35 @@ See iso302/import.log, baseline.log and vg-test.log. No live activation.
 
 The final fresh iso302 installation also passed all 105 focused CLI,
 package, dialogue and legacy checks (iso302/bg302.log).
+
+### Native archive and cached package admission
+
+The resident prepare worker now checks third-party cache records
+against the expected kind, id and digest directory and verifies the
+extracted snapshot. Fresh .palpkg admission uses the same C++ manifest,
+SHA-256, TOML and wheel checks. The driver also stages fresh bytes,
+reuses an exact extraction and exchanges a damaged extraction with
+a newly synced directory. No model-facing install action is registered
+by this change. A valid third-party cache still needs the installation
+and activation owners. No hook or generation change occurs at admission.
+
+The release build uses libarchive 3.7.4 with Debian development headers
+unpacked privately. It links the system libarchive.so.13. A UTF-8 host
+resource exposed a difference from the independent Python unpacker.
+The reader now selects UTF-8 for the calling thread only and restores
+the previous locale before returning. Directory replacement was exercised
+on Linux. The macOS branch still needs platform coverage. The snapshot
+implementation has a higher transient memory cost than a streaming
+installer. Native bounds and cache trust limits are documented in
+experiments/native_core/bootstrap/README.md.
+
+The fresh iso305 installed executable matches the bundle and shares ELF
+build ID ca91592ccdeac5a9bad9356fb9b240074cdf2d6a with the build tree.
+67 focused checks passed, including 31 package archive tests and the
+pinned legacy comparisons (iso305/artifact305.log). Six installed prepare
+checks passed including a tampered hook rejected without touching the
+installation record (iso305/prep.log, three dependency warnings).
+All eight focused CTests passed (test305.log). Unsuppressed Memcheck
+of first publication and repair with a nested wheel reported zero
+errors and no lost bytes, 200 bytes reachable in each run
+(iso305/first-vg.log and repair-vg.log). No live deployment.
