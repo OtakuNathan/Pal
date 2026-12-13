@@ -731,10 +731,15 @@ void human_session(std::string directory, m::MountInput config) {
     check(session.publish_plugin_commands(plugin(first.mount, 12, "hidden")).code == Code::conflict);
     check(session.publish_plugin_commands({"other", first.mount, 0, {}}).code == Code::wrong_mount);
     check(session.admits_plugin_command(*plan.plugin) && session.classify_control("/d").route == R::plugin);
+    auto terminal = take<b::HumanResidentReply>(session.begin_resident_control({"/control", 1, {}, {}}));
+    auto all = take<b::HumanCommandCatalog>(std::move(terminal.reply));
+    check(!terminal.menu && !all.commands.empty() && all.commands.back().name == "hidden" && !all.commands.back().public_menu);
     auto panel = [&] {
       auto reply = take<b::HumanResidentReply>(session.begin_resident_control({"/control", 1, {}, {false, false, false, true}}));
       auto catalogue = take<b::HumanCommandCatalog>(std::move(reply.reply));
-      check(catalogue.commands.back().name == "hidden" && reply.menu && reply.menu->buttons.back().label == "Run demo");
+      check(!catalogue.commands.empty() && catalogue.commands.back().name == "demo" &&
+            std::ranges::all_of(catalogue.commands, [](auto const& entry) { return entry.public_menu && entry.name != "hidden"; }));
+      check(reply.menu && !reply.menu->buttons.empty() && reply.menu->buttons.back().label == "Run demo");
       return b::HumanMenuChoice{reply.menu->identity, reply.menu->buttons.back().token, b::HumanMenuKind::panel};
     };
     auto live = panel();

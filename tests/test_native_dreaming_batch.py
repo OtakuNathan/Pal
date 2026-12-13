@@ -465,7 +465,9 @@ def test_dreaming_measurement_cannot_rebind_source_or_cache(attempt_image, monke
         monkeypatch.setattr(portable.Cluster, "payload", lambda self: pytest.fail("legacy projection invoked"))
         result, = asyncio.run(pipeline.process([group]))
         assert pipeline._cached(group) is None
-        assert attempt_image.lookup(case.storage, original, group) == result
+        # Prior plugin reloads may leave DTO classes from distinct generations.
+        saved = attempt_image.lookup(case.storage, original, group)
+        assert saved is not None and saved.model_dump() == result.model_dump()
     finally:
         case.tearDown()
 
