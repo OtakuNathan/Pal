@@ -70,17 +70,25 @@ for title, summary, topic in [
     assert receipt.status == "ok", receipt
 db=provider.repository.database
 db.execute_sql("UPDATE memory_facts SET use_count=CASE title WHEN 'note' THEN 5 ELSE 2 END, updated_at=CASE title WHEN 'note' THEN '2026-01-02T01:01:00+00:00' ELSE '2026-01-01T00:00:00Z' END")
-refs = ["fact:"+row[0] for row in db.execute_sql("SELECT fact_id FROM memory_facts ORDER BY title")]
+from pal.memory.repository import serialize_vector
+items = list(db.execute_sql("SELECT embedding_id FROM memory_embeddings ORDER BY document_id"))
+assert len(items) == 3
+for (key,), vector in zip(items, [[1.,0.],[0.,1.],[0.,-1.]]):
+    provider.repository.upsert_vector_blob(embedding_id=key,vector_blob=serialize_vector(vector),dimension=2,
+                                            profile=provider.migration_identity)
+    provider.repository.mark_embedding_ready(embedding_id=key, norm=1.0)
+assert db.execute_sql("SELECT 1 FROM sqlite_master WHERE name LIKE 'memory_vec_idx_2_%'").fetchone()
 provider._binding_read_only = True
 provider._sync_embedding_access()
 provider._embedding_health = lambda: {"healthy": True}
 cases = []
-for text,topic,scores in [("清单","",{}),("n","",{}),("","ALPHA",{}),("beta","alpha",{refs[0]:.25,refs[1]:.25}),
-                          ("unknown","",{}),("查看清单进度","other",{refs[0]:.98,refs[2]:.1})]:
-    provider._vector_candidates = lambda *args, **kwargs: scores
+for text,topic,vector in [("清单","",[]),("n","",[]),("","ALPHA",[]),("beta","alpha",[1.,0.]),
+                          ("unknown","",[]),("查看清单进度","other",[0.,1.]),("beta","",[1.])]:
+    provider._vector_candidates = lambda *args, **kwargs: {} if not vector else SQLiteVecL3Plugin._vector_candidates(provider,*args,**kwargs)
+    provider.embedding_provider.embed_query = lambda *args: vector
     query=MemoryQuery(queries=[text] if text else [],topic_scope=[topic] if topic else [],limit=5)
     reply=provider.recall(query)
-    cases.append([[text,"","","",topic,json.dumps(scores)],reply.hits,reply.metadata])
+    cases.append([[text,"","","",topic,json.dumps(vector)],reply.hits,reply.metadata])
 provider.close()
 print(json.dumps(cases))
 """

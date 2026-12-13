@@ -129,7 +129,7 @@ def _native_fixture(tmp_path):
     binary.write_bytes(b"fixture")
     libraries = prefix / "lib/pal-native"
     libraries.mkdir(parents=True)
-    for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "libpal_native_python_channel_image", "sqlite_vec_l3", "pal_model_common_strategies",
+    for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "libpal_native_python_channel_image", "sqlite_vec_l3", "vec0", "pal_model_common_strategies",
                  "pal_model_openai_completion", "pal_model_openai_response",
                  "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         (libraries / (name + ".so")).write_bytes(b"image")

@@ -1226,11 +1226,11 @@ public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
   VectorProbe vector_probe() noexcept override {
-    return [module = module_, selection = selection_](std::string text, int limit) {
+    return [module = module_, embedding = selection_.embedding](std::string text) {
       return checked(VectorSnapshot{}, [&] {
         auto name = module.c_str();
         auto port = portal::import_from<portal::import_symbols::vector_probe_facet, Backend::context_t>(name);
-        return portal::call_vector_probe_facet(port, selection.root, selection.generation, std::move(text), limit, selection.embedding);
+        return portal::call_vector_probe_facet(port, std::move(text), embedding);
       });
     };
   }

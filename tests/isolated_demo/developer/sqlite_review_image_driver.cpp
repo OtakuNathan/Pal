@@ -17,6 +17,7 @@ int main(int argc, char** argv) {
   query.task_id = argv[5];
   query.scope = argv[6];
   if(*argv[7]) query.kind = argv[7];
+  selection.embedding = {"bge-m3", "", "search_text_v1", "5m", "http://127.0.0.1:11434", {}, 120, 60, 3600};
   auto proof = api->binding(selection);
   memory::recall::FacetReply result;
   if(argc == 8) result = api->exact(std::move(selection), std::move(query));
@@ -30,9 +31,7 @@ int main(int argc, char** argv) {
       std::getline(std::cin, line);
       return line;
     };
-    auto vector = [scores = std::string(argv[9])](std::string, int limit) {
-      return bootstrap::VectorSnapshot{limit == 20, true, scores, R"({"healthy":true})", {}};
-    };
+    auto vector = [embedding = std::string(argv[9])](std::string) { return bootstrap::VectorSnapshot{true, true, embedding, R"({"healthy":true})", {}}; };
     result = api->search(std::move(selection), std::move(query), std::move(tokenize), std::move(vector));
   }
   if(dlclose(lib)) return 5;

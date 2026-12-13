@@ -65,7 +65,7 @@ def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) ->
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
-    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "libpal_native_python_channel_image", "sqlite_vec_l3", "pal_model_common_strategies",
+    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "libpal_native_python_channel_image", "sqlite_vec_l3", "vec0", "pal_model_common_strategies",
                   "pal_model_openai_completion", "pal_model_openai_response",
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():

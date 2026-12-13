@@ -14,6 +14,7 @@ import stat
 from typing import Any
 import logging
 
+from pal.foundation.diagnostics import exception_reason
 from pal.memory.contracts import L2Entry, L3BatchCommitRequest, L3CommitRequest, L3CorrectRequest, L3MutationResult, L3RecallView, MemoryQuery
 from pal.memory.embedding import build_ollama_embedding_provider_from_config
 from pal.memory.native_proposals import encode_json_value
@@ -94,46 +95,21 @@ RecallQuery = tuple[str, str, str, str, str, str, tuple[str, ...], tuple[str, ..
 RecallReply = tuple[bool, str, str, str, str]
 
 
-def vector_probe_facet(root: str, generation: str, text: str, limit: int,
-                       embedding_values: EmbeddingValues) -> tuple[bool, bool, str, str, str]:
-    """Return detached vector evidence for one published read-only generation."""
-    provider_id = "sqlite_vec_l3"
-    refused = (False, False, "", "", "Memory vector binding unavailable")
-    if not generation or not 1 <= limit <= 40:
-        return refused
+def vector_probe_facet(text: str, embedding_values: EmbeddingValues) -> tuple[bool, bool, str, str, str]:
+    """Temporary transport port. No repository, query planning or index access."""
+    embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
     try:
-        storage = MemoryStorage(Path(root), read_only=True)
-        binding = (generation, provider_id)
-        if storage.committed_binding() != binding or not _published_files(storage, generation):
-            return refused
-        embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
-        repository = storage.open(generation, read_only=True)
-        provider = None
-        try:
-            if repository.generation_id != generation or storage.committed_binding() != binding:
-                return refused
-            provider = SQLiteVecL3Plugin(
-                service=_ReadWithoutL2(), repository=repository, provider_id=provider_id,
-                embedding_provider=embedding, use_default_embedding=False, read_only=True,
-            )
-            available = provider._vector_reads and not provider._indexing
-            if not available:
-                health = {"healthy": False, "detail": "generation index is rebuilding or its embedding identity differs"}
-            else:
-                health = provider._embedding_health() if text else {"healthy": True}
-            scores = provider._vector_candidates(text, limit=limit) if available else {}
-            reason = str(provider.last_embedding_error or health.get("last_error") or "").strip()
-        finally:
-            if provider is None:
-                repository.close()
-            else:
-                provider.close()
-        if storage.committed_binding() != binding:
-            return refused
-        return True, available, encode_json_value(scores), encode_json_value(health), reason
+        health = embedding.health()
     except Exception as error:
-        logging.getLogger(__name__).error("Memory vector probe failed (%s)", type(error).__name__)
-        return refused
+        health = {"healthy": False, "provider_id": embedding.provider_id, "model_name": embedding.model_name,
+                  "transport": embedding.transport, "last_error": exception_reason(error)}
+    reason = str(health.get("last_error") or "").strip()
+    try:
+        vector = embedding.embed_query(text)
+    except Exception as error:
+        vector = []
+        reason = exception_reason(error)
+    return True, True, encode_json_value(vector), encode_json_value(health), reason
 
 
 def recall_facet(root: str, generation: str, request: RecallQuery, embedding_values: EmbeddingValues,

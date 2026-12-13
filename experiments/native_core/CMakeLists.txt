@@ -1865,13 +1865,21 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 add_custom_command(OUTPUT "${PAL_SEARCH_CASE}"
                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/plugins/generate_search_case.py" "${PAL_SEARCH_CASE}"
                     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/plugins/generate_search_case.py" "${Python3_EXECUTABLE}" VERBATIM)
+                execute_process(COMMAND "${Python3_EXECUTABLE}" -I -c
+                    "from pathlib import Path; import sqlite_vec; print(next(p for p in Path(sqlite_vec.__file__).parent.glob('vec0.*') if p.suffix in ('.so','.dylib')))"
+                    OUTPUT_VARIABLE PAL_VEC_EXTENSION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+                add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vec0.so"
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PAL_VEC_EXTENSION}" "${CMAKE_CURRENT_BINARY_DIR}/vec0.so"
+                    DEPENDS "${PAL_VEC_EXTENSION}" VERBATIM)
+                add_custom_target(pal_vec_extension DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/vec0.so")
                 add_library(sqlite_vec_l3 MODULE plugins/sqlite_vec_l3.cpp "${PAL_SEARCH_CASE}")
+                add_dependencies(sqlite_vec_l3 pal_vec_extension)
                 set_target_properties(sqlite_vec_l3 PROPERTIES PREFIX "" SUFFIX ".so" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
                 target_include_directories(sqlite_vec_l3 PRIVATE ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
                     ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_BINARY_DIR}/generated)
                 target_compile_definitions(sqlite_vec_l3 PRIVATE JSON_NOEXCEPTION)
                 target_compile_options(sqlite_vec_l3 PRIVATE -fno-exceptions $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
-                target_link_libraries(sqlite_vec_l3 PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json)
+                target_link_libraries(sqlite_vec_l3 PRIVATE SQLite::SQLite3 OpenSSL::Crypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
                 add_library(pal_native_python_channel_image MODULE bootstrap/python_human_queue_image.cpp)
                 target_link_libraries(pal_native_python_channel_image PRIVATE pal_native_python_human_queue)
                 # The Portal language backend reports checked conversion failures.
@@ -2193,6 +2201,8 @@ if(TARGET pal-native)
     endif()
     if(TARGET pal_native_python_channel_image)
         add_dependencies(pal-native sqlite_vec_l3 _pal_bunshin_guards _pal_artifact_metadata _pal_execution_approval)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vec0.so" DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}"
+            COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
         install(TARGETS pal_native_python_channel_image sqlite_vec_l3 _pal_bunshin_guards _pal_artifact_metadata _pal_execution_approval
             LIBRARY DESTINATION "${PAL_NATIVE_BOOTSTRAP_LIBDIR}" COMPONENT NativeBootstrap EXCLUDE_FROM_ALL)
     endif()

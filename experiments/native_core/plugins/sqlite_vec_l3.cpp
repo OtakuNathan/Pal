@@ -1,5 +1,5 @@
 #include "../bootstrap/review_image.hpp"
-#include "sqlite_ranking.hpp"
+#include "sqlite_vectors.hpp"
 #include "sqlite_search_text.hpp"
 namespace {
 using namespace pal::native_v1;
@@ -101,18 +101,28 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
     if(!topic->empty()) topics.push_back(std::move(*topic));
   }
   // Do not hold a SQLite snapshot during the optional external request.
-  auto evidence = probe(vector_input, limit);
+  auto identity = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
+  if(!identity) return refused;
+  std::optional<memory::vectors::Space> before;
+  auto admitted = inspect(input, [&](sqlite3* data) noexcept {
+    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+    auto* catalog = std::get_if<sqlite::Database>(&opened);
+    if(!catalog) return false;
+    before = memory::vectors::check(data, catalog->get(), input.generation, *identity);
+    return !db::close_read(std::move(*catalog)) && before.has_value();
+  });
+  if(admitted.code != ReviewBindingCode::complete || !admitted.ready || !before) return refused;
+  VectorSnapshot evidence;
+  if(!before->available) evidence = {true, false, "[]", R"({"healthy":false,"detail":"generation index is rebuilding or its embedding identity differs"})", {}};
+  else if(vector_input.empty()) evidence = {true, true, "[]", R"({"healthy":true})", {}};
+  else evidence = probe(vector_input);
+  if(evidence.available != before->available) return refused;
   if(!evidence.accepted || !ir::valid_utf8(evidence.diagnostic)) return refused;
-  auto scores = Json::parse(evidence.scores, nullptr, false);
+  auto vector = Json::parse(evidence.embedding, nullptr, false);
   auto health = Json::parse(evidence.health, nullptr, false);
-  if(!scores.is_object() || !health.is_object() || !health.contains("healthy") || !health["healthy"].is_boolean() || (!evidence.available && !scores.empty()) ||
+  if(!vector.is_array() || !health.is_object() || !health.contains("healthy") || !health["healthy"].is_boolean() || (!evidence.available && !vector.empty()) ||
      ir::validate_wire_json(health))
     return refused;
-  rank::Scores vectors;
-  for(auto it = scores.begin(); it != scores.end(); ++it) {
-    if(!it->is_number() || !std::isfinite(it->get<double>())) return refused;
-    vectors.emplace(it.key(), it->get<double>());
-  }
   std::optional<memory::recall::FacetReply> reply;
   auto proof = inspect(input, [&](sqlite3* data) noexcept {
     auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
@@ -121,6 +131,20 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
     auto head = db::committed_binding(catalog->get());
     auto* active = std::get_if<l3::ProviderSnapshot>(&head);
     if(!active || active->generation != input.generation || active->provider != input.provider) return false;
+    rank::Scores vectors;
+    if(evidence.available) {
+      auto space = memory::vectors::check(data, catalog->get(), input.generation, *identity);
+      if(!space || !space->available) return false;
+      if(!vector.empty()) {
+        if(space->dimension && space->dimension != vector.size()) {
+          evidence.diagnostic = "RuntimeError: Query vector differs from this generation's embedding space";
+        } else {
+          auto matches = memory::vectors::nearest(data, *identity, std::move(vector), limit);
+          if(!matches) return false;
+          vectors = std::move(*matches);
+        }
+      }
+    }
     auto sources = rank::candidates(data, std::move(*lowered), std::move((*tokens)[0]), std::move(topics), limit, std::move(vectors));
     if(!sources) return false;
     auto result = rank::score(data, catalog->get(), input.generation, query, *sources);

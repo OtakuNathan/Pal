@@ -57,9 +57,9 @@ public:
 using ArchiveTokenizer = std::function<std::string(std::string)>;
 struct VectorSnapshot {
   bool accepted = false, available = false;
-  std::string scores, health, diagnostic;
+  std::string embedding, health, diagnostic;
 };
-using VectorProbe = std::function<VectorSnapshot(std::string, int)>;
+using VectorProbe = std::function<VectorSnapshot(std::string)>;
 class ReviewProviderFactory {
 public:
   virtual VectorProbe vector_probe() noexcept { return {}; }
