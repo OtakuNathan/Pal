@@ -57,8 +57,19 @@ class DreamingOutputLimitError(DreamingCapacityError):
     """The provider truncated a response; none of its content is usable."""
 
 
+def classify(cluster: Cluster) -> str:
+    if cluster.kind == "case" and not any(
+        event_identity(left) and event_identity(left) == event_identity(right)
+        for index, left in enumerate(cluster.members) for right in cluster.members[index + 1:]
+    ):
+        return "No shared explicit event identity; similar incident descriptions remain separate"
+    return "No duplicate candidate in this group" if len(cluster.members) < 2 else ""
+
+
 class DreamingPipeline:
-    def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None):
+    def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None,
+                 validator=validate_result, classifier=classify):
+        self.validate, self.classify = validator, classifier
         self.model, self.config, self.storage = model, config, storage
         endpoint = config.endpoint_id or model.capture().endpoint_id
         self.endpoints = {"merge": endpoint, "review": config.review_endpoint_id or endpoint}
@@ -99,7 +110,7 @@ class DreamingPipeline:
             return None
         if result.merges and (not binding.get("review", {}).get("approved") or binding.get("review", {}).get("issues")):
             return None
-        validate_result(cluster, result)
+        self.validate(cluster, result)
         return result
 
     def _save(self, cluster, result, review):
@@ -192,7 +203,7 @@ class DreamingPipeline:
                 if len(by_id) != len(output.clusters) or set(by_id) != {item.cluster_id for item in batch}:
                     raise ValueError("batch must return each supplied cluster exactly once")
                 for cluster in batch:
-                    validate_result(cluster, by_id[cluster.cluster_id])
+                    self.validate(cluster, by_id[cluster.cluster_id])
                 break
             except ValueError as exc:
                 # Only structural errors cause correction calls. Provider
@@ -210,15 +221,8 @@ class DreamingPipeline:
             cached = self._cached(cluster)
             if cached is not None:
                 results[cluster.cluster_id] = cached
-            elif cluster.kind == "case" and not any(
-                event_identity(left) and event_identity(left) == event_identity(right)
-                for index, left in enumerate(cluster.members) for right in cluster.members[index + 1:]
-            ):
-                result = keep_result(cluster, "No shared explicit event identity; similar incident descriptions remain separate")
-                results[cluster.cluster_id] = result
-                self._save(cluster, result, {"no_changes": True})
-            elif len(cluster.members) < 2:
-                result = keep_result(cluster, "No duplicate candidate in this group")
+            elif note := self.classify(cluster):
+                result = keep_result(cluster, note)
                 results[cluster.cluster_id] = result
                 self._save(cluster, result, {"no_changes": True})
             else:
@@ -305,14 +309,14 @@ class DreamingPipeline:
         return [results[cluster.cluster_id] for cluster in clusters]
 
 
-def apply_merges(provider, clusters, results):
+def apply_merges(provider, clusters, results, *, validator=validate_result):
     """Apply reviewed replacements only to an unpublished candidate database."""
     repo = provider.repository
     documents = {doc["document_id"]: doc for cluster in clusters for doc in cluster.members}
     replacements = []
     with repo.write_transaction():
         for cluster, result in zip(clusters, results):
-            validate_result(cluster, result)
+            validator(cluster, result)
             for merge in result.merges:
                 sources = [documents[ref] for ref in merge.source_refs]
                 for doc in sources:

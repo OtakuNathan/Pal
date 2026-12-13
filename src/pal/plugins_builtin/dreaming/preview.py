@@ -12,6 +12,7 @@ from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
 from pal.memory.persistence.atomic_json import atomic_json
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import open_dreaming_preview
+from pal.plugins_builtin.dreaming.image import DreamingImage
 from pal.shared.isolated_text import IsolatedTextModel
 
 
@@ -32,7 +33,7 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, c
         notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
         if changes is not None:
             before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
-        replacements = apply_merges(provider, batch, results) if any(item.merges for item in results) else []
+        replacements = apply_merges(provider, batch, results, validator=pipeline.validate) if any(item.merges for item in results) else []
         merged.extend(replacements)
         for item in replacements:
             expected.difference_update(item["source_refs"])
@@ -48,7 +49,7 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, c
 
 
 async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str, *,
-                  preview_id: str | None = None) -> dict[str, Any]:
+                  image: DreamingImage, preview_id: str | None = None) -> dict[str, Any]:
     source = MemoryStorage(root, read_only=True)
     binding = source.committed_binding()
     if binding[1] != "sqlite_vec_l3":
@@ -72,7 +73,8 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
         source.snapshot(reader, snapshot)
     storage.migrate(snapshot)
     storage.inherit_deletions(source)
-    pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session)
+    pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session,
+                                validator=image.validate, classifier=image.classify)
     changes = []
     with closing(open_dreaming_preview(storage)) as provider:
         repo = provider.repository

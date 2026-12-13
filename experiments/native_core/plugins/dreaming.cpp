@@ -1,0 +1,108 @@
+#include "dreaming_image.hpp"
+#include "pal_native/text_trim.hpp"
+#include <nlohmann/json.hpp>
+#include <set>
+#include <map>
+namespace pal::native_v1::dreaming {
+using J = nlohmann::json;
+static J field(J const& row, char const* key) noexcept {
+  auto it = row.find(key);
+  return it == row.end() ? J(nullptr) : *it;
+}
+static std::string str(J const& row, char const* key) noexcept {
+  auto it = row.find(key);
+  return it != row.end() && it->is_string() ? it->get<std::string>() : std::string{};
+}
+static bool present(J const& x) noexcept {
+  if(x.is_null()) return false;
+  if(x.is_boolean()) return x.get<bool>();
+  if(x.is_number()) return x.get<double>() != 0;
+  return x.is_string() ? !x.get_ref<const std::string&>().empty() : !x.empty();
+}
+static std::string event(J const& doc) noexcept {
+  auto payload = field(doc, "payload");
+  auto id = field(payload, "event_id");
+  if(!present(id)) id = field(payload, "source_event_id");
+  if(!id.is_string()) return {};
+  auto value = id.get<std::string>();
+  return text::strip(value).empty() ? std::string{} : value;
+}
+static Receipt invalid(std::string reason) noexcept { return {Status::invalid, std::move(reason)}; }
+static Receipt invoke(Action action, std::string body) noexcept {
+  auto input = J::parse(body, nullptr, false);
+  if(!input.is_object()) return invalid("invalid dreaming request");
+  auto cluster = field(input, "cluster");
+  auto kind = str(cluster, "kind");
+  auto members = field(cluster, "members");
+  if((kind != "fact" && kind != "case") || !members.is_array() || members.empty() || str(cluster, "cluster_id").empty())
+    return invalid("invalid dreaming cluster");
+  std::map<std::string, J> docs;
+  std::set<std::string> events;
+  bool pair = false;
+  for(auto& doc : members) {
+    auto id = str(doc, "document_id");
+    if(id.empty() || str(doc, "document_kind") != kind || !doc.contains("scope")) return invalid("invalid dreaming member");
+    if(kind == "case") {
+      auto key = event(doc);
+      if(!key.empty() && !events.insert(std::move(key)).second) pair = true;
+    }
+    if(!docs.emplace(std::move(id), std::move(doc)).second) return invalid("duplicate dreaming member");
+  }
+  if(action == Action::classify) {
+    if(kind == "case" && !pair) return {Status::ok, "No shared explicit event identity; similar incident descriptions remain separate"};
+    if(docs.size() < 2) return {Status::ok, "No duplicate candidate in this group"};
+    return {Status::ok, {}};
+  }
+  if(action != Action::validate) return {Status::unavailable, "unknown dreaming action"};
+  auto result = field(input, "result");
+  if(str(result, "cluster_id") != str(cluster, "cluster_id")) return invalid("unknown cluster id");
+  auto keep = field(result, "keep_refs"), merges = field(result, "merges");
+  if(!keep.is_array() || !merges.is_array()) return invalid("invalid dreaming result");
+  std::set<std::string> assigned;
+  bool coverage = true;
+  for(auto const& key : keep) {
+    if(!key.is_string()) return invalid("invalid dreaming reference");
+    auto id = key.get<std::string>();
+    if(!docs.contains(id) || !assigned.insert(id).second) coverage = false;
+  }
+  for(auto const& merge : merges) {
+    auto refs = field(merge, "source_refs"), entry = field(merge, "entry");
+    if(!refs.is_array() || refs.size() < 2 || !entry.is_object()) return invalid("invalid dreaming merge");
+    std::set<J> identities, canonical;
+    std::set<std::string> shared;
+    std::set<std::string> populated;
+    constexpr const char* star[] = {"situation_text", "task_text", "action_text", "result_text"};
+    for(auto const& key : refs) {
+      auto id = key.is_string() ? key.get<std::string>() : std::string{};
+      auto it = docs.find(id);
+      if(it == docs.end()) return invalid("merge includes a reference or an unknown primary member");
+      if(!assigned.insert(id).second) coverage = false;
+      auto const& doc = it->second;
+      identities.insert(J::array({field(doc, "scope"), field(doc, "task_id")}));
+      auto canonical_key = field(doc, "canonical_key");
+      if(present(canonical_key)) canonical.insert(std::move(canonical_key));
+      if(kind == "case") {
+        shared.insert(event(doc));
+        auto payload = field(doc, "payload");
+        for(auto name : star)
+          if(present(field(payload, name))) populated.insert(name);
+      }
+    }
+    if(identities.size() != 1) return invalid("merge crosses kind, scope or task identity");
+    if(canonical.size() > 1) return invalid("merge contains conflicting canonical identities");
+    if(kind == "case") {
+      if(shared.size() != 1 || shared.contains("")) return invalid("case merge requires one shared explicit event identity on every source");
+      for(auto name : star)
+        if(populated.contains(name) && text::strip(str(entry, name)).empty()) return invalid("case merge dropped a populated STAR field");
+    } else
+      for(auto name : star)
+        if(present(field(entry, name))) return invalid("fact merge contains case fields");
+  }
+  if(!coverage || assigned.size() != docs.size()) return invalid("every primary member must be accounted for exactly once");
+  return {Status::ok, {}};
+}
+extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v1() noexcept {
+  static constexpr Contract table{1, sizeof(Contract), invoke};
+  return &table;
+}
+}

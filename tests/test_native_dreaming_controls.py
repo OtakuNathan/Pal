@@ -1,5 +1,9 @@
 """Dreaming human controls through the installed resident and private socket."""
 import json
+import os
+import shutil
+
+import pytest
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -106,7 +110,26 @@ def test_dreaming_installed_controls():
         server.server_close()
 
 
-def test_dreaming_generation_has_no_model_tools(tmp_path):
+@pytest.fixture
+def dreaming_image(tmp_path, monkeypatch):
+    from pal import native_launch
+    from pal.plugins_builtin.dreaming import image
+    prefix = tmp_path / "prefix"
+    source = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not (source or build):
+        pytest.skip("requires the native Dreaming image")
+    bundle = Path(source) / "lib/pal-native" if source else Path(build)
+    target = prefix / "lib/pal-native"
+    target.mkdir(parents=True)
+    for name in ("dreaming.so", "_pal_dreaming.so"):
+        shutil.copyfile(bundle / name, target / name)
+    monkeypatch.setattr(image, "installed_executable", lambda: prefix / "bin/pal-native")
+    monkeypatch.setattr(native_launch, "installed_executable", lambda: prefix / "bin/pal-native")
+    return image.DreamingImage, target
+
+
+def test_dreaming_generation_has_no_model_tools(tmp_path, dreaming_image):
     from pal.memory.storage import MemoryStorage
     MemoryStorage(tmp_path).create_initial()
     with sqlite3.connect(tmp_path / "pal.sqlite3") as db:
@@ -451,3 +474,89 @@ def test_installed_dreaming_wakes_without_proactive():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_dreaming_image_lifetime(dreaming_image):
+    from pal.memory.dreaming.clustering import Cluster
+    factory, target = dreaming_image
+    image = factory()
+    peer = factory()
+    maps = Path("/proc/self/maps")
+    path = str(target / "dreaming.so")
+    if maps.exists():
+        assert path in maps.read_text()
+    single = Cluster("c", "fact", (dict(document_id="x", document_kind="fact", scope="global"),))
+    image.close()
+    with pytest.raises(RuntimeError, match="retired"):
+        image.classify(single)
+    assert peer.classify(single) == "No duplicate candidate in this group"
+    peer.close()
+    if maps.exists():
+        assert path not in maps.read_text()
+    (target / "dreaming.so").unlink()
+    with pytest.raises(ImportError, match="Missing"):
+        factory()
+    shutil.copyfile(target / "_pal_dreaming.so", target / "dreaming.so")
+    with pytest.raises(ImportError, match="Incompatible"):
+        factory()
+
+
+def test_dreaming_image_matches_legacy_merge_rules(tmp_path, dreaming_image):
+    from pal.memory.dreaming.clustering import Cluster
+    from pal.memory.dreaming.contracts import ClusterResult
+    factory, _ = dreaming_image
+    cases = []
+    for operation in ("case", "fact", "event", "canonical", "star", "scope", "task", "duplicate",
+                      "unassigned", "reference", "fact_star", "cluster", "blank", "missing"):
+        kind = "fact" if operation.startswith("fact") else "case"
+        left = dict(document_id="a", document_kind=kind, scope="global", canonical_key="key",
+                    payload=dict(event_id="id", action_text="data"))
+        right = dict(left, document_id="b", payload=dict(source_event_id="id"))
+        if operation == "event":
+            right["payload"]["event_id"] = "other"
+        if operation == "missing":
+            right["payload"] = {}
+        if operation == "blank":
+            right["payload"]["event_id"] = "　"
+        if operation == "canonical":
+            right["canonical_key"] = "other"
+        if operation == "scope":
+            right["scope"] = "other"
+        if operation == "task":
+            right["task_id"] = "other"
+        entry = dict(title="t", summary="s", search_text="s", topics=[],
+                     action_text={"star": "　", "fact": ""}.get(operation, "action"))
+        merge = dict(source_refs=["a", "z" if operation == "reference" else "b"], entry=entry, reason="duplicate")
+        result = dict(cluster_id="other" if operation == "cluster" else "c",
+                      keep_refs=["a"] if operation == "duplicate" else [],
+                      merges=[] if operation == "unassigned" else [merge])
+        cases.append([dict(cluster_id="c", kind=kind, members=[left, right]), result])
+    oracle = _legacy(tmp_path, """
+import json, sys
+from pal.memory.dreaming.clustering import Cluster
+from pal.memory.dreaming.contracts import ClusterResult
+from pal.memory.dreaming.pipeline import validate_result
+answers = []
+for cluster, result in json.load(sys.stdin):
+    try:
+        validate_result(Cluster(**cluster), ClusterResult(**result))
+        answers.append(None)
+    except ValueError as error:
+        answers.append(str(error))
+print(json.dumps(answers))
+""", cases)
+    assert oracle[:2] == [None, None] and all(oracle[2:])
+    image = factory()
+    try:
+        for (raw, value), expected in zip(cases, oracle, strict=True):
+            cluster = Cluster(**raw)
+            assert bool(image.classify(cluster)) == (raw["kind"] == "case" and
+                raw["members"][1]["payload"].get("event_id", raw["members"][1]["payload"].get("source_event_id")) != "id")
+            try:
+                image.validate(cluster, ClusterResult(**value))
+            except ValueError as error:
+                assert str(error) == expected
+            else:
+                assert expected is None
+    finally:
+        image.close()

@@ -14,6 +14,7 @@ from pal.memory.dreaming.verification import verify_candidate
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import EmbeddingValues, open_dreaming_candidate
 from pal.plugins_builtin.dreaming.preview import review_tree
+from pal.plugins_builtin.dreaming.image import DreamingImage
 from pal.shared.isolated_text import IsolatedTextModel
 
 
@@ -29,25 +30,26 @@ class ReviewedGeneration:
 
 
 async def prepare(root: Path, run_id: str, model: IsolatedTextModel, session: str,
-                  embedding: EmbeddingValues, *, expected: tuple[str, str] | None = None) -> ReviewedGeneration | None:
+                  embedding: EmbeddingValues, *, image: DreamingImage, expected: tuple[str, str] | None = None) -> ReviewedGeneration | None:
     """The caller holds exclusive maintenance admission until the resident settles."""
     catalog = DreamingCatalog(root)
     attempt = catalog.scheduled_input(run_id)
     if expected is not None and (attempt.source, attempt.updated_at) != expected:
         raise RuntimeError("Dreaming reservation changed")
     try:
-        return await _review(root, attempt, model, session, embedding, catalog)
+        return await _review(root, attempt, model, session, embedding, catalog, image)
     except BaseException as exc:
         catalog.preparation_failed(attempt, exc)
         raise
 
 
 async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, session: str, embedding: EmbeddingValues,
-                  catalog: DreamingCatalog) -> ReviewedGeneration | None:
+                  catalog: DreamingCatalog, image: DreamingImage) -> ReviewedGeneration | None:
     source = attempt.source
     config = DreamingConfig(**json.loads(attempt.captured))
     storage = MemoryStorage(root)
-    pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session)
+    pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session,
+                                validator=image.validate, classifier=image.classify)
     binding = (source, "sqlite_vec_l3")
     diagnostics = []
     with closing(open_dreaming_candidate(storage, source, embedding)) as provider:

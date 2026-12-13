@@ -1,0 +1,16 @@
+#pragma once
+#include <cstdint>
+#include <string>
+namespace pal::native_v1::dreaming {
+enum class Action : std::uint32_t { validate = 1, classify = 2 };
+enum class Status : std::uint32_t { ok, invalid, unavailable };
+struct Receipt {
+  Status status;
+  std::string text;
+};
+struct Contract {
+  std::uint32_t version, size;
+  Receipt (*invoke)(Action, std::string) noexcept;
+};
+using Entry = const Contract* (*)() noexcept;
+}

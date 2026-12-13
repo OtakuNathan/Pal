@@ -29,6 +29,8 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
                                   *, enabling: bool = False) -> FacetToolSession:
     check_service_root(root, "dreaming", enabling=enabling)
 
+    from pal.plugins_builtin.dreaming.image import DreamingImage
+    image = DreamingImage()
     catalog = DreamingCatalog(root)
     # Bootstrap has recovered the Memory fence. A reload retires the prior
     # generation before opening this service, so no live run belongs to it.
@@ -127,7 +129,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
             from pal.plugins_builtin.dreaming.candidate import prepare
             profile = json.loads(action.review_profile)
             profile[5] = tuple(profile[5])
-            reviewed = await prepare(root, run, action.model, action.session, tuple(profile), expected=(source, stamp))
+            reviewed = await prepare(root, run, action.model, action.session, tuple(profile), image=image, expected=(source, stamp))
             review_receipt(action, asdict(reviewed) if reviewed else None)
             return
         if argv == ["start", "--dry-run"]:
@@ -135,7 +137,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
                 raise RuntimeError("missing isolated model session")
             from pal.plugins_builtin.dreaming.preview import preview
             receipt = await preview(root, DreamingConfig(**action.args["config"]), action.model, action.session,
-                                    preview_id=action.args.get("preview_id"))
+                                    image=image, preview_id=action.args.get("preview_id"))
             await present(action, receipt)
             return
         if operation in {"configure", "enable", "disable"}:
@@ -166,7 +168,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
         return 0
 
     return FacetToolSession(
-        review_wake=review_wake, review_tool=tool,
+        close=image.close, review_wake=review_wake, review_tool=tool,
         deadline=FacetDeadline(SILENT_ONCE_SCHEDULER, reconcile, nullcontext),
         control_commands=(ControlCommandSpec(name="dreaming", handler=command,
             description="Inspect or configure memory duplicate consolidation.",
