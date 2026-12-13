@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+import inspect
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -79,7 +80,7 @@ class SkillDelivery(SkillRepository):
         self.current: ContextVar[_Proposal | None] = ContextVar("skill_proposal", default=None)
 
     def wrap(self, alias: str, handler: FacetToolHandler) -> FacetToolHandler:
-        def invoke(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
+        async def invoke(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
             resumed = ctx.get("transform")
             if alias == "prepare_skill_candidate" and resumed is None:
                 try:
@@ -93,6 +94,8 @@ class SkillDelivery(SkillRepository):
             token = self.current.set(_Proposal(alias, args.get("replace") is True, response=resumed))
             try:
                 outcome = handler(args, ctx)
+                if inspect.isawaitable(outcome):
+                    outcome = await outcome
                 # The compiled output contract may reject a successful handler.
                 # No disk state exists until delivery, so discard the proposal.
                 return outcome if outcome.ok else replace(outcome, delivery=None)

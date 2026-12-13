@@ -1,4 +1,5 @@
 """Proactive query parity, generation ownership and public socket lifecycle."""
+from tests import native_facet_calls as fixture_calls
 import json
 from pathlib import Path
 import sqlite3
@@ -64,7 +65,7 @@ def _mount(root, name):
 
 def _invoke(root, alias, args):
     tool, = [row for row in json.loads(facet.describe_tool_facet(str(root)))["tools"] if row["alias"] == alias]
-    return facet.invoke_tool_facet(str(root), ("turn", "call", alias, tool["canonical"], json.dumps(args), tool["mode"], 0, 0, 1))
+    return fixture_calls.invoke_tool_facet(str(root), ("turn", "call", alias, tool["canonical"], json.dumps(args), tool["mode"], 0, 0, 1))
 
 
 def test_proactive_queries_match_independent_python_and_isolate_roots(tmp_path):
@@ -821,8 +822,8 @@ def test_deadline_binding_is_typed_and_generation_scoped(tmp_path, monkeypatch, 
         assert json.loads(facet.describe_tool_facet(root))["service_deadline"]
         detached = json.loads(facet.stage_tool_generation(root, 1, 2, first.__name__, False))
         assert detached["ok"] and "service_deadline" not in detached
-        assert facet.invoke_service_deadline(root, 2, ()) == 0 and not seen
-        assert facet.invoke_service_deadline(root, 1, ()) == 42 and seen == [port]
+        assert fixture_calls.invoke_service_deadline(root, 2, ()) == 0 and not seen
+        assert fixture_calls.invoke_service_deadline(root, 1, ()) == 42 and seen == [port]
         assert facet.release_tool_generation(root, 1) == 0
         assert seen == [port, "left"]
     finally:

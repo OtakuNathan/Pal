@@ -1,4 +1,5 @@
 """Exercise the browser via the Portal facet and an isolated installed resident."""
+from tests import native_facet_calls as fixture_calls
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -72,7 +73,7 @@ def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
 
         def invoke(turn, alias="read_browser_page", args=None):
             tool = tools[alias]
-            return facet.invoke_tool_facet(root, (
+            return fixture_calls.invoke_tool_facet(root, (
                 turn, "call", alias, tool["canonical"], json.dumps(args or {}), tool["mode"], 0, 0, 1,
             ))
 
@@ -254,7 +255,7 @@ def test_screenshot_uses_only_mounted_owner_and_retires_on_abort(tmp_path, monke
         tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(root))["tools"]}
 
         def invoke(alias, args):
-            return facet.invoke_tool_facet(root, (
+            return fixture_calls.invoke_tool_facet(root, (
                 "turn", alias, alias, tools[alias]["canonical"], json.dumps(args), "indirect", 0, 0, 1,
             ))
 
@@ -294,7 +295,7 @@ def test_staging_artifact_withdrawal_does_not_rebind_old_browser_calls(tmp_path,
 
         def shot(generation, call):
             alias = "capture_browser_screenshot"
-            result = facet.invoke_tool_generation(root, generation, (
+            result = fixture_calls.invoke_tool_generation(root, generation, (
                 "turn", call, alias, tools[alias]["canonical"], "{}", "indirect", 0, 0, 1,
             ))
             assert result[:3] == (True, True, "ok"), result

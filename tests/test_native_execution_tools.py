@@ -1,6 +1,7 @@
 """Native execution file and shell tools on the Portal tool facet and inside a sandboxed native role."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
 import asyncio
 import contextlib
 import json
@@ -27,7 +28,6 @@ from pal.bunshin.worker_processes import WorkerProcesses
 from pal.execution.native_tool_facet import (
     close_tool_facet,
     describe_tool_facet,
-    invoke_tool_facet,
     lifecycle_tool_facet,
     open_tool_facet,
     settle_tool_delivery_facet,
@@ -52,7 +52,7 @@ def _write_provider_manifest(root: Path, modules: list[str]) -> None:
 
 
 def _invoke(root: Path, turn_id: str, call_id: str, alias: str, canonical: str, args: dict[str, Any]):
-    return invoke_tool_facet(
+    return fixture_calls.invoke_tool_facet(
         str(root),
         (turn_id, call_id, alias, canonical, json.dumps(args), "direct", 0, 0, 1),
     )

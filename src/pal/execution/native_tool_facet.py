@@ -556,9 +556,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             raise ValueError("invalid tool registration")
         if type(descriptor.requires_approval) is not bool or type(descriptor.inspect_registry) is not bool:
             raise ValueError("invalid tool authority flags")
-        if descriptor.consent not in ("none", "on_request", "required"):
+        if type(descriptor.consent) is not str or descriptor.consent not in ("none", "on_request", "required"):
             raise ValueError("invalid execution consent mode")
         if descriptor.consent != "none":
+            if descriptor.inspect_registry or descriptor.resident_management or descriptor.resident_recall or descriptor.resident_mutation:
+                raise ValueError("resident-only routes cannot consume a plugin consent request")
             session.consent_enabled = True
             session.delivery_reader = True
         if descriptor.mode not in {"direct", "indirect"}:
@@ -934,6 +936,8 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
             "tags": list(desc.tags),
             "input_schema": desc.input_schema,
             "inspect_registry": desc.inspect_registry,
+            "requires_approval": desc.requires_approval,
+            "consent": desc.consent,
             "resident_recall": desc.resident_recall,
             "resident_mutation": desc.resident_mutation,
             "resident_management": desc.resident_management,
@@ -1219,13 +1223,6 @@ def start_service_deadline(root: str, generation: int, routes: FacetDestinations
     return _submit(session, deliver)
 
 
-def invoke_service_deadline(root: str, generation: int, routes: FacetDestinations) -> int:
-    with _LOCK:
-        session = _SESSIONS[_canonical_root(root)]
-        table = session.bindings[generation]
-    return _resolve(session, _deadline(table, routes))
-
-
 async def _deadline(table: _ToolBindings, routes: FacetDestinations) -> int:
     earliest = 0
     for task, port in table.bound_deadlines:
@@ -1281,19 +1278,21 @@ async def _control(table: _ToolBindings, wire: str) -> str:
         return ""
 
 
-def invoke_tool_facet(root: str, request: ToolFacetRequest) -> ToolFacetReply:
-    return invoke_tool_generation(root, 1, request)
-
-
 def _consent_refusal(tool: _RegisteredTool, decision: native_approval.Decision) -> ToolFacetReply:
     error = json.dumps({"ok": False, "error": {"code": "approval_" + decision.value, "retry": "do_not_retry"}})
     return (True, False, "rejected", error, error, tool.descriptor.provider_id, "", False, False,
             None, None, None, (), ("rejected", "not_started", "do_not_retry"))
 
 
-def start_tool_generation(root: str, generation: int, request: ToolFacetRequest,
-                          complete: Callable[[ToolFacetReply], bool]) -> int:
-    """Portal entry. A submission receipt never stands in for a tool result."""
+_Decide = Callable[[bool, str, bool], str | None]
+
+
+def start_admitted_tool_generation(root: str, generation: int, admitted: tuple[ToolFacetRequest, _Decide],
+                                   complete: Callable[[ToolFacetReply], bool]) -> int:
+    """The resident supplies an immutable authorization rule for this exact generation."""
+    request, decide = admitted
+    if not callable(decide):
+        return 1
     key = _canonical_root(root)
     with _LOCK:
         session = _SESSIONS.get(key)
@@ -1303,7 +1302,7 @@ def start_tool_generation(root: str, generation: int, request: ToolFacetRequest,
 
     async def deliver() -> None:
         try:
-            reply = await _invoke(session, table, generation, request)
+            reply = await _invoke(session, table, generation, request, decide)
         except (Exception, asyncio.CancelledError) as exc:
             reply = (False, False, "error", "", "", "python.tool_facet",
                      f"invocation failed ({type(exc).__name__})", False, False, None, None, None, (), None)
@@ -1322,19 +1321,7 @@ async def _resolved(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
-def invoke_tool_generation(root: str, generation: int, request: ToolFacetRequest) -> ToolFacetReply:
-    key = _canonical_root(root)
-    with _LOCK:
-        session = _SESSIONS.get(key)
-        table = session.bindings.get(generation) if session is not None and type(generation) is int else None
-    if session is None:
-        return (False, False, "error", "", "", "python.tool_facet", "tool facet not open", False, False, None, None, None, (), None)
-    if table is None:
-        return (False, False, "error", "", "", "python.tool_facet", "unknown tool generation", False, False, None, None, None, (), None)
-    return _resolve(session, _invoke(session, table, generation, request))
-
-
-async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: int, request: ToolFacetRequest) -> ToolFacetReply:
+async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: int, request: ToolFacetRequest, decide: _Decide) -> ToolFacetReply:
     key = str(session.root)
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request[:9]
     resumed = request[-1] if len(request) == 10 else None
@@ -1376,26 +1363,24 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
             if origin is not None:
                 context["turn_destinations"] = (origin, tuple(session.task_destinations.get(turn_id, {}).values()))
 
-    # Preserve existing authorization & approval boundary before executing handler!
-    if registered.descriptor.requires_approval:
-        approved = False
-        if registered.approval_policy is not None:
-            try:
-                approved = registered.approval_policy(deepcopy(registered.descriptor), deepcopy(parsed_args), dict(context)) is True
-            except Exception:
-                approved = False
-        if not approved:
-            rejected = json.dumps({
-                "ok": False,
-                "error": {
-                    "code": "approval_denied",
-                    "message": f"tool '{alias}' requires explicit authorization and was rejected",
-                    "retry": "do_not_retry",
-                },
-            })
-            return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "do_not_retry"))
+    policy_passed = False
+    if registered.descriptor.requires_approval and registered.approval_policy is not None:
+        try:
+            policy_passed = registered.approval_policy(deepcopy(registered.descriptor), deepcopy(parsed_args), dict(context)) is True
+        except Exception:
+            policy_passed = False
+    consent = decide(registered.descriptor.requires_approval, registered.descriptor.consent, policy_passed)
+    if consent not in ("none", "required", "on_request"):
+        rejected = json.dumps({
+            "ok": False,
+            "error": {
+                "code": "approval_denied",
+                "message": f"tool '{alias}' requires explicit authorization and was rejected",
+                "retry": "do_not_retry",
+            },
+        })
+        return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "do_not_retry"))
 
-    consent = registered.descriptor.consent
     approval_key = generation, turn_id, call_id
     invocation = None
     if consent != "none":
@@ -1697,8 +1682,20 @@ def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:
 def close_tool_facet(root: str) -> int:
     key = _canonical_root(root)
     with _LOCK:
-        session = _SESSIONS.pop(key, None)
+        session = _SESSIONS.get(key)
+        if session is not None and session.loop_thread is threading.current_thread():
+            # A provider may retire itself before returning a result. Never join
+            # its own loop or stop it before unpublished delivery cleanup runs.
+            task = asyncio.current_task()
+            loop = session.loop
+            if (task is None or loop is None or session.deliveries or session.close_callbacks
+                    or session.pending_cleanup or session.approvals or session.tasks.difference({task})):
+                return 1
+            del _SESSIONS[key]
+            task.add_done_callback(lambda _: loop.stop())
+            return 0
         if session is not None:
+            del _SESSIONS[key]
             for pending in session.approvals.values():
                 pending.close()
     if session is None:

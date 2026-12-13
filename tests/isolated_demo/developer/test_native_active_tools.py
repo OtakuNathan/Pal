@@ -138,8 +138,11 @@ def test_pal_native_has_zero_libpython_linkage():
     assert "libpython" not in result.stdout.lower(), result.stdout
 
 
-@pytest.mark.parametrize("stop_during_tool", [False, True], ids=["normal", "stop-in-flight"])
-def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool):
+@pytest.mark.parametrize(("stop_during_tool", "consent", "plugin_allows"), [
+    (False, "none", False), (True, "none", False), (False, "required", False),
+    (False, "required", True), (False, "on_request", True),
+], ids=["normal", "stop-in-flight", "plugin-veto", "absent-presenter", "delegated"])
+def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool, consent, plugin_allows):
     root = tmp_path / "runtime"
     audit_file = tmp_path / "tool_audit.json"
     entered_file = tmp_path / "tool-entered"
@@ -177,7 +180,7 @@ PAL_TOOL_FACET_API = 2
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     _save()
-    set_approval_policy(lambda desc, args, ctx: False)
+    set_approval_policy(lambda desc, args, ctx: {plugin_allows!r})
 
     register(
         FacetToolDescriptor(
@@ -196,7 +199,12 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             structured={{"echo": args.get("msg", "")}},
         ),
     )
-    def _guarded_handler(args, ctx):
+    async def _guarded_handler(args, ctx):
+        if {consent!r} == "on_request":
+            from pal.execution.native_approval import Prompt
+            decision = await ctx["request_approval"](Prompt("fixture", time.time() + 5))
+            if decision.value != "approved":
+                return FacetToolOutcome(ok=False, content="delegated-" + decision.value)
         STATE["guarded_called"] = True
         _save()
         return FacetToolOutcome(ok=True, content="MUST_NOT_RUN")
@@ -210,7 +218,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             mode="direct",
             domain="fixture",
             provider_id="fixture.py",
-            requires_approval=True,
+            requires_approval=True, consent={consent!r},
         ),
         _guarded_handler,
     )
@@ -278,7 +286,9 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             ])
         if r == 2:
             state["saw_echo"] = "py-echo:hello-portal" in dumped
-            state["saw_denied"] = "approval_denied" in dumped
+            denied = "delegated-unavailable" if consent == "on_request" else (
+                "approval_unavailable" if plugin_allows else "approval_denied")
+            state["saw_denied"] = denied in dumped
             return _tool_calls_reply("c2", [
                 ("call-search", "search_tools", {"query": "mul", "facets": True}),
                 ("invalid-facets", "search_tools", {"facets": "false"}),
@@ -837,6 +847,7 @@ def test_public_run_refuses_unreadable_tool_declaration_before_ready(tmp_path, i
 
 
 _VALID_TOOL_ROW = {
+    "requires_approval": False, "consent": "none",
     "alias": "sample", "canonical": "op_sample", "mode": "direct", "description": "Sample",
     "domain": "sample", "summary": "Sample", "tags": [], "input_schema": {"type": "object"},
 }
@@ -848,6 +859,11 @@ _VALID_TOOL_ROW = {
 ] + [
     ({"tools": {}}, "invalid tool facet declarations"),
     ({"expose_discovery_builtins": "false"}, "invalid tool discovery flag"),
+    ({"tools": [dict(_VALID_TOOL_ROW, consent="automatic")]}, "invalid consent mode"),
+    ({"tools": [dict(_VALID_TOOL_ROW, requires_approval=1)]}, "missing tool authorization declaration"),
+    ({"tools": [{k: v for k, v in _VALID_TOOL_ROW.items() if k != "consent"}]}, "missing tool authorization declaration"),
+    ({"tools": [dict(_VALID_TOOL_ROW, resident_mutation=True, consent="required")]},
+     "plugin authority cannot guard a resident-only route"),
     ({"tools": [dict(_VALID_TOOL_ROW, input_schema=[])]}, "invalid tool schema"),
     ({"tools": [dict(_VALID_TOOL_ROW, description=False)]}, "invalid tool description"),
     ({"tools": [dict(_VALID_TOOL_ROW, tags="invalid")]}, "invalid tool tags"),

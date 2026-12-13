@@ -315,6 +315,13 @@ Rebuild and install the executable and language image together.
 
 ### Human consent on the resident tool facet
 
+The Portal host compiles the authorization declarations into one immutable
+table per tool generation. Only the pinned alias, canonical name and visibility
+can receive its decision callback. A missing declaration or an unsupported
+consent mode rejects the generation before publication. The callback rejects
+changed declarations and failed provider policies. Resident-only routes
+cannot request a Python policy or prompt that they would bypass.
+
 The existing authorization policy runs first. A descriptor can additionally
 require consent before dispatch (`consent="required"`) or ask after a
 side-effect-free preparation (`consent="on_request"`). The latter gives a

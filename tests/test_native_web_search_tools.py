@@ -1,6 +1,7 @@
 """The web search module's tools on the native tool facet: an external read, settled by its record, on a loopback search runtime."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
@@ -72,7 +73,7 @@ def _root(path: Path, *, table: bool = True) -> Path:
 
 def _invoke(root: Path, tool: dict, arguments: dict):
     mode = "indirect" if tool["mode"] == "indirect" else "direct"
-    return facet.invoke_tool_facet(
+    return fixture_calls.invoke_tool_facet(
         str(root), ("turn-1", f"call-{tool['alias']}", tool["alias"], tool["canonical"], json.dumps(arguments), mode, 0, 0, 1),
     )
 

@@ -1,4 +1,5 @@
 """Service-only LSP attachment and installed resident round trips."""
+from tests import native_facet_calls as fixture_calls
 import json
 import os
 from pathlib import Path
@@ -82,14 +83,14 @@ def test_service_owner_is_not_a_delivery_reader(monkeypatch):
             tools = json.loads(facet.describe_tool_facet(d))["tools"]
             assert len(tools) == 10 and {x["mode"] for x in tools} == {"indirect"}
             tool = next(x for x in tools if x["alias"] == "rescan_lsp_servers")
-            reply = facet.invoke_tool_facet(d, ("turn", "call", tool["alias"], tool["canonical"], "{}", "indirect", 0, 0, 1))
+            reply = fixture_calls.invoke_tool_facet(d, ("turn", "call", tool["alias"], tool["canonical"], "{}", "indirect", 0, 0, 1))
             assert reply[:3] == (True, True, "ok")
             assert reply[-1] == ("complete", "applied", None)
             other = dict(client.health_sync(), manager_pid=os.getpid(), status="ok", errors=[])
             # Patch the currently mounted generation, even after a prior reload.
             from pal.lsp.ipc import LspManagerClient as MountedClient
             monkeypatch.setattr(MountedClient, "rescan_sync", lambda self: other)
-            reply = facet.invoke_tool_facet(d, ("turn", "other", tool["alias"], tool["canonical"], "{}", "indirect", 0, 0, 1))
+            reply = fixture_calls.invoke_tool_facet(d, ("turn", "other", tool["alias"], tool["canonical"], "{}", "indirect", 0, 0, 1))
             assert reply[:3] == (True, False, "error")
             assert reply[-1] == ("failed", "unknown", "reconcile_first")
         finally:
@@ -110,7 +111,7 @@ def test_bad_server_config_does_not_disable_the_resident():
             tools = {x["alias"]: x["canonical"] for x in json.loads(facet.describe_tool_facet(d))["tools"]}
 
             def invoke(alias, call):
-                return facet.invoke_tool_facet(d, ("turn", call, alias, tools[alias], "{}", "indirect", 0, 0, 1))
+                return fixture_calls.invoke_tool_facet(d, ("turn", call, alias, tools[alias], "{}", "indirect", 0, 0, 1))
 
             observed = invoke("inspect_lsp_status", "status")
             assert "TOMLDecodeError" in observed[3]

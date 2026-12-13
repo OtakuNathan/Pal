@@ -1,4 +1,5 @@
 """The installed package grants service registration, never a runtime string."""
+from tests import native_facet_calls as fixture_calls
 import json
 from types import SimpleNamespace
 
@@ -159,7 +160,7 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
         return json.loads(facet.stage_tool_generation(root, base, new, module, attach))
 
     def invoke(generation, name="sample"):
-        return facet.invoke_tool_generation(root, generation, (
+        return fixture_calls.invoke_tool_generation(root, generation, (
             "turn", "call", name, "op_" + name, "{}", "indirect", 0, 0, 1,
         ))
 
@@ -233,7 +234,7 @@ def register_native_tools(add, root, policy):
         return json.loads(facet.stage_tool_generation(root, base, generation, entry, attach))["ok"]
 
     def value(generation):
-        return facet.invoke_tool_generation(root, generation, (
+        return fixture_calls.invoke_tool_generation(root, generation, (
             "turn", "call", "sample", "op_sample", "{}", "indirect", 0, 0, 1,
         ))[3]
 

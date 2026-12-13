@@ -1,3 +1,4 @@
+from tests import native_facet_calls as fixture_calls
 import asyncio
 import time
 
@@ -88,7 +89,7 @@ def test_missing_presenter_and_prior_policy_both_fail_closed(tmp_path, monkeypat
     try:
         assert facet.lifecycle_tool_facet(root, 1, "turn", "local", "socket", "{}", "actor",
                                           (("null", "null", "{}", ""),)) == 0
-        reply = facet.invoke_tool_facet(root, ("turn", "id", "guarded", "guarded", "{}", "direct", 0, 0, 1))
+        reply = fixture_calls.invoke_tool_facet(root, ("turn", "id", "guarded", "guarded", "{}", "direct", 0, 0, 1))
         assert reply[-1] == ("rejected", "not_started", "do_not_retry")
         assert json.loads(reply[3])["error"]["code"] == ("approval_unavailable" if allowed else "approval_denied")
         assert not attempts

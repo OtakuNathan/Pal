@@ -114,8 +114,8 @@ BEGIN_CALLABLE_GROUP(start_control_generation)
     DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::ToolGeneration, std::string,
                   ::pal::native_v1::bootstrap::ControlReplyOwner)
 END_CALLABLE_GROUP
-BEGIN_CALLABLE_GROUP(start_tool_generation)
-    DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::ToolGeneration, ::pal::native_v1::bootstrap::ToolFacetInvokeRequest,
+BEGIN_CALLABLE_GROUP(start_admitted_tool_generation)
+    DECL_CALLABLE(int, std::string, ::pal::native_v1::bootstrap::ToolGeneration, ::pal::native_v1::bootstrap::AdmittedInvocation,
                   ::pal::native_v1::bootstrap::ToolReplyOwner)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(lifecycle_tool_facet)

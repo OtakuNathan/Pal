@@ -1,6 +1,7 @@
 """Public resident -> indirect Bunshin queries -> separately owned installed Manager."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
 import json
 import os
 from pathlib import Path
@@ -809,6 +810,7 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = register_other
     for module in (owner, ordinary):
+        module.PAL_TOOL_FACET_API = 2
         monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(
@@ -863,6 +865,7 @@ def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = lambda register, root, policy: None
     for module in (owner, ordinary):
+        module.PAL_TOOL_FACET_API = 2
         monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(
@@ -928,7 +931,7 @@ def test_result_checkpoint_identity_requires_successful_owned_reader(tmp_path, m
     root = str(tmp_path)
     assert facet.open_tool_facet(root, module if owned else "") == 0
     try:
-        response = facet.invoke_tool_facet(root, ("turn", "c", alias, canonical, "{}", "indirect", 0, 0, 1))
+        response = fixture_calls.invoke_tool_facet(root, ("turn", "c", alias, canonical, "{}", "indirect", 0, 0, 1))
         if "\0" in workflow:
             assert not response[0] and not response[12]
         elif owned and ok:
@@ -974,7 +977,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         args = {"title": "Quartz", "goal": "Read weather", "skill_refs": ["demo", "demo"]}
         if case == "invalid":
             args["actor"] = "foreign"
-        reply = facet.invoke_tool_facet(root, (
+        reply = fixture_calls.invoke_tool_facet(root, (
             "turn", "c", "start_bunshin_workflow", "op_bunshin_start_workflow", json.dumps(args), "direct", 0, 0, 1,
         ))
         assert reply[0] and reply[11] is None and "private-" not in str(reply), reply
@@ -1067,7 +1070,7 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
             args["task"] = "Quartz"
         verb, noun = method.split("_", 1)
         alias = f"{verb}_bunshin_{noun}"
-        reply = facet.invoke_tool_facet(root, (
+        reply = fixture_calls.invoke_tool_facet(root, (
             "turn", "call", alias, "op_bunshin_" + method, json.dumps(args), "indirect", 0, 0, 1,
         ))
         assert reply[0] and "private-" not in str(reply), reply

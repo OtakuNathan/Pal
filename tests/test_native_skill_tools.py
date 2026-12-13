@@ -1,4 +1,5 @@
 """Skill reads and resident-only delivery through the native facet."""
+from tests import native_facet_calls as fixture_calls
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -70,7 +71,7 @@ def _root(path: Path, *, database: bool, skill: bool, initial: SkillDescriptor =
 
 def _invoke(root: Path, tool: dict, arguments: dict):
     mode = "indirect" if tool["mode"] == "indirect" else "direct"
-    return facet.invoke_tool_facet(
+    return fixture_calls.invoke_tool_facet(
         str(root), ("turn-1", f"call-{tool['alias']}", tool["alias"], tool["canonical"], json.dumps(arguments), mode, 0, 0, 1),
     )
 
@@ -396,7 +397,7 @@ def test_skill_sanitizer_only_publishes_after_delivery(resident_skills):
     prepare = tools["prepare_skill_candidate"]
     request = ("turn-1", "prepare", prepare["alias"], prepare["canonical"],
                json.dumps({"source_text": "Run the test.", "desired_name": "demo.check"}), "indirect", 0, 0, 1)
-    first = facet.invoke_tool_facet(str(root), request)
+    first = fixture_calls.invoke_tool_facet(str(root), request)
     assert len(first) == 2 and "sanitizer" in first[0], first
     assert json.loads(first[1])["desired_skill_id"] == "demo.check"
 
@@ -405,7 +406,7 @@ def test_skill_sanitizer_only_publishes_after_delivery(resident_skills):
         return json.loads(state[4])["pending_candidates"]
 
     for action in (2, 1):
-        result = facet.invoke_tool_facet(str(root), (*request, (True, json.dumps(_candidate()["candidate"]))))
+        result = fixture_calls.invoke_tool_facet(str(root), (*request, (True, json.dumps(_candidate()["candidate"]))))
         assert result[1] and result[11], result
         assert pending() == []
         assert facet.settle_tool_delivery_facet(str(root), result[11], action) == 0
@@ -548,8 +549,8 @@ finally:
     monkeypatch.setattr("pal.skill.service.utc_now", lambda: "fixed")
     prepare = tools["prepare_skill_candidate"]
     call = ("turn-1", "prep", prepare["alias"], prepare["canonical"], json.dumps(args), "indirect", 0, 0, 1)
-    assert list(facet.invoke_tool_facet(str(root), call)) == messages
-    result = facet.invoke_tool_facet(str(root), (*call, (True, raw)))
+    assert list(fixture_calls.invoke_tool_facet(str(root), call)) == messages
+    result = fixture_calls.invoke_tool_facet(str(root), (*call, (True, raw)))
     assert result[1] and result[11], result
     assert json.loads(result[4]) == expected
     assert facet.settle_tool_delivery_facet(str(root), result[11], 2) == 0

@@ -82,7 +82,7 @@ def test_pending_handler_yields_and_delivery_runs_on_original_loop(provider):
 
     def submit(number, generation=1):
         request = ("t", str(number), "test", "test", json.dumps({"hold": number == 1}), "direct", 0, number - 1, 2)
-        return facet.start_tool_generation(root, generation, request, receive)
+        return facet.start_admitted_tool_generation(root, generation, (request, lambda *_: "none"), receive)
 
     assert submit(1, 999) == 1
     assert submit(1) == 0

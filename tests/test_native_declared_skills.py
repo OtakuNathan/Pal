@@ -1,4 +1,5 @@
 """Declared skill membership follows exactly the selected native tool table."""
+from tests import native_facet_calls as fixture_calls
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -26,7 +27,7 @@ PROMPT = "mcp_demo_prompt_brief"
 
 def _invoke(root, generation, alias, args):
     tool = next(t for t in json.loads(facet.describe_tool_facet(root))["tools"] if t["alias"] == alias)
-    return facet.invoke_tool_generation(root, generation, (
+    return fixture_calls.invoke_tool_generation(root, generation, (
         "turn", "call", alias, tool["canonical"], json.dumps(args), tool["mode"], 0, 0, 1,
     ))
 

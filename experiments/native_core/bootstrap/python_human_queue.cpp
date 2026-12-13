@@ -8,6 +8,13 @@
 #include <cctype>
 #include <cstdio>
 #include <thread>
+#include "../execution/admission.hpp"
+namespace pal::native_v1::bootstrap {
+struct AdmittedInvocation {
+  ToolFacetInvokeRequest request;
+  execution::admission::Rule rule;
+};
+}
 #define PORTAL_IMPORT_DEF "human_queue_import.def"
 #include "portal/portal.h"
 #include "python_import.hpp"
@@ -453,6 +460,42 @@ template <> struct CheckedPython::converter<b::ToolFacetInvokeRequest> {
                          Backend::converter<std::string>::to(ctx, std::move(value.arguments_json)),
                          Backend::converter<std::string>::to(ctx, std::move(value.mode)), static_cast<unsigned long long>(value.round_index),
                          static_cast<unsigned long long>(value.call_index), static_cast<unsigned long long>(value.batch_size));
+  }
+};
+template <> struct CheckedPython::converter<b::AdmittedInvocation> {
+  using Rule = pal::native_v1::execution::admission::Rule;
+  static constexpr auto tag = "pal.execution.admission";
+  static void release(PyObject* capsule) noexcept { delete static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag)); }
+  static PyObject* decide(PyObject* capsule, PyObject* args) noexcept {
+    using enum pal::native_v1::execution::admission::Decision;
+    auto* rule = static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag));
+    if(!rule) return nullptr;
+    PyObject *required{}, *granted{};
+    const char* mode{};
+    if(!PyArg_ParseTuple(args, "OsO", &required, &mode, &granted)) return nullptr;
+    if(!PyBool_Check(required) || !PyBool_Check(granted)) Py_RETURN_NONE;
+    switch(rule->decide(required == Py_True, mode, granted == Py_True)) {
+    case dispatch:
+      return PyUnicode_FromString("none");
+    case prompt:
+      return PyUnicode_FromString("required");
+    case delegate:
+      return PyUnicode_FromString("on_request");
+    case deny:
+      Py_RETURN_NONE;
+    }
+    Py_RETURN_NONE;
+  }
+  static PyObject* to(context_t& ctx, b::AdmittedInvocation value) {
+    Ref request(Backend::converter<b::ToolFacetInvokeRequest>::to(ctx, std::move(value.request)));
+    if(!request) return nullptr;
+    auto rule = std::make_unique<Rule>(std::move(value.rule));
+    Ref capsule(PyCapsule_New(rule.get(), tag, release));
+    if(!capsule) return nullptr;
+    rule.release();
+    static PyMethodDef method{"decide", decide, METH_VARARGS, nullptr};
+    Ref gate(PyCFunction_New(&method, capsule.get()));
+    return gate ? PyTuple_Pack(2, request.get(), gate.get()) : nullptr;
   }
 };
 template <> struct CheckedPython::converter<b::ToolFacetInvokeReply> {
@@ -1387,7 +1430,11 @@ std::variant<execution::search::Manifest, std::string> parse_search_rank(ir::Jso
   }
   return manifest;
 }
-std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::string const& raw) {
+struct DeclaredTools {
+  ToolFacetManifest manifest;
+  execution::admission::Table rules;
+};
+std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string raw) {
   auto doc = ir::Json::parse(raw, nullptr, false);
   if(doc.is_discarded()) return std::string("invalid tool facet manifest JSON");
   if(!doc.is_object() || !doc.contains("ok") || !doc["ok"].is_boolean() || !doc["ok"].get<bool>()) {
@@ -1396,6 +1443,7 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     return err;
   }
   ToolFacetManifest manifest;
+  execution::admission::Table rules;
   if(!doc.contains("generation") || !doc["generation"].is_number_unsigned() || !doc["generation"].get<std::uint64_t>())
     return std::string("invalid tool facet generation");
   manifest.generation = doc["generation"].get<std::uint64_t>();
@@ -1516,6 +1564,17 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     auto module_id = item.value("module_id", std::string("python"));
     auto mode = mode_str == "indirect" ? execution::Mode::indirect : execution::Mode::direct;
     const bool provider_visible = (mode == execution::Mode::direct);
+    if(!item.contains("requires_approval") || !item["requires_approval"].is_boolean() || !item.contains("consent") || !item["consent"].is_string())
+      return std::string("missing tool authorization declaration");
+    auto consent = execution::admission::mode(item["consent"].get<std::string>());
+    if(!consent) return std::string("invalid consent mode");
+    execution::admission::Rule rule{canonical, mode_str, item["requires_approval"].get<bool>(), *consent};
+    if(rule.restricted()) {
+      for(auto key : {"resident_recall", "resident_management", "resident_mutation", "inspect_registry"})
+        if(item.contains(key) && item[key] == true) return std::string("plugin authority cannot guard a resident-only route");
+    }
+    if(!rules.emplace(alias, std::move(rule)).second) return std::string("duplicate tool authorization");
+
     if(item.contains("isolated_transform")) {
       auto const& limits = item["isolated_transform"];
       if(provider_visible || !limits.is_object() || limits.size() != 2 || !limits.contains("output_tokens") || !limits["output_tokens"].is_number_unsigned() ||
@@ -1630,7 +1689,7 @@ std::variant<ToolFacetManifest, std::string> parse_tool_facet_manifest(std::stri
     if(parsed.generation != manifest.generation) return std::string("search rank generation does not match the facet generation");
     manifest.search_rank = std::move(parsed);
   }
-  return manifest;
+  return DeclaredTools{std::move(manifest), std::move(rules)};
 }
 class PythonTaskEvents final : public TaskEventSource {
   std::string root_;
@@ -1672,6 +1731,9 @@ class PythonToolFacet final : public ToolFacet {
   const std::string root_;
   const std::string producer_;
   bool turn_destinations_ = false;
+  // Initial binding precedes publication. Stage, start and release share the
+  // facet worker. A suspended transform continues against its pinned table.
+  std::map<std::uint64_t, execution::admission::Table> rules_;
 
 public:
   PythonToolFacet(std::string root, std::string producer) : root_(std::move(root)), producer_(std::move(producer)) {}
@@ -1682,12 +1744,16 @@ public:
       return portal::call_describe_tool_facet(port, root_);
     });
     if(raw.empty()) return std::string("tool facet describe transport failed");
-    auto parsed = parse_tool_facet_manifest(raw);
-    if(auto* manifest = std::get_if<ToolFacetManifest>(&parsed)) turn_destinations_ = manifest->turn_destinations;
-    return parsed;
+    auto parsed = parse_tool_facet_manifest(std::move(raw));
+    if(auto* error = std::get_if<std::string>(&parsed)) return std::move(*error);
+    auto declared = std::get<DeclaredTools>(std::move(parsed));
+    turn_destinations_ = declared.manifest.turn_destinations;
+    rules_.insert_or_assign(declared.manifest.generation, std::move(declared.rules));
+    return std::move(declared.manifest);
   }
   ToolBindingOutcome bindings(ToolBindingWork work) noexcept override {
     auto release = [this](std::uint64_t generation) {
+      rules_.erase(generation);
       return checked(false, [&] {
         auto port = portal::import_from<portal::import_symbols::release_tool_generation, Backend::context_t>(tool_facet_module);
         return portal::call_release_tool_generation(port, root_, ToolGeneration{generation}) == 0;
@@ -1707,7 +1773,9 @@ public:
     });
     if(raw.empty()) return std::string("tool generation staging transport failed");
     auto parsed = parse_tool_facet_manifest(raw);
-    if(auto* ready = std::get_if<ToolFacetManifest>(&parsed); ready && ready->generation == generation) {
+    if(auto* declared = std::get_if<DeclaredTools>(&parsed); declared && declared->manifest.generation == generation) {
+      auto* ready = &declared->manifest;
+      if(!rules_.emplace(generation, std::move(declared->rules)).second) return std::string("duplicate authorization generation");
       if(!changes_source) return std::move(*ready);
       auto binding = resolve_task_events(root_, generation);
       if(!attach && binding.descriptor == -1) return TaskBinding{std::move(*ready), {}};
@@ -1739,9 +1807,15 @@ public:
     if(code != 0) std::fputs("Native control submission refused\n", stderr);
   }
   void start(ToolFacetInvokeRequest request, ToolReplyOwner reply) noexcept override {
+    auto table = rules_.find(request.generation);
+    if(table == rules_.end()) return reply->finish({});
+    auto rule = table->second.find(request.alias);
+    if(rule == table->second.end() || rule->second.canonical != request.canonical || rule->second.visibility != request.mode) return reply->finish({});
+    auto generation = request.generation;
     auto code = checked(-1, [&] {
-      auto port = portal::import_from<portal::import_symbols::start_tool_generation, Backend::context_t>(tool_facet_module);
-      return portal::call_start_tool_generation(port, root_, ToolGeneration{request.generation}, std::move(request), std::move(reply));
+      auto port = portal::import_from<portal::import_symbols::start_admitted_tool_generation, Backend::context_t>(tool_facet_module);
+      return portal::call_start_admitted_tool_generation(port, root_, ToolGeneration{generation}, AdmittedInvocation{std::move(request), rule->second},
+                                                         std::move(reply));
     });
     if(code != 0) std::fputs("Native tool submission refused\n", stderr);
   }
@@ -1885,7 +1959,7 @@ public:
       auto release = portal::import_from<portal::import_symbols::release_tool_generation, Backend::context_t>(module);
       (void)stage;
       (void)release;
-      auto invoke = portal::import_from<portal::import_symbols::start_tool_generation, Backend::context_t>(module);
+      auto invoke = portal::import_from<portal::import_symbols::start_admitted_tool_generation, Backend::context_t>(module);
       auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       auto settle = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);
       auto close = portal::import_from<portal::import_symbols::close_tool_facet, Backend::context_t>(module);

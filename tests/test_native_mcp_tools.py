@@ -1,4 +1,5 @@
 """Installed plugin facet with an independent local MCP Manager and stdio peer."""
+from tests import native_facet_calls as fixture_calls
 import json
 from pathlib import Path
 import sys
@@ -74,7 +75,7 @@ def test_mcp_snapshot_receipts():
 
             def invoke(alias, args):
                 row = tools[alias]
-                return facet.invoke_tool_facet(d, ("turn", "call", alias, row["canonical"], json.dumps(args),
+                return fixture_calls.invoke_tool_facet(d, ("turn", "call", alias, row["canonical"], json.dumps(args),
                                                    "indirect", 0, 0, 1))
 
             assert invoke("call_mcp_demo_echo", {"word": 3})[-1] == ("rejected", "not_started", "correct_input")
@@ -169,7 +170,7 @@ def test_mcp_lost_manager_cannot_restart_from_old_projection(monkeypatch):
             monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("stale projection restarted Manager"))
             for row in json.loads(facet.describe_tool_facet(d))["tools"]:
                 if row["alias"] in ("list_mcp_servers", "call_mcp_demo_echo"):
-                    result = facet.invoke_tool_facet(d, ("turn", "call", row["alias"], row["canonical"],
+                    result = fixture_calls.invoke_tool_facet(d, ("turn", "call", row["alias"], row["canonical"],
                                                          '{"word":"hello"}' if row["alias"].startswith("call") else "{}",
                                                          "indirect", 0, 0, 1))
                     assert result[1] is False, result
@@ -244,7 +245,7 @@ def test_mcp_scoped_artifacts_follow_binding_generation(native_module):
 
             def invoke(generation, alias, args, turn="turn"):
                 row = tools[alias]
-                return facet.invoke_tool_generation(d, generation, (
+                return fixture_calls.invoke_tool_generation(d, generation, (
                     turn, "call", alias, row["canonical"], json.dumps(args), row["mode"], 0, 0, 1,
                 ))
 
@@ -340,7 +341,7 @@ def test_mcp_old_snapshot_cannot_dispatch_to_identical_replacement():
             assert before["snapshots"][0]["snapshot_hash"] == after["snapshots"][0]["snapshot_hash"]
             assert before["attachments"]["demo"] != after["attachments"]["demo"]
             for alias, args in (("call_mcp_demo_echo", {"word": "old"}), ("render_mcp_demo_brief", {})):
-                result = facet.invoke_tool_facet(d, ("turn", "call", alias, tools[alias]["canonical"],
+                result = fixture_calls.invoke_tool_facet(d, ("turn", "call", alias, tools[alias]["canonical"],
                                                      json.dumps(args), "indirect", 0, 0, 1))
                 assert result[13:] == (("rejected", "not_started", "do_not_retry"), "mcp"), result
                 assert json.loads(result[4])["error_code"] == "mcp_stale_attachment"
@@ -381,7 +382,7 @@ def test_mcp_stage_live_catalogue_and_release_without_owner_replacement():
             assert client.health_sync()["manager_pid"] == pid
             active = stage(1, 3)
             assert facet.release_tool_generation(d, 1) == 0
-            assert facet.invoke_tool_generation(d, 3, ("turn", "call", alias, active[alias]["canonical"],
+            assert fixture_calls.invoke_tool_generation(d, 3, ("turn", "call", alias, active[alias]["canonical"],
                                                        '{"word":"added"}', "indirect", 0, 0, 1))[1]
             assert not client.detach_server_sync("second")["attached"]
             withdrawn = stage(3, 4)
