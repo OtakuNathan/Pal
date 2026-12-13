@@ -143,3 +143,53 @@ lost bytes for every variant. Evidence is under
 The public index check returned the installed 2.14.4 and 2.50.5 as the
 latest stable versions for this environment. No dependency or release
 artifact was replaced. The two public-wheel Memcheck failures remain open.
+
+## Private offline wheel for CPython 3.13
+
+The optional builder in `tests/isolated_demo/developer/build_private_core.py`
+applies the member-table change above to a fresh verified source tree.
+It targets Linux x86-64, release CPython 3.13 with the GIL. Use the sdist
+and toolchain identified above, plus the 101 original Cargo archives
+named `<name>-<version>.crate` from its Cargo.lock. The builder checks
+the sdist and each archive before extraction, uses Cargo offline, includes
+the PyO3 MIT notice, and writes an exact wheel requirement with SHA-256.
+Use a fresh output directory and an isolated interpreter.
+
+```sh
+python3.13 -I tests/isolated_demo/developer/build_private_core.py \
+    "$sdist" "$crates" "$out"
+python3.13 -m venv "$out/venv"
+python="$out/venv/bin/python"
+"$python" -I -m pip install --no-index --no-deps --require-hashes \
+    --find-links "$out/wheels" -r "$out/requirements.txt"
+"$python" -I "$bundle/native_bundle.py" "$bundle" "$wheel"
+"$python" -I -m pip install --no-index --find-links "$wheelhouse" \
+    "$wheel" pydantic==2.14.4 pytest hypothesis-jsonschema
+"$python" -I "$bundle/native_bundle.py" "$bundle" "$wheel" --install "$out/venv"
+"$python" -I -m pip check
+```
+
+Here `wheel` is the Pal wheel inside the unpacked native bundle.
+Use the failure-window command above with this venv as the prefix.
+The distribution version is `2.50.5+pal.2`. The extension API reports
+`2.50.5` as required by Pydantic's exact compatibility check. Inspect
+`importlib.metadata.version("pydantic-core")` and the loaded extension
+hash to distinguish the builds. Keep the private wheel out of shared
+wheelhouses. An ordinary equality pin on a public version can select a
+local build.
+
+In `build/cutover-ci-9db19e9b/private2/` the tested wheel SHA-256 was
+`7adc6fde401bfc969c938c94070aec0b4b3804a856da2462aef60e7a74a7af7b`.
+The loaded extension SHA-256 in both resident runs and both dependency
+probes was `a53ee09a0c8178d216b16ed70f8df4c2b13fbae7aeea9ac12a533cfbccf79bba`.
+The eight other recorded images matched the public-wheel runs.
+Both installed workloads exited 0 with zero definite, indirect, possible
+or suppressed loss, zero errors and 1,050,081 bytes reachable. Both
+standalone probes still reported 1,168 possibly lost bytes. The three
+upstream test files passed 227 cases and skipped 48 as above.
+
+A second output directory yielded different extension bytes and different
+local source URIs in the CycloneDX inventory. Builds are not byte
+reproducible. Retain the tested wheel together with its reviewed digest.
+A freshly generated hash only identifies that build and does not confer
+acceptance. The ordinary release bundle still resolves public dependencies.
