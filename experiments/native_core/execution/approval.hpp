@@ -14,15 +14,14 @@ enum class Consent : unsigned { unavailable, approved, denied, expired, cancelle
 class Approval final {
   using Clock = std::chrono::steady_clock;
   using Seconds = std::chrono::duration<double>;
-  control::PendingControls pending_;
-  control::PendingKey key_{"", "execution"};
-  std::string id_;
-  std::uint64_t deadline_{}, token_{};
+  using State = control::PendingMachine::State;
+  using Event = control::PendingMachine::Event;
+  control::PendingMachine machine_;
+  std::string operation_, binding_, id_;
   double expires_{};
-  bool expired_at_issue_{};
+
   std::chrono::time_point<Clock, Seconds> stop_{};
   static double wall() noexcept { return Seconds(std::chrono::system_clock::now().time_since_epoch()).count(); }
-  static std::uint64_t now() noexcept { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
   template <std::size_t N> static std::string hex(std::array<unsigned char, N> bytes) {
     static constexpr char digits[] = "0123456789abcdef";
     std::string result;
@@ -44,49 +43,53 @@ class Approval final {
   }
 
 public:
-  Approval(std::string operation, std::string prompt, double requested) noexcept {
-    if(!std::isfinite(requested) || operation.empty() || text::strip(prompt).empty()) return;
-    auto start = Clock::now();
-    double epoch = wall();
-    auto remaining = std::min(300.0, requested - epoch);
-    if(remaining <= 0) {
-      expires_ = requested;
-      expired_at_issue_ = true;
-      return;
-    }
-    expires_ = std::min(requested, epoch + remaining);
-    stop_ = start + Seconds(remaining);
-    deadline_ = static_cast<std::uint64_t>(std::ceil(stop_.time_since_epoch().count() * 1000));
-    key_.scope = digest(std::move(operation), std::move(prompt));
-    std::array<unsigned char, 16> nonce{};
-    if(key_.scope.empty() || RAND_bytes(nonce.data(), nonce.size()) != 1) return;
-    id_ = hex(nonce);
-    auto result = pending_.publish({key_, id_, deadline_, true, control::PendingStage::waiting});
-    if(result.code == control::PendingCode::ok) token_ = result.token;
-  }
+  enum class Issue : unsigned { ready, cancelled, unavailable, expired };
+  explicit Approval(std::string operation) noexcept : operation_(std::move(operation)) {}
   Approval(Approval const&) = delete;
   Approval& operator=(Approval const&) = delete;
-  std::string identity() const { return token_ ? id_ : std::string{}; }
+
+  [[nodiscard]] bool retired() const noexcept { return machine_.state() == State::Retired; }
+  [[nodiscard]] bool close() noexcept {
+    if(!retired() && !machine_.dispatch<Event::Remove>()) return false;
+    operation_.clear();
+    binding_.clear();
+    id_.clear();
+    return true;
+  }
+  [[nodiscard]] Issue issue(std::string prompt, double requested) noexcept {
+    // An invalid second request must not disturb the first outstanding card.
+    if(machine_.state() != State::Prepared) return Issue::cancelled;
+    auto refuse = [this](Issue reason) { return close() ? reason : Issue::unavailable; };
+    if(!std::isfinite(requested) || operation_.empty() || text::strip(prompt).empty()) return refuse(Issue::unavailable);
+    auto start = Clock::now();
+    double epoch = wall();
+    auto duration = std::min(300.0, requested - epoch);
+    if(duration <= 0) return refuse(Issue::expired);
+    auto binding = digest(std::move(operation_), std::move(prompt));
+    std::array<unsigned char, 16> nonce{};
+    if(binding.empty() || RAND_bytes(nonce.data(), nonce.size()) != 1) return refuse(Issue::unavailable);
+    auto id = hex(nonce);
+    if(!machine_.dispatch<Event::PublishWaiting>()) return refuse(Issue::unavailable);
+    expires_ = std::min(requested, epoch + duration);
+    stop_ = start + Seconds(duration);
+    binding_ = std::move(binding);
+    id_ = std::move(id);
+    return Issue::ready;
+  }
+  std::string identity() const { return id_; }
   double expires_at() const noexcept { return expires_; }
   double remaining() const noexcept {
-    if(!token_) return expired_at_issue_ ? 0 : -1;
+    if(machine_.state() != State::Waiting) return -1;
     return std::max(0.0, std::min(expires_ - wall(), (stop_ - Clock::now()).count()));
   }
   [[nodiscard]] Consent settle(std::string id, std::string operation, std::string prompt, Consent decision) noexcept {
-    using namespace control;
-    if(!token_) return Consent::unavailable;
-    auto binding = digest(std::move(operation), std::move(prompt));
-    if(id != id_ || binding != key_.scope) decision = Consent::cancelled;
-    auto time = now();
-    if(time >= deadline_ || remaining() <= 0) decision = Consent::expired;
-    if(decision == Consent::approved) {
-      auto fresh = pending_.transition({key_, id_, token_, PendingEvent::begin, time});
-      if(fresh.code != PendingCode::ok || fresh.stage != PendingStage::executing) decision = Consent::unavailable;
-    }
-    auto token = std::exchange(token_, 0);
-    auto retired = pending_.transition({key_, id_, token, time >= deadline_ ? PendingEvent::expire : PendingEvent::remove, time});
-    if(retired.code != PendingCode::ok || retired.retired != token) return Consent::unavailable;
-    return decision;
+    if(machine_.state() != State::Waiting) return Consent::unavailable;
+    if(id != id_ || digest(std::move(operation), std::move(prompt)) != binding_) decision = Consent::cancelled;
+    if(remaining() <= 0) {
+      if(!machine_.dispatch<Event::Expire>()) return Consent::unavailable;
+      decision = Consent::expired;
+    } else if(decision == Consent::approved && !machine_.dispatch<Event::BeginGeneric>()) decision = Consent::unavailable;
+    return close() ? decision : Consent::unavailable;
   }
 };
 }

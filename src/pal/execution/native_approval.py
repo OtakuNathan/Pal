@@ -14,6 +14,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from typing import Protocol
 import json
 import logging
+import threading
 from pathlib import Path
 
 from pal.foundation.native_contracts import bind_native_factory
@@ -78,7 +79,17 @@ def pin(root: str, route: Route | None) -> Presentation | None:
     return _PRESENTERS.get((root, route[0], route[1])) if route and all(route) else None
 
 
+class _Issue(Enum):
+    READY = 0
+    CANCELLED = 1
+    UNAVAILABLE = 2
+    EXPIRED = 3
+
+
 class Permit(Protocol):
+    def issue(self, prompt: str, deadline: float, /) -> int: ...
+    def close(self) -> int: ...
+    def retired(self) -> int: ...
     def identity(self) -> str: ...
     def remaining(self) -> float: ...
     def expires_at(self) -> float: ...
@@ -86,7 +97,7 @@ class Permit(Protocol):
 
 
 @cache
-def installed_permit() -> Callable[[str, str, float], Permit]:
+def installed_permit() -> Callable[[str], Permit]:
     image = installed_executable().parent.parent / "lib/pal-native/_pal_execution_approval.so"
     if image.is_symlink() or image.parent.is_symlink() or image.parent.parent.is_symlink() or not image.is_file():
         raise ImportError("Missing installed execution approval image")
@@ -96,7 +107,7 @@ def installed_permit() -> Callable[[str, str, float], Permit]:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return bind_native_factory(lambda: ((module.EXECUTION_APPROVAL_VERSION,), module.ExecutionApproval),
-                               (2,), "Incompatible execution approval image")
+                               (3,), "Incompatible execution approval image")
 
 
 _WIRE = (Decision.UNAVAILABLE, Decision.APPROVED, Decision.DENIED, Decision.EXPIRED, Decision.CANCELLED)
@@ -112,38 +123,67 @@ class Invocation:
         self.owner = owner
         self.valid = valid
         self.identity = identity
-        self.used = False
-        self.closed = False
+        self._loop = asyncio.get_running_loop()
+        self._thread = threading.current_thread()
         self.pending: asyncio.Task[Decision] | None = None
-
-    def close(self) -> None:
-        self.closed = True
-        task = self.pending
-        if task is not None and not task.done():
-            task.get_loop().call_soon_threadsafe(task.cancel)
-
-    async def request(self, prompt: Prompt) -> Decision:
-        if self.used or self.closed or not self.valid():
-            return Decision.CANCELLED
-        self.used = True
-        if not self.route or not self.owner or pin(self.root, self.route) is not self.owner:
-            return Decision.UNAVAILABLE
+        self.permit: Permit | None = None
         try:
-            operation = json.dumps((self.identity, self.root, self.route), ensure_ascii=True, separators=(",", ":"))
-            permit = installed_permit()(operation, prompt.text, float(prompt.expires_at))
-            remaining = permit.remaining()
-            if remaining < 0:
-                return Decision.UNAVAILABLE
-            if remaining == 0:
-                return Decision.EXPIRED
-            card = Card(permit.identity(), self.route[3], self.route[2], prompt.text, permit.expires_at())
+            self.permit = installed_permit()(self._operation())
         except (ImportError, RuntimeError, OSError, OverflowError, ValueError, TypeError) as exc:
             _LOG.error("Execution approval image unavailable (%s)", type(exc).__name__)
+
+    def _operation(self) -> str:
+        return json.dumps((self.identity, self.root, self.route), ensure_ascii=True, separators=(",", ":"))
+
+    def close(self) -> None:
+        # Lifecycle callbacks may originate on a resident worker. The active
+        # turn/generation fence is withdrawn synchronously by the caller.
+        if threading.current_thread() is self._thread:
+            self._withdraw()
+        else:
+            self._loop.call_soon_threadsafe(self._withdraw)
+
+    def _withdraw(self) -> None:
+        if self.permit is not None and not self.permit.close():
+            raise RuntimeError("Execution approval retirement failed")
+        task = self.pending
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def request(self, prompt: Prompt) -> Decision:
+        if asyncio.get_running_loop() is not self._loop or self.pending is not None:
+            return Decision.CANCELLED
+        permit = self.permit
+        if not self.valid():
+            return Decision.CANCELLED
+        if permit is None:
+            return Decision.UNAVAILABLE
+        if not self.route or not self.owner or pin(self.root, self.route) is not self.owner:
+            if permit.retired():
+                return Decision.CANCELLED
+            self.close()
+            return Decision.UNAVAILABLE
+        try:
+            issued = _Issue(permit.issue(prompt.text, float(prompt.expires_at)))
+            if issued is _Issue.CANCELLED:
+                return Decision.CANCELLED
+            if issued is _Issue.EXPIRED:
+                return Decision.EXPIRED
+            if issued is not _Issue.READY:
+                return Decision.UNAVAILABLE
+            remaining = permit.remaining()
+            if remaining <= 0:
+                self.close()
+                return Decision.EXPIRED if remaining == 0 else Decision.CANCELLED
+            card = Card(permit.identity(), self.route[3], self.route[2], prompt.text, permit.expires_at())
+        except (RuntimeError, OSError, OverflowError, ValueError, TypeError) as exc:
+            self.close()
+            _LOG.error("Execution approval issue failed (%s)", type(exc).__name__)
             return Decision.UNAVAILABLE
 
         async def ask() -> Decision:
             assert self.owner is not None
-            if self.closed or self.owner.loop.is_closed():
+            if permit.retired() or not self.valid() or self.owner.loop.is_closed() or pin(self.root, self.route) is not self.owner:
                 return Decision.CANCELLED
             coro = self.owner.present(card)
             try:
@@ -162,14 +202,17 @@ class Invocation:
         except TimeoutError:
             decision = Decision.EXPIRED
         except asyncio.CancelledError:
-            if not self.closed:
+            if not permit.retired():
                 raise
         except Exception as exc:
             _LOG.warning("Approval presentation unavailable (%s)", type(exc).__name__)
             decision = Decision.UNAVAILABLE
         finally:
             self.pending = None
-            if self.closed or not self.valid() or pin(self.root, self.route) is not self.owner:
+            if not self.valid() or pin(self.root, self.route) is not self.owner:
                 decision = Decision.CANCELLED
-            settled = permit.settle(card.identity, operation, card.text, _WIRE.index(decision))
+            if permit.retired():
+                settled = _WIRE.index(Decision.CANCELLED)
+            else:
+                settled = permit.settle(card.identity, self._operation(), card.text, _WIRE.index(decision))
         return _WIRE[settled]

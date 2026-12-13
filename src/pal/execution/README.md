@@ -332,6 +332,11 @@ the host must enforce approval independently of the handler.
 
 Execution pins the physical route at turn start. A single native permit
 binds the generation, invocation, arguments, route and prompt to a deadline.
+Approval image ABI 3 creates a prepared Jacquard permit at invocation
+admission. A presenter may borrow exactly one pending card. Closing the
+invocation retires an unused or outstanding permit. Cross-thread withdrawal
+posts cancellation to the facet loop after invalidating the turn or
+generation. Only that loop touches the permit and its presentation task.
 The native approval image issues the random card ID, binds the displayed text
 and operation with SHA-256, and checks both wall and monotonic deadlines at
 settlement. The presentation timer only bounds the wait on the channel loop.

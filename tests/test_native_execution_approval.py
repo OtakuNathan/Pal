@@ -29,7 +29,9 @@ def test_installed_permit_binds_operation_and_retires_once(approval_image):
     now = time.time()
     ids = set()
     for decision in range(5):
-        permit = factory("op", "确认", now + 600)
+        permit = factory("op")
+        assert permit.issue("确认", now + 600) == 0
+        assert permit.issue("duplicate", now + 1) == 1
         identity = permit.identity()
         assert len(bytes.fromhex(identity)) == 16 and identity not in ids
         ids.add(identity)
@@ -39,16 +41,21 @@ def test_installed_permit_binds_operation_and_retires_once(approval_image):
         assert permit.settle(identity, "op", "确认", 1) == 0
     for operation, prompt, change_id in [("other", "abc", False), ("op", "def", False),
                                           ("opa", "bc", False), ("op", "abc", True)]:
-        permit = factory("op", "abc", now + 10)
+        permit = factory("op")
+        assert permit.issue("abc", now + 10) == 0
         identity = permit.identity()
         assert permit.settle("wrong" if change_id else identity, operation, prompt, 1) == 4
         assert permit.settle(identity, "op", "abc", 1) == 0
     for prompt, deadline in [(" ", now + 10), ("abc", float("inf")), ("abc", float("nan"))]:
-        permit = factory("op", prompt, deadline)
+        permit = factory("op")
+        assert permit.issue(prompt, deadline) == 2 and permit.retired()
+        assert permit.issue("retry", now + 10) == 1
         assert permit.remaining() < 0 and not permit.identity()
         assert permit.settle("", "op", prompt, 1) == 0
-    assert factory("op", "abc", 0.0).remaining() == 0
-    permit = factory("op", "abc", time.time() + .05)
+    permit = factory("op")
+    assert permit.issue("abc", 0.0) == 3 and permit.retired()
+    permit = factory("op")
+    assert permit.issue("abc", time.time() + .05) == 0
     identity = permit.identity()
     time.sleep(.06)
     assert permit.settle(identity, "op", "abc", 1) == 3
@@ -57,8 +64,19 @@ def test_installed_permit_binds_operation_and_retires_once(approval_image):
 @pytest.mark.parametrize("case", ["replaced", "withdrawn", "cancelled", "timeout", "invalid"])
 def test_stale_presentation_cannot_grant(tmp_path, monkeypatch, case, approval_image):
     class Permit:
-        def __init__(self, operation, prompt, deadline):
+        def __init__(self, operation):
+            self.deadline = None
+            self.closed = False
+        def issue(self, prompt, deadline):
+            if self.deadline or self.closed:
+                return 1
             self.deadline = deadline
+            return 0
+        def close(self):
+            self.closed = True
+            return 1
+        def retired(self):
+            return self.closed
         def remaining(self):
             return self.deadline - time.time()
         def expires_at(self):
@@ -132,3 +150,86 @@ def test_missing_presenter_and_prior_policy_both_fail_closed(tmp_path, monkeypat
         assert not attempts
     finally:
         facet.close_tool_facet(root)
+
+
+def test_invocation_retirement_before_and_during_presentation(approval_image):
+    if not approval_image:
+        pytest.skip("requires the installed approval image")
+    factory = consent.installed_permit()
+    for started in (False, True):
+        permit = factory("op")
+        assert not permit.retired()
+        if started:
+            assert permit.issue("card", time.time() + 30) == 0
+        identity = permit.identity()
+        assert permit.close() and permit.close()
+        assert permit.retired() and not permit.identity()
+        assert permit.issue("late", time.time() + 30) == 1
+        assert permit.settle(identity, "op", "card", 1) == 0
+
+
+def test_duplicate_request_cannot_consume_pending_card(approval_image, tmp_path):
+    if not approval_image:
+        pytest.skip("requires the installed approval image")
+
+    async def exercise():
+        shown, release = asyncio.Event(), asyncio.Event()
+        cards = []
+
+        async def present(card):
+            cards.append(card)
+            shown.set()
+            await release.wait()
+            return consent.Decision.APPROVED
+
+        detach = consent.attach_presenter(tmp_path, "origin", "kind", present)
+        try:
+            route = ("origin", "kind", "reply", "scope")
+            root = str(tmp_path.resolve())
+            invocation = consent.Invocation(root, route, consent.pin(root, route), lambda: True, ("call",))
+            prompt = consent.Prompt("first", time.time() + 10)
+            first = asyncio.create_task(invocation.request(prompt))
+            await asyncio.wait_for(shown.wait(), 2)
+            assert await invocation.request(consent.Prompt("second", time.time() + 10)) is consent.Decision.CANCELLED
+            release.set()
+            assert await first is consent.Decision.APPROVED
+            assert await invocation.request(prompt) is consent.Decision.CANCELLED
+            assert [card.text for card in cards] == ["first"]
+        finally:
+            detach()
+
+    asyncio.run(exercise())
+
+
+def test_worker_withdrawal_cancels_only_on_owner_loop(tmp_path, approval_image):
+    if not approval_image:
+        pytest.skip("requires the installed approval image")
+
+    async def exercise():
+        shown, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def present(card):
+            shown.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        detach = consent.attach_presenter(tmp_path, "origin", "kind", present)
+        try:
+            route = ("origin", "kind", "reply", "scope")
+            root = str(tmp_path.resolve())
+            invocation = consent.Invocation(root, route, consent.pin(root, route), lambda: True, ("call",))
+            prompt = consent.Prompt("first", time.time() + 10)
+            assert await asyncio.to_thread(lambda: asyncio.run(invocation.request(prompt))) is consent.Decision.CANCELLED
+            first = asyncio.create_task(invocation.request(prompt))
+            await asyncio.wait_for(shown.wait(), 2)
+            await asyncio.to_thread(invocation.close)
+            assert await asyncio.wait_for(first, 2) is consent.Decision.CANCELLED
+            await asyncio.wait_for(cancelled.wait(), 2)
+            assert invocation.permit.retired()
+            assert await invocation.request(prompt) is consent.Decision.CANCELLED
+        finally:
+            detach()
+
+    asyncio.run(exercise(), debug=True)
