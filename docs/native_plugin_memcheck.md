@@ -124,3 +124,22 @@ The local logs and wheel hashes are under
 memory. The smallest count still includes two 80-byte allocations.
 These are isolated imports, so the possible-loss counts cannot be
 subtracted from installed resident runs. Release dependencies are unchanged.
+
+## Retest on candidate 9db19e9b
+
+The unchanged candidate bundle was installed in two fresh private
+environments with the local control and experimental wheels above.
+Both passed pip check. The eight other recorded images had identical
+SHA-256 values across all six installed runs, including pal-native
+`74a0072b601a99d1ce130fe6d0675168412083c91159ce509e01fbba18dff79e`.
+Each extension hash matched its independent probe and the corresponding
+row in the table above.
+
+Both full and partial runs reproduced the table's errors, losses and
+exit codes for each variant. The experimental resident retained 1,050,064
+reachable bytes. The isolated Python probe still reported 1,168 possibly
+lost bytes for every variant. Evidence is under
+`build/cutover-ci-9db19e9b/{installed,member-control,member-fixed}-vg/`.
+The public index check returned the installed 2.14.4 and 2.50.5 as the
+latest stable versions for this environment. No dependency or release
+artifact was replaced. The two public-wheel Memcheck failures remain open.
