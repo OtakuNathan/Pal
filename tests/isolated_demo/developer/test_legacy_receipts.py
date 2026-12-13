@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from tests.isolated_demo.developer.audit_legacy_receipts import check_generate, check_history, check_receipts
+from tests.isolated_demo.developer.audit_legacy_receipts import check_generate, check_history, check_messages, check_receipts
 
 
 @pytest.mark.parametrize("mutation", ["extent", "sequence", "order", "missing", "duplicate"])
@@ -97,3 +97,50 @@ def test_restart_only_marks_active_turn_interrupted(mutation):
         restored[0]["metadata"]["unrelated"] = True
     with pytest.raises(AssertionError):
         check_history(old, new, "restart", saved)
+
+
+@pytest.mark.parametrize("mutation", [
+    "text", "kind", "item", "replay", "timestamp", "identity", "duplicate", "scope",
+])
+def test_checkpoint_messages_preserve_payload_and_local_links(mutation):
+    old_id = "0efb20f8-d514-4c1e-8ba6-7a50a800c39e"
+    new_id = "543d281a-78c3-4006-bf6a-b0e7797eaada"
+
+    def checkpoint(uid, second, native):
+        message = {
+            "role": "assistant", "semantic_kind": "assistant_reply", "message_id": uid,
+            "parts": [{"text": "done"}], "replay": {"payload": {"content": "done"}},
+            "metadata": {"committed_items": [{"item_id": uid + ":0"}],
+                         "conversation_timestamp": f"2026-01-01T00:00:0{second}+00:00"},
+        }
+        if native:
+            message["parts"][0]["kind"] = "text"
+        else:
+            message["instruction_scope"] = "persistent"
+        turn = {"turn_id": "msg:1", "messages": [message]}
+        return {"history": [["turn-1", 1, None, "close", [turn]]]}, message
+
+    old, source = checkpoint(old_id, 1, False)
+    new, target = checkpoint(new_id, 2, True)
+    identities = ({}, {})
+    assert check_messages(old, new, identities) == 1
+    if mutation == "text":
+        target["parts"][0]["text"] = "lost"
+    elif mutation == "kind":
+        target["parts"][0]["kind"] = "tool_call"
+    elif mutation == "item":
+        target["metadata"]["committed_items"][0]["item_id"] = new_id + ":1"
+    elif mutation == "replay":
+        target["replay"]["payload"]["content"] = "lost"
+    elif mutation == "timestamp":
+        new, _ = checkpoint(new_id, 3, True)
+    elif mutation == "identity":
+        new, _ = checkpoint(old_id, 2, True)
+    elif mutation == "duplicate":
+        for run in (old, new):
+            messages = run["history"][0][4][0]["messages"]
+            messages.append(deepcopy(messages[0]))
+    else:
+        source["instruction_scope"] = "temporary"
+    with pytest.raises(AssertionError):
+        check_messages(old, new, identities)

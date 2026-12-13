@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime
 import json
 from pathlib import Path
+from uuid import UUID
 
 from tests.isolated_demo.developer.audit_legacy_provider import audit as audit_requests
 
@@ -69,6 +71,50 @@ def check_receipts(old, new, incarnation):
                     assert stage == "failed" and set(source[5]) == {"diagnostic"}
                     expected[5] = {"kind": "transport", **source[5]}
             exact(expected, actual)
+
+
+def check_messages(old, new, identities):
+    """Compare the two stored DTOs at every common checkpoint in one scenario."""
+    count = 0
+    boundaries = (row for row in new["history"] if row[3] != "round")
+    for left, right in zip(old["history"], boundaries, strict=True):
+        for before, after in zip(left[4], right[4], strict=True):
+            exact(before["turn_id"], after["turn_id"])
+            pairs = zip(before["messages"], after["messages"], strict=True)
+            for index, (message, actual) in enumerate(pairs):
+                expected = deepcopy(message)
+                position = (before["turn_id"], index)
+                for lane, record in zip(identities, (message, actual), strict=True):
+                    uid = record["message_id"]
+                    if record is actual and message["semantic_kind"] == "user_interjection":
+                        assert uid == "msg:2"  # Fixed envelope in priority_and_barriers.
+                    else:
+                        assert str(UUID(uid)) == uid
+                    stamp = record["metadata"].get("conversation_timestamp")
+                    if "conversation_timestamp" in record["metadata"]:
+                        assert datetime.fromisoformat(stamp).tzinfo is not None
+                    if position not in lane:
+                        assert all(previous != uid for previous, _ in lane.values())
+                    exact(lane.setdefault(position, (uid, stamp)), (uid, stamp))
+
+                # Only generated links to this message change with its UUID.
+                expected["message_id"] = actual["message_id"]
+                metadata = expected["metadata"]
+                if "conversation_timestamp" in metadata:
+                    metadata["conversation_timestamp"] = actual["metadata"]["conversation_timestamp"]
+                for item in metadata.get("committed_items", []):
+                    owner, _, suffix = item["item_id"].partition(":")
+                    if owner == message["message_id"]:
+                        assert suffix.isdecimal()
+                        item["item_id"] = actual["message_id"] + ":" + suffix
+                assert expected.pop("instruction_scope") == "persistent"
+                for part in expected["parts"]:
+                    assert "kind" not in part
+                    part["kind"] = ("text" if "text" in part else
+                                    "tool_call" if "arguments" in part else "tool_result")
+                exact(expected, actual)
+                count += 1
+    return count
 
 
 def check_history(old, new, script, saved):
@@ -145,6 +191,7 @@ def audit(directory):
     for row in json.loads((directory / "observable-summary.json").read_text()):
         root = Path(row["run"])
         saved = None
+        identities = ({}, {})
         for index in range(1, 3 if row["script"] == "restart" else 2):
             try:
                 old = read_run(root / "reference-evidence", index, False)
@@ -152,6 +199,7 @@ def audit(directory):
                 check_generate(old, False)
                 check_generate(new, row["script"] == "stop_before_accept")
                 check_receipts(old, new, index)
+                totals["messages"] += check_messages(old, new, identities)
                 saved = check_history(old, new, row["script"], saved)
             except (AssertionError, ValueError, KeyError, IndexError) as exc:
                 raise ValueError(f"Unexpected receipt at {row['script']}/{row['wire']} run {index}") from exc
@@ -160,7 +208,7 @@ def audit(directory):
     assert totals["provider"] == requests
     # The pinned corpus includes one rejected outbox without a delivery
     # and a restart cut with no closure. Missing both sides cannot pass.
-    assert dict(totals) == dict(provider=83, tool=284, outbox=10, delivery=9, closure=13), totals
+    assert dict(totals) == dict(provider=83, tool=284, outbox=10, delivery=9, closure=13, messages=265), totals
     return dict(totals)
 
 

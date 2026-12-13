@@ -25732,3 +25732,19 @@ The later 4920c827 edge observation change affects only the isolated
 harness. Its 59 edge tests passed and matrix-causes/ in the 4753214c
 build tree still reports all 13 strict and observable differences.
 No comparison was relaxed and no production service was activated.
+
+### Checkpoint message audit of the isolated matrix
+
+The receipt audit now checks every message at common admission, close and
+restore boundaries. The 13 scenarios in the local matrix-causes directory
+yielded 265 message comparisons, including repeated snapshots. Part contents,
+tool arguments and results, metadata, semantic tags and replay payloads
+matched. The audit derives native part tags from legacy fields, requires
+the legacy default persistent scope and checks the pinned interjection's
+native envelope ID. Each trace must keep its own IDs and timestamps stable
+across snapshots. Only committed item IDs derived from that message's own
+UUID follow the UUID mapping. The audit does not compare all turn metadata.
+
+The focused provider and receipt suite passed 36 tests, including eight
+new mutation cases. This supplemental check leaves the 13 raw failures
+and the prompt policy differences in the observable comparison intact.
