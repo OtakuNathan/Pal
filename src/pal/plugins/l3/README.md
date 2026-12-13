@@ -62,7 +62,14 @@ generation writer lock, the image rechecks the head, freeze, profile,
 dimension, deletion markers and each queued revision. Changed rows are
 skipped. Vector blobs, vec0 rows and queue status commit together. A
 storage failure rolls the whole batch back. External providers retain the
-Portal receipt contract. Mutations, review and migration jobs still have
+Portal receipt contract.
+
+ABI 68 reuses the same batch for post-publication migration. An FF work
+item admits the journal row and prepares a detached batch. HTTP runs
+on libuv. A second work item applies the result and reconciles the exact
+journal row before exposing progress. Pause and interruption take effect
+between joined batches. Catalogue reads use the same 250 ms busy timeout
+as swap status. Mutations, review and candidate construction still have
 Python effects.
 
 Run `test_native_sqlite_review_image.py`, `test_native_ollama_codec.py`,

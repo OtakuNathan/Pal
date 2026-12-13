@@ -27,8 +27,9 @@ using RefreshVectors = std::vector<std::vector<double>>;
 struct ReviewImageV1 {
 
   std::size_t size;
+  memory::index_refresh::Receipt (*describe)(ReviewProviderSelection) noexcept;
   RefreshPlan (*prepare)(ReviewProviderSelection, memory::index_refresh::Request) noexcept;
-  memory::index_refresh::Receipt (*apply)(ReviewProviderSelection, RefreshBatch, RefreshVectors, std::string) noexcept;
+  memory::index_refresh::Receipt (*apply)(ReviewProviderSelection, RefreshBatch, RefreshVectors, std::string, bool) noexcept;
   std::optional<std::string> (*embedding_input)(ReviewProviderSelection, memory::recall::Query) noexcept;
   ReviewBindingProof (*binding)(ReviewProviderSelection) noexcept;
   memory::recall::FacetReply (*search)(ReviewProviderSelection, memory::recall::Query, ArchiveTokenizer, VectorProbe) noexcept;

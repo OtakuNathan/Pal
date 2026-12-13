@@ -140,4 +140,19 @@ inline std::optional<Json> publish(sqlite3* data, sqlite3* catalog, ReviewProvid
               {"embedding_model", id->model}, {"embedding_provider_id", id->provider},
               {"last_embedding_error", error}};
 }
+inline Json profile(vectors::Identity const& id) noexcept {
+  return Json{{"provider_id", id.provider},
+              {"model_name", id.model},
+              {"model_revision", id.revision ? Json(*id.revision) : Json(nullptr)},
+              {"text_processing_version", id.processing},
+              {"configuration_fingerprint", id.fingerprint}};
+}
+inline std::optional<Json> report(sqlite3* data, ReviewProviderSelection input, Json state) noexcept {
+  auto id = embedding_identity::from_configuration(vectors::configuration(input.embedding));
+  auto sql = "SELECT CAST(COUNT(*) AS TEXT) FROM (" + std::string(rows) + " WHERE e.index_status IN ('pending','stale','failed') AND ?1 IS NOT NULL)";
+  auto pending = documents::one(data, sql.c_str(), input.generation);
+  if(!pending || !pending->is_number_unsigned() || !id) return {};
+  return Json{
+      {"profile", profile(*id)}, {"pending", *pending}, {"refreshed", state["refreshed"]}, {"error", state["last_embedding_error"]}, {"read_only", false}};
+}
 }

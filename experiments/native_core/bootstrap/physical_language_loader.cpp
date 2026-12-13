@@ -175,15 +175,18 @@ public:
        error || ::fstat(file.get(), &after) || ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
       return {};
     auto* api = entry();
-    if(!api || api->size != sizeof(ReviewImageV1) || !api->binding || !api->exact || !api->search || !api->prepare || !api->apply || !api->embedding_input)
+    if(!api || api->size != sizeof(ReviewImageV1) || !api->binding || !api->exact || !api->search || !api->describe || !api->prepare || !api->apply ||
+       !api->embedding_input)
       return {};
     return std::unique_ptr<ImageBinding>(new(std::nothrow) ImageBinding(std::move(pin), *api, std::move(selection)));
   }
   std::optional<std::string> embedding_input(memory::recall::Query query) const noexcept { return api_.embedding_input(selection_, std::move(query)); }
+  std::unique_ptr<RefreshImage> pin(std::string path) const noexcept override { return operation(std::move(path)); }
+  refresh::Receipt describe() const noexcept override { return api_.describe(selection_); }
   refresh::Binding target() const { return {selection_.root, selection_.provider, selection_.generation}; }
   RefreshPlan prepare(refresh::Request request) noexcept override { return api_.prepare(selection_, std::move(request)); }
-  refresh::Receipt apply(RefreshBatch batch, RefreshVectors vectors, std::string error) noexcept override {
-    return api_.apply(std::move(selection_), std::move(batch), std::move(vectors), std::move(error));
+  refresh::Receipt apply(RefreshBatch batch, RefreshVectors vectors, std::string error, bool swap) noexcept override {
+    return api_.apply(std::move(selection_), std::move(batch), std::move(vectors), std::move(error), swap);
   }
   ReviewEmbeddingConfiguration settings() const override { return selection_.embedding; }
   memory::recall::FacetReply search(memory::recall::Query query, ArchiveTokenizer tokenizer, VectorProbe probe) noexcept {
@@ -257,7 +260,12 @@ public:
     if(!pin) return {};
     return std::make_unique<MountedIndex>(image_->target(), std::move(pin));
   }
-  std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override { return effects_->make_swap_index(); }
+  std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override {
+    if(!enabled_ || image_->target().generation.empty()) return {};
+    auto pin = image_->operation(path_);
+    if(!pin) return {};
+    return std::make_unique<MountedIndex>(image_->target(), std::move(pin), path_);
+  }
   std::unique_ptr<memory::swap_facet::Operation> make_swap_generation(memory::swap_facet::Source input) noexcept override {
     return effects_->make_swap_generation(std::move(input));
   }

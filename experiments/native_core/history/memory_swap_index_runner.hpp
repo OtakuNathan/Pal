@@ -133,14 +133,8 @@ inline Result start(std::string root, std::string id, std::string stamp, std::un
   result.launch = launch_extent;
   return result;
 }
-inline Result next(Batch batch, std::string stamp) {
+inline Result publish(Batch batch, index_refresh::Receipt physical, std::string stamp) {
   using namespace detail;
-  // Revalidate the exact row and the committed generation before each
-  // physical batch. No provider call precedes successful admission.
-  auto admitted = accept(std::move(batch), nullptr, stamp);
-  if(!admitted.next) return admitted;
-  batch = std::move(*admitted.next);
-  auto physical = batch.facet->invoke({batch.provider, 32, true});
   auto value = profile(physical, batch.provider, false);
   if(!value || (*value)["profile"] != batch.profile) {
     auto kind = physical.code == index_refresh::Code::completed ? index_refresh::Code::unconfirmed : physical.code;
@@ -154,6 +148,16 @@ inline Result next(Batch batch, std::string stamp) {
      !value->contains("read_only") || !(*value)["read_only"].is_boolean() || !swap::detail::string(*value, "error"))
     return failed(std::move(batch), "Memory index physical batch receipt invalid", index_refresh::Code::unconfirmed, std::move(stamp));
   return accept(std::move(batch), std::move(*value), std::move(stamp));
+}
+inline Result next(Batch batch, std::string stamp, std::unique_ptr<index_refresh::Dispatch>& dispatch) {
+  auto admitted = detail::accept(std::move(batch), nullptr, stamp);
+  if(!admitted.next) return admitted;
+  auto& ready = *admitted.next;
+  index_refresh::Request request{ready.provider, 32, true};
+  dispatch = ready.facet->detach(request);
+  if(dispatch) return admitted;
+  auto physical = ready.facet->invoke(std::move(request));
+  return publish(std::move(ready), std::move(physical), std::move(stamp));
 }
 inline Result pause(Batch batch, std::string stamp) {
   // Only the enclosing FF owner can call after its exact batch joined.

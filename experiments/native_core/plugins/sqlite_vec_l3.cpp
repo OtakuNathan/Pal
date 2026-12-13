@@ -8,6 +8,9 @@ using namespace bootstrap;
 namespace l3 = memory::l3_inventory;
 namespace db = l3::detail;
 using persistence::Descriptor;
+// Match the resident swap-status read budget. A concurrent status poll
+// can hold a transient catalogue lock even with an unchanged head.
+constexpr int observation_ms = 250;
 constexpr auto directory_flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
 template <class Read> ReviewBindingProof inspect(ReviewProviderSelection input, Read read, bool write = false) noexcept {
   ReviewBindingProof refused{ReviewBindingCode::refused, input.provider, input.generation, {}, false, "Physical Memory repository binding unavailable"};
@@ -15,7 +18,7 @@ template <class Read> ReviewBindingProof inspect(ReviewProviderSelection input, 
   if(input.provider != "sqlite_vec_l3" || input.root.empty() || input.root.find('\0') != std::string::npos ||
      (!input.generation.empty() && !db::generation_name(input.generation)))
     return refused;
-  auto observe = [&] { return l3::providers(input.root, Descriptor(::open(input.root.c_str(), directory_flags))); };
+  auto observe = [&] { return l3::providers(input.root, Descriptor(::open(input.root.c_str(), directory_flags)), observation_ms); };
   auto first = observe();
   auto* selected = std::get_if<l3::ProviderSnapshot>(&first);
   if(!selected) return unknown;
@@ -45,10 +48,11 @@ template <class Read> ReviewBindingProof inspect(ReviewProviderSelection input, 
     sqlite3* raw = nullptr;
     auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
     connection.reset(raw);
-    if(code != SQLITE_OK || !db::same_entry(directory.get(), "memory.sqlite3", source.get()) || !memory::indexing::execute(raw, "BEGIN IMMEDIATE"))
+    if(code != SQLITE_OK || sqlite3_busy_timeout(raw, observation_ms) != SQLITE_OK || !db::same_entry(directory.get(), "memory.sqlite3", source.get()) ||
+       !memory::indexing::execute(raw, "BEGIN IMMEDIATE"))
       return unknown;
   } else {
-    auto opened = db::open_read(path, l3::Stage::generation);
+    auto opened = db::open_read(path, l3::Stage::generation, observation_ms);
     auto* value = std::get_if<sqlite::Database>(&opened);
     if(!value) return unknown;
     connection = std::move(*value);
@@ -78,7 +82,7 @@ memory::recall::FacetReply exact(ReviewProviderSelection input, memory::recall::
   if(query.provider != input.provider || input.generation.empty() || query.mem_ref.empty()) return refused;
   std::optional<memory::recall::FacetReply> reply;
   auto proof = inspect(input, [&](sqlite3* data) noexcept {
-    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
     auto* catalog = std::get_if<sqlite::Database>(&opened);
     if(!catalog) return false;
     auto head = db::committed_binding(catalog->get());
@@ -103,7 +107,7 @@ std::string join_terms(std::vector<std::string> values, char delimiter) noexcept
 std::optional<memory::vectors::Space> space_for(ReviewProviderSelection input, memory::vectors::Identity identity) noexcept {
   std::optional<memory::vectors::Space> before;
   auto admitted = inspect(input, [&](sqlite3* data) noexcept {
-    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
     auto* catalog = std::get_if<sqlite::Database>(&opened);
     if(!catalog) return false;
     before = memory::vectors::check(data, catalog->get(), input.generation, identity);
@@ -159,7 +163,7 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
     return refused;
   std::optional<memory::recall::FacetReply> reply;
   auto proof = inspect(input, [&](sqlite3* data) noexcept {
-    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
     auto* catalog = std::get_if<sqlite::Database>(&opened);
     if(!catalog) return false;
     auto head = db::committed_binding(catalog->get());
@@ -219,7 +223,7 @@ RefreshPlan prepare(ReviewProviderSelection input, ix::Request request) noexcept
   if(!id) return refused;
   RefreshBatch batch{std::move(request), {}, 0};
   auto proof = inspect(input, [&](sqlite3* data) {
-    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
     auto* catalog = std::get_if<sqlite::Database>(&opened);
     if(!catalog) return false;
     auto space = memory::indexing::verify(data, catalog->get(), input, *id);
@@ -230,15 +234,23 @@ RefreshPlan prepare(ReviewProviderSelection input, ix::Request request) noexcept
   if(!proof.ready) return refused;
   return batch;
 }
-ix::Receipt apply(ReviewProviderSelection input, RefreshBatch batch, RefreshVectors vectors, std::string error) noexcept {
+ix::Receipt describe(ReviewProviderSelection input) noexcept {
+  auto id = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
+  auto space = id ? space_for(input, *id) : std::nullopt;
+  if(!space) return {ix::Code::unconfirmed, input.provider, {}, "Memory swap index profile observation unavailable."};
+  if(!space->available) return {ix::Code::refused, input.provider, {}, "Memory swap index provider identity differs from the committed profile."};
+  return {ix::Code::completed, input.provider, ir::Json{{"profile", memory::indexing::profile(*id)}}.dump(), {}};
+}
+ix::Receipt apply(ReviewProviderSelection input, RefreshBatch batch, RefreshVectors vectors, std::string error, bool swap) noexcept {
   std::optional<ir::Json> summary;
   auto proof = inspect(
       input,
       [&](sqlite3* data) {
-        auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+        auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
         auto* catalog = std::get_if<sqlite::Database>(&opened);
         if(!catalog) return false;
         summary = memory::indexing::publish(data, catalog->get(), input, std::move(batch), std::move(vectors), std::move(error));
+        if(summary && swap) summary = memory::indexing::report(data, input, std::move(*summary));
         return summary && !db::close_read(std::move(*catalog));
       },
       true);
@@ -246,6 +258,6 @@ ix::Receipt apply(ReviewProviderSelection input, RefreshBatch batch, RefreshVect
     return {ix::Code::unconfirmed, input.provider, {}, "Memory index refresh outcome unconfirmed; inspect provider before retrying."};
   return {ix::Code::completed, input.provider, summary->dump(), {}};
 }
-constexpr ReviewImageV1 image{sizeof(ReviewImageV1), prepare, apply, embedding_input, binding, search, exact};
+constexpr ReviewImageV1 image{sizeof(ReviewImageV1), describe, prepare, apply, embedding_input, binding, search, exact};
 }
 extern "C" __attribute__((visibility("default"))) pal::native_v1::bootstrap::ReviewImageV1 const* pal_review_image_v1() noexcept { return &image; }

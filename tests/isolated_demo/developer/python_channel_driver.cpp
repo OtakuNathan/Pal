@@ -1,3 +1,4 @@
+#include <lease/lease.hpp>
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
 #include "../history/memory_recall.hpp"
@@ -52,7 +53,20 @@ int swap_worker(std::string root, std::string id, std::string mode) {
     input.mem_ref = std::move(id);
     input.kind = "fact";
     auto* state = PyEval_SaveThread();
-    auto result = recall::run(std::move(input), [&operation](recall::Query q) { return operation->invoke(std::move(q)); });
+    struct Capture final : recall::Reply {
+      lease::access::exclusive_access<std::optional<recall::FacetReply>> output;
+      explicit Capture(decltype(output) value) : output(std::move(value)) {}
+      void finish(recall::FacetReply result) noexcept override { output->emplace(std::move(result)); }
+    };
+    auto result = recall::run(std::move(input), [&operation](recall::Query q) {
+      uv_loop_t loop{};
+      if(uv_loop_init(&loop)) return recall::FacetReply{};
+      std::optional<recall::FacetReply> value;
+      operation->start(loop, std::move(q), std::make_unique<Capture>(lease::access::make_rw(value)));
+      uv_run(&loop, UV_RUN_DEFAULT);
+      if(uv_loop_close(&loop) || !value) return recall::FacetReply{};
+      return std::move(*value);
+    });
     PyEval_RestoreThread(state);
     return output({{"code", static_cast<int>(result.code)}, {"text", result.text}, {"structured", result.structured}, {"diagnostic", result.diagnostic}}) ? 0
                                                                                                                                                           : 2;

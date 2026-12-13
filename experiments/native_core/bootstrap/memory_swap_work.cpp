@@ -4,6 +4,7 @@
 #include <ctime>
 #include <openssl/crypto.h>
 #include <uv.h>
+#include <lease/lease.hpp>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native memory swap work requires explicit outcomes
 #endif
@@ -44,7 +45,8 @@ bool observed_binding(memory::index_refresh::Binding expected) {
   auto* binding = std::get_if<l3::ProviderSnapshot>(&observed);
   return binding && binding->provider == expected.provider && binding->generation == expected.generation;
 }
-Receipt execute(Command command) noexcept {
+namespace ix = memory::index_refresh;
+Receipt execute(Command command, std::unique_ptr<ix::Dispatch>& dispatch) noexcept {
   auto now = stamp();
   if(!now) return {{}, {}, UV_EIO};
   return std::visit(
@@ -217,7 +219,7 @@ Receipt execute(Command command) noexcept {
           }
           receipt.generation = memory::swap_generation::finish(std::move(value.work), std::move(*now));
           return receipt;
-        } else if constexpr(std::is_same_v<T, Next>) return {runner::next(std::move(value.batch), std::move(*now)), {}};
+        } else if constexpr(std::is_same_v<T, Next>) return {runner::next(std::move(value.batch), std::move(*now), dispatch), {}};
         else return {runner::interrupt(std::move(value.batch), std::move(*now)), {}};
       },
       std::move(command));
@@ -229,16 +231,55 @@ struct Job {
 class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable, Receipt, WorkError> {
   std::optional<Job> job_;
   std::optional<Receipt> result_;
-  uv_work_t work_{};
+  uv_work_t work_{}, publish_{};
+  std::unique_ptr<ix::Dispatch> dispatch_;
+  std::unique_ptr<ix::Publication> effect_;
+  std::optional<ix::Receipt> physical_;
+  // The FF frame owns both uv requests until the final join. The HTTP
+  // callback can only enqueue publication on that frame's owning loop.
+  struct Resume final : ix::Reply {
+    lease::access::exclusive_access<Awaitable> frame;
+    explicit Resume(decltype(frame) value) : frame(std::move(value)) {}
+    void publish(std::unique_ptr<ix::Publication> effect) noexcept override {
+      frame->effect_ = std::move(effect);
+      frame->queue_publication();
+    }
+    void finish(ix::Receipt receipt) noexcept override {
+      frame->physical_ = std::move(receipt);
+      frame->queue_publication();
+    }
+  };
+  static void publish(uv_work_t* request) noexcept {
+    auto* self = static_cast<Awaitable*>(request->data);
+    auto now = stamp();
+    if(!now) {
+      self->result_.reset();
+      return;
+    }
+    auto batch = std::move(*self->result_->result.next);
+    auto receipt = self->effect_ ? self->effect_->apply() : std::move(*self->physical_);
+    self->effect_.reset();
+    self->result_->result = runner::publish(std::move(batch), std::move(receipt), std::move(*now));
+    OPENSSL_thread_stop();
+  }
+  void queue_publication() noexcept {
+    publish_.data = this;
+    auto code = uv_queue_work(job_->loop, &publish_, publish, joined);
+    if(code) joined(&publish_, code);
+  }
   static void work(uv_work_t* request) noexcept {
     auto* self = static_cast<Awaitable*>(request->data);
-    self->result_.emplace(execute(std::move(self->job_->command)));
+    self->result_.emplace(execute(std::move(self->job_->command), self->dispatch_));
     // The actual physical provider may use Python SSL on the libuv
     // pool thread. Retire thread-local crypto state before the join.
     OPENSSL_thread_stop();
   }
   static void joined(uv_work_t* request, int status) noexcept {
     auto* self = static_cast<Awaitable*>(request->data);
+    if(!status && self->dispatch_ && self->result_ && self->result_->result.next) {
+      auto transport = std::move(self->dispatch_);
+      return transport->start(*self->job_->loop, std::make_unique<Resume>(lease::access::make_rw(*self)));
+    }
     self->job_.reset();
     if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
     else self->resume(async_result_type(flux_foundry::error_tag, WorkError{status ? status : UV_EIO}));

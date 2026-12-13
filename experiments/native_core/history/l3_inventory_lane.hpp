@@ -133,9 +133,9 @@ public:
         else {
           job.refresh->provider = binding.provider;
           auto reply = std::make_unique<Completion>(lease::access::make_rw(receipts_), ticket, std::move(job.directory), std::move(binding));
-          if(auto dispatch = job.operation->detach()) {
+          if(auto dispatch = job.operation->detach(*job.refresh)) {
             job.operation.reset();
-            return dispatch->start(loop_, std::move(*job.refresh), std::move(reply));
+            return dispatch->start(loop_, std::move(reply));
           }
           auto receipt = job.operation->invoke(std::move(*job.refresh));
           job.operation.reset();

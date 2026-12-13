@@ -3,8 +3,10 @@
 namespace pal::native_v1::bootstrap {
 namespace refresh = memory::index_refresh;
 struct RefreshImage {
+  virtual std::unique_ptr<RefreshImage> pin(std::string) const noexcept = 0;
+  virtual refresh::Receipt describe() const noexcept = 0;
   virtual RefreshPlan prepare(refresh::Request) noexcept = 0;
-  virtual refresh::Receipt apply(RefreshBatch, RefreshVectors, std::string) noexcept = 0;
+  virtual refresh::Receipt apply(RefreshBatch, RefreshVectors, std::string, bool) noexcept = 0;
   virtual ReviewEmbeddingConfiguration settings() const = 0;
   virtual ~RefreshImage() = default;
 };
@@ -96,11 +98,18 @@ struct IndexDispatch final : refresh::Dispatch {
       return "Unknown Status";
     }
   }
-  struct Resume final : memory::ollama::RouteReply {
+  struct Publication final : refresh::Publication {
     std::unique_ptr<RefreshImage> image;
+    RefreshBatch batch;
+    bool migration;
+    RefreshVectors vectors;
+    std::string error;
+    refresh::Receipt apply() noexcept override { return image->apply(std::move(batch), std::move(vectors), std::move(error), migration); }
+  };
+  struct Resume final : memory::ollama::RouteReply {
+    std::unique_ptr<Publication> effect;
     std::unique_ptr<refresh::Reply> reply;
     std::unique_ptr<http::Pool> pool;
-    RefreshBatch batch;
     void finish(memory::ollama::PoolAccess access, memory::ollama::Delivery response) noexcept override {
       access->shutdown();
       auto error = ollama_query::reason(response.result);
@@ -112,21 +121,32 @@ struct IndexDispatch final : refresh::Dispatch {
       }
       auto* rows = std::get_if<RefreshVectors>(&response.result);
       if(!rows && error.empty()) error = "Invalid index embedding receipt";
-      auto receipt = image->apply(std::move(batch), rows ? std::move(*rows) : RefreshVectors{}, std::move(error));
-      image.reset();
-      reply->finish(std::move(receipt));
+      if(rows) effect->vectors = std::move(*rows);
+      effect->error = std::move(error);
+      reply->publish(std::move(effect));
     }
   };
-  explicit IndexDispatch(std::unique_ptr<RefreshImage> source) : image(std::move(source)) {}
-  void start(uv_loop_s& loop, refresh::Request request, std::unique_ptr<refresh::Reply> reply) noexcept override {
+  RefreshPlan prepared;
+  bool migration;
+  IndexDispatch(std::unique_ptr<RefreshImage> source, refresh::Request request, bool swap) : image(std::move(source)), migration(swap) {
+    if(image) prepared = image->prepare(std::move(request));
+    else prepared = refresh::Receipt{refresh::Code::refused, {}, {}, "Index image retired"};
+  }
+  void start(uv_loop_s& loop, std::unique_ptr<refresh::Reply> reply) noexcept override {
     auto finish = [&](refresh::Receipt receipt) {
       image.reset();
       reply->finish(std::move(receipt));
     };
-    auto prepared = image->prepare(std::move(request));
+
     if(auto* terminal = std::get_if<refresh::Receipt>(&prepared)) return finish(std::move(*terminal));
     auto batch = std::get<RefreshBatch>(std::move(prepared));
-    if(batch.rows.empty()) return finish(image->apply(std::move(batch), {}, {}));
+    auto effect = std::make_unique<Publication>();
+    effect->migration = migration;
+    if(batch.rows.empty()) {
+      effect->batch = std::move(batch);
+      effect->image = std::move(image);
+      return reply->publish(std::move(effect));
+    }
     auto plan = ollama_query::plan_for(image->settings());
     auto* routes = std::get_if<memory::ollama::Routes>(&plan);
     if(!routes) return finish({refresh::Code::refused, {}, {}, "Memory index refresh embedding configuration unavailable."});
@@ -134,24 +154,30 @@ struct IndexDispatch final : refresh::Dispatch {
     if(!initialized) return finish({refresh::Code::refused, {}, {}, "Memory index transport unavailable."});
     auto resume = std::make_unique<Resume>();
     resume->pool = std::move(initialized.pool);
-    resume->image = std::move(image);
+    effect->image = std::move(image);
     resume->reply = std::move(reply);
     std::vector<std::string> texts;
     texts.reserve(batch.rows.size());
     for(auto& row : batch.rows) texts.push_back(std::move(row.text));
-    resume->batch = std::move(batch);
+    effect->batch = std::move(batch);
+    resume->effect = std::move(effect);
     auto access = lease::access::make_rw(*resume->pool);
     memory::ollama::submit(std::move(access), std::move(*routes), std::move(texts), {}, 0, std::move(resume));
   }
 };
 struct MountedIndex final : refresh::Operation {
   refresh::Binding target;
-  std::unique_ptr<IndexDispatch> work;
-  MountedIndex(refresh::Binding value, std::unique_ptr<RefreshImage> image)
-      : target(std::move(value)), work(std::make_unique<IndexDispatch>(std::move(image))) {}
+  std::unique_ptr<RefreshImage> image;
+  std::string path;
+  MountedIndex(refresh::Binding value, std::unique_ptr<RefreshImage> source, std::string location = {})
+      : target(std::move(value)), image(std::move(source)), path(std::move(location)) {}
   refresh::Binding binding() const noexcept override { return target; }
-  std::unique_ptr<refresh::Dispatch> detach() noexcept override { return std::move(work); }
-  refresh::Receipt invoke(refresh::Request) noexcept override {
+  std::unique_ptr<refresh::Dispatch> detach(refresh::Request request) noexcept override {
+    if(path.empty()) return std::make_unique<IndexDispatch>(std::move(image), std::move(request), false);
+    return std::make_unique<IndexDispatch>(image->pin(path), std::move(request), true);
+  }
+  refresh::Receipt invoke(refresh::Request request) noexcept override {
+    if(!path.empty() && request.provider == target.provider && !request.limit && request.retry_failed) return image->describe();
     return {refresh::Code::refused, target.provider, {}, "Native index refresh requires its storage lane."};
   }
 };
