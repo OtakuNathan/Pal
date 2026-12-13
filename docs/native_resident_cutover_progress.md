@@ -24997,3 +24997,18 @@ rename and recall text remain. This is directory coverage only. Secondary
 socket control still needs to be separated from recovery protection.
 The independent comparison verifies discovery for endpoint management,
 not every lifecycle result presentation. No deployment.
+
+### Auxiliary socket controls
+
+The installed graph now distinguishes the recovery binding from auxiliary
+local sockets. iso348 matched installed build IDs. Two actual local sockets
+exercised busy restart refusal, fresh restart, disable, enable, detach,
+cold reattach, cold enable and rejection of input during disable. All
+28 channel integration and independent comparison tests, four configured
+dialogue cases and 12 focused native CTests passed. Local Hub Memcheck
+reported zero lost bytes and no errors. The pinned Jacquard ingress
+relation matched. TLC passed DialogueIngressPhase, DialogueIngressSafety,
+LocalHumanSocketSafety and check_channel_hub.py including expected mutant
+counterexamples. The physical admission guards remain runtime obligations.
+The directory gap remains endpoint authentication plus four memory actions.
+No deployment.

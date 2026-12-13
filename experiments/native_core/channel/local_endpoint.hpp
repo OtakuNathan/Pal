@@ -10,6 +10,9 @@ namespace pal::native_v1::channel {
 struct LocalSocketDeclaration {
   std::string root, endpoint, binding;
   std::uint64_t unmounted{};
+  bool accepts = true, detached = false;
+  [[nodiscard]] bool opens() const noexcept { return accepts && !detached; }
+  [[nodiscard]] bool recovery() const { return binding == root + "/pal.sock"; }
 };
 // Socket leaf paths remain inside the same private user-owned root.
 inline bool local_binding(std::string_view root, std::string_view binding) noexcept {

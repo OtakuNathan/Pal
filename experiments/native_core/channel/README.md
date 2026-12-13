@@ -542,3 +542,15 @@ first and restore the runtime preference on a failed write. Diagnostics
 identify uncertain compensation. The built-in discard sink can acquire
 a durable row on its first explicit mutation. Inspection and ordinary
 startup leave the implicit default unmaterialized.
+
+### Recovery and auxiliary sockets
+
+Recovery protection follows the exact runtime-root pal.sock binding.
+A differently named socket in the same private root can be managed
+independently. An idle listener keeps its instance while disabled and
+refuses new peers. Enabling drains queued connections under the fence
+before accepting new input. Withdrawal refuses a live peer. A restart
+joins the old listener, releases its observation Lease and allocates a
+new route prefix. Disabled and detached auxiliary declarations survive
+cold selection without binding a socket. The ready event includes only
+active listeners.

@@ -702,3 +702,74 @@ def test_channel_reactivation_reads_committed_preferences(plugin_inspector):
         (root / "reject").unlink()
         result = change("second", "attach")
         assert json.loads(result)["attached"], result
+
+
+def test_native_auxiliary_socket_control_preserves_recovery(plugin_inspector):
+    import socket
+
+    from pal.channel.endpoints.socket_protocol import pack_socket_message
+
+    root, url, invoke, requests = plugin_inspector
+    auxiliary = root / "aux.sock"
+
+    def configure(root, conn):
+        conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     ("aux", "socket", str(auxiliary), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None))
+
+    def change(operation, name="aux"):
+        result = invoke("manage_channel_endpoint", name=name, operation=operation)
+        return json.loads(result)
+
+    def stored():
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            return conn.execute("SELECT enabled, detached_at IS NULL FROM channel_endpoints WHERE endpoint_id='aux'").fetchone()
+
+    def check_both():
+        for path in (root / "pal.sock", auxiliary):
+            frames = _send_socket_turn(path, "test connection", "private-" + path.stem)
+            assert "Checked." in str(frames), frames
+
+    with installed_services(root, url, "checklist", management=True, channel_fixture=configure):
+        check_both()
+        for op in ("detach", "disable"):
+            assert change(op, "fixture-socket")["reason"] == "recovery_socket_control_channel"
+        assert not change("attach")["changed"]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as held:
+            held.settimeout(3)
+            held.connect(str(auxiliary))
+            held.sendall(pack_socket_message({"type": "user_message", "text": "hold a peer",
+                                              "request_id": "held", "attachments": []}))
+            assert held.recv(1)
+            refused = change("restart")
+            assert refused["error_code"] == "channel_transition_failed" and "busy" in refused["diagnostic"]
+            assert stored() == (1, 1)
+        check_both()
+        assert change("restart")["changed"]
+        check_both()
+        assert not change("disable")["enabled"]
+        assert stored() == (0, 1)
+        assert not json.loads(invoke("inspect_channel_endpoint", name="aux"))["enabled"]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(3)
+            peer.connect(str(auxiliary))
+            try:
+                peer.sendall(pack_socket_message({"type": "user_message", "text": "never-replay-this",
+                                                  "request_id": "while-disabled", "attachments": []}))
+                assert peer.recv(1) == b""
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        assert change("enable")["enabled"]
+        check_both()
+        assert "never-replay-this" not in json.dumps(requests)
+        assert not change("detach")["attached"]
+        assert not auxiliary.exists() and stored() == (1, 0)
+    with installed_services(root, url, restart=True):
+        assert not auxiliary.exists()
+        assert change("attach")["attached"]
+        assert stored() == (1, 1)
+        check_both()
+        assert not change("disable")["enabled"]
+    with installed_services(root, url, restart=True):
+        assert not auxiliary.exists()
+        assert change("enable")["enabled"]
+        check_both()

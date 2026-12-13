@@ -460,6 +460,7 @@ class LocalFramedSocket {
   std::string path_;
   struct stat bound_{};
   std::array<std::unique_ptr<Peer>, max_peers> peers_{}, retiring_{};
+  bool fenced_ = false;
   std::function<void()> close_wake_;
   bool close_ok_ = true;
   std::size_t cursor_ = 0;
@@ -529,6 +530,12 @@ class LocalFramedSocket {
         move<E::Resume>();
         arm();
         return;
+      }
+      // Refuse connections while disabled. A request sent during the fence
+      // must never be replayed on a later enable.
+      if(fenced_) {
+        if(::close(fd)) cleanup_ok_ = false;
+        continue;
       }
       if(!configure_socket(fd)) {
         if(::close(fd)) cleanup_ok_ = false;
@@ -645,6 +652,20 @@ public:
   }
   bool output_pending() const noexcept {
     return std::ranges::any_of(peers_, [](auto const& peer) { return peer && peer->outbox.pending(); });
+  }
+  IngressFence fence(bool pause) noexcept {
+    if(phase_.state() != S::Reading && phase_.state() != S::Paused) return IngressFence::failed;
+    if(pause && (reserved() || output_pending() || std::ranges::any_of(peers_, [](auto const& peer) { return bool(peer); }))) return IngressFence::busy;
+    if(!pause && fenced_) {
+      if(phase_.state() == S::Reading) {
+        if(uv_poll_stop(&poll_)) return IngressFence::failed;
+        move<E::Pause>();
+      }
+      accept_ready();
+      if(phase_.state() != S::Reading) return phase_.state() == S::Paused ? IngressFence::busy : IngressFence::failed;
+    }
+    fenced_ = pause;
+    return IngressFence::ready;
   }
   channel::SocketObservation observe() const {
     auto reading = phase_.state() == S::Reading || phase_.state() == S::Paused;
@@ -1103,6 +1124,7 @@ public:
   bool start(std::string root, std::optional<std::string> binding) noexcept override { return transport_.start(std::move(root), std::move(binding)); }
   bool interaction_capable() const noexcept override { return true; }
   bool ready() const noexcept override { return transport_.ready(); }
+  IngressFence fence(bool pause) noexcept override { return transport_.fence(pause); }
   bool reserved() const noexcept override { return transport_.reserved(); }
   std::size_t buffered_messages() const noexcept override { return transport_.buffered_messages(); }
   std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port, std::size_t credits) noexcept override {
@@ -1199,7 +1221,16 @@ class LocalHumanSocket::Impl {
       return true;
     }
     std::string kind;
-    std::optional<channel::ExternalChannelDeclaration> declaration;
+    struct Binding {
+      std::string endpoint, provider;
+      bool accepts, detached;
+      std::variant<channel::ExternalChannelDeclaration, channel::LocalSocketDeclaration> source;
+      explicit Binding(channel::ExternalChannelDeclaration value)
+          : endpoint(value.endpoint), provider(value.provider), accepts(value.accepts), detached(value.detached), source(std::move(value)) {}
+      explicit Binding(channel::LocalSocketDeclaration value)
+          : endpoint(value.endpoint), provider("socket"), accepts(value.accepts), detached(value.detached), source(std::move(value)) {}
+    };
+    std::optional<Binding> declaration;
     std::uint64_t route_slot = 0;
     Slot(std::unique_ptr<HumanPhysicalTransport> value, std::string channel_kind) : transport(std::move(value)), kind(std::move(channel_kind)) {}
     [[nodiscard]] channel::HubReceipt lifecycle(Directory const& directory) const noexcept { return hub.lifecycle(directory); }
@@ -1313,12 +1344,22 @@ class LocalHumanSocket::Impl {
   }
   [[nodiscard]] std::optional<LocalHubFailure> add_socket(std::string root, std::optional<channel::LocalSocketDeclaration> configured) {
     auto binding = configured ? std::optional<std::string>(configured->binding) : std::nullopt;
-    auto identity = configured ? channel::HubIdentity{std::move(configured->endpoint), "socket", "socket", std::move(configured->binding)}
+    auto identity = configured ? channel::HubIdentity{configured->endpoint, "socket", "socket", configured->binding}
                                : channel::HubIdentity{"pal:local-human", "local-socket", "local", "pal.sock"};
+    if(configured && !configured->opens()) {
+      auto slot = std::make_unique<Slot>(nullptr, identity.kind);
+      slot->route_slot = slots_.size();
+      slot->declaration.emplace(std::move(*configured));
+      slots_.push_back(std::move(slot));
+      auto& hub = slots_.back()->hub;
+      if(auto fault = hub.begin(directory_, std::move(identity), true)) return fault;
+      return hub.detach(directory_, true);
+    }
     auto socket = std::make_unique<SocketHumanTransport>(loop_, slots_.size());
     auto reader = lease::access::make_ro(std::as_const(*socket));
     if(auto error = add(std::move(root), std::move(identity), std::move(binding), std::move(socket))) return error;
     slots_.back()->socket_reader.emplace(std::move(reader));
+    if(configured) slots_.back()->declaration.emplace(std::move(*configured));
     return {};
   }
 
@@ -1519,15 +1560,30 @@ public:
       auto& slot = *slots_[index];
       if(!change.single && (slot.declaration->detached || !slot.declaration->accepts)) continue;
       auto prefix = next_route_slot_++;
-      auto candidate = external_factory_->port->create(*loop_, *slot.declaration, prefix << human_scope_bits);
+      std::unique_ptr<HumanPhysicalTransport> candidate;
+      decltype(slot.socket_reader) reader;
+      std::optional<std::string> binding;
+      if(auto* listener = std::get_if<channel::LocalSocketDeclaration>(&slot.declaration->source)) {
+        binding = listener->binding;
+        auto socket = std::make_unique<SocketHumanTransport>(loop_, prefix);
+        reader.emplace(lease::access::make_ro(std::as_const(*socket)));
+        candidate = std::move(socket);
+      } else {
+        auto external = std::get<channel::ExternalChannelDeclaration>(slot.declaration->source);
+        external.enabled = true;
+        external.accepts = change.enabling || slot.declaration->accepts;
+        external.detached = false;
+        candidate = external_factory_->port->create(*loop_, std::move(external), prefix << human_scope_bits);
+      }
       if(!candidate || slot.hub.reconnect(directory_)) {
         change.failure = "Channel provider mount refused";
         break;
       }
       slot.route_slot = prefix;
+      if(reader) slot.socket_reader.emplace(std::move(*reader));
       slot.transport = std::move(candidate);
       slot.transport->close_wakeup(close_wake_);
-      if(!slot.transport->start(provider_root_, {})) {
+      if(!slot.transport->start(provider_root_, std::move(binding))) {
         (void)slot.hub.setup_failed(directory_, true);
         change.failure = "Channel provider startup failed";
         break;
@@ -1556,6 +1612,7 @@ public:
       auto result = slot.transport->finish_close();
       if(!result) return false;
       if(slot.hub.detach(directory_, *result && slot.credits.empty())) cleanup_failed_.insert(change.id);
+      slot.socket_reader.reset();
       slot.transport.reset();
     }
     auto& factory = external_factory_->port;
@@ -1606,7 +1663,7 @@ public:
     }
     std::vector<std::size_t> members;
     for(std::size_t i = 0; i < slots_.size(); ++i)
-      if(slots_[i]->declaration && slots_[i]->declaration->provider == id) members.push_back(i);
+      if(slots_[i]->declaration && slots_[i]->kind != "socket" && slots_[i]->declaration->provider == id) members.push_back(i);
     if(changing_ || !admitted() || members.empty() || !external_factory_ || !external_factory_->port)
       return done({false, false, false, false, 0, "Channel provider unavailable"});
     auto revision = revisions_.try_emplace(id, 1).first->second;
@@ -1649,11 +1706,13 @@ public:
       sink.detached = !attach;
       return done({true, changed, active, attach, 0, {}, sink.accepts});
     }
-    if(!external_factory_ || !external_factory_->port) return done({false, false, false, false, 0, "Channel provider unavailable"});
     auto it = std::ranges::find_if(slots_, [&](auto const& slot) { return slot->declaration && slot->declaration->endpoint == name; });
     if(it == slots_.end()) return done({false, false, false, false, 0, "Unknown physical endpoint"});
     auto& slot = **it;
     auto& declaration = *slot.declaration;
+    if(auto* listener = std::get_if<channel::LocalSocketDeclaration>(&declaration.source)) {
+      if(listener->recovery()) return done({false, false, false, bool(slot.transport), 0, "Recovery socket protected"});
+    } else if(!external_factory_ || !external_factory_->port) return done({false, false, false, false, 0, "Channel provider unavailable"});
     auto id = declaration.provider;
     auto revision = revisions_.try_emplace(id, 1).first->second;
     bool active = bool(slot.transport);
@@ -1844,6 +1903,12 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
     if(row.lifecycle.ticket) return {C::busy};
     bool attached = state.transport && state.state == channel::HubState::Attached;
     channel::EndpointObservation item{id.endpoint, id.provider, id.kind, attached, state.published};
+    if(id.kind == "socket") {
+      item.recovery = id.binding == impl_->provider_root_ + "/pal.sock";
+      auto slot = std::ranges::find_if(impl_->slots_, [&](auto const& candidate) { return candidate->hub.endpoint() == id.endpoint; });
+      if(slot == impl_->slots_.end() || !(*slot)->declaration) return {C::stale};
+      item.accepts = (*slot)->declaration->accepts;
+    }
     if(id.kind == "socket" || id.kind == "null") {
       item.paired = attached;
       if(id.kind == "null" && !impl_->sinks_.empty()) item.accepts = impl_->sinks_.front()->accepts;

@@ -64,7 +64,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
   std::set<std::string> bindings, disabled_providers;
   for(auto& row : rows) {
     const bool dormant = !row.enabled || row.detached;
-    if(dormant && !(row.kind == "null" && !sink.installed_version.empty()) &&
+    if(dormant && !(installed && row.kind == "socket") && !(row.kind == "null" && !sink.installed_version.empty()) &&
        (source != ExternalProviderSource::declared_manifest ||
         std::ranges::none_of(external, [&](auto const& item) { return item.kind == row.kind && item.module == "pal.channel.native_installed_provider"; })))
       continue;
@@ -171,7 +171,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
     if(row.kind == "null" && *binding.value != "/dev/null") return LocalSelectionFailure{C::binding};
     if((code = sqlite3_step(statement)) != SQLITE_DONE) return LocalSelectionFailure{C::storage, code};
     if((code = sqlite3_finalize(query.release())) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
-    if(row.kind == "socket") selected.sockets.push_back({root, std::move(row.id), std::move(*binding.value), 0});
+    if(row.kind == "socket") selected.sockets.push_back({root, std::move(row.id), std::move(*binding.value), 0, row.enabled, row.detached});
     else {
       sink.endpoint = std::move(row.id);
       sink.accepts = row.enabled;
@@ -184,7 +184,8 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
     if(!sink.enabled) ++selected.unmounted;
     selected.sinks.push_back(std::move(sink));
   }
-  if(selected.sockets.empty() && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::opens)) return LocalSelectionFailure{C::missing};
+  if(std::ranges::none_of(selected.sockets, &LocalSocketDeclaration::opens) && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::opens))
+    return LocalSelectionFailure{C::missing};
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
   auto* closing = db.release();
   if((code = sqlite3_close(closing)) != SQLITE_OK) {

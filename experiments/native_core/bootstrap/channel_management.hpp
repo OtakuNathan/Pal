@@ -92,9 +92,9 @@ struct Operation {
     auto row = std::ranges::find(view.rows, name, &channel::EndpointObservation::id);
     if(row == view.rows.end()) return reject("channel_not_found");
     kind = row->kind;
-    if(kind == "socket") {
+    if(row->recovery) {
       if(row->attached && (action == A::attach || action == A::enable)) return success({true, false, false, true, 0, {}});
-      if(kind == "socket" && (action == A::detach || action == A::disable)) return reject("recovery_socket_control_channel");
+      if(action == A::detach || action == A::disable) return reject("recovery_socket_control_channel");
       return reject("endpoint_operation_unsupported");
     }
     if(action == A::enable || (action == A::attach && !row->attached)) return activate();

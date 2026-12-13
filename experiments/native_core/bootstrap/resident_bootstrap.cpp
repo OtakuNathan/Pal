@@ -1699,11 +1699,13 @@ public:
       declarations.sockets.push_back(std::get<channel::LocalSocketDeclaration>(std::move(configured)));
     }
     auto active_provider = std::ranges::find_if(declarations.external, &channel::ExternalChannelDeclaration::opens);
-    if(declarations.sockets.empty() && active_provider == declarations.external.end()) return false;
-    auto channel_id = declarations.sockets.empty() ? active_provider->endpoint : declarations.sockets.front().endpoint;
+    auto active_socket = std::ranges::find_if(declarations.sockets, &channel::LocalSocketDeclaration::opens);
+    if(active_socket == declarations.sockets.end() && active_provider == declarations.external.end()) return false;
+    auto channel_id = active_socket == declarations.sockets.end() ? active_provider->endpoint : active_socket->endpoint;
     auto unmounted = declarations.unmounted + (declarations.sockets.empty() ? 0 : declarations.sockets.front().unmounted);
     std::vector<std::string> channel_ids, sink_ids;
-    for(auto const& declaration : declarations.sockets) channel_ids.push_back(declaration.endpoint);
+    for(auto const& declaration : declarations.sockets)
+      if(declaration.opens()) channel_ids.push_back(declaration.endpoint);
     for(auto const& declaration : declarations.sinks) {
       if(!declaration.opens()) continue;
       channel_ids.push_back(declaration.endpoint);
