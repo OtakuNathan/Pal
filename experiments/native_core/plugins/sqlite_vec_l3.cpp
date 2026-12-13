@@ -1,3 +1,6 @@
+#include "sqlite_space.hpp"
+#include "sqlite_mutation.hpp"
+#include "../history/generation_retention.hpp"
 #include "sqlite_refresh.hpp"
 #include "../bootstrap/review_image.hpp"
 #include "sqlite_vectors.hpp"
@@ -215,12 +218,36 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
   if(proof.code != ReviewBindingCode::complete || !proof.ready || !reply) return refused;
   return std::move(*reply);
 }
+// Claim only a proven empty space. A crash between the two stores can
+// resume the catalogue claim without replacing existing vector provenance.
+bool ensure_space(ReviewProviderSelection input, memory::vectors::Identity const& id) noexcept {
+  auto before = space_for(input, id);
+  if(!before) return false;
+  if(before->available) return true;
+  bool claim = false;
+  auto proof = inspect(
+      input,
+      [&](sqlite3* data) {
+        auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
+        auto* catalog = std::get_if<sqlite::Database>(&opened);
+        if(!catalog || !memory::indexing::verify(data, catalog->get(), input, id)) return false;
+        return memory::changes::seed_space(data, catalog->get(), input, id, claim) && !db::close_read(std::move(*catalog));
+      },
+      true);
+  if(!proof.ready) return false;
+  if(claim) {
+    auto result = memory::metadata::claim(input.root, input.generation, input.provider, memory::indexing::profile(id).dump());
+    if(result.stage != memory::metadata::Stage::complete || result.cleanup || !result.present) return false;
+  }
+  auto after = space_for(input, id);
+  return after && after->available;
+}
 namespace ix = memory::index_refresh;
 RefreshPlan prepare(ReviewProviderSelection input, ix::Request request) noexcept {
   ix::Receipt refused{ix::Code::refused, input.provider, {}, "Memory index refresh storage or embedding profile unavailable."};
   if(request.provider != input.provider || request.limit < 1 || request.limit > 10000 || input.generation.empty()) return refused;
   auto id = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
-  if(!id) return refused;
+  if(!id || !ensure_space(input, *id)) return refused;
   RefreshBatch batch{std::move(request), {}, 0};
   auto proof = inspect(input, [&](sqlite3* data) {
     auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
@@ -258,6 +285,82 @@ ix::Receipt apply(ReviewProviderSelection input, RefreshBatch batch, RefreshVect
     return {ix::Code::unconfirmed, input.provider, {}, "Memory index refresh outcome unconfirmed; inspect provider before retrying."};
   return {ix::Code::completed, input.provider, summary->dump(), {}};
 }
-constexpr ReviewImageV1 image{sizeof(ReviewImageV1), describe, prepare, apply, embedding_input, binding, search, exact};
+namespace change = memory::changes;
+namespace mut = memory::mutation;
+bool clean_runs(std::string root) noexcept {
+  Descriptor base(::open(root.c_str(), directory_flags));
+  Descriptor memory_dir(::openat(base.get(), "memory", directory_flags));
+  if(!memory_dir.valid()) return false;
+  for(auto name : {"runs", "dry_runs"}) {
+    Descriptor directory(::openat(memory_dir.get(), name, directory_flags));
+    if(!directory.valid()) {
+      if(errno == ENOENT) continue;
+      return false;
+    }
+    struct stat info{};
+    bool changed = false;
+    if(::fstat(directory.get(), &info) || !db::same_entry(memory_dir.get(), name, directory.get()) ||
+       memory::retention::detail::remove_contents(directory.get(), info.st_dev, false, changed) || !db::same_entry(memory_dir.get(), name, directory.get()) ||
+       ::unlinkat(memory_dir.get(), name, AT_REMOVEDIR) || directory.close())
+      return false;
+  }
+  return !memory_dir.close() && !base.close();
+}
+mut::Reply mutate(ReviewProviderSelection input, mut::Request request, ArchiveTokenizer tokenizer) noexcept {
+  mut::Reply refused{mut::Evidence::not_started, input.provider, {}, {}, {}, {}};
+  mut::Reply unknown{mut::Evidence::unconfirmed, input.provider, {}, {}, {}, {}};
+  if(request.provider != input.provider || input.generation.empty()) return refused;
+  auto id = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
+  if(!id) return refused;
+  auto value = ir::Json::parse(request.payload, nullptr, false);
+  if(value.is_discarded() || ir::validate_wire_json(value)) return refused;
+  bool check = request.action == mut::Action::check_forget;
+  bool purge = request.action == mut::Action::purge;
+  bool update = request.action == mut::Action::correct;
+  if(check) {
+    if(!value.is_string() || value == "") return refused;
+  } else if(purge) {
+    if(!value.is_array() || value.empty()) return refused;
+  } else {
+    if(!update && request.action != mut::Action::commit) return refused;
+    auto dto = change::request(std::move(value), update);
+    if(!dto || !(*dto)["mutation_id"].is_string() || (*dto)["mutation_id"] == "") return refused;
+    value = std::move(*dto);
+  }
+  if(!ensure_space(input, *id)) return refused;
+  std::optional<mut::Reply> result;
+  bool entered = false;
+  auto proof = inspect(
+      input,
+      [&](sqlite3* data) {
+        auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue, observation_ms);
+        auto* catalog = std::get_if<sqlite::Database>(&opened);
+        if(!catalog) return false;
+        auto space = memory::indexing::verify(data, catalog->get(), input, *id);
+        if(!space || !space->available) return false;
+        if(check) result = change::result("ready", value.get<std::string>());
+        else if(purge) {
+          for(auto& item : value) {
+            if(!item.is_string()) return false;
+            auto deleted =
+                memory::documents::one(catalog->get(), "SELECT 'true' FROM deleted_memories WHERE document_id=?1", item.get_ref<std::string const&>());
+            if(!deleted || deleted->is_null()) return false;
+          }
+          entered = true;
+          for(auto& item : value)
+            if(!change::erase(data, item.get<std::string>())) return false;
+          result = change::result("ok", {}, {{"deleted", true}});
+        } else {
+          entered = true;
+          result = change::write(data, catalog->get(), input.generation, *id, std::move(value), std::move(tokenizer), update);
+        }
+        return result && !db::close_read(std::move(*catalog));
+      },
+      true);
+  if(!proof.ready || !result) return entered ? unknown : refused;
+  if(purge && !clean_runs(input.root)) return {mut::Evidence::applied, input.provider, {}, {}, {}, {}};
+  return std::move(*result);
+}
+constexpr ReviewImageV1 image{sizeof(ReviewImageV1), mutate, describe, prepare, apply, embedding_input, binding, search, exact};
 }
 extern "C" __attribute__((visibility("default"))) pal::native_v1::bootstrap::ReviewImageV1 const* pal_review_image_v1() noexcept { return &image; }

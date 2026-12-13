@@ -1879,7 +1879,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                     ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_BINARY_DIR}/generated)
                 target_compile_definitions(sqlite_vec_l3 PRIVATE JSON_NOEXCEPTION)
                 target_compile_options(sqlite_vec_l3 PRIVATE -fno-exceptions $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
-                target_link_libraries(sqlite_vec_l3 PRIVATE SQLite::SQLite3 OpenSSL::Crypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+                target_link_libraries(sqlite_vec_l3 PRIVATE pal_native_legacy_display SQLite::SQLite3 OpenSSL::Crypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
                 add_library(pal_native_python_channel_image MODULE bootstrap/python_human_queue_image.cpp)
                 target_link_libraries(pal_native_python_channel_image PRIVATE pal_native_python_human_queue)
                 # The Portal language backend reports checked conversion failures.

@@ -104,3 +104,74 @@ print(json.dumps(cases))
         actual, evidence = map(json.loads, result.stdout.splitlines())
         assert evidence == metadata, (args, evidence, metadata)
         assert actual == hits, (args, actual, hits)
+
+
+def test_native_mutation_legacy_round_trip(tmp_path):
+    from pal.shared.text_search import archive_terms_facet
+    root = tmp_path / "private"
+    root.mkdir()
+    image = _build() / "sqlite_vec_l3.so"
+    binary = tmp_path / "writer"
+    core = Path(__file__).resolve().parents[3] / "experiments/native_core"
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-fno-exceptions", "-I", core / "bootstrap",
+                    Path(__file__).with_name("sqlite_review_image_driver.cpp"), "-ldl", "-o", binary], check=True)
+    dto = dict(kind="fact", mutation_id="id1", title="Title", summary="body", topics=["Foo  bar", "foo bar"],
+               payload={"nested": {"second": 4, "first": True}})
+    setup = SEED.split("for name in")[0]
+    legacy = _legacy(root, setup + """
+from dataclasses import asdict
+print(json.dumps(asdict(provider.commit(L3CommitRequest(**json.load(sys.stdin))))))
+provider.close()
+""", dto)
+    dbpath = root / "memory/generations/initial/memory.sqlite3"
+
+    def run(dto, operation="remember", tokens="", code=0):
+        out = subprocess.run([binary, image, root, "initial", "--mutate", operation, json.dumps(dto), ""],
+                             timeout=10, input=tokens, text=True, capture_output=True)
+        assert out.returncode == code, (out.stdout, out.stderr)
+        if not code:
+            status, ref, hit, meta = out.stdout.splitlines()[-4:]
+            return status, ref, json.loads(hit), json.loads(meta)
+
+    assert run(dto) == ("ok", legacy["document_id"], legacy["hit"], {"replayed": True})
+    assert run(dict(dto, title="other"))[0] == "conflict"
+    assert run(dict(dto, mutation_id="id2"))[1] == legacy["document_id"]
+    case = dict(kind="case", title="记录", summary="新的记录", situation_text="when", task_text="task",
+                action_text="act", result_text="done", mutation_id="id3", payload={"event_id": "a"})
+    tokens = archive_terms_facet(json.dumps(["记录", "新的记录", "新的记录"]))
+    run(case, tokens="invalid", code=8)
+    with closing(sqlite3.connect(dbpath)) as db:
+        assert not db.execute("SELECT 1 FROM memory_cases").fetchone()
+        assert not db.execute("SELECT 1 FROM memory_mutations WHERE mutation_id='id3'").fetchone()
+    status, ref, hit, meta = run(case, tokens=tokens)
+    assert status == "ok" and meta == {"index_status": "pending"}
+    assert run(dict(case, mutation_id="id4"), tokens=tokens)[1] == ref
+    unbound = dict(case, payload={}, mutation_id="id5")
+    assert run(unbound, tokens=tokens)[1] != run(dict(unbound, mutation_id="id6"), tokens=tokens)[1]
+    replay = _legacy(root, setup.replace("storage.create_initial()", "") + """
+from dataclasses import asdict
+print(json.dumps(asdict(provider.commit(L3CommitRequest(**json.load(sys.stdin))))))
+provider.close()
+""", case)
+    assert replay["metadata"] == {"replayed": True} and replay["hit"] == hit
+    patch = dict(document_id=ref, mutation_id="id7", summary="replaced", search_text="replaced")
+    status, replacement, _, _ = run(patch, "update", archive_terms_facet(json.dumps(["记录"])))
+    assert status == "ok" and replacement != ref
+    assert run(patch, "update")[3] == {"replayed": True}
+    assert run(dict(patch, mutation_id="id8"), "update")[3] == {"successors": [replacement]}
+    with closing(sqlite3.connect(dbpath)) as db:
+        revision = json.loads(db.execute("SELECT document_json FROM memory_revisions WHERE document_id=?", (ref,)).fetchone()[0])
+        assert revision.pop("original_index")[0]["metadata"]["document_id"] == ref
+        assert revision == hit
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _legacy(empty, SEED.split("provider = SQLiteVecL3Plugin")[0] + 'print("true")', {})
+    root = empty
+    assert run(dto)[0] == "ok"
+    with closing(sqlite3.connect(empty / "memory/archive.sqlite3")) as catalog:
+        profile = json.loads(catalog.execute("SELECT profile_json FROM generation_bindings").fetchone()[0])
+        assert profile["model_name"] == "bge-m3"
+    with closing(sqlite3.connect(empty / "memory/generations/initial/memory.sqlite3")) as db, db:
+        assert json.loads(db.execute("SELECT profile_json FROM memory_embedding_space").fetchone()[0]) == profile
+        db.execute("DELETE FROM memory_embedding_space")
+    run(dict(dto, mutation_id="orphan"), code=8)
