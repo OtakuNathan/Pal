@@ -29,6 +29,7 @@ SUMMARY = re.compile(r"(\d+) ([a-z]+)")
 COUNTED = ("passed", "failed", "error", "errors", "skipped", "xfailed", "xpassed", "deselected")
 # Test drivers keyed by the environment variable their fixtures read.
 DRIVERS = (
+    ("PAL_NATIVE_IR_DRIVER", "native_ir_driver"),
     ("PAL_NATIVE_WS_DRIVER", "native_ws_port_driver"),
     ("PAL_NATIVE_WS_BRIDGE_DRIVER", "native_ws_bridge_driver"),
     ("PAL_NATIVE_WS_PHASE_DRIVER", "native_ws_phase_driver"),
@@ -59,6 +60,14 @@ def dependent_tests() -> list[Path]:
     ]
 
 
+def add_driver_defaults(env: dict[str, str], direct_dir: Path) -> None:
+    """Expose available test executables without replacing an explicit selection."""
+    for variable, executable in DRIVERS:
+        path = direct_dir / executable
+        if path.is_file():
+            env.setdefault(variable, str(path.absolute()))
+
+
 def environment(live_dir: Path, direct_dir: Path, legacy_root: Path | None,
                incompatible_image_root: Path | None = None) -> dict[str, str]:
     live_dir, direct_dir = live_dir.resolve(), direct_dir.resolve()
@@ -81,9 +90,7 @@ def environment(live_dir: Path, direct_dir: Path, legacy_root: Path | None,
         env["PAL_NATIVE_CATALOGUE_LEGACY_ROOT"] = str(legacy_root.resolve())
         env["PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT"] = str(legacy_root.resolve())
         env["PAL_NATIVE_LEGACY_ORACLE_ROOT"] = str(legacy_root.resolve())
-    for variable, executable in DRIVERS:
-        if (direct_dir / executable).is_file():
-            env[variable] = str(direct_dir / executable)
+    add_driver_defaults(env, direct_dir)
     return env
 
 

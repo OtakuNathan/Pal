@@ -99,3 +99,35 @@ def test_extension_alone_does_not_admit_model_replacement_tests(tmp_path, capsys
     assert regression.main(["--live-dir", str(tmp_path), "--output", str(tmp_path / "report")]) == 2
     assert "cache_assembly" in capsys.readouterr().err
     assert not (tmp_path / "report").exists()
+
+
+def test_driver_defaults_preserve_explicit_selection_and_ignore_missing_files(tmp_path):
+    env = {"PAL_NATIVE_HTTP_DRIVER": "/custom/http"}
+    for name in ("native_http_port_driver", "native_ir_driver", "native_archive_redaction_driver"):
+        (tmp_path / name).touch()
+    regression.add_driver_defaults(env, tmp_path)
+    assert env == {
+        "PAL_NATIVE_HTTP_DRIVER": "/custom/http",
+        "PAL_NATIVE_IR_DRIVER": str(tmp_path / "native_ir_driver"),
+        "PAL_NATIVE_ARCHIVE_REDACTION_DRIVER": str(tmp_path / "native_archive_redaction_driver"),
+    }
+
+
+def test_batch_supplies_available_driver_to_pytest(tmp_path, monkeypatch):
+    from scripts import run_test_batch as batch
+
+    binary = tmp_path / "native_ir_driver"
+    binary.touch()
+    monkeypatch.setenv("PAL_NATIVE_MODEL_BUILD", str(tmp_path))
+    monkeypatch.delenv("PAL_NATIVE_IR_DRIVER", raising=False)
+    monkeypatch.setattr(batch.sys, "argv", ["run_test_batch.py", "core-a"])
+    seen = []
+
+    def capture(command, *, cwd, env, check):
+        seen.append(env["PAL_NATIVE_IR_DRIVER"])
+        return batch.subprocess.CompletedProcess(command, 7)
+
+    monkeypatch.setattr(batch.subprocess, "run", capture)
+    assert batch.main() == 7
+    assert seen == [str(binary)]
+    assert "PAL_NATIVE_IR_DRIVER" not in batch.os.environ

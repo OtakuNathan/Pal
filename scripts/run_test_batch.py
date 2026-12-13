@@ -4,9 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+
+if __package__:
+    from .run_portal_fixture_regression import add_driver_defaults
+else:
+    from run_portal_fixture_regression import add_driver_defaults
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +54,10 @@ def main() -> int:
         *pytest_args,
     ]
     print(f"Running {args.batch}: {len(selected)} test files", flush=True)
-    return subprocess.run(command, cwd=ROOT, check=False).returncode
+    env = os.environ.copy()
+    if build := env.get("PAL_NATIVE_MODEL_BUILD"):
+        add_driver_defaults(env, ROOT / build)
+    return subprocess.run(command, cwd=ROOT, env=env, check=False).returncode
 
 
 if __name__ == "__main__":
