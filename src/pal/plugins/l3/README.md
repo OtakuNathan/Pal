@@ -54,8 +54,16 @@ profile before requesting an embedding. The host runs Ollama health and
 embedding requests on the FF lane using the native HTTP pool. The image
 stays pinned through completion, rechecks the binding and resolves vec0
 neighbours against the selected generation. A failed probe is recorded
-in retrieval diagnostics. No Python vector callback is involved. The
-Python provider still handles mutations, review and index maintenance.
+in retrieval diagnostics. No Python vector callback is involved.
+
+Physical language ABI 67 adds asynchronous human index refresh. The storage
+lane releases its read transaction before the Ollama batch. Under the
+generation writer lock, the image rechecks the head, freeze, profile,
+dimension, deletion markers and each queued revision. Changed rows are
+skipped. Vector blobs, vec0 rows and queue status commit together. A
+storage failure rolls the whole batch back. External providers retain the
+Portal receipt contract. Mutations, review and migration jobs still have
+Python effects.
 
 Run `test_native_sqlite_review_image.py`, `test_native_ollama_codec.py`,
 `test_native_memory_tools.py` and `test_native_memory_provider_lifecycle.py`

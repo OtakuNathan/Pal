@@ -112,7 +112,7 @@ inline void next(o::PoolAccess pool, Work work) noexcept {
   batch.push_back(std::move(work.text));
   o::submit(std::move(pool), std::move(routes), std::move(batch), {}, 0, std::make_unique<Embedded>(std::move(work), std::move(summary)));
 }
-inline void start(uv_loop_s& loop, ReviewEmbeddingConfiguration settings, std::string text, std::unique_ptr<Reply> reply) noexcept {
+inline auto plan_for(ReviewEmbeddingConfiguration settings) noexcept {
   config::RuntimeConfig config;
   config.embedding_ollama_model_name = std::move(settings.model);
   config.embedding_ollama_keep_alive = std::move(settings.keep_alive);
@@ -121,7 +121,10 @@ inline void start(uv_loop_s& loop, ReviewEmbeddingConfiguration settings, std::s
   config.embedding_ollama_remote_timeout_seconds = settings.remote_timeout;
   config.embedding_ollama_local_timeout_seconds = settings.local_timeout;
   config.embedding_ollama_fallback_cooldown_seconds = settings.cooldown;
-  auto plan = o::routes(std::move(config));
+  return o::routes(std::move(config));
+}
+inline void start(uv_loop_s& loop, ReviewEmbeddingConfiguration settings, std::string text, std::unique_ptr<Reply> reply) noexcept {
+  auto plan = plan_for(std::move(settings));
   if(!std::holds_alternative<o::Routes>(plan)) return reply->finish({});
   auto initialized = http::Pool::create(loop, 1, {}, http::ProxyPolicy::direct);
   if(!initialized) return reply->finish({});

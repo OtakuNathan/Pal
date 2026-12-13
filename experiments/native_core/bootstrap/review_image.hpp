@@ -1,4 +1,5 @@
 #pragma once
+#include <variant>
 #include "review_provider.hpp"
 #include <string_view>
 namespace pal::native_v1::bootstrap {
@@ -12,9 +13,22 @@ struct VectorSnapshot {
   std::string embedding, health, diagnostic;
 };
 using VectorProbe = std::function<VectorSnapshot(std::string)>;
+struct RefreshRow {
+  std::string id, document, signature, text;
+  bool retry;
+};
+struct RefreshBatch {
+  memory::index_refresh::Request request;
+  std::vector<RefreshRow> rows;
+  std::size_t dimension = 0;
+};
+using RefreshPlan = std::variant<memory::index_refresh::Receipt, RefreshBatch>;
+using RefreshVectors = std::vector<std::vector<double>>;
 struct ReviewImageV1 {
 
   std::size_t size;
+  RefreshPlan (*prepare)(ReviewProviderSelection, memory::index_refresh::Request) noexcept;
+  memory::index_refresh::Receipt (*apply)(ReviewProviderSelection, RefreshBatch, RefreshVectors, std::string) noexcept;
   std::optional<std::string> (*embedding_input)(ReviewProviderSelection, memory::recall::Query) noexcept;
   ReviewBindingProof (*binding)(ReviewProviderSelection) noexcept;
   memory::recall::FacetReply (*search)(ReviewProviderSelection, memory::recall::Query, ArchiveTokenizer, VectorProbe) noexcept;

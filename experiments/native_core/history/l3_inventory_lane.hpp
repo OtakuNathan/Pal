@@ -8,6 +8,7 @@
 #endif
 #include <uv.h>
 #include <semaphore>
+#include <lease/lease.hpp>
 
 namespace pal::native_v1::memory::l3_inventory {
 enum class InspectionKind { inventory, providers, refresh, swap_status };
@@ -37,6 +38,24 @@ class Lane final {
   bool started_ = false;
   bool on_consumer() const noexcept { return consumer_ == std::this_thread::get_id(); }
   static void entry(void* raw) noexcept { static_cast<Lane*>(raw)->run(); }
+  struct Completion final : index_refresh::Reply {
+    lease::access::exclusive_access<p::TypedAsyncTransport<Outcome>> port;
+    p::JournalNumber ticket;
+    p::Descriptor directory;
+    index_refresh::Binding binding;
+    Completion(decltype(port) sink, p::JournalNumber t, p::Descriptor dir, index_refresh::Binding target) noexcept
+        : port(std::move(sink)), ticket(t), directory(std::move(dir)), binding(std::move(target)) {}
+    void finish(index_refresh::Receipt receipt) noexcept override {
+      if(receipt.code == index_refresh::Code::completed) {
+        auto state = providers(binding.root, std::move(directory));
+        auto* selected = std::get_if<ProviderSnapshot>(&state);
+        if(receipt.provider != binding.provider || !receipt.diagnostic.empty() || !selected || selected->generation != binding.generation ||
+           selected->provider != binding.provider)
+          receipt = {index_refresh::Code::unconfirmed, {}, {}, "Native index refresh provider binding or receipt changed"};
+      }
+      port->complete(ticket, Outcome{std::move(receipt)});
+    }
+  };
   void run() noexcept {
     if(auto error = uv_loop_init(&loop_)) {
       init_.system = error;
@@ -113,10 +132,14 @@ public:
           value = index_refresh::Receipt{index_refresh::Code::refused, {}, {}, "Memory index refresh provider generation changed."};
         else {
           job.refresh->provider = binding.provider;
+          auto reply = std::make_unique<Completion>(lease::access::make_rw(receipts_), ticket, std::move(job.directory), std::move(binding));
+          if(auto dispatch = job.operation->detach()) {
+            job.operation.reset();
+            return dispatch->start(loop_, std::move(*job.refresh), std::move(reply));
+          }
           auto receipt = job.operation->invoke(std::move(*job.refresh));
-          if(receipt.code == index_refresh::Code::completed && (receipt.provider != binding.provider || !receipt.diagnostic.empty() || !observed()))
-            receipt = {index_refresh::Code::unconfirmed, {}, {}, "Native index refresh provider binding or receipt changed"};
-          value = std::move(receipt);
+          job.operation.reset();
+          return reply->finish(std::move(receipt));
         }
         // The provider operation's vtable belongs to the optional image.
         // Retire it on this worker before publishing the joined receipt.

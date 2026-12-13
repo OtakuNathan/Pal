@@ -66,7 +66,23 @@ def _index_rows(root):
         return db.execute("SELECT document_id,index_status,provider_id,model_name FROM memory_embeddings ORDER BY document_id").fetchall()
 
 
-@pytest.mark.parametrize("mode", ["normal", "installed", "failed", "retry", "review_only", "changed_binding", "shutdown", "missing_facet", "malformed_receipt"])
+def _index_payload(root):
+    import sqlite_vec
+    with closing(sqlite3.connect(root / "memory/generations/initial/memory.sqlite3")) as db:
+        db.enable_load_extension(True)
+        sqlite_vec.load(db)
+        db.enable_load_extension(False)
+        dimension = db.execute("SELECT dimension FROM memory_embedding_space").fetchone()
+        entries = db.execute("""SELECT e.embedding_id,e.embedding_norm,e.last_error,v.vector_blob,v.dimension
+             FROM memory_embeddings e LEFT JOIN memory_embedding_vec v USING (embedding_id)
+             ORDER BY e.embedding_id""").fetchall()
+        tables = db.execute("SELECT name FROM sqlite_master WHERE sql LIKE '%USING vec0(%' ORDER BY name").fetchall()
+        vectors = [(name, db.execute(f'SELECT rowid,embedding FROM "{name}" ORDER BY rowid').fetchall())
+                   for name, in tables]
+        return dimension, entries, vectors
+
+
+@pytest.mark.parametrize("mode", ["normal", "installed", "failed", "retry", "edited", "rollback", "frozen", "review_only", "changed_binding", "shutdown", "missing_facet", "malformed_receipt"])
 def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
     failed = mode == "failed"
     entered, release = Event(), Event()
@@ -84,6 +100,9 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
             if mode == "shutdown" and len(embedding_requests) == 2:
                 entered.set()
                 assert release.wait(10)
+            if mode == "edited" and len(embedding_requests) == 2:
+                with closing(sqlite3.connect(root / "memory/generations/initial/memory.sqlite3", timeout=0)) as db, db:
+                    db.execute("UPDATE memory_facts SET content_revision=content_revision+1,search_text='replaced'")
             if failed:
                 response = {"error": "synthetic embedding refusal"}
                 status = 503
@@ -116,13 +135,19 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
         before = _index_rows(root)
         assert len(before) == 2
         assert sorted(row[1] for row in before) == (["failed", "pending"] if mode == "retry" else ["pending", "pending"])
-        limit, retry_failed = (2, True) if mode == "retry" else (1, False)
+        limit, retry_failed = (2, True) if mode in ("retry", "rollback") else (1, False)
         oracle = tmp_path / "oracle"
         # No SQLite handle may survive a raw filesystem copy: opening and
         # closing the same inode in this process can release POSIX locks.
         copytree(root, oracle)
         expected = _legacy(oracle, ORACLE, {"limit": limit, "retry_failed": retry_failed})
         assert len(embedding_requests) == 1
+        if mode == "rollback":
+            with closing(sqlite3.connect(root / "memory/generations/initial/memory.sqlite3")) as db, db:
+                db.execute("""CREATE TRIGGER reject_second BEFORE INSERT ON memory_embedding_vec
+                              WHEN (SELECT COUNT(*) FROM memory_embedding_vec)>0
+                              BEGIN SELECT RAISE(ABORT,'reject second vector'); END""")
+        initial_payload = _index_payload(root)
         registry = _language_registry(tmp_path / "language.json")
         registration = json.loads(registry.read_text())
         module = {
@@ -157,6 +182,10 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
                     assert _index_rows(root) == before
                     return
                 assert ready["event"] == "ready" and ready["review_provider_bound"]
+                # Startup legitimately recovers an abandoned fence. Freeze after it joins.
+                if mode == "frozen":
+                    with closing(sqlite3.connect(root / "memory/archive.sqlite3")) as db, db:
+                        db.execute("INSERT OR REPLACE INTO memory_settings(key,value) VALUES('frozen_generation','initial')")
                 client = SidecarRpcClient(configuration_endpoint(root), request_timeout_seconds=5)
                 for params in ({"limit": 0}, {"limit": True}, {"limit": 10001},
                                {"name": "unknown"}, {"retry_failed": 1}, {"other": True}):
@@ -195,14 +224,21 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
                         await asyncio.wait_for(proc.wait(), 20)
                         with open(root / "packages/.runtime.lock", "a") as lock:
                             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        assert _index_rows(root) == _index_rows(oracle)
+                        assert _index_rows(root) == _index_rows(oracle) and _index_payload(root) == _index_payload(oracle)
                         if cli.returncode == 0:
                             assert json.loads(out) == expected
                         return
-                    assert cli.returncode == (2 if failed else 0), (out, err)
-                    assert json.loads(out) == expected
-                    assert len(embedding_requests) == 2 and embedding_requests[0] == embedding_requests[1]
-                    assert _index_rows(root) == _index_rows(oracle)
+                    if mode in ("rollback", "frozen"):
+                        assert cli.returncode != 0, (out, err)
+                        assert _index_payload(root) == initial_payload and _index_rows(root) == before
+                    elif mode == "edited":
+                        assert cli.returncode == 0 and json.loads(out)["state"]["refreshed"] == 0, (out, err)
+                        assert _index_payload(root) == initial_payload and _index_rows(root) == before
+                    else:
+                        assert cli.returncode == (2 if failed else 0), (out, err)
+                        assert json.loads(out) == expected
+                        assert len(embedding_requests) == 2 and embedding_requests[0] == embedding_requests[1]
+                        assert _index_rows(root) == _index_rows(oracle) and _index_payload(root) == _index_payload(oracle)
                 reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
                 writer.write(pack_socket_message({"type": "user_message", "request_id": "close", "text": "/quit"}))
                 await writer.drain()
@@ -220,7 +256,7 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
                 await stderr_task
 
         asyncio.run(run())
-        assert len(embedding_requests) == (1 if mode in ("review_only", "changed_binding", "missing_facet", "malformed_receipt") else 2)
+        assert len(embedding_requests) == (1 if mode in ("review_only", "changed_binding", "missing_facet", "malformed_receipt", "frozen") else 2)
     finally:
         release.set()
         server.shutdown()
