@@ -3934,3 +3934,12 @@ Failure after rename reports AppliedError. Failed activation requires
 owner cleanup before file reversal. A refused cleanup keeps the new
 files in place. A failed final record keeps the activated generation
 and reports an unconfirmed result. Neither outcome authorizes a retry.
+
+The package file worker stages verified host bytes and the projected
+receipt outside discovery under packages/previous/<kind>/<id>/<nonce>.
+The caller retains the record, environment and install lock. Publish
+exchanges an existing directory with that slot or inserts a new directory
+without clobbering a concurrent creation. Revert checks the pinned
+directory identities before reversing the operation. Only discard a
+candidate still in the private slot. These checks assume cooperating
+writers hold the installation lock throughout the switch.

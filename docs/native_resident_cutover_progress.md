@@ -24724,3 +24724,23 @@ mutants produced the required counterexamples (switch309, job-tlc309).
 Eight focused native tests passed (test309.log). This verifies effect
 ordering with simulated receipts. Live attachment and the filesystem
 effects are separate obligations.
+
+### Package directory exchange
+
+The Linux worker fixture used real temporary plugin and provider roots,
+each with and without an existing generation. It checked a cancelled
+stage, invalid member path, stale ticket, repeated publication, prior
+generation retention, legacy five-field receipt layout, destination
+replacement before rollback, successful reversal and cleanup without
+following a symlink. The first receipt assertion used the internal record
+order. The writer and fixture now follow the legacy on-disk projection,
+indentation and final newline.
+
+Private iso312 build 05e13bfce417df6def7b48679c2e4181a11962d6 passed
+44 focused package tests with three dependency warnings and eight focused
+CTests (iso312/candidate.log, test312.log). Unsuppressed standalone
+package driver Memcheck reported zero errors, zero lost bytes and 200
+bytes reachable (switch312-vg.log). The macOS branch was not exercised.
+The filesystem fixture and activation reducer run independently. Binding
+the live owner, keeping the install lock through the final receipt and
+testing end-to-end recovery are outstanding. No live deployment.

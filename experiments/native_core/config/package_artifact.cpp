@@ -13,15 +13,7 @@
 #error Package decoding requires explicit outcomes
 #endif
 namespace pal::native_v1::config::packages::artifact {
-namespace {
-using persistence::Descriptor;
-using Error = std::optional<Failure>;
-using Bytes = std::variant<std::string, Failure>;
-constexpr std::size_t max_bytes = 256u * 1024 * 1024, max_members = 4096;
-constexpr int dir_flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
-constexpr int file_flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
-Failure cancelled() { return {"Package preparation cancelled", ECANCELED}; }
-bool safe(std::string_view path) {
+bool safe_path(std::string_view path) {
   if(path.empty() || path.find('\\') != path.npos || path.find('\0') != path.npos || !ir::valid_utf8(path)) return false;
   for(;;) {
     auto slash = path.find('/');
@@ -31,6 +23,14 @@ bool safe(std::string_view path) {
     path.remove_prefix(slash + 1);
   }
 }
+namespace {
+using persistence::Descriptor;
+using Error = std::optional<Failure>;
+using Bytes = std::variant<std::string, Failure>;
+constexpr std::size_t max_bytes = 256u * 1024 * 1024, max_members = 4096;
+constexpr int dir_flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
+constexpr int file_flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
+Failure cancelled() { return {"Package preparation cancelled", ECANCELED}; }
 Bytes digest(std::string_view data) {
   auto sum = persistence::sha256({reinterpret_cast<unsigned char const*>(data.data()), data.size()});
   if(!sum.failure.ok()) return Failure{"Package digest unavailable", EIO};
@@ -85,7 +85,7 @@ struct Tree {
       }
       std::string name(entry->d_name);
       if(name == "." || name == "..") continue;
-      if(!safe(name) || ++entries > max_members) {
+      if(!safe_path(name) || ++entries > max_members) {
         error = Failure{"Invalid package directory entry", EINVAL};
         break;
       }
@@ -135,7 +135,7 @@ std::variant<Files, Failure> decode_zip(std::string_view bytes, bool wheel, std:
       return Failure{"Unsupported ZIP member", EINVAL};
     std::string name = archive_entry_pathname(entry);
     if(folder && name.ends_with('/')) name.pop_back();
-    if(!safe(name)) return Failure{"Invalid ZIP member path", EINVAL};
+    if(!safe_path(name)) return Failure{"Invalid ZIP member path", EINVAL};
     if(!names.insert(name).second) return Failure{"Duplicate archive paths", EINVAL};
     auto size = archive_entry_size(entry);
     if(names.size() > max_members || size < 0 || static_cast<std::uint64_t>(size) > remaining || (folder && size))
@@ -218,7 +218,7 @@ Error runtime(Snapshot const& snapshot) {
   if(!entry || entry->empty()) return Failure{"Runtime entrypoint is required", EINVAL};
   bool path = !plugin && entry->ends_with(".py");
   if(!path) std::ranges::replace(*entry, '.', '/');
-  if(!safe(*entry)) return Failure{"Invalid runtime entrypoint", EINVAL};
+  if(!safe_path(*entry)) return Failure{"Invalid runtime entrypoint", EINVAL};
   auto base = "host/" + *entry;
   if(!snapshot.files.contains(path ? base : base + ".py") && !(plugin && snapshot.files.contains(base + "/__init__.py")))
     return Failure{"Runtime entrypoint must exist inside host payload", EINVAL};
@@ -244,7 +244,7 @@ Result inspect(Files files, std::string sha, std::optional<Record> expected, std
   for(auto key : {"wheel", "hooks"}) {
     if(!doc->contains(key) || (*doc)[key].is_null()) continue;
     auto name = field(key);
-    if(!safe(name) || name.find('/') != name.npos || name == "package.json" || !files.contains(name))
+    if(!safe_path(name) || name.find('/') != name.npos || name == "package.json" || !files.contains(name))
       return Failure{std::string("Invalid ") + key + " path", EINVAL};
     if(key == std::string_view("wheel")) snapshot.wheel = std::move(name);
     else snapshot.hooks = std::move(name);

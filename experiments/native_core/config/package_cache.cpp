@@ -1,4 +1,5 @@
-#include "package_artifact.hpp"
+#include "package_files.hpp"
+#include <dirent.h>
 #include "../persistence/io.hpp"
 #include <filesystem>
 #include <cstdio>
@@ -10,6 +11,7 @@ using Error = std::optional<Failure>;
 // Every directory is opened relative to the private staging root. The
 // manifest and payload bytes are the same values that passed inspection.
 Error write_entry(int parent, std::string_view name, std::string_view bytes) {
+  if(!safe_path(name)) return Failure{"Invalid package member path", EINVAL};
   Descriptor child;
   for(auto slash = name.find('/'); slash != name.npos; slash = name.find('/')) {
     auto node = persistence::open_child(parent, std::string(name.substr(0, slash)).c_str(), true);
@@ -36,11 +38,11 @@ Error stage(int parent, std::string name, Snapshot const& value, std::stop_token
   if(int rc = folder.close()) return Failure{"Package staging directory close failed", rc};
   return {};
 }
-int publish(int parent, std::string temporary, std::string target, bool replace) {
+int publish(int parent, std::string temporary, int destination, std::string target, bool replace) {
 #if defined(__linux__)
-  return ::renameat2(parent, temporary.c_str(), parent, target.c_str(), replace ? RENAME_EXCHANGE : RENAME_NOREPLACE);
+  return ::renameat2(parent, temporary.c_str(), destination, target.c_str(), replace ? RENAME_EXCHANGE : RENAME_NOREPLACE);
 #elif defined(__APPLE__)
-  return ::renameatx_np(parent, temporary.c_str(), parent, target.c_str(), replace ? RENAME_SWAP : RENAME_EXCL);
+  return ::renameatx_np(parent, temporary.c_str(), destination, target.c_str(), replace ? RENAME_SWAP : RENAME_EXCL);
 #else
   errno = ENOTSUP;
   return -1;
@@ -77,7 +79,7 @@ Result admit(std::string root, std::string path, std::stop_token stop) {
   if(::mkdirat(parent, name.c_str(), 0700)) return Failure{"Package cache staging failed", errno};
   auto error = stage(parent, name, value, stop);
   if(!error && stop.stop_requested()) error = Failure{"Package installation cancelled", ECANCELED};
-  if(!error && publish(parent, name, value.sha256, replace)) error = Failure{"Package cache publication failed", errno};
+  if(!error && publish(parent, name, parent, value.sha256, replace)) error = Failure{"Package cache publication failed", errno};
   bool visible = !error;
   if(visible && ::fsync(parent)) error = Failure{"Package cache published but directory sync failed", errno};
   if(!visible || replace) {
@@ -87,5 +89,139 @@ Result admit(std::string root, std::string path, std::stop_token stop) {
   }
   if(error) return std::move(*error);
   return result;
+}
+}
+
+namespace pal::native_v1::config::packages::publication {
+namespace {
+using persistence::Descriptor;
+using Error = std::optional<Failure>;
+constexpr int directory = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY;
+bool matches(int parent, std::string_view name, int pinned) {
+  struct stat current{}, expected{};
+  return !::fstatat(parent, std::string(name).c_str(), &current, AT_SYMLINK_NOFOLLOW) && !::fstat(pinned, &expected) && current.st_dev == expected.st_dev &&
+         current.st_ino == expected.st_ino;
+}
+int clear_directory(int fd, unsigned remaining) {
+  if(!remaining) return ELOOP;
+  int copy = ::openat(fd, ".", directory);
+  if(copy < 0) return errno;
+  auto* stream = ::fdopendir(copy);
+  if(!stream) {
+    int rc = errno;
+    ::close(copy);
+    return rc;
+  }
+  int rc = 0;
+  while(!rc) {
+    errno = 0;
+    auto* entry = ::readdir(stream);
+    if(!entry) {
+      rc = errno;
+      break;
+    }
+    std::string_view name(entry->d_name);
+    if(name == "." || name == "..") continue;
+    struct stat st{};
+    if(::fstatat(fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW)) {
+      rc = errno;
+      break;
+    }
+    bool folder = S_ISDIR(st.st_mode);
+    if(folder) {
+      Descriptor child(::openat(fd, entry->d_name, directory));
+      if(!child.valid()) {
+        rc = errno;
+        break;
+      }
+      rc = clear_directory(child.get(), remaining - 1);
+    }
+    if(!rc && ::unlinkat(fd, entry->d_name, folder ? AT_REMOVEDIR : 0)) rc = errno;
+  }
+  if(::closedir(stream) && !rc) rc = errno;
+  return rc;
+}
+}
+Error Files::discard_candidate() const {
+  if(!matches(archive.get(), name, candidate.get())) return Failure{"Candidate changed before cleanup", ESTALE};
+  if(int rc = clear_directory(candidate.get(), 256)) return Failure{"Candidate cleanup failed", rc};
+  if(::unlinkat(archive.get(), name.c_str(), AT_REMOVEDIR) || ::fsync(archive.get())) return Failure{"Candidate removal failed", errno};
+  return {};
+}
+Receipt Files::exchange(Ticket ticket) const {
+  if(ticket.job != job) return {ticket, Failure{"Foreign package publication", ESTALE}};
+  bool reverse = ticket.effect == Effect::Revert;
+  if(!reverse && ticket.effect != Effect::Publish) return {ticket, Failure{"Invalid package file action", EINVAL}};
+  auto from = reverse ? destination.get() : archive.get(), to = reverse ? archive.get() : destination.get();
+  auto source = reverse ? id : name, target = reverse ? name : id;
+  if(!matches(from, source, candidate.get()) || (prior.valid() && !matches(to, target, prior.get())))
+    return {ticket, Failure{"Package generation changed", ESTALE}};
+  if(artifact::publish(from, source, to, target, prior.valid())) return {ticket, Failure{"Package directory exchange failed", errno}};
+  int error = ::fsync(to) ? errno : 0;
+  if(::fsync(from) && !error) error = errno;
+  if(error) return {ticket, AppliedError{{"Package directory exchanged but sync failed", error}}};
+  return {ticket, Success{}};
+}
+Staged stage_files(Input value, std::stop_token stop) {
+  auto id = value.identity.id;
+  bool plugin = value.identity.kind == Kind::plugin;
+  if(!job_id(value.job) || (!plugin && value.identity.kind != Kind::provider) || !package_id(id) || value.root.empty() || value.root.front() != '/' ||
+     value.root.find('\0') != value.root.npos || value.host.empty() || !value.record.is_object())
+    return Failure{"Invalid publication input", EINVAL};
+  ir::Json receipt = ir::Json::object();
+  for(auto key : {"id", "kind", "version", "sha256", "environment"}) {
+    if(!value.record.contains(key)) return Failure{"Incomplete package receipt", EINVAL};
+    receipt[key] = value.record[key];
+  }
+  auto kind = plugin ? "plugin" : "provider";
+  if(receipt["kind"] != kind || receipt["id"] != id || ir::validate_wire_json(receipt)) return Failure{"Invalid package receipt", EINVAL};
+  if(!value.host.emplace(".pal-package.json", receipt.dump(2) + "\n").second) return Failure{"Reserved package receipt", EINVAL};
+  Descriptor base(::open(value.root.c_str(), directory));
+  if(!base.valid()) return Failure{"Package root unavailable", errno};
+  Files files;
+  files.id = id;
+  files.job = std::move(value.job);
+  auto descend = [root = base.get()](std::initializer_list<char const*> nodes) {
+    auto fd = root;
+    persistence::Outcome<Descriptor> child;
+    for(auto node : nodes) {
+      child = persistence::open_child(fd, node, true);
+      if(!child.failure.ok()) break;
+      fd = child.value.get();
+    }
+    return child;
+  };
+  auto archive = descend({"packages", "previous", kind, id.c_str()});
+  if(!archive.failure.ok()) return Failure{"Package archive unavailable", archive.failure.system};
+  files.archive = std::move(archive.value);
+  auto dest = plugin ? descend({"plugins", "community"}) : descend({"channel", "providers"});
+  if(!dest.failure.ok()) return Failure{"Package destination unavailable", dest.failure.system};
+  files.destination = std::move(dest.value);
+  files.prior = Descriptor(::openat(files.destination.get(), id.c_str(), directory));
+  if(!files.prior.valid() && errno != ENOENT) return Failure{"Invalid package target", errno};
+  auto token = persistence::random_hash();
+  if(!token.failure.ok()) return Failure{"Package staging name unavailable", EIO};
+  files.name = persistence::hex(token.value).substr(0, 32);
+  int parent = files.archive.get();
+  if(::mkdirat(parent, files.name.c_str(), 0700)) return Failure{"Package staging failed", errno};
+  files.candidate = Descriptor(::openat(parent, files.name.c_str(), directory));
+  if(!files.candidate.valid()) {
+    int rc = errno;
+    if(::unlinkat(parent, files.name.c_str(), AT_REMOVEDIR)) return Failure{"Cannot open or remove package staging directory", errno};
+    return Failure{"Cannot open package staging directory", rc};
+  }
+  Error error;
+  for(auto const& [path, bytes] : value.host) {
+    if(stop.stop_requested()) {
+      error = Failure{"Package staging cancelled", ECANCELED};
+      break;
+    }
+    error = artifact::write_entry(files.candidate.get(), path, bytes);
+    if(error) break;
+  }
+  if(!error && ::fsync(parent)) error = Failure{"Package staging sync failed", errno};
+  if(!error) return files;
+  if(auto cleanup = files.discard_candidate()) return Failure{error->diagnostic + "; " + cleanup->diagnostic, cleanup->system};
+  return std::move(*error);
 }
 }

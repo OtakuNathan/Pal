@@ -1,3 +1,4 @@
+#include "package_files.hpp"
 #include "package_switch.hpp"
 #include "package_observation.hpp"
 #include "package_prepare.hpp"
@@ -16,6 +17,55 @@ using namespace pkg::job;
 namespace fs = std::filesystem;
 namespace lane = pal::native_v1::bootstrap::plugin_inventory_work;
 namespace publication = pkg::publication;
+static void files_test(std::string root, bool plugin, bool prior) {
+  using S = publication::Effect;
+  using T = publication::Ticket;
+  using Ok = publication::Success;
+  std::string job(32, 'a');
+  auto kind = plugin ? "plugin" : "provider";
+  auto target = root + (plugin ? "/plugins/community/demo" : "/channel/providers/demo");
+  auto archive = root + "/packages/previous/" + kind + "/demo";
+  Json record = {{"kind", kind}, {"id", "demo"}, {"version", "2"}, {"environment", nullptr}, {"sha256", std::string(64, 'f')}};
+  publication::Input input{job, root, {plugin ? pkg::Kind::plugin : pkg::Kind::provider, "demo"}, {{"sub/module.py", "new"}}, record};
+  std::error_code ec;
+  assert(fs::create_directories(root, ec));
+  if(prior) {
+    assert(fs::create_directories(target, ec));
+    std::ofstream(target + "/old") << "old";
+  }
+  std::stop_source stop;
+  stop.request_stop();
+  assert(std::get<pkg::Failure>(publication::stage_files(input, stop.get_token())).system == ECANCELED);
+  assert(fs::is_empty(archive, ec) && !ec);
+  auto unsafe = input;
+  unsafe.host.emplace("../unexpected", "x");
+  assert(std::get<pkg::Failure>(publication::stage_files(unsafe)).system == EINVAL);
+  assert(fs::is_empty(archive, ec) && !ec);
+  auto files = std::get<publication::Files>(publication::stage_files(input));
+  auto backup = archive + "/" + files.name;
+  assert(fs::exists(target, ec) == prior);
+  auto ticket = T{job, S::Publish};
+  assert(std::get<pkg::Failure>(files.exchange({std::string(32, 'b'), S::Publish}).result).system == ESTALE);
+  assert(std::holds_alternative<Ok>(files.exchange(ticket).result));
+  assert(std::get<pkg::Failure>(files.exchange(ticket).result).system == ESTALE);
+  auto refused = files.discard_candidate();
+  assert(refused && refused->system == ESTALE);
+  assert(fs::exists(backup + "/old", ec) == prior && fs::exists(target + "/sub/module.py", ec));
+  std::ifstream stream(target + "/.pal-package.json");
+  std::string bytes(std::istreambuf_iterator<char>{stream}, {});
+  Json expected = {{"id", "demo"}, {"kind", kind}, {"version", "2"}, {"sha256", std::string(64, 'f')}, {"environment", nullptr}};
+  assert(bytes == expected.dump(2) + "\n");
+  fs::rename(target, target + "-moved", ec);
+  assert(!ec && fs::create_directory(target, ec));
+  assert(std::get<pkg::Failure>(files.exchange({job, S::Revert}).result).system == ESTALE);
+  assert(fs::is_empty(target, ec) && fs::remove(target, ec));
+  fs::rename(target + "-moved", target, ec);
+  assert(!ec && std::holds_alternative<Ok>(files.exchange({job, S::Revert}).result));
+  assert(fs::exists(target, ec) == prior && fs::exists(target + "/old", ec) == prior);
+  fs::create_directory_symlink(root, backup + "/outside", ec);
+  assert(!ec && !files.discard_candidate());
+  assert(fs::is_empty(archive, ec) && !ec);
+}
 static void switch_test() {
   using S = publication::Effect;
   using E = publication::Event;
@@ -583,6 +633,8 @@ int main(int argc, char** argv) {
     return 0;
   }
   switch_test();
+  for(bool plugin : {false, true})
+    for(bool prior : {false, true}) files_test(root + "/files" + std::to_string(plugin) + std::to_string(prior), plugin, prior);
   prepare_test(root);
   runtime_test(root);
   auto fixture = root + "/fixture";
