@@ -25142,3 +25142,29 @@ directory purpose. Native recall_memory no longer promises a recency
 write because it reads the published generation without L2 heat.
 No allowance was added to the comparator. Full release checks and live
 activation remain separate.
+
+### Stage 6 — local gate at 0b4e94ce
+
+Building all Release targets exposed a missing generated include directory
+in native_embedding_journal_driver. After the target-local CMake fix,
+all 132 native CTests and all 11 journal cases passed. The SDK recordings,
+independent shape reference, shape images and dialogue shape stream ran
+420 tests with no skips. This is offline evidence. The installed catalogue
+probe used sanitized declarations from the operator database and accepted
+0/22 persisted bindings, all undeclared. A separate wizard preview admitted
+22/22. No runtime catalogue writes or provider calls occurred in that audit.
+
+The clean 0b4e94ce worktree passed inventory and the full pinned TLC suite
+in two shards (81 positive, 82 expected counterexamples and 10 witnesses,
+with 7 retired configurations excluded). See build/cutover-ci-0b4e94ce.
+Memcheck on native_resident_noexcept_driver, native_local_hub_driver,
+native_dialogue_tool_loop_driver and native_tool_execution_driver reported
+zero errors, zero definite, indirect or possible losses and only standard
+descriptors. The installed iso359 failure-window and snapshot delivery
+fixture delivered all five turns and closed, but strict Memcheck failed
+with three definite 80-byte losses and zero indirect or possible losses.
+The same installed interpreter with -I and pydantic_memcheck_baseline.py
+imported no Pal. It reproduced all three pydantic_core allocation traces
+(7, 8 and 10 frames, address delta 119877632 for every frame), plus
+additional baseline diagnostics. No new suppressions. Full plugin process
+leak acceptance is still outstanding.
