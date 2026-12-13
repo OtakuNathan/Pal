@@ -3348,8 +3348,22 @@ callbacks. Shutdown cancels the retry or requests worker cancellation
 and drains all accepted receipts. The worker accepts host paths only,
 never a source directory or interpreter from a tool argument.
 
-The cached installer, completion delivery and public mutation routes
-still need production bindings.
+Completion records bind the initiating turn and route outside semantic
+IR. The observation contains a redacted, key-sorted terminal record and
+a stable package message id. The source keeps the record until admitted.
+A caller can peek at the stamp without acquiring the message. A claim
+must match that stamp and transfers ownership once.
+
+Only a successful exact-ID status query may attach a publication receipt.
+The dialogue owner supplies the original scope after L1 publication.
+Clipping, snapshot spill and rollback cannot consume the notification.
+A receipt arriving before the final journal callback stays valid for that
+job only. The service drops those early receipts when the producer joins.
+
+The cached installer, idle background admission, reply routing and
+public mutation routes still need production bindings. Until those are
+connected, the notification source is exercised by the standalone
+service driver. The installed resident only exposes status observation.
 
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the

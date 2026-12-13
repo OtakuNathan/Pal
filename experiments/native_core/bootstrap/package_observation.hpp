@@ -1,5 +1,6 @@
 #pragma once
 #include "observation_tool.hpp"
+#include "package_completion.hpp"
 #include "../config/package_inventory.hpp"
 
 namespace pal::native_v1::bootstrap::package_observation {
@@ -25,7 +26,8 @@ inline std::variant<Query, ObservationRejected> parse(ir::Json arguments) {
   }
   return Query{std::move(jobs), arguments.contains("wait_ms") ? arguments["wait_ms"].get<unsigned>() : 0u};
 }
-inline NativeToolSpec declaration(Inspect inspect) {
+using Published = std::function<void(package_completion::Stamp, std::string)>;
+inline NativeToolSpec declaration(Inspect inspect, Published published) {
   NativeToolSpec tool;
   tool.definition.name = "inspect_package_status";
   tool.canonical = "intro_plugin_package_status";
@@ -72,11 +74,17 @@ inline NativeToolSpec declaration(Inspect inspect) {
          {"retry_policy", "automatic"}}},
        {"use_when", "Inspecting progress or diagnosing dependencies; use job_id and bounded wait_ms when no completion notification is available."},
        {"do_not_use_when", "Repeated polling when a completion notice is scheduled. Reading a plugin's application data."}}};
-  tool.handler = NativeToolStart{[inspect = std::move(inspect)](ToolCallRequest req, NativeToolDone done) {
+  tool.handler = NativeToolStart{[inspect = std::move(inspect), published = std::move(published)](ToolCallRequest req, NativeToolDone done) {
     auto parsed = parse(std::move(req.arguments));
-    auto reply = [req = std::move(req), done = std::move(done)](ObservationPayload payload) {
+    auto* query = std::get_if<Query>(&parsed);
+    auto reply = [req = std::move(req), done = std::move(done), published, id = query ? query->jobs.id : std::nullopt](ObservationPayload payload) {
+      std::optional<package_completion::Stamp> stamp;
+      if(auto* document = std::get_if<ir::Json>(&payload); published && id && document) stamp = package_completion::status_stamp(*id, *document);
       auto run = inspection_handler("plugins", [payload = std::move(payload)](ir::Json, std::string) mutable { return std::move(payload); });
-      done(run(req));
+      auto result = run(req);
+      if(auto* value = std::get_if<ToolCallResult>(&result); stamp && value)
+        value->full_publication = [published, token = std::move(*stamp)](std::string scope) { published(token, std::move(scope)); };
+      done(std::move(result));
     };
     if(auto* rejected = std::get_if<ObservationRejected>(&parsed)) return reply(std::move(*rejected));
     inspect(std::get<Query>(std::move(parsed)), [reply = std::move(reply)](config::packages::Outcome result) {

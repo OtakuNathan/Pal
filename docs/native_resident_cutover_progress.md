@@ -24526,3 +24526,26 @@ Unsuppressed Memcheck on this driver (hook-vg289.log) reported zero
 errors, zero lost bytes and 200 reachable bytes in Lease. Python children
 after exec are outside that result. This does not prove delivery to a
 live conversation or public package tool dispatch.
+
+### Package completion records and L1 status receipts
+
+The service now owns pending package observations. Initiating turn and
+route stay outside IR. The status tool proposes a receipt only for a
+specific terminal job. The dialogue owner confirms complete publication
+under the opening scope. Aborted publication and preview-only output
+leave the observation pending. Early receipts expire with their producer.
+
+Three focused CTests passed (test294.log), covering the package service,
+dialogue tool loop and native execution. The installed focused run passed
+36 tests with three dependency warnings (iso294/check.log). The legacy
+comparison calls the independent PackageCompletionSource and captures
+the actual continuation at its admission boundary. Message text, id,
+semantic kind and opening turn matched the native observation fixture.
+The FF contention driver also exercises the real status handler and
+one-shot claim. Unsuppressed driver Memcheck (hook-vg294.log) reported
+zero errors, zero lost bytes and 200 reachable bytes, excluding Python
+children after exec.
+
+The installed human dialogue effect host still needs OpenBackground,
+idle offer and original-route reply integration. The tests here cover
+the source, publication and claim separately from real admission.

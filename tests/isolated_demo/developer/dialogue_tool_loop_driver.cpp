@@ -345,6 +345,9 @@ struct TestTrace final : n::Observer {
 struct TestSink final : b::DialogueTextSink {
   ScenarioResult& result;
   explicit TestSink(ScenarioResult& r) : result(r) {}
+  b::OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override {
+    return {n::channel::UserRoute{"fixture", "local", "{}", "scope-a", {}}, {}, {}};
+  }
   n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept override {
     auto id = "local-" + delivery.message;
     result.outbox.push_back(std::move(delivery));
@@ -626,10 +629,16 @@ void test_post_commit_failure(std::string const& lib_dir) {
     auto dir = make_temp_dir("post-commit");
     LoopbackModelServer server([&](std::string const&) { return completion_tools_json("cmpl-post", "", {{"call_post", R"({"v":"published"})"}}); });
     bool committed = false, aborted = false;
-    unsigned acked = 0;
+    unsigned acked = 0, whole = 0;
     auto res = run_scenario(lib_dir, dir, server.url(), true, [&](b::ToolCallRequest const& req) {
       auto value = make_echo_result(req, true, &committed, &aborted);
       auto& result = std::get<b::ToolCallResult>(value);
+      if(invalid_context) result.result.value.content = *result.result.structured_json;
+      else result.result.value.content = "preview";
+      result.full_publication = [&](std::string scope) {
+        check(scope == "scope-a");
+        ++whole;
+      };
       result.acknowledge = [&]() {
         ++acked;
         return invalid_context;
@@ -637,7 +646,7 @@ void test_post_commit_failure(std::string const& lib_dir) {
       if(invalid_context) result.contexts.push_back({"body", "context", "[]", {}});
       return value;
     });
-    check(committed && !aborted && acked == 1);
+    check(committed && !aborted && acked == 1 && whole == unsigned(invalid_context));
     check(res.outbox.empty() && res.tool_calls.size() == 1);
     check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
     cleanup_dir(dir);
@@ -649,7 +658,11 @@ void test_delivery_commit_rollback(std::string const& lib_dir) {
 
   bool committed_called = false, aborted_called = false, acked_called = false;
   auto res = run_scenario(lib_dir, dir, server.url(), true, [&](b::ToolCallRequest const& req) {
-    return make_echo_result(req, /*commit_ok=*/false, &committed_called, &aborted_called, &acked_called);
+    auto value = make_echo_result(req, false, &committed_called, &aborted_called, &acked_called);
+    auto& result = std::get<b::ToolCallResult>(value);
+    result.result.value.content = *result.result.structured_json;
+    result.full_publication = [](std::string) { check(false); };
+    return value;
   });
   check(committed_called && aborted_called && !acked_called);
   check(res.outbox.empty());

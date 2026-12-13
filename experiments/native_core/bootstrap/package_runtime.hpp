@@ -1,5 +1,6 @@
 #pragma once
 #include "package_job_work.hpp"
+#include "package_completion.hpp"
 #include <deque>
 #include <map>
 #include <set>
@@ -43,6 +44,7 @@ class Service final {
     void stored(job::Stored receipt) const;
     void attempted(std::string id, std::uint64_t ticket, pkg::Preparation value) const;
     void timer(TimerReceipt receipt) const;
+    std::optional<pkg::Failure> notified(job::Notify notice, package_completion::Origin origin, std::function<void()> wake) const;
     void observed(Done done, pkg::Outcome result) const;
   };
   Access access_{lease::access::make_rw(*this)};
@@ -62,6 +64,7 @@ class Service final {
     lane::Port<pkg::Outcome> port = lease::access::make_ro(std::as_const(slot));
   };
   std::optional<Attempt> active_;
+  package_completion::Queue notices_;
   lane::PrepareSlot preparation_;
   lane::Port<pkg::Preparation> preparation_port_ = lease::access::make_ro(std::as_const(preparation_));
   lane::WriteSlot writer_;
@@ -93,6 +96,10 @@ public:
   [[nodiscard]] bool busy() const noexcept { return bool(active_) || pending_reads_ != 0 || !retiring_timers_.empty(); }
   [[nodiscard]] Enqueue start(Request request, Done reply);
   [[nodiscard]] Enqueue prepare(job::Prepare request, unsigned wait_ms, SubmitPrepare submit, Notify notify, Done reply);
+  [[nodiscard]] Notify notifier(package_completion::Origin origin, std::function<void()> wake);
+  void delivered(package_completion::Stamp stamp, std::string scope);
+  [[nodiscard]] std::optional<package_completion::Stamp> next_notice() const { return notices_.next(); }
+  [[nodiscard]] std::optional<package_completion::Observation> claim_notice(package_completion::Stamp stamp) { return notices_.claim(std::move(stamp)); }
   void inspect(pkg::Jobs query, unsigned wait_ms, Done done);
   void stop();
 };

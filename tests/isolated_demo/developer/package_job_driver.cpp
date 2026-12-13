@@ -1,3 +1,4 @@
+#include "package_observation.hpp"
 #include "package_prepare.hpp"
 #include "package_runtime.hpp"
 #include <uv.h>
@@ -84,6 +85,7 @@ static void check(std::string root, std::string id, bool failure, bool bound, bo
 }
 namespace rt = pal::native_v1::bootstrap::package_runtime;
 using namespace pal::native_v1;
+namespace pc = pal::native_v1::bootstrap::package_completion;
 struct Harness {
   std::string root;
   mutable uv_loop_t loop{};
@@ -93,8 +95,10 @@ struct Harness {
   mutable std::vector<pkg::Failure> failures;
   mutable std::vector<Json> notices;
   mutable lane::PrepareDone complete;
+  mutable std::optional<rt::Service> service;
+  mutable std::optional<bootstrap::ToolCallOutcome> status;
   mutable std::string id;
-  mutable int starts{}, stops{};
+  mutable int starts{}, stops{}, wakes{};
   bool refuse_retry{};
   void fire(std::uint64_t timer, TimerDisposition reason = TimerDisposition::due) {
     auto handle = timers.extract(timer);
@@ -123,16 +127,14 @@ static Json contention_test(std::string root, pkg::Distribution dist, std::strin
   h.root = std::move(root);
   assert(uv_loop_init(&h.loop) == 0);
   auto env = lease::access::make_ro(std::as_const(h));
-  rt::Service service(harness_ports(env));
+  auto& service = h.service.emplace(harness_ports(env));
   auto receive = [env](pkg::Outcome result) { env->replies.push_back(std::move(result)); };
   auto prepare = [env, dist](auto port, Prepare op, std::stop_token stop, lane::PrepareDone done) {
     ++env->starts;
     return lane::submit_prepare(env->loop, std::move(port), {env->root, std::move(op), dist, stop}, std::move(done));
   };
-  auto notify = [env](Notify notice) -> std::optional<pkg::Failure> {
-    env->notices.push_back(std::move(notice.record));
-    return {};
-  };
+  auto notify = service.notifier({"opening", {"local", "socket", "{}", "scope", {}}}, [env] { ++env->wakes; });
+  assert(notify);
   std::error_code ec;
   fs::create_directories(h.root + "/packages", ec);
   assert(!ec);
@@ -154,10 +156,42 @@ static Json contention_test(std::string root, pkg::Distribution dist, std::strin
   assert(!::flock(lock, LOCK_UN));
   h.fire(4);
   h.drain();
-  assert(h.starts == 3 && h.replies.size() == 2 && h.notices.size() == 1);
+  assert(h.starts == 3 && h.replies.size() == 2 && h.wakes == 1);
   auto terminal = std::get<Json>(h.replies.at(1))["jobs"].at(0);
   assert(terminal["job_id"] == handle["job_id"] && terminal["status"] == "ready" && terminal["notification"] == "queued");
-  assert(h.notices.at(0)["job_id"] == terminal["job_id"] && h.notices.at(0)["result"] == terminal["result"]);
+  auto stamp = service.next_notice();
+  assert(stamp && stamp->job == terminal["job_id"].get<std::string>());
+  namespace b = pal::native_v1::bootstrap;
+  auto status_tool =
+      b::package_observation::declaration([env](auto query, auto done) { env->service->inspect(std::move(query.jobs), query.wait, std::move(done)); },
+                                          [env](auto receipt, auto scope) { env->service->delivered(std::move(receipt), std::move(scope)); });
+  auto read_status = [&](Json args) {
+    assert(!h.status);
+    b::ToolCallRequest call;
+    call.tool_name = "inspect_package_status";
+    call.call_id = "call-status";
+    call.turn_id = "query-turn";
+    call.arguments = std::move(args);
+    std::get<b::NativeToolStart>(status_tool.handler)(std::move(call), [env](auto value) {
+      assert(!env->status);
+      env->status.emplace(std::move(value));
+    });
+    h.drain();
+    auto outcome = std::exchange(h.status, {});
+    assert(outcome && std::holds_alternative<b::ToolCallResult>(*outcome));
+    return std::get<b::ToolCallResult>(std::move(*outcome));
+  };
+  auto all = read_status(Json::object());
+  assert(all.result.value.ok && !all.full_publication);
+  auto exact = read_status({{"job_id", stamp->job}});
+  assert(exact.publishes_full_result() && service.next_notice() == stamp);
+  exact.full_publication("other");
+  assert(service.next_notice() == stamp);
+  exact.result.value.content = "preview";
+  assert(!exact.publishes_full_result());
+  auto observed = service.claim_notice(*stamp);
+  assert(observed && observed->origin.turn == "opening" && observed->origin.route.scope == "scope" && !service.claim_notice(*stamp));
+  assert(std::get<ir::Text>(observed->message.parts.at(0)).text.find(name) != std::string::npos);
   h.fire(3, TimerDisposition::cancelled);
   assert(!service.busy());
   // Even with the same errno as contention, a hook failure after the
@@ -197,7 +231,8 @@ static Json contention_test(std::string root, pkg::Distribution dist, std::strin
   h.fire(9);
   assert(service.busy() && h.starts == 7);
   h.fire(8, TimerDisposition::cancelled);
-  assert(!service.busy() && h.notices.size() == 1 && h.timers.empty());
+  assert(!service.busy() && h.wakes == 1 && h.timers.empty());
+  h.service.reset();
   assert(!::close(lock) && !uv_loop_close(&h.loop));
   return terminal;
 }
@@ -390,7 +425,49 @@ static void hooked(std::string root, pkg::Distribution dist, std::string name, b
   }
   std::cout << result.dump() << '\n';
 }
+static Json notice_test() {
+  std::string id(32, 'a');
+  Json record = {{"status", "ready"},
+                 {"started_at", 2.5},
+                 {"finished_at", 4.75},
+                 {"operation", "install"},
+                 {"job_id", id},
+                 {"result", {{"id", "demo"}, {"activation", "installed_inactive"}}},
+                 {"notification", "pending"},
+                 {"notification_error", "private"},
+                 {"next_step", "private"}};
+  pc::Origin origin{"original", {"local", "fixture", R"({"chat_id":123})", "scope", {}}};
+  auto stamp = pc::status_stamp(id, Json{{"jobs", Json::array({record})}});
+  assert(stamp && !pc::status_stamp(std::string(32, 'b'), Json{{"jobs", Json::array({record})}}));
+  assert(!pc::status_stamp(id, Json{{"jobs", Json::array({record, record})}}));
+  pc::Queue queue;
+  queue.delivered(*stamp, "scope", true);
+  assert(!queue.enqueue({id, record}, origin) && !queue.next());
+  queue.producer_finished();
+  assert(!queue.enqueue({id, record}, origin) && queue.next() == stamp);
+  queue.delivered({id, 5.0}, "scope", false);
+  queue.delivered(*stamp, "other", false);
+  assert(queue.next() == stamp);
+  queue.delivered(*stamp, "scope", false);
+  assert(!queue.next());
+  assert(!queue.enqueue({id, record}, origin));
+  auto observed = queue.claim(*stamp);
+  assert(observed && !queue.next() && observed->message.metadata.empty() && observed->message.role == ir::Role::user);
+  auto text = std::get<ir::Text>(observed->message.parts.at(0)).text;
+  assert(text.find("private") == text.npos && text.find("chat_id") == text.npos && text.find("original") == text.npos);
+  record["result"]["api_key"] = "not-visible";
+  record["result"]["traceback"] = "not-visible";
+  assert(!queue.enqueue({id, record}, origin));
+  auto safe = queue.claim(*stamp);
+  assert(safe && std::get<ir::Text>(safe->message.parts.at(0)).text.find("not-visible") == std::string::npos);
+  return {{"id", observed->message.message_id}, {"text", text}, {"kind", observed->message.semantic_kind}, {"origin", observed->origin.turn}};
+}
 int main(int argc, char** argv) {
+  auto observation = notice_test();
+  if(argc == 2 && std::string_view(argv[1]) == "notice") {
+    std::cout << observation.dump() << '\n';
+    return 0;
+  }
   if(argc == 6 && std::string_view(argv[1]) == "contention") {
     auto result = contention_test(argv[2], {argv[3], argv[4]}, argv[5]);
     std::cout << result.dump() << '\n';

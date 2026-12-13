@@ -272,6 +272,7 @@ class DialogueTextEffects::Impl {
     bool stop_latched = false;
     bool invoking_tool = false;
     std::string last_tool_name, last_tool_summary;
+    std::string opening_scope{};
   };
   struct Watch {
     uv_poll_t handle{};
@@ -826,6 +827,7 @@ class DialogueTextEffects::Impl {
       surface.policy.tool_choice = tool_port_->tool_choice();
     }
     auto opening = sink_->take_opening_context(user.binding, user.message_id);
+    if(opening.route) active_->opening_scope = opening.route->scope;
     if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route), std::move(opening.destinations)))
       return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
     auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
@@ -949,13 +951,15 @@ class DialogueTextEffects::Impl {
     // A later context failure cannot undo that publication.
     bool published = false;
     std::function<bool()> commit;
-    if(result.commit_delivery || result.acknowledge || result.abort_delivery)
+    bool whole = result.publishes_full_result() && !active_->opening_scope.empty();
+    if(whole || result.commit_delivery || result.acknowledge || result.abort_delivery)
       commit = [&]() noexcept {
         published = !result.commit_delivery || result.commit_delivery();
         return published;
       };
     auto step = owner_->record_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), std::move(commit), std::move(result.success_hint),
                                            std::move(result.contexts));
+    if(published && whole) result.full_publication(active_->opening_scope);
     auto& settle = published ? result.acknowledge : result.abort_delivery;
     const bool settled = !settle || settle();
     const char* detail = published ? "tool delivery acknowledgement failed after publication" : "tool delivery abort failed";

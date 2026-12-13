@@ -92,6 +92,9 @@ class CommonTextService final : public LoopService {
     void finish(std::string run, ControlTextJoin done, swap_work::GenerationBackground::ReviewResult result) const {
       owner->review_finished(std::move(run), std::move(done), std::move(result));
     }
+    void package_delivered(package_completion::Stamp receipt, std::string scope) const {
+      if(owner->package_jobs_) owner->package_jobs_->delivered(std::move(receipt), std::move(scope));
+    }
     void package_status(package_observation::Query query, package_runtime::Done done) const {
       if(!owner->package_jobs_) return done(config::packages::Failure{"package service unavailable"});
       owner->package_jobs_->inspect(std::move(query.jobs), query.wait, std::move(done));
@@ -1775,7 +1778,8 @@ public:
               ingress.cache_timer, ingress.cancel_cache_timer, [port = callback_](auto failure) { port->package_failure(std::move(failure)); },
               [port = callback_] { port->package_idle(); }});
           tool_options.native_tools.push_back(
-              package_observation::declaration([port = callback_](auto query, auto done) { port->package_status(std::move(query), std::move(done)); }));
+              package_observation::declaration([port = callback_](auto query, auto done) { port->package_status(std::move(query), std::move(done)); },
+                                               [port = callback_](auto stamp, auto scope) { port->package_delivered(std::move(stamp), std::move(scope)); }));
           tool_options.native_tools.push_back(
               plugin_rescan::declaration([port = callback_](ToolCallRequest req, NativeToolDone done) { port->scan(std::move(req), std::move(done)); }));
         }

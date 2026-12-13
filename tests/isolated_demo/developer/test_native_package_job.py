@@ -216,3 +216,36 @@ def test_installed_prepare_survives_lock_contention(build, tmp_path):
     assert record["verify_result"]["sqlite_vec_version"]
     assert job["result"] == record
     assert job == json.loads((tmp_path / "packages/jobs" / f"{job['job_id']}.json").read_text())
+
+
+def test_completion_observation_matches_legacy(build, legacy_root):
+    script = dedent("""
+        import json, sys
+        sys.path.insert(0, sys.argv[1])
+        import asyncio
+        from unittest.mock import Mock
+        from pal.packages.notifications import PackageCompletionSource
+        context, host = Mock(), Mock()
+        context.port_registry.observe.return_value.current = host
+        context.port_registry.observe.return_value.optional = host
+        host.turn_execution_options.return_value = dict(core_mode="normal", max_output_tokens=1024)
+        host.start_background_turn.return_value = None
+        source = PackageCompletionSource(context)
+        job = "a" * 32
+        state = {"status": "ready", "started_at": 2.5, "finished_at": 4.75, "operation": "install",
+                 "job_id": job, "result": {"id": "demo", "activation": "installed_inactive"}}
+        state.update(notification="pending", notification_error="private", next_step="private")
+        source.notifier("original")(state)
+        notice, = source.drain(context)
+        asyncio.run(source.handle(notice, context))
+        continuation = host.start_background_turn.call_args.args[0]
+        event = continuation.opening_event
+        message = event.payload
+        assert message.message_id == event.event_id
+        print(json.dumps({"id": message.message_id, "text": message.text, "kind": message.semantic_kind,
+                          "origin": message.metadata["opening_turn_id"]}))
+    """)
+    expected = subprocess.check_output([sys.executable, "-I", "-c", script, str(legacy_root / "src")],
+                                       text=True, timeout=20)
+    actual = subprocess.check_output([build / "native_package_job_driver", "notice"], text=True, timeout=15)
+    assert json.loads(actual) == json.loads(expected)

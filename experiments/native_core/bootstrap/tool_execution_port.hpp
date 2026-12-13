@@ -55,6 +55,13 @@ struct ToolCallResult {
   std::function<bool()> abort_delivery;
   std::function<bool()> acknowledge;
   std::optional<InvocationReceipt> receipt;
+  // An owner can observe publication of the entire structured response.
+  // A snapshot, preview, failed invocation or rolled-back append does not qualify.
+  std::function<void(std::string)> full_publication{};
+  bool publishes_full_result() const noexcept {
+    return full_publication && result.value.ok && result.value.snapshot_refs.empty() && result.structured_json &&
+           result.value.content == *result.structured_json;
+  }
 };
 using ToolCallOutcome = std::variant<ToolCallResult, Fault, ToolTransform>;
 

@@ -28,6 +28,21 @@ void Service::Access::attempted(std::string id, std::uint64_t ticket, pkg::Prepa
   owner->attempted(std::move(id), ticket, std::move(value));
 }
 void Service::Access::timer(TimerReceipt receipt) const { owner->expire(receipt); }
+std::optional<pkg::Failure> Service::Access::notified(job::Notify notice, package_completion::Origin origin, std::function<void()> wake) const {
+  if(owner->stopping_) return pkg::Failure{"Package completion delivery is stopping"};
+  if(!owner->active_ || owner->active_->id != notice.id) return pkg::Failure{"stale package notice"};
+  if(auto error = owner->notices_.enqueue(std::move(notice), std::move(origin))) return error;
+  if(owner->notices_.next()) wake();
+  return {};
+}
+Notify Service::notifier(package_completion::Origin origin, std::function<void()> wake) {
+  if(stopping_ || !wake || origin.turn.empty() || origin.route.scope.empty()) return {};
+  return [port = port_, origin = std::move(origin), wake = std::move(wake)](job::Notify notice) { return port->notified(std::move(notice), origin, wake); };
+}
+void Service::delivered(package_completion::Stamp stamp, std::string scope) {
+  bool active = active_ && active_->id == stamp.job;
+  notices_.delivered(std::move(stamp), std::move(scope), active);
+}
 void Service::Access::observed(Done done, pkg::Outcome result) const {
   --owner->pending_reads_;
   done(std::move(result));
@@ -141,6 +156,7 @@ void Service::finish(pkg::Outcome result) {
   auto id = std::move(active_->id);
   auto reply = std::move(active_->reply);
   active_.reset();
+  notices_.producer_finished();
   auto waiters = std::exchange(waiters_, {});
   for(auto& [timer, done] : waiters) {
     retire(timer);

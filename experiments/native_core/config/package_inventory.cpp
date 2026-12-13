@@ -134,9 +134,12 @@ Outcome read_record(int directory, std::string name) {
   auto raw = storage::read(directory, std::move(name));
   auto* value = std::get_if<Json>(&raw);
   if(!value) return raw;
-  if(!project(*value)) return Failure{"package diagnostic redaction failed"};
-  return std::move(*value);
+  return project_record(std::move(*value));
 }
+}
+Outcome project_record(ir::Json value) {
+  if(!project(value)) return Failure{"package diagnostic redaction failed"};
+  return value;
 }
 Outcome inspect(std::string root, std::variant<Record, Jobs> query, std::optional<std::string> active) {
   auto* jobs = std::get_if<Jobs>(&query);
