@@ -1,7 +1,10 @@
 #include "command_lexer.hpp"
 #include "model_selection_commit.hpp"
 #include "owner_event_refs.hpp"
+#include "panel_projection.hpp"
 #include "pending_control.hpp"
+#include "../../../experiments/native_core/bootstrap/plugin_confirmation.hpp"
+#include <type_traits>
 #include "route_registry.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -46,6 +49,103 @@ int main() {
         {"owner", {{RouteKind::command, "name", 1}, {RouteKind::action, "action", 2}}});
     CHECK(second.code == Code::ok && second.mount != first.mount &&
           !routes.matches({{RouteKind::action, "action"}, first.mount, 2}));
+
+    // Multiple independent command owners join one registry publication.
+    // Slots are local to their mount; equality of slot is not authority.
+    RouteRegistry grouped;
+    auto existing = grouped.install({"resident", {{RouteKind::command, "status", 1}}});
+    CHECK(existing.code == Code::ok && existing.generation == 1);
+    auto invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}},
+                                          {"model", {{RouteKind::command, "status", 1}}}});
+    CHECK(invalid.code == Code::conflict && invalid.generation == 1 && invalid.mounts.empty());
+    CHECK(grouped.resolve({RouteKind::command, "compact"}).code == Code::withdrawn);
+    invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}},
+                                     {"model", {{RouteKind::command, "compact", 2}}}});
+    CHECK(invalid.code == Code::conflict && grouped.status().generation == 1);
+    invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}},
+                                     {"model", {{RouteKind::command, "bad-name", 1}}}});
+    CHECK(invalid.code == Code::invalid && grouped.status().generation == 1);
+    auto installed = grouped.install_batch(
+        {{"memory", {{RouteKind::command, "compact", 1}}},
+         {"model", {{RouteKind::command, "model", 1}, {RouteKind::command, "models", 1}}}});
+    CHECK(installed.code == Code::ok && installed.generation == 2 && installed.mounts.size() == 2);
+    auto memory = installed.mounts[0], model = installed.mounts[1];
+    CHECK(memory.value != model.value && memory.value != existing.mount &&
+          model.value != existing.mount);
+    CHECK(grouped.matches({{RouteKind::command, "compact"}, memory.value, 1}) &&
+          grouped.matches({{RouteKind::command, "model"}, model.value, 1}) &&
+          grouped.matches({{RouteKind::command, "models"}, model.value, 1}));
+    CHECK(!grouped.matches({{RouteKind::command, "model"}, memory.value, 1}));
+    auto commands = grouped.command_catalogue();
+    CHECK(commands.generation == 2 && commands.rows.size() == 3 &&
+          commands.rows[2].name == "model" &&
+          commands.rows[2].aliases == std::vector<std::string>{"models"});
+    {
+        auto replacement = grouped;
+        auto batch = []() {
+            return std::vector<Contribution>{
+                {"memory", {{RouteKind::command, "model", 1}}},
+                {"model",
+                 {{RouteKind::command, "compact", 1}, {RouteKind::action, "new_action", 2}}}};
+        };
+        CHECK(replacement.replace_batch({memory, memory}, batch()).code == Code::invalid);
+        CHECK(replacement.replace_batch({memory, {0}}, batch()).code == Code::withdrawn);
+        CHECK(replacement.replace_batch({memory}, batch()).code == Code::conflict);
+        auto broken = batch();
+        broken.back().routes.push_back({RouteKind::command, "status", 3});
+        CHECK(replacement.replace_batch({memory, model}, std::move(broken)).code == Code::conflict);
+        CHECK(replacement.status().generation == 2 &&
+              replacement.matches({{RouteKind::command, "models"}, model.value, 1}));
+        auto swapped = replacement.replace_batch({memory, model}, batch());
+        CHECK(swapped.code == Code::ok && swapped.generation == 3 && swapped.mounts.size() == 2);
+        CHECK(replacement.matches({{RouteKind::command, "model"}, swapped.mounts[0].value, 1}));
+        CHECK(replacement.matches({{RouteKind::action, "new_action"}, swapped.mounts[1].value, 2}));
+        CHECK(replacement.resolve({RouteKind::command, "models"}).code == Code::withdrawn);
+        CHECK(replacement.matches({{RouteKind::command, "status"}, existing.mount, 1}));
+        CHECK(replacement.replace_batch({memory, model}, batch()).code == Code::withdrawn &&
+              replacement.status().generation == 3);
+    }
+    auto failed_close = grouped.withdraw_batch({memory, {0}});
+    CHECK(failed_close.code == Code::withdrawn && failed_close.generation == 2 &&
+          grouped.matches({{RouteKind::command, "compact"}, memory.value, 1}));
+    failed_close = grouped.withdraw_batch({model, model});
+    CHECK(failed_close.code == Code::invalid && grouped.status().generation == 2);
+    auto retired_group = grouped.withdraw_batch({memory, model});
+    CHECK(retired_group.code == Code::ok && retired_group.generation == 3 &&
+          retired_group.mounts.size() == 2);
+    CHECK(grouped.matches({{RouteKind::command, "status"}, existing.mount, 1}));
+    CHECK(grouped.resolve({RouteKind::command, "model"}).code == Code::withdrawn &&
+          grouped.resolve({RouteKind::command, "models"}).code == Code::withdrawn &&
+          grouped.resolve({RouteKind::command, "compact"}).code == Code::withdrawn);
+    auto restored = grouped.install({"model", {{RouteKind::command, "model", 1}}});
+    CHECK(restored.code == Code::ok && restored.generation == 4 && restored.mount != model.value);
+    CHECK(!grouped.matches({{RouteKind::command, "model"}, model.value, 1}) &&
+          grouped.matches({{RouteKind::command, "model"}, restored.mount, 1}));
+
+    auto panel = project_panel({{{"name", "/name <x>", "  Alpha [a] *b*  "}, {"empty", "", ""}}});
+    CHECK(
+        panel.text ==
+        "# Pal Control Panel\n\n**Commands**\n- **/name &#60;x&#62;** —   Alpha &#91;a&#93; \\*b\\*  \n- **/empty** — No description\\.");
+    CHECK(panel.menu.size() == 1 && panel.menu.front().name == "name" &&
+          panel.menu.front().description == "Alpha [a] *b*");
+    CHECK(project_panel({}).text == "# Pal Control Panel\n\n**Commands**");
+
+    namespace b = pal::native_v1::bootstrap;
+    static_assert(!std::is_copy_constructible_v<b::ConfirmedPluginAction>);
+    static_assert(!std::is_constructible_v<b::PluginControlInput, b::PluginPreparedAction>);
+    b::PluginConfirmation confirmations;
+    auto prepare = [] { return b::PluginPreparedAction{{"demo", "ping", 1, 2, 3, {}}, "payload"}; };
+    CHECK(confirmations.publish(7, "test", 10, prepare()));
+    CHECK(!confirmations.publish(7, "new", 11, prepare()));
+    CHECK(std::get<PendingCode>(confirmations.consume(7, "test", 60010)) == PendingCode::expired);
+    CHECK(!confirmations.active());
+    CHECK(confirmations.publish(7, "test", 10, prepare()));
+    CHECK(std::get<PendingCode>(confirmations.consume(8, "test", 11)) == PendingCode::stale);
+    CHECK(!confirmations.active());
+    CHECK(confirmations.publish(7, "test", 10, prepare()));
+    CHECK(
+        std::holds_alternative<b::ConfirmedPluginAction>(confirmations.consume(7, "test", 60009)));
+    CHECK(std::get<PendingCode>(confirmations.consume(7, "test", 60009)) == PendingCode::missing);
 
     PendingControls pending;
     auto draft =

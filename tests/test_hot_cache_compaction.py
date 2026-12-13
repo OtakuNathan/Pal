@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from pal.cache_reminder.cache_warm_deadline import CacheWarmDeadlineManager
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.llm import generation_result_from_values
 from pal.llm.ir import LLMFinishReason
 from tests.test_cache_warm_deadline import _ControlledTimers, _Settings, _route, _snapshot

@@ -15,8 +15,7 @@ from uuid import uuid4
 
 from pal.execution.file_state import resolve_path_entry
 from pal.execution.output_rules import OMISSION_MARKER, PYTHON_OUTPUT_RULES, render_preview
-from pal.memory.history_contracts import SnapshotReferenceSource
-from pal.shared.result_snapshot import NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
+from pal.shared.result_snapshot import SnapshotReferenceSource, NativeHistoryReplacementFacts, ResultSnapshotRef, turn_snapshot_refs
 
 if TYPE_CHECKING:
     from pal.memory.history_contracts import HistoryReadPort
@@ -50,6 +49,7 @@ class ResultSnapshotStorePort(Protocol):
     def capture_streams(self, streams: Iterable[SnapshotStream], *, call_id: str, lifetime: str) -> ResultSnapshotRef: ...
     def preview(self, ref: ResultSnapshotRef, budget: int = 1000) -> str: ...
     def validate_reference(self, ref: ResultSnapshotRef) -> None: ...
+    def validate_restore_references(self, refs: Iterable[ResultSnapshotRef]) -> None: ...
     def manages_path(self, path: str | os.PathLike[str], *, include_parents: bool = False, follow_final_symlink: bool = True) -> bool: ...
     def lookup_path(self, path: str | os.PathLike[str]) -> ResultSnapshotRef | None: ...
     def references(self) -> tuple[ResultSnapshotRef, ...]: ...
@@ -163,6 +163,10 @@ class SnapshotFileEffects:
 
     def validate_reference(self, ref: ResultSnapshotRef) -> None:
         self._validate_path(ref)
+
+    def validate_restore_references(self, refs: Iterable[ResultSnapshotRef]) -> None:
+        for ref in refs:
+            self.validate_reference(ref)
 
     def close(self) -> None:
         pass

@@ -42,6 +42,32 @@ class McpProjectionInvoker(Protocol):
 
 
 @dataclass(frozen=True)
+class McpToolCall:
+    invoker: McpProjectionInvoker
+    server_id: str
+    tool_name: str
+    inputs: McpArtifactInputs
+    artifact_resolver: Callable[[str, str, CapabilityCall], str] | None
+
+    def __call__(self, call: CapabilityCall) -> CapabilityResult:
+        try:
+            arguments = self.inputs.resolve(dict(call.args), call, self.artifact_resolver) if self.inputs.fields else dict(call.args)
+        except McpArtifactInputError as exc:
+            return CapabilityResult(
+                status=RuntimeStatus.INVALID, text=str(exc),
+                structured={"kind": "rejected", "error_code": "mcp_artifact_input_invalid",
+                            "error": str(exc), "retry": "correct_input"},
+                llm_text=str(exc), effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
+                recovery_hint="Use search_artifacts in this conversation to recover an available artifact_id; read the called tool schema for its accepted input.",
+            )
+        try:
+            result = self.invoker.call_tool(self.server_id, self.tool_name, arguments)
+        except Exception as exc:
+            return normalize_protocol_error(exc, server_id=self.server_id, name=self.tool_name, kind="tool")
+        return normalize_tool_result(result, server_id=self.server_id, tool_name=self.tool_name)
+
+
+@dataclass(frozen=True)
 class McpCompiledProjection:
     module_id: str
     mounted_subtree: MountedSubtreeHandle
@@ -163,23 +189,7 @@ class McpCompiler:
             detachable=True,
         )
 
-        def call_mcp_tool(call: CapabilityCall, *, server_id: str = snapshot.server_id, raw_tool_name: str = tool.name):
-            try:
-                arguments = inputs.resolve(dict(call.args), call, artifact_resolver) if inputs.fields else dict(call.args)
-            except McpArtifactInputError as exc:
-                return CapabilityResult(
-                    status=RuntimeStatus.INVALID, text=str(exc),
-                    structured={"kind": "rejected", "error_code": "mcp_artifact_input_invalid",
-                                "error": str(exc), "retry": "correct_input"},
-                    llm_text=str(exc), effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
-                    recovery_hint="Use search_artifacts in this conversation to recover an available artifact_id; read the called tool schema for its accepted input.",
-                )
-            try:
-                result = invoker.call_tool(server_id, raw_tool_name, arguments)
-            except Exception as exc:
-                return normalize_protocol_error(exc, server_id=server_id, name=raw_tool_name, kind="tool")
-            return normalize_tool_result(result, server_id=server_id, tool_name=raw_tool_name)
-
+        call_mcp_tool = McpToolCall(invoker, snapshot.server_id, tool.name, inputs, artifact_resolver)
         return descriptor, BoundCapabilityAction(canonical_path=canonical_path, target_id=SINGLETON_TARGET, descriptor=descriptor, callable=call_mcp_tool)
 
     def _compile_prompt_render_capability(

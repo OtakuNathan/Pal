@@ -8,13 +8,13 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from pal.foundation.diagnostics import diagnostic_text, exception_report
 
-from pal.llm.repository import RuntimeSettingRepository
 from pal.web_search.contracts import (
     ACTIVE_WEB_SEARCH_PROVIDER_SETTING_KEY,
     WebSearchItem,
     WebSearchProviderPort,
     WebSearchQuery,
     WebSearchQueryResult,
+    WebSearchSettingsPort,
 )
 from pal.web_search.models import WebSearchProviderModel
 from pal.web_search.repository import WebSearchProviderRepository
@@ -173,7 +173,7 @@ class DuckDuckGoSearchProvider(WebSearchProviderPort):
 @dataclass
 class WebSearchService:
     repository: WebSearchProviderRepository
-    settings_repository: RuntimeSettingRepository
+    settings_repository: WebSearchSettingsPort
     providers: dict[str, WebSearchProviderPort] = field(default_factory=dict)
     last_errors: dict[str, str] = field(default_factory=dict)
 

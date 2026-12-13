@@ -5,7 +5,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock
 
 from pal.channel.capabilities import TypingSubscriber
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.scheduling import ResidentTurnKind
 from pal.core.turn_events import TURN_END, TURN_START
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from pal.control.runtime_contracts import BackgroundObservation
-from pal.core.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_bridge import NativeResidentBridge
 from pal.foundation import EventEnvelope
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
 from pal.shared import EndpointConfig, ResponseHandle, TurnDeliveryBinding
@@ -33,7 +33,7 @@ def native_module():
 def test_registered_channel_input_can_open_a_later_turn(native_module, rich, already_active):
     from types import SimpleNamespace
     from weakref import ref
-    from pal.core.native_effects import NativeRoundEffects
+    from tests.legacy_host.native_effects import NativeRoundEffects
     from pal.llm.ir import ArtifactRefPartIR
     from pal.shared import ChannelEnvelope, EventKind
 
@@ -441,7 +441,7 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
     channel outbox and persistence without PalCore or a Python turn program.
     """
     import hashlib
-    from pal.core.native_effects import NativeRoundEffects
+    from tests.legacy_host.native_effects import NativeRoundEffects
     from pal.packages.notifications import completion_observation
     from pal.shared import EventKind
     from pal.shared.agent_io import ChannelEnvelope
@@ -487,7 +487,7 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
         monkeypatch.setattr(host.llm, "preflight", preflight)
     registered = getattr(native_module, "REGISTERED_USER_INPUT_ENABLED", False)
     if registered:
-        monkeypatch.setattr("pal.core.native_bridge.extract_text_from_payload",
+        monkeypatch.setattr("tests.legacy_host.native_bridge.extract_text_from_payload",
                             lambda *_: pytest.fail("materialized the registered envelope for FF"))
     actual = []
     replies = []
@@ -535,7 +535,7 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
         if mode == "source":
             from pal.channel.ingress import ChannelIngressCompiler
             from pal.channel.source import ChannelEventSource
-            from pal.core.native_event_owner import NativeEventOwner
+            from tests.legacy_host.native_event_owner import NativeEventOwner
             context = host.context
             context.event_source_registry.attach("channel", ChannelEventSource(session.ports.outbox))
             async def prepare(envelope):

@@ -105,6 +105,12 @@ Faults are `{"status":"fault","kind":...,"extent":...}` with the declaration spe
   accepted call against live Execution publication, calls the mounted fixture body
   through production Execution and commits the resulting canonical tool receipt.
   `SealRound`, not Python invocation, decides the boundary for the completed batch.
+- **Cross-scope interjection**: after L1 accepts a user message, the edge
+  queues its acknowledgement on the source binding with the physical
+  message ID. A different message ID alone does not create a new control
+  scope. Secondary presentation failures are recorded in diagnostics and
+  do not roll back the committed input. This presentation is separate from
+  the opening turn's terminal reply and consumes no transport fixture row.
 - **Outbox / delivery**: `ChannelRuntime.queue_reply` gives the local acceptance receipt;
   the fixture transport row is a separate delivery observation and never rewrites it.
 
@@ -129,6 +135,21 @@ exception whose crossing cannot be disproved reports `uncertain`, and only a fai
 provably before the boundary reports `not_applied`. `unsupported` is reserved for a
 production surface that is genuinely unavailable, never for an internal fault.
 
+The isolated edge decides whether a generated handle may be registered
+under the same lock that fences its generation. A queued cancellation
+prevents issue. A completed private draft proves submission even when
+cancellation wins publication. The terminal then carries
+`cancelled/applied` without exposing the draft. A successful result
+without a draft cannot by itself establish submission and remains
+uncertain on abandonment. A typed owner fault retains its own extent.
+
+The Python session drops exactly the matching generation's handles
+and asks the port to discard the staged draft by its handle. The
+existing Portal exception boundary reports a failed disposal separately
+in `EdgeClose.unresolved`. Mandatory turn settlement still runs.
+These are rules for the standalone comparison adapter. The installed
+resident has a separate native dialogue owner.
+
 ## Checks
 
 ```
@@ -143,3 +164,20 @@ g++ -std=c++20 -Wall -Wextra -pthread \
 python3 -m unittest discover -s tests/python_boundary_edge/developer -p "test_*.py"
 sh tests/python_boundary_edge/verifier/run-tests.sh
 ```
+
+### Observation ordering
+
+The isolated edge keeps one last successful observation per evidence
+lane. A resident trace cites the preceding trace for its turn and
+generation. History and provider records cite the last observed resident
+trace and the prior observation on their own lane when those identities
+match. Missing identities on queue or restore records do not establish
+a link. These are observation predecessors, not a reconstruction of
+the scheduler's execution order. A trace that arrives after an effect
+cannot be retroactively cited by that effect.
+
+The matrix-causes offline replay linked 1534 resident observations, 109
+history observations and all 83 provider submissions. The original strict
+and observable comparisons still report 13 differences. The separate
+receipt and history audit passed. The reference records and both comparison
+algorithms are unchanged.

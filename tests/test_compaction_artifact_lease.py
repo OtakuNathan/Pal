@@ -28,7 +28,7 @@ from pal.artifact.models import (
 )
 from pal.artifact.service import ArtifactManager
 from pal.artifact.repository import ArtifactRepository
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.foundation import PalV2Database
 from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
@@ -141,7 +141,7 @@ def test_r08_seed_referenced_artifact_survives_cleanup_and_restart():
 
 
 def test_failed_artifact_refresh_keeps_diagnostic_and_refreshes_other_ids(caplog):
-    from pal.core.artifact_lease import touch_artifacts
+    from tests.legacy_host.artifact_lease import touch_artifacts
 
     received = []
 

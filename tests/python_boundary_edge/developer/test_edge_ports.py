@@ -111,6 +111,53 @@ class ProductionPortsTest(unittest.TestCase):
         next_owner = self.make()
         self.assertEqual(next_owner.history_snapshot(), [turn])
 
+    def test_interjection_ack_stays_on_its_source_binding(self):
+        ports = self.make()
+        ports.begin_turn("turn:1", "msg:1", "hello", "binding:1")
+        prefix = [
+            {"message_id": "msg:2", "text": "same scope", "binding": "binding:1"},
+            {"message_id": "msg:3", "text": "other scope", "binding": "binding:2"},
+        ]
+        self.assertEqual(ports.append_interjections("turn:1", prefix), 2)
+        ports.queue_reply("turn:1", ports._store_text("final answer"), "terminal")
+        ack, final = ports.outbox.outbox
+        self.assertEqual(ack.endpoint.binding_key, "binding:2")
+        self.assertEqual(ack.response_handle.reply_target, {"message_id": "msg:3"})
+        self.assertIn("active conversation", ack.text)
+        self.assertEqual(final.endpoint.binding_key, "binding:1")
+        self.assertEqual(final.response_handle.reply_target, {"message_id": "msg:1"})
+        self.assertEqual(final.text, "final answer")
+        self.assertEqual(ports.deliveries, [])
+        self.assertNotIn(ack.text, str(ports.history_snapshot()))
+
+    def test_interjection_never_acknowledges_a_failed_append(self):
+        from unittest.mock import patch
+
+        ports = self.make()
+        ports.begin_turn("turn:1", "msg:1", "hello", "binding:1")
+        prefix = [{"message_id": "msg:2", "text": "later", "binding": "binding:2"}]
+        with patch.object(ports.memory, "append_l1_user", side_effect=RuntimeError("refused")):
+            with self.assertRaisesRegex(RuntimeError, "refused"):
+                ports.append_interjections("turn:1", prefix)
+        self.assertFalse(ports.outbox.outbox)
+
+    def test_secondary_failure_keeps_committed_input_and_opening_reply(self):
+        from unittest.mock import patch
+
+        ports = self.make()
+        ports.begin_turn("turn:1", "msg:1", "hello", "binding:1")
+        prefix = [{"message_id": "msg:2", "text": "later", "binding": "binding:2"}]
+        with patch.object(ports.outbox, "queue_reply", side_effect=RuntimeError("unavailable")):
+            self.assertEqual(ports.append_interjections("turn:1", prefix), 1)
+        self.assertEqual(ports.diagnostics[-1], {
+            "turn": "turn:1", "interjection": "msg:2", "error": "unavailable",
+        })
+        messages = ports.history_snapshot()[0]["messages"]
+        self.assertEqual([m["message_id"] for m in messages].count("msg:2"), 1)
+        ports.queue_reply("turn:1", ports._store_text("done"), "terminal")
+        final, = ports.outbox.outbox
+        self.assertEqual(final.endpoint.binding_key, "binding:1")
+
     def test_outbox_receipt_is_local_acceptance_only(self):
         ports = self.make()
         ports.begin_turn("turn:1", "msg:1", "hello", "binding:1")

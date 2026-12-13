@@ -93,3 +93,105 @@ def test_download_is_verified_before_installing_jar(tmp_path, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(payload))
     ensure_jar(jar, pin, download=True)
     assert jar.read_bytes() == payload
+
+
+def test_java_standard_module_extraction_is_private_to_each_case(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    from scripts import run_tlc
+
+    monkeypatch.setattr(run_tlc, "ROOT", tmp_path)
+    folder = tmp_path / "spec/core"
+    folder.mkdir(parents=True)
+    (folder / "Example.tla").write_text("---- MODULE Example ----\n====\n")
+    directories = []
+
+    def fake_java(command, *, stdout, **kwargs):
+        directory = Path(command[command.index("-metadir") + 1])
+        assert directory.is_dir()
+        assert f"-Djava.io.tmpdir={directory}" in command[:command.index("-jar")]
+        directories.append(directory)
+        stdout.write(SUCCESS + "\n1 states generated, 1 distinct states found, 0 states left on queue.\nFinished in 1s\n")
+        return CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_tlc.subprocess, "run", fake_java)
+    for name in ("First", "Second"):
+        config = f"spec/core/{name}.cfg"
+        (tmp_path / config).write_text("INIT Init\nNEXT Next\n")
+        case = {"config": config, "module": "spec/core/Example.tla", "kind": "positive"}
+        result = run_tlc.run_case(case, jar=tmp_path / "tlc.jar", out=tmp_path, timeout=1, heap="1g", workers=1)
+        assert result["status"] == "passed"
+    assert len(set(directories)) == 2
+    assert all(not directory.exists() for directory in directories)
+
+
+def test_native_tlc_inventory_requires_success_even_when_mutant_uses_same_config(tmp_path):
+    from scripts.run_native_tlc import FILE_EMITTERS, coverage
+
+    spec = tmp_path / "spec"
+    out = tmp_path / "reports"
+    spec.mkdir()
+    out.mkdir()
+    for suite in FILE_EMITTERS:
+        (out / f"file-{suite}.log").touch()
+    (spec / "Receipt.cfg").touch()
+    report = {"kind": "mutant", "passed": True, "exit_code": 12,
+              "expected_invariant": "ReceiptBound", "observed_invariant": "ReceiptBound",
+              "config": "Receipt.cfg"}
+    (out / "report.json").write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="Missing .*Receipt.cfg"):
+        coverage(spec, out)
+
+    positive = out / "positive"
+    positive.mkdir()
+    (positive / "report.json").write_text(json.dumps(
+        {"kind": "safety", "passed": True, "exit_code": 0, "config": "Receipt.cfg"}
+    ))
+    assert coverage(spec, out)["configs"] == ["Receipt.cfg"]
+    report["observed_invariant"] = "Unrelated"
+    (out / "report.json").write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="Unexpected verdict"):
+        coverage(spec, out)
+
+
+def test_native_tlc_file_counterexample_cannot_count_as_success(tmp_path):
+    from scripts.run_native_tlc import FILE_EMITTERS, coverage
+
+    for suite in FILE_EMITTERS:
+        (tmp_path / f"file-{suite}.log").touch()
+    (tmp_path / "FileCommitUnsafe.cfg").touch()
+    log = tmp_path / "file-commit.log"
+    log.write_text("FileCommitUnsafe verified\n")
+    with pytest.raises(ValueError, match="Unexpected file model verdict"):
+        coverage(tmp_path, tmp_path)
+    log.write_text("FileCommitUnsafe expected counterexample\n")
+    assert coverage(tmp_path, tmp_path)["configs"] == ["FileCommitUnsafe.cfg"]
+
+
+def test_native_tlc_includes_each_package_and_dialogue_mode_in_its_own_directory(tmp_path):
+    from scripts.run_native_tlc import extra_checks
+
+    commands = extra_checks(tmp_path / "jacquard", "c++", tmp_path / "tools.jar", tmp_path)
+    assert {(cmd[1].name, cmd[-1]) for cmd in commands.values()} == {
+        ("check_package_job.py", "--switch"),
+        ("check_package_job.py", "--removal"),
+        ("check_dialogue.py", "--compact-proposal-only"),
+        ("check_dialogue.py", "--tool-batch-only"),
+    }
+    for name, command in commands.items():
+        assert command[command.index("--output") + 1] == tmp_path / name
+        assert name not in {"package_job", "dialogue"}
+
+
+def test_native_tlc_suites_do_not_share_java_extraction_paths(tmp_path):
+    import shlex
+
+    from scripts.run_native_tlc import suite_environment
+
+    original = {"JAVA_TOOL_OPTIONS": "-ea"}
+    for name in ("package switch", "package removal"):
+        scratch = tmp_path / name
+        child = suite_environment(original, scratch)
+        assert scratch.is_dir()
+        assert shlex.split(child["JAVA_TOOL_OPTIONS"]) == ["-ea", f"-Djava.io.tmpdir={scratch.resolve()}"]
+    assert original == {"JAVA_TOOL_OPTIONS": "-ea"}

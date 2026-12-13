@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
 from pal.shared import RuntimeStatus
 
@@ -27,6 +27,16 @@ class ModuleLifecycleOwner(Protocol):
 
     def attach_module(self, module_id: str) -> ModuleLifecycleOwnerResult:
         ...
+
+
+class ModuleLifecycleOwnerRegistryPort(Protocol):
+    @property
+    def owners(self) -> Mapping[str, ModuleLifecycleOwner]: ...
+    @property
+    def module_owners(self) -> Mapping[str, str]: ...
+    def register_owner(self, owner: ModuleLifecycleOwner, *, owner_id: str | None = None) -> None: ...
+    def bind_module(self, module_id: str, owner_id: str) -> None: ...
+    def resolve(self, module_id: str) -> ModuleLifecycleOwner | None: ...
 
 
 @dataclass

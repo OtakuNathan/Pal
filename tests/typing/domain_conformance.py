@@ -34,7 +34,7 @@ from pal.lsp.connector import AsyncLspConnector
 from pal.mcp.contracts import McpConnector
 from pal.mcp.connector import AsyncStdioMcpConnector
 from pal.execution.turn_io_contracts import TurnIOPort
-from pal.core.runtime import CoreTurnIOPort
+from tests.legacy_host.runtime import CoreTurnIOPort
 
 
 def connector_conformance(lsp: AsyncLspConnector, mcp: AsyncStdioMcpConnector, turn_io: CoreTurnIOPort) -> None:
@@ -64,8 +64,8 @@ def compaction_conformance(engine: CompactionEngine) -> None:
 from pal.control.contracts import ControlPlanePort
 from pal.control.runtime_contracts import ControlRuntimePort, ControlRequestsPort, ContextChangePort
 from pal.control.service import ControlPlane
-from pal.core.control_runtime import CoreControlRuntime, ContextChange
-from pal.core.control_requests import ControlRequests
+from tests.legacy_host.control_runtime import CoreControlRuntime, ContextChange
+from tests.legacy_host.control_requests import ControlRequests
 
 
 def control_conformance(plane: ControlPlane, runtime: CoreControlRuntime,
@@ -77,15 +77,24 @@ def control_conformance(plane: ControlPlane, runtime: CoreControlRuntime,
 
 
 from pal.shared.timers import TimerHandlePort, TimerScopePort
-from pal.core.timers import TimerHandle, TimerScope
-from pal.llm.settings_contracts import RuntimeSettingsPort
-from pal.llm.repository import RuntimeSettingRepository
+from tests.legacy_host.timers import TimerHandle, TimerScope
+from pal.llm.settings_contracts import RuntimeSettingsPort, ModelSelectionSettingsPort
+from pal.llm.repository import RuntimeSettingRepository, RuntimeSettingSnapshot
+from pal.llm.native_settings import NativeRuntimeSettingsRepository
+from tests.legacy_host.role.native_role_settings import NativeRoleSettingsSnapshot
 
 
 def timer_conformance(handle: TimerHandle, scope: TimerScope, settings: RuntimeSettingRepository) -> None:
     timer: TimerHandlePort = handle
     owner: TimerScopePort = scope
     repository: RuntimeSettingsPort = settings
+
+
+def model_selection_settings_conformance(
+    persisted: RuntimeSettingRepository, native: NativeRuntimeSettingsRepository,
+    portable_local: RuntimeSettingSnapshot, native_local: NativeRoleSettingsSnapshot,
+) -> tuple[ModelSelectionSettingsPort, ...]:
+    return persisted, native, portable_local, native_local
 
 
 from pal.failure.contracts import FailureRecoveryPort

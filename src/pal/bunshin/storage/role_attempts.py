@@ -3,7 +3,7 @@ from pal.bunshin.storage.serialization import _decode_role_attempt
 from pal.bunshin.storage.serialization import _json
 import json
 import sqlite3
-from pal.bunshin.checkpoint import AgentSessionCheckpointError, LogicalCoroutineCheckpointStore, open_agent_session_checkpoint
+from pal.bunshin.checkpoint import AgentSessionCheckpointError, LogicalCoroutineCheckpointStore
 from pal.bunshin.workspace_resources import inherited_process_group_live
 from pal.bunshin.paths import invocation_root
 from dataclasses import dataclass
@@ -197,10 +197,10 @@ class RoleAttemptsStore:
                 (workflow_id, workflow_id, aggregate_type, aggregate_id),
             ).fetchall()
             for wait_id, wait_state, session_id, attempt_id, fence, status, metadata_json in rows:
-                store = LogicalCoroutineCheckpointStore(self.database.runtime_root)
+                store = LogicalCoroutineCheckpointStore(self.database.runtime_root, self.role_sessions.checkpoint_opener)
                 try:
                     current = store.read_locked(connection, session_id)
-                    parked = (open_agent_session_checkpoint(self.database.runtime_root, current)
+                    parked = (self.role_sessions.checkpoint_opener.open(self.database.runtime_root, current)
                               ["coroutine_state"].get("parked_batch") if current else None)
                 except AgentSessionCheckpointError as exc:
                     if allow_unproven:

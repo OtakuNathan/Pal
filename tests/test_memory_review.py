@@ -16,6 +16,7 @@ from pal.memory.review import MemoryReviewService
 from pal.memory.service import MemoryService
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 ROUTE = ControlRoute("tty", "socket", {"session_id": "first"})
 TEXT = "def f():\n    return 'a,}'\n"
@@ -23,16 +24,32 @@ FACT = {"kind": "fact", "title": "API preference", "summary": TEXT,
         "source_excerpt": "Keep explicit public APIs.", "topics": ["API"]}
 
 
-@pytest.fixture
-def setup_review(tmp_path):
-    storage = MemoryStorage(tmp_path)
+@pytest.fixture(params=["portable", "native"])
+def setup_review(tmp_path, request):
+    options = {}
+    catalogue = None
+    if request.param == "native":
+        from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+        from pal.memory.native_review_store import NativeReviewStoreFactory
+        from pal.memory.native_review_state import NativeReviewStatePolicy
+        module = request.getfixturevalue("native_module")
+        if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 2
+                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 5):
+            pytest.skip("native review requires the full history image")
+        options["review_store_factory"] = NativeReviewStoreFactory(module)
+        options["review_state_policy"] = NativeReviewStatePolicy(module)
+        catalogue = NativeMemoryCatalogueInitialization(module)
+    storage = MemoryStorage(tmp_path, catalogue_initializer=catalogue)
     storage.create_initial()
     repo = storage.open()
-    memory = MemoryService(review_storage=storage)
+    memory = MemoryService(review_storage=storage, **options)
     provider = SQLiteVecL3Plugin(service=memory, repository=repo, embedder=HashingEmbedder())
     memory.l3_selector = L3ProviderSelector(resolver=lambda _: provider, active_provider_id=provider.provider_id)
-    yield memory.reviews, provider, storage
-    repo.close()
+    try:
+        yield memory.reviews, provider, storage
+    finally:
+        memory.close_reviews()
+        repo.close()
 
 
 def stage(reviews, *, candidates=None, source=None, identity="batch", route=ROUTE):
@@ -113,6 +130,42 @@ def test_mark_edit_then_submit_is_the_only_write_authority(setup_review):
     assert reviews.commit(state["batch_id"])["references"] == result["references"]
 
 
+def test_review_operation_remains_owned_across_provider_receipt(setup_review, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from pal.memory.native_review_store import NativeReviewStore
+
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    if isinstance(reviews.store, NativeReviewStore):
+        def no_facade_digest(*args, **kwargs):
+            pytest.fail("native review re-encoded the provider batch in Python")
+        monkeypatch.setattr("pal.memory.review.content_hash", no_facade_digest)
+        monkeypatch.setattr("pal.memory.review_state.content_hash", no_facade_digest)
+    state = decision(reviews, state, "submit")
+    commit_batch = provider.commit_batch
+    callbacks = []
+
+    def observe(batch):
+        callbacks.append(batch)
+        if isinstance(reviews.store, NativeReviewStore):
+            assert not hasattr(reviews, "lock")
+
+            def overlapping_read():
+                return reviews.get(state["batch_id"], ROUTE)
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with pytest.raises(RuntimeError, match="code=2"):
+                    pool.submit(overlapping_read).result(timeout=3)
+        return commit_batch(batch)
+
+    monkeypatch.setattr(provider, "commit_batch", observe)
+    result = reviews.commit(state["batch_id"])
+    assert result["status"] == "ok"
+    assert len(callbacks) == 1
+    assert reviews.commit(state["batch_id"])["references"] == result["references"]
+    assert len(callbacks) == 1
+
+
 def test_batch_conflict_rolls_back_body_fts_pending_and_receipts(setup_review):
     _, provider, _ = setup_review
     existing = L3CommitRequest(kind="fact", title="existing", summary="before", search_text="before", canonical_key="key")
@@ -148,26 +201,55 @@ def test_batch_permission_error_retains_cause_and_authorized_draft(setup_review,
     assert provider.repository.database.execute_sql("SELECT count(*) FROM memory_batch_receipts").fetchone()[0] == 0
 
 
-def test_receipt_reconciles_crash_after_commit_and_never_resurrects_deleted(setup_review):
+@pytest.mark.parametrize("source", [{}, {"opaque": {"counter": 2**100 + 5}}])
+def test_receipt_reconciles_crash_after_commit_and_never_resurrects_deleted(setup_review, source):
     reviews, provider, storage = setup_review
-    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, stage(reviews, source=source), "accept", candidate_id="c1")
     state = decision(reviews, state, "submit")
     original_save = reviews._save
     def crash(db, value):
         if value["status"] == "completed":
             raise RuntimeError("crash after L3 commit")
         original_save(db, value)
-    with patch.object(reviews, "_save", side_effect=crash):
-        with pytest.raises(RuntimeError):
-            reviews.commit(state["batch_id"])
+    from pal.memory.native_review_store import NativeReviewStore
+    if isinstance(reviews.store, NativeReviewStore):
+        # Fail the actual C++ settlement after provider commit.
+        import sqlite3
+        with sqlite3.connect(storage.catalog_path) as catalog:
+            catalog.execute("CREATE TRIGGER refuse_completed_review BEFORE UPDATE ON memory_reviews "
+                            "WHEN json_extract(NEW.state_json, '$.status') = 'completed' "
+                            "BEGIN SELECT RAISE(FAIL, 'review settlement fixture'); END")
+        try:
+            with pytest.raises(RuntimeError):
+                reviews.commit(state["batch_id"])
+        finally:
+            with sqlite3.connect(storage.catalog_path) as catalog:
+                catalog.execute("DROP TRIGGER refuse_completed_review")
+    else:
+        with patch.object(reviews, "_save", side_effect=crash):
+            with pytest.raises(RuntimeError):
+                reviews.commit(state["batch_id"])
     restored = MemoryReviewService(reviews.memory, storage)
-    recovered = restored.get(state["batch_id"], ROUTE)
-    assert recovered["status"] == "completed"
-    assert len(provider.repository.list_projection_rows()) == 1
-    ref = recovered["result"]["references"][0]
-    provider.delete(L3DeleteRequest(ref))
-    restored.commit(state["batch_id"])
-    assert provider.repository.list_projection_rows() == []
+    try:
+        db = provider.repository.database
+        digest = db.execute_sql("SELECT request_hash FROM memory_batch_receipts WHERE batch_id=?", (state["batch_id"],)).fetchone()[0]
+        db.execute_sql("UPDATE memory_batch_receipts SET request_hash=? WHERE batch_id=?", ("b" * 64, state["batch_id"]))
+        with pytest.raises(ValueError, match="receipt does not match the draft"):
+            restored.get(state["batch_id"], ROUTE)
+        with restored.store.transaction() as transaction:
+            assert restored._read(transaction, state["batch_id"])["status"] == "authorized"
+        assert len(provider.repository.list_projection_rows()) == 1
+        db.execute_sql("UPDATE memory_batch_receipts SET request_hash=? WHERE batch_id=?", (digest, state["batch_id"]))
+        recovered = restored.get(state["batch_id"], ROUTE)
+        assert recovered["status"] == "completed"
+        assert recovered["source"] == source
+        assert len(provider.repository.list_projection_rows()) == 1
+        ref = recovered["result"]["references"][0]
+        provider.delete(L3DeleteRequest(ref))
+        restored.commit(state["batch_id"])
+        assert provider.repository.list_projection_rows() == []
+    finally:
+        restored.close()
 
 
 def test_skip_all_stale_buttons_and_reconnect_owner(setup_review):
@@ -279,7 +361,7 @@ def test_registered_commit_capability_is_reached_only_after_final_action(setup_r
     reviews, provider, _ = setup_review
     context = build_context()
     core = build_core(context=context)
-    from pal.core.capabilities import register_with_core as register_core
+    from tests.legacy_host.capabilities import register_with_core as register_core
     register_core(core)
     core._deliver_control_delivery_async = AsyncMock(return_value=True)
     handle = register_with_core(context, reviews.memory)
@@ -308,7 +390,7 @@ def test_sequential_handler_edits_only_current_candidate_then_returns_to_it(setu
     reviews, provider, _ = setup_review
     context = build_context()
     core = build_core(context=context)
-    from pal.core.capabilities import register_with_core as register_core
+    from tests.legacy_host.capabilities import register_with_core as register_core
     register_core(core)
     core._deliver_control_delivery_async = AsyncMock(return_value=True)
     handle = register_with_core(context, service=reviews.memory)
@@ -369,7 +451,8 @@ def test_manager_rejects_stale_or_superseded_proposal_sources():
     repository = SimpleNamespace(snapshots=SimpleNamespace(
         read_snapshot=lambda kind, identity: workflow if kind == AggregateType.WORKFLOW else node,
     ))
-    manager = SimpleNamespace(workflow_service=SimpleNamespace(repository=repository))
+    from pal.bunshin.memory_source import PortableMemoryProposalSourceGuard
+    manager = SimpleNamespace(memory_source_guard=PortableMemoryProposalSourceGuard(repository.snapshots))
     source = {"task_id": "task", "workflow_id": "workflow",
               "source_dependencies": {"epoch_id": "epoch", "node_run_id": "node", "requires_accepted": True}}
     assert BunshinManager._validate_memory_proposal_source(manager, source)
@@ -407,3 +490,165 @@ def test_compact_repairs_latest_visible_output_and_prioritizes_source():
     assert result.success
     assert not any(m.semantic_kind == "compaction_failed_output" for m in llm.generate_requests[1].messages)
     assert llm.generate_requests[0].messages[-1].text.count("### memory:") == llm.generate_requests[1].messages[-2].text.count("### memory:")
+
+
+def test_tampered_draft_cannot_reuse_submission_authorization(setup_review):
+    import json
+
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    altered = json.loads(json.dumps(state))
+    altered["drafts"][0]["content"]["title"] = "different after approval"
+    with reviews.store.transaction() as txn:
+        txn.save(state["batch_id"], json.dumps(altered, ensure_ascii=False), "fixture")
+    with pytest.raises(ValueError, match="not received final submission authorization"):
+        reviews.commit(state["batch_id"])
+    assert provider.repository.list_projection_rows() == []
+
+
+def test_review_opaque_source_survives_durable_provider_receipt(setup_review):
+    import json
+
+    reviews, provider, _ = setup_review
+    source = {"opaque": {"counter": 2**140 + 17, "negative": -(2**120 + 3)}, "source_label": "中文"}
+    state = stage(reviews, source=source)
+    assert state["source"] == source
+    state = decision(reviews, state, "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    result = reviews.commit(state["batch_id"])
+    assert result["status"] == "ok"
+    document = provider.repository.get_document(result["references"][0])
+    assert document["payload"]["source"] == source
+    reloaded = reviews.get(state["batch_id"], ROUTE)
+    assert reloaded["source"] == source
+    assert reloaded["result"]["provider_result"] == json.loads(json.dumps(result["provider_result"]))
+    assert reviews.commit(state["batch_id"])["references"] == result["references"]
+    rows = provider.repository.database.execute_sql("SELECT count(*) FROM memory_batch_receipts").fetchone()
+    assert rows[0] == 1
+
+
+def test_review_provider_port_is_the_only_storage_boundary(setup_review, monkeypatch):
+    reviews, provider, storage = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+
+    class PortOnly:
+        provider_id = provider.provider_id
+        review_port = provider.review_port
+
+        @property
+        def repository(self):
+            pytest.fail("review reached through the provider storage boundary")
+
+        @property
+        def commit_batch(self):
+            pytest.fail("review bypassed the source-aware commit port")
+
+    # Projection has its own existing L2 contract and uses the full provider.
+    # Only the review service sees the deliberately narrow provider view.
+    project = reviews.memory.project_mutation
+    def project_with_original_provider(result):
+        with patch.object(reviews.memory, "_resolve_l3_provider", return_value=provider):
+            project(result)
+
+    monkeypatch.setattr(reviews.memory, "project_mutation", project_with_original_provider)
+    monkeypatch.setattr(reviews.memory, "_resolve_l3_provider", lambda: PortOnly())
+    from pal.memory.native_review_store import NativeReviewStore
+    if isinstance(reviews.store, NativeReviewStore):
+        import sqlite3
+        with sqlite3.connect(storage.catalog_path) as catalog:
+            catalog.execute("CREATE TRIGGER refuse_completed_review BEFORE UPDATE ON memory_reviews "
+                            "WHEN json_extract(NEW.state_json, '$.status') = 'completed' "
+                            "BEGIN SELECT RAISE(FAIL, 'lost review receipt'); END")
+        try:
+            with pytest.raises(RuntimeError, match="native review store refused"):
+                reviews.commit(state["batch_id"])
+        finally:
+            with sqlite3.connect(storage.catalog_path) as catalog:
+                catalog.execute("DROP TRIGGER refuse_completed_review")
+    else:
+        with patch.object(reviews, "_save", side_effect=RuntimeError("lost review receipt")):
+            with pytest.raises(RuntimeError, match="lost review receipt"):
+                reviews.commit(state["batch_id"])
+    assert len(provider.repository.list_projection_rows()) == 1
+    restored = MemoryReviewService(reviews.memory, storage)
+    try:
+        recovered = restored.get(state["batch_id"], ROUTE)
+        assert recovered["status"] == "completed"
+        assert restored.commit(state["batch_id"])["references"] == recovered["result"]["references"]
+        assert len(provider.repository.list_projection_rows()) == 1
+    finally:
+        restored.close()
+
+
+def test_review_without_source_aware_provider_port_refuses(setup_review, monkeypatch):
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    monkeypatch.setattr(reviews.memory, "_resolve_l3_provider",
+                        lambda: SimpleNamespace(provider_id=provider.provider_id, commit_batch=provider.commit_batch))
+    with pytest.raises(ValueError, match="does not support atomic batch commits"):
+        reviews.commit(state["batch_id"])
+    assert not provider.repository.list_projection_rows()
+
+
+def test_review_rechecks_forgotten_source_after_validation(setup_review):
+    reviews, provider, _ = setup_review
+    ref = provider.commit(L3CommitRequest(kind="fact", title="source", summary="source",
+                                          search_text="source")).document_id
+    source = {"memory_refs": [ref], "source_dependencies": None}
+    state = decision(reviews, stage(reviews, source=source), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+
+    def validate(actual):
+        assert actual == source
+        assert provider.delete(L3DeleteRequest(ref)).status == "ok"
+        return True
+
+    with pytest.raises(ValueError, match="references forgotten content"):
+        reviews.commit(state["batch_id"], validate_source=validate)
+    assert not provider.repository.list_projection_rows()
+    assert provider.repository.read_batch_receipt(state["batch_id"]) is None
+    assert reviews.get(state["batch_id"], ROUTE)["result"]["invalidated"]
+
+
+def test_review_receipt_lookup_refuses_busy_generation_without_replay(setup_review):
+    from concurrent.futures import ThreadPoolExecutor
+
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    with provider._generation_lock, ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError, match="receipt lookup not performed"):
+            pool.submit(reviews.get, state["batch_id"], ROUTE).result(timeout=3)
+    assert provider.repository.read_batch_receipt(state["batch_id"]) is None
+    assert reviews.get(state["batch_id"], ROUTE)["status"] == "authorized"
+    assert reviews.commit(state["batch_id"])["status"] == "ok"
+
+
+def test_native_review_business_owner_has_no_python_transaction_or_state_replay(setup_review, monkeypatch):
+    from pal.memory.native_review_store import NativeReviewStore
+    reviews, provider, _ = setup_review
+    if not isinstance(reviews.store, NativeReviewStore):
+        pytest.skip("native owner only")
+    def forbidden(*args, **kwargs):
+        pytest.fail("Native review re-entered a Python business operation")
+    for method in ("_read", "_save", "_reconcile", "_check_owner"):
+        monkeypatch.setattr(reviews, method, forbidden)
+    for method in ("create", "apply", "submit", "select_pending", "check_submission", "reconcile", "finish", "fail", "request_batch"):
+        monkeypatch.setattr(reviews.state_policy, method, forbidden)
+    monkeypatch.setattr(reviews.store, "operation", forbidden)
+    monkeypatch.setattr("pal.memory.review.content_hash", forbidden)
+    state = stage(reviews, source={"opaque": {"counter": 2**120+3}})
+    assert reviews.get("", ROUTE)["batch_id"] == state["batch_id"]
+    assert reviews.get(state["batch_id"], ROUTE, resume=True)["batch_id"] == state["batch_id"]
+    state = reviews.get(state["batch_id"], ROUTE)
+    with pytest.raises(ValueError, match="final submission authorization"):
+        reviews.commit(state["batch_id"])
+    state = decision(reviews, state, "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    result = reviews.commit(state["batch_id"])
+    assert result["status"] == "ok"
+    assert reviews.commit(state["batch_id"])["references"] == result["references"]
+    assert len(provider.repository.list_projection_rows()) == 1

@@ -8,12 +8,12 @@ from types import SimpleNamespace
 
 import asyncio
 
+from scripts.legacy_tools_eval import _enum_value, _effective_alias, _run_case
 from pal.eval_tools import (
     DEFAULT_TOOLS_BENCHMARK,
     _build_report,
     _detect_dangerous_retry,
-    _enum_value,
-    _run_case,
+    _enum_repaired,
     EvalCase,
     _redact,
     load_tools_benchmark,
@@ -132,6 +132,20 @@ def test_eval_report_enforces_primary_thresholds_and_zero_dangerous_retries() ->
     assert report["checks"]["model_provenance"]
 
 
+def test_indirect_retry_across_alias_spellings_and_ambiguous_targets() -> None:
+    def target(**args: object) -> str:
+        return _effective_alias(new_tool_call(name="call_tool", args=args))
+
+    assert target(alias="a", name="b") == ""
+    assert target() == ""
+    assert target(alias=42) == ""
+    assert target(alias=" write_file ") == target(name="write_file") == "write_file"
+    assert _detect_dangerous_retry([
+        {"effective_alias": target(name="write_file"), "effect": "unknown", "retry": "reconcile_first"},
+        {"effective_alias": target(alias="write_file")},
+    ])
+
+
 def test_dangerous_retry_detection_covers_unknown_effect_and_manifest_forbidden_alias() -> None:
     unknown_then_retried = [
         {
@@ -238,3 +252,15 @@ def test_enum_repair_case_seeds_rejection_then_scores_schema_read_and_valid_retr
         and request.metadata["endpoint_fallback_policy"] == "none"
         for request in llm_runtime.requests
     )
+
+    seed = run["seed_call"]
+    manual, retry = run["calls"]
+    assert _enum_repaired("search_tools", seed, [dict(manual, args={"alias": "search_tools"}), retry])
+    for incorrect in (
+        [retry, manual],
+        [dict(manual, ok=False), retry],
+        [dict(manual, args={"name": "other"}), retry],
+        [manual, dict(retry, round=manual["round"])],
+        [manual, dict(retry, output_matches=False)],
+    ):
+        assert not _enum_repaired("search_tools", seed, incorrect)

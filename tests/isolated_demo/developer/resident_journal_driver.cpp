@@ -44,7 +44,70 @@ struct FailOnceSync {
         return ::fsync(dir);
     }
 };
+SnapshotShellQuery typed_shell(Json value) {
+    SnapshotShellQuery query{
+        {value["logical_coroutine_id"].get<std::string>(), value["workflow_id"].get<std::string>(),
+         value["stage_key"].get<std::string>(), value["sequence"].get<std::uint64_t>(),
+         value["producer_fencing_token"].get<std::uint64_t>(),
+         value["runtime_spec_hash"].get<std::string>()},
+        {}};
+    for (auto it = value["modules"].begin(); it != value["modules"].end(); ++it)
+        query.modules.push_back({it.key(), it.value()["schema_version"].get<std::string>(),
+                                 packed(it.value()["payload"])});
+    return query;
+}
+void typed_shell_contract() {
+    auto value = snapshot("persistent metadata");
+    value["modules"]["memory"]["schema_version"] = "6";
+    value["modules"]["custom"] = {
+        {"schema_version", "opaque"},
+        {"payload", {{"large", 9223372036854775808ULL}, {"text", "中"}, {"null", nullptr}}}};
+    auto query = typed_shell(value);
+    auto decoded = decode_history_shell(query);
+    check(decoded.failure.ok() && decoded.value == value);
+    auto duplicate = query;
+    duplicate.modules.push_back(duplicate.modules.front());
+    check(decode_history_shell(std::move(duplicate)).failure.code == Code::invalid);
+    auto invalid = query;
+    invalid.modules.front().payload = packed(Json::array());
+    check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+    invalid = query;
+    invalid.identity.producer_fencing_token = 0;
+    check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+    invalid = query;
+    invalid.modules.front().schema_version = "";
+    check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+    invalid = query;
+    invalid.modules.front().payload = {Bytes{0x81, 0xa1, 'x', 0xc4, 1, 0}};
+    check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+    // Nested module value may be valid independently yet exceed the global
+    // snapshot depth limit after insertion under modules/record/payload.
+    invalid = query;
+    Json nested = nullptr;
+    for (unsigned i = 0; i < 126; ++i)
+        nested = Json::array({std::move(nested)});
+    invalid.modules.front().payload = packed(Json{{"nested", std::move(nested)}});
+    check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+}
+void recovery_view_contract() {
+    auto value = snapshot("preserved message");
+    auto& turn = value["modules"]["memory"]["payload"]["l1_turns"][0];
+    turn["state"] = "active";
+    turn["metadata"] = {{"nested", {{"text", "opaque"}}}};
+    auto indexed = index_snapshot(value);
+    check(indexed.failure.ok());
+    auto before = indexed.value;
+    auto recovery = restore_snapshot(indexed.value, 1, SnapshotReadView::resident_recovery);
+    auto normal = restore_snapshot(indexed.value, 1);
+    check(recovery.failure.ok() && normal.failure.ok() && indexed.value == before &&
+          normal.value == value);
+    turn["state"] = "interrupted";
+    turn["metadata"]["interrupt_reason"] = "resident process restart";
+    check(recovery.value == value);
+}
 int main() {
+    typed_shell_contract();
+    recovery_view_contract();
     std::array<char, 48> scratch{};
     std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-mapped-journal-XXXXXX");
     auto root = ::mkdtemp(scratch.data());
@@ -54,11 +117,18 @@ int main() {
     JournalOwner<FailOnceSync> a(root, Key(key), false);
     check(a.read().failure.ok());
     auto value = snapshot(std::string(20000, 'q') + "secret-plaintext-marker");
+    value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] = "active";
+    value["modules"]["memory"]["schema_version"] = "6";
     auto base = a.save(packed(value), false);
     check(base.failure.ok() && base.failure.extent == Extent::committed && base.sequence == 1 &&
           base.changed);
     Journal b(root, Key(key), false);
-    check(b.read().sequence == 1);
+    auto recovery = b.read(SnapshotReadView::resident_recovery);
+    auto recovery_value = decode_value(std::move(recovery.snapshot));
+    check(recovery.failure.ok() && recovery.sequence == 1 && recovery_value.failure.ok() &&
+          recovery_value.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] ==
+              "interrupted");
+    check(decode_value(b.read().snapshot).value == value);
     auto changed = value;
     changed["stage_key"] = "changed";
     auto delta = a.save(packed(changed), false);
@@ -151,7 +221,7 @@ int main() {
         check(unknown.failure.extent == Extent::unknown && unknown.sequence == 7);
         check(owner.save_history(packed(shell), std::move(partial), false).failure.code ==
               Code::stale);
-        auto resumed = owner.save_history(packed(shell), full(key2, turn), false);
+        auto resumed = owner.save_history(typed_shell(shell), full(key2, turn), false);
         check(resumed.failure.ok() && resumed.sequence == 9);
         auto restored = decode_value(owner.read().snapshot);
         check(restored.failure.ok() &&
@@ -164,6 +234,7 @@ int main() {
         auto submitted = lane.submit_read();
         check(submitted.failure.ok() && submitted.ticket.value);
         check(lane.submit_save(packed(value), false).failure.code == Code::busy);
+        check(lane.submit_archive({{"inc", {}, {}}, true}).failure.code == Code::busy);
         check(lane.close_async().code == Code::busy);
         check(lane.take({submitted.ticket.value + 1}).transport.code == Code::stale);
         std::thread foreign([&] { check(lane.submit_read().failure.code == Code::unavailable); });
@@ -177,11 +248,42 @@ int main() {
         };
         check(join(submitted.ticket).sequence == 9);
         check(lane.take(submitted.ticket).transport.code == Code::stale);
+        auto recovery = lane.submit_read(SnapshotReadView::resident_recovery);
+        check(recovery.failure.ok());
+        auto view = decode_value(join(recovery.ticket).snapshot);
+        check(view.failure.ok() &&
+              view.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted");
         auto write = lane.submit_save(packed(value), false);
         check(write.failure.ok() && write.ticket.value != submitted.ticket.value);
         check(join(write.ticket).sequence == 10);
+        // Archive jobs join the same FF producer and independently typed
+        // receipt. A pending archive excludes journal admission and close.
+        auto archive = lane.submit_archive({{"inc", {}, {}}, true});
+        check(archive.failure.ok() && lane.archive_wake_fd() >= 0);
+        check(lane.submit_read().failure.code == Code::busy);
+        check(lane.close_async().code == Code::busy);
+        check(lane.take_archive({archive.ticket.value + 1}).transport.code == Code::stale);
+        pollfd archive_descriptor{lane.archive_wake_fd(), POLLIN, 0};
+        check(::poll(&archive_descriptor, 1, 5000) == 1);
+        auto archived = lane.take_archive(archive.ticket);
+        check(archived.transport.ok() && archived.ready &&
+              std::holds_alternative<archive_outbox::ReconcileReceipt>(archived.reply));
+        check(std::get<archive_outbox::ReconcileReceipt>(archived.reply).stage ==
+              archive_outbox::ReconcileStage::complete);
+        auto inventory = lane.submit_archive_inventory();
+        check(inventory.failure.ok());
+        check(::poll(&archive_descriptor, 1, 5000) == 1);
+        auto listed = lane.take_archive(inventory.ticket);
+        check(listed.transport.ok() && listed.ready &&
+              std::holds_alternative<archive_outbox::Inventory>(listed.reply));
+        check(std::get<archive_outbox::Inventory>(listed.reply).names.empty());
+        check(lane.take_archive(archive.ticket).transport.code == Code::stale);
+        auto again = lane.submit_read();
+        check(again.failure.ok() && join(again.ticket).sequence == 10);
+
         check(lane.close_async().ok() && lane.close_async().ok());
         check(lane.submit_read().failure.code == Code::unavailable);
+        check(lane.submit_archive({{"inc", {}, {}}, true}).failure.code == Code::unavailable);
     }
     // Malformed/deep/binary MessagePack fails without throwing or aborting.
     check(!decode_value(Bytes{0x81, 0xa1, 'x', 0xc4, 1, 0}).failure.ok());

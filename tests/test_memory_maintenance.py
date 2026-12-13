@@ -11,6 +11,7 @@ from pal.memory.generation_maintenance import BACKEND_SLEEP_NOTICE
 from pal.memory.swap_store import SwapStore
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
 from tests.test_memory_swap import swap_runtime, settled, fact
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 def test_partial_binding_cannot_wake_before_selection_and_retains_failed_closes(swap_runtime, monkeypatch):

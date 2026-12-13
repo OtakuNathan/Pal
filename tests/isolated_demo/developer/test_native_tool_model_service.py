@@ -567,7 +567,7 @@ def test_host_preview_pins_match_streamed_shape_parts(native_module, shape, monk
     assert parts.call_view.materialized_count == 0
     if getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False):
         import asyncio
-        from pal.core.native_bridge import NativeResidentBridge
+        from tests.legacy_host.native_bridge import NativeResidentBridge
         from tests.test_native_live_bridge import AsyncOwner, until
 
         async def run_batch(typed=None, stale=False):

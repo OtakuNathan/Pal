@@ -852,3 +852,123 @@ class ThinkingLevelPromptTests(unittest.TestCase):
         self.assertEqual(result, (["low", "high"], "low"))
         self.assertIn("Invalid thinking levels", output.getvalue())
         self.assertIn("Default thinking level", output.getvalue())
+
+
+@unittest.skipUnless(os.name == "posix", "native local sockets require POSIX directory permissions")
+def test_wizard_provisions_private_socket_root_without_changing_existing_permissions(tmp_path):
+    root = tmp_path / "fresh"
+    service = WizardService()
+
+    def provision():
+        service.provision_runtime(
+            display_name="Socket test", runtime_root=root, db_filename="pal.sqlite3", pal_entrypoint="pal",
+        )
+
+    provision()
+    assert root.stat().st_mode & 0o777 == 0o700
+    root.chmod(0o750)
+    provision()
+    assert root.stat().st_mode & 0o777 == 0o750
+
+
+class TestNativeModelBinding(unittest.TestCase):
+    def test_shipped_bindings_are_explicit_and_leave_source_untouched(self):
+        from dataclasses import replace
+        from pal.wizard.prompts import _prompt_native_binding
+
+        for shape, provider, caps, expected in (
+            ("openai_completion", "example", {}, "default_assembly"),
+            ("openai_response", "openai", {}, "default_assembly"),
+            ("openai_response", "chatgpt", {"access_profile": "openai_chatgpt"}, "chatgpt_assembly"),
+            ("gemini_interactions", "google", {}, "gemini_assembly"),
+            ("gemini_interactions", "google", {"continuation_mode": "full"}, "default_assembly"),
+            ("anthropic_messages", "anthropic", {}, "default_assembly"),
+            ("anthropic_messages", "deepseek", {}, "deepseek_assembly"),
+        ):
+            with self.subTest(shape=shape, provider=provider, caps=caps):
+                subscription = provider == "chatgpt"
+                ep = replace(_make_collected().endpoints[0], provider=provider, wire_shape=shape,
+                             auth_kind="oauth" if subscription else "api_key_ref",
+                             transport="websocket" if subscription else "http", capabilities_blob=caps)
+                with patch("pal.wizard.prompts._read_line", side_effect=["/path/to/image.so", ""]) as answers:
+                    bound = _prompt_native_binding(ep)
+                self.assertEqual(answers.call_count, 2)
+                self.assertNotIn("native_model", caps)
+                self.assertEqual(bound.capabilities_blob, {**caps, "native_model": {
+                    "assembly": expected, "common_strategy": "common_strategies",
+                    "replay_contract": f"pal.v1:{expected}:{shape}",
+                }})
+
+    def test_existing_image_is_not_replaced_or_inferred_from_provider(self):
+        from pal.wizard.prompts import _prompt_native_binding
+
+        ep = _make_collected().endpoints[0]
+        ep.capabilities_blob = {"native_model": {"assembly": "private_image", "replay_contract": "private:v3"}}
+        with patch("pal.wizard.prompts.ask", side_effect=AssertionError):
+            self.assertIs(_prompt_native_binding(ep), ep)
+
+    def test_no_generic_binding_for_unsupported_transport(self):
+        from pal.wizard.prompts import _prompt_native_binding
+
+        ep = _make_collected().endpoints[0]
+        ep.transport = "websocket"
+        with self.assertRaisesRegex(ValueError, "no bundled image"):
+            _prompt_native_binding(ep)
+
+
+class TestResidentProvisioning(unittest.TestCase):
+    def test_previous_runtime_and_role_are_untouched(self):
+        for entry in ("pal.sqlite3", "custom.sqlite3", "role_pack.json", "memory"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / entry).touch()
+                WizardService().initialize_new_resident(root)
+                self.assertEqual(list(root.iterdir()), [root / entry])
+
+    def test_operator_provider_selection_is_preserved_including_absence(self):
+        for contents in (None, '{"modules":[]}'):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                path = root / "config/native_tool_providers.json"
+                path.parent.mkdir()
+                if contents is not None:
+                    path.write_text(contents)
+                WizardService().initialize_new_resident(root)
+                self.assertEqual(path.read_text() if path.exists() else None, contents)
+                self.assertTrue((root / "memory/archive.sqlite3").is_file())
+
+    def test_interactive_tool_groups_are_independent_and_first_run_only(self):
+        import json
+        from pal.wizard import prompts
+
+        fixture = _make_collected()
+        for local, memory in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(local=local, memory=memory), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with (
+                    patch.object(prompts, "prompt_identity", return_value=fixture.identity),
+                    patch.object(prompts, "prompt_llm_endpoints_with_current",
+                                 return_value=(fixture.endpoints, fixture.active_endpoint_id)),
+                    patch.object(prompts, "prompt_channel", return_value=fixture.channel),
+                    patch.object(prompts, "prompt_memory_embedding", return_value=fixture.memory_embedding),
+                    patch.object(prompts, "prompt_review", return_value=True),
+                    patch.object(prompts, "ask_yes_no", side_effect=[local, memory]) as choices,
+                ):
+                    _, data = prompts.run_interactive_wizard(runtime_root=root)
+                    self.assertEqual([call.args[1] for call in choices.call_args_list], [False, False])
+                    WizardService().initialize_new_resident(root, tools=data.resident_tools)
+                    manifest = root / "config/native_tool_providers.json"
+                    modules = json.loads(manifest.read_text())["modules"]
+                    self.assertEqual("pal.execution.native_tools" in modules, local)
+                    self.assertEqual("pal.plugins_builtin.memory.native_mutations" in modules, memory)
+                    _, second = prompts.run_interactive_wizard(runtime_root=root)
+                    self.assertIsNone(second.resident_tools)
+
+    def test_role_environment_cannot_inherit_first_run_choices(self):
+        from pal.wizard.resident_tools import ResidentTools
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN": "fixture"}
+        ):
+            root = Path(directory)
+            WizardService().initialize_new_resident(root, tools=ResidentTools(True, True))
+            self.assertEqual(list(root.iterdir()), [])

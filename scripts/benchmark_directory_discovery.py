@@ -18,7 +18,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.benchmark_discovery_flow import make_fixture, run_case
 from scripts.replay_purpose_discovery import load_matcher
-from pal.tool_efficiency_benchmark import endpoint_snapshot, build_llm
+from scripts.tool_efficiency_benchmark import endpoint_snapshot, build_llm
 from types import SimpleNamespace
 
 CASES = [
@@ -93,7 +93,7 @@ def summarize(rows):
 
 
 async def main(args):
-    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
     from pal.shared import PromptAssemblyContext
     from pal.shared.json_values import thaw_json
     prior_fragments = json.loads((args.baseline/'prior-fragments.json').read_text())

@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <limits>
 #include <locale.h>
+#include <set>
+#include <type_traits>
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 #define PAL_JSON_X86_SIMD 1
@@ -171,10 +173,12 @@ struct NumericLocale {
 };
 #endif
 
-template <class Cursor> class Scanner {
+template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner {
     std::string_view input_;
     Cursor cursor_;
-    lease::access::exclusive_access<JsonTokenSink> sink_; // synchronous token callback authority
+    using Sink =
+        std::conditional_t<Raw, JsonObjectMembers, lease::access::exclusive_access<JsonTokenSink>>;
+    Sink sink_; // raw members or synchronous token callback authority
     std::size_t pos_ = 0, nodes_ = 0;
     Status failure_;
     bool fail(ErrorKind kind, std::string_view why) noexcept {
@@ -353,64 +357,96 @@ template <class Cursor> class Scanner {
                 ++pos_;
             } while (digit(peek()));
         }
-        auto text = input_.substr(start, pos_ - start);
-        auto end = text.data() + text.size();
-        if (!floating) {
-            if (negative) {
-                std::int64_t value = 0;
-                auto result = std::from_chars(text.data(), end, value);
-                if (result.ec == std::errc{} && result.ptr == end)
-                    return sink_->number_integer(value);
-            } else {
-                std::uint64_t value = 0;
-                auto result = std::from_chars(text.data(), end, value);
-                if (result.ec == std::errc{} && result.ptr == end)
-                    return sink_->number_unsigned(value);
+        if constexpr (Raw)
+            return true;
+        else {
+            auto text = input_.substr(start, pos_ - start);
+            auto end = text.data() + text.size();
+            if (!floating) {
+                if (negative) {
+                    std::int64_t value = 0;
+                    auto result = std::from_chars(text.data(), end, value);
+                    if (result.ec == std::errc{} && result.ptr == end)
+                        return sink_->number_integer(value);
+                } else {
+                    std::uint64_t value = 0;
+                    auto result = std::from_chars(text.data(), end, value);
+                    if (result.ec == std::errc{} && result.ptr == end)
+                        return sink_->number_unsigned(value);
+                }
+                // Like the reference lexer, an integer outside the native integer
+                // range is a float lexical token; typed sinks refuse its integer form.
             }
-            // Like the reference lexer, an integer outside the native integer
-            // range is a float lexical token; typed sinks refuse its integer form.
-        }
-        std::string lexical(text);
-        double value = 0;
+            std::string lexical(text);
+            double value = 0;
 #if defined(__unix__) || defined(__APPLE__)
-        static const NumericLocale locale;
-        if (!locale.value)
-            return fail(ErrorKind::schema, "numeric locale unavailable");
-        char* tail = nullptr;
-        value = strtod_l(lexical.c_str(), &tail, locale.value);
-        if (tail != lexical.data() + lexical.size())
-            return invalid();
+            static const NumericLocale locale;
+            if (!locale.value)
+                return fail(ErrorKind::schema, "numeric locale unavailable");
+            char* tail = nullptr;
+            value = strtod_l(lexical.c_str(), &tail, locale.value);
+            if (tail != lexical.data() + lexical.size())
+                return invalid();
 #else
-        auto parsed = std::from_chars(text.data(), end, value, std::chars_format::general);
-        if (parsed.ec != std::errc{} || parsed.ptr != end)
-            return invalid();
+            auto parsed = std::from_chars(text.data(), end, value, std::chars_format::general);
+            if (parsed.ec != std::errc{} || parsed.ptr != end)
+                return invalid();
 #endif
-        if (!std::isfinite(value))
-            return invalid();
-        return sink_->number_float(value, lexical);
+            if (!std::isfinite(value))
+                return invalid();
+            return sink_->number_float(value, lexical);
+        }
+    }
+    bool end_object() {
+        if constexpr (Raw)
+            return true;
+        else
+            return sink_->end_object();
+    }
+    bool end_array() {
+        if constexpr (Raw)
+            return true;
+        else
+            return sink_->end_array();
     }
     bool object(unsigned depth) {
         if (depth >= 128)
             return fail(ErrorKind::limit, "IR JSON depth limit");
         ++pos_;
-        if (!sink_->start_object(std::numeric_limits<std::size_t>::max()))
-            return false;
+        if constexpr (!Raw)
+            if (!sink_->start_object(std::numeric_limits<std::size_t>::max()))
+                return false;
         space();
         if (consume('}'))
-            return sink_->end_object();
+            return end_object();
+        std::conditional_t<StrictKeys, std::set<std::string, std::less<>>, std::monostate> keys;
         do {
             space();
             std::string key;
-            if (!read_string(key) || !sink_->key(key))
+            if (!read_string(key))
                 return false;
+            if constexpr (StrictKeys)
+                if (!keys.insert(key).second)
+                    return fail(ErrorKind::schema, "duplicate JSON object member");
+            if constexpr (!Raw)
+                if (!sink_->key(key))
+                    return false;
             space();
             if (!consume(':'))
                 return invalid();
-            if (!value(depth + 1))
+            if constexpr (Raw) {
+                space();
+                auto start = pos_;
+                if (!value(depth + 1))
+                    return false;
+                if (depth == 0)
+                    sink_.push_back(
+                        {std::move(key), std::string(input_.substr(start, pos_ - start))});
+            } else if (!value(depth + 1))
                 return false;
             space();
             if (consume('}'))
-                return sink_->end_object();
+                return end_object();
         } while (consume(','));
         return invalid();
     }
@@ -418,17 +454,18 @@ template <class Cursor> class Scanner {
         if (depth >= 128)
             return fail(ErrorKind::limit, "IR JSON depth limit");
         ++pos_;
-        if (!sink_->start_array(std::numeric_limits<std::size_t>::max()))
-            return false;
+        if constexpr (!Raw)
+            if (!sink_->start_array(std::numeric_limits<std::size_t>::max()))
+                return false;
         space();
         if (consume(']'))
-            return sink_->end_array();
+            return end_array();
         do {
             if (!value(depth + 1))
                 return false;
             space();
             if (consume(']'))
-                return sink_->end_array();
+                return end_array();
         } while (consume(','));
         return invalid();
     }
@@ -443,14 +480,26 @@ template <class Cursor> class Scanner {
             return array(depth);
         case '"': {
             std::string token;
-            return read_string(token) && sink_->string(token);
+            if constexpr (Raw)
+                return read_string(token);
+            else
+                return read_string(token) && sink_->string(token);
         }
         case 't':
-            return literal("true") && sink_->boolean(true);
+            if constexpr (Raw)
+                return literal("true");
+            else
+                return literal("true") && sink_->boolean(true);
         case 'f':
-            return literal("false") && sink_->boolean(false);
+            if constexpr (Raw)
+                return literal("false");
+            else
+                return literal("false") && sink_->boolean(false);
         case 'n':
-            return literal("null") && sink_->null();
+            if constexpr (Raw)
+                return literal("null");
+            else
+                return literal("null") && sink_->null();
         default:
             return number();
         }
@@ -458,8 +507,14 @@ template <class Cursor> class Scanner {
 
   public:
     Scanner(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink)
+        requires(!Raw)
         : input_(input), cursor_{input}, sink_(std::move(sink)) {}
-    Status run() {
+    explicit Scanner(std::string_view input)
+        requires Raw
+        : input_(input), cursor_{input} {}
+    Status run()
+        requires(!Raw)
+    {
         if (input_.starts_with("\xef\xbb\xbf"))
             pos_ = 3;
         if (!value(0))
@@ -469,6 +524,25 @@ template <class Cursor> class Scanner {
         if (has())
             return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
         return sink_->error();
+    }
+    Result<JsonObjectMembers> members()
+        requires Raw
+    {
+        if (input_.starts_with("\xef\xbb\xbf"))
+            pos_ = 3;
+        space();
+        if (peek() != '{')
+            return Error{ErrorKind::schema, "expected JSON object"};
+        if (!value(0))
+            return failure_.value_or(Error{ErrorKind::syntax, "invalid JSON object"});
+        space();
+        if (has())
+            return Error{ErrorKind::syntax, "invalid JSON object"};
+        std::set<std::string, std::less<>> seen;
+        for (auto const& member : sink_)
+            if (!seen.insert(member.key).second)
+                return Error{ErrorKind::schema, "duplicate JSON object member"};
+        return std::move(sink_);
     }
 };
 }
@@ -514,5 +588,19 @@ Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode)
     default:
         return Error{ErrorKind::schema, "invalid JSON scanner selection"};
     }
+}
+Result<JsonObjectMembers> split_json_object(std::string_view input) {
+    if (input.size() > 128 * 1024 * 1024)
+        return Error{ErrorKind::limit, "IR JSON byte limit"};
+    if (input.find('\0') != input.npos)
+        return Error{ErrorKind::syntax, "raw NUL in JSON input"};
+    return Scanner<DirectCursor, true>(input).members();
+}
+Result<JsonObjectMembers> split_json_object_strict(std::string_view input) {
+    if (input.size() > 128 * 1024 * 1024)
+        return Error{ErrorKind::limit, "IR JSON byte limit"};
+    if (input.find('\0') != input.npos)
+        return Error{ErrorKind::syntax, "raw NUL in JSON input"};
+    return Scanner<DirectCursor, true, true>(input).members();
 }
 }

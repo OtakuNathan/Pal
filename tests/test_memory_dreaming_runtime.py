@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 from pal.channel.runtime import ChannelRuntime
 from pal.channel.capabilities import subscribe_core_state
 from pal.control import ControlAction, ControlRoute, ControlDelivery
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.foundation import EventEnvelope
 from pal.shared import EventKind
 from pal.shared.maintenance import MaintenanceToken

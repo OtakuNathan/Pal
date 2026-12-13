@@ -1,10 +1,14 @@
-# Resident native cutover contract
+# Historical resident scheduling migration
 
-Target: the resident runtime's control plane and scheduling ownership live in
-C++, rather than delegating their decisions back to a Python resident. Existing
-Python business owners may remain behind narrowly typed effect contracts;
-migration of their IR or computation is a separate, evidence-driven choice.
-The isolated executable is the migration harness, not the deployment entrypoint.
+The [full cutover plan](../../docs/native_resident_cutover_plan.md) supersedes
+the transitional ownership rules below. The candidate uses the installed
+[standalone bootstrap](bootstrap/README.md). Only the private differential
+harness may retain a Python resident or delegate core business operations to
+legacy Python owners. Plugin facades and sidecars keep their explicit contracts.
+
+The original experiment moved control and scheduling into C++ and retained
+Python implementations behind typed effect contracts. The following notes
+describe that experiment.
 
 ## Fixed boundaries
 

@@ -11,3 +11,7 @@ reload_modules = ["pal.web_fetch"]
 [installation]
 protocol = "pal.install.v1"
 entrypoint = "pal.plugins_builtin.web_fetch.installation"
+
+[native_tools]
+registration = "service.v1"
+publish_captures = true

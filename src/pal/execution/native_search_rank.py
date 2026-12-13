@@ -112,11 +112,16 @@ class NativeRankModule(Protocol):
     ExecutionSearchRank: RankConstructor
 
 
+def build_rank_manifest(generation: int, records: Mapping[str, Mapping[str, Any]]) -> Manifest:
+    """The exact tuple the native rank consumes, built from legacy search records."""
+    return (generation, _POLICY, tuple(_record(alias, records[alias]) for alias in sorted(records)))
+
+
 class NativeSearchRank:
     def __init__(self, constructor: RankConstructor, generation: int,
                  records: Mapping[str, Mapping[str, Any]]) -> None:
         self._aliases = frozenset(records)
-        self._native = constructor((generation, _POLICY, tuple(_record(alias, records[alias]) for alias in sorted(records))))
+        self._native = constructor(build_rank_manifest(generation, records))
         code, accepted = self._native.build_receipt()
         _check(code)
         if accepted != generation:

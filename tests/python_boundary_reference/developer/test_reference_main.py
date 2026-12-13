@@ -66,6 +66,8 @@ def test_rejects_digest_mismatch_before_opening_any_dependency(
 def test_reports_a_missing_dependency_without_a_live_fallback(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
+    # This fixture targets dependency lookup in the local checkout.
+    monkeypatch.delenv("PAL_NATIVE_SINK_REFERENCE_ROOT", raising=False)
     package, digest = _package(tmp_path)
 
     def _dependency(name: str):
@@ -96,3 +98,17 @@ def test_marker_without_restart_script_is_rejected(tmp_path: Path) -> None:
     (arguments.evidence_dir / child.MARKER_NAME).write_text(digest + "\n", encoding="ascii")
     with pytest.raises(child.ReferenceInputError):
         child._resume_from_cut(arguments)
+
+def test_cached_local_resident_cannot_claim_a_pinned_run(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    package, digest = _package(tmp_path)
+    monkeypatch.setenv("PAL_NATIVE_SINK_REFERENCE_ROOT", str(tmp_path))
+    monkeypatch.setattr(child, "select_legacy_source", lambda root: "verified-revision")
+    monkeypatch.setattr(child, "load_dependency", lambda name: object())
+    cached = SimpleNamespace(LEGACY_REVISION=None, ReferenceRunError=RuntimeError, ReferenceSession=object)
+    monkeypatch.setitem(sys.modules, "reference_resident", cached)
+    assert child.main(_argv(tmp_path, package, digest)) == child.EXIT_INPUT_ERROR
+    diagnostic = capsys.readouterr().err
+    assert "loaded with another source" in diagnostic
+    assert "legacy reference revision" not in diagnostic

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.main_context import MainContext
 from pal.execution import register_with_core
 from pal.execution.activity import ExecutionActivityDecorator, capture_activity_output, display_arguments

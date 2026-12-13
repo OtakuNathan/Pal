@@ -5,13 +5,13 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence, runtime_checkable
 
-from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch
+from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch, NativeControlHistory
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind, OpeningInput, RegisteredInterjectionPrefix
 from pal.memory.history_contracts import CutPosition, OpeningEffortPolicy
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeResetArchiveCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
@@ -19,6 +19,8 @@ from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResul
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
 if TYPE_CHECKING:
+    from pal.memory.continuity import Continuity
+    from pal.memory.history_owner import StampTuple
     from pal.memory.turn_ir import L1TurnIR
 
 
@@ -67,6 +69,15 @@ class TurnReservation:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeColdRestore:
+    reservation: TurnReservation
+    conversation_turns: frozenset[str]
+    summary_turn: str
+    summary: Continuity | None
+    stamp: StampTuple | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class NativeCompactMutation:
     reservation: TurnReservation
     facts: NativeHistoryReplacementFacts
@@ -86,6 +97,13 @@ class NativeToolMutation:
     reservation: TurnReservation
     references: NativeHistoryReferenceFacts | None
     rollback: object | None = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeContinuityAnchor:
+    anchor: str
+    token: int
+    mutation: NativeToolMutation | None
 
 
 class ContextAppendKind(IntEnum):
@@ -192,14 +210,28 @@ def portable_conversation_membership(keys: ConversationKeys, read: Callable[[str
 class NativeControlSelectionPort(Protocol):
     def select_native_control_history(self) -> tuple[NativeSettledHistory, bool, bool] | None: ...
 
+@runtime_checkable
+class NativeControlProjectionPort(Protocol):
+    @property
+    def supports_native_control_projection(self) -> bool: ...
+    def select_native_control_projection(self, cut: CutPosition) -> NativeControlHistory | None: ...
+
 
 class TurnTable(Protocol):
+    conversation_stamps_owned: bool
     def prefix_contains_turn(self, turn_id: str, cut: CutPosition) -> bool: ...
     def conversation_membership(self, keys: ConversationKeys) -> bytes: ...
     def active_record(self, turn_id: str) -> NativeActiveRead | None: ...
     def native_active_projection(self, turn: L1TurnIR | NativeActiveTurn, *, preserve_scoped: bool = False, dynamic_id: str = "") -> NativeActiveSelection | None: ...
     def native_projection_batch(self, turn: L1TurnIR, *, preserve_scoped: bool = False) -> NativeHistoryBatch | None: ...
     def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None: ...
+    @property
+    def supports_selected_seed(self) -> bool: ...
+    def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
+                                      active: NativeHistoryBatch | None, tail_header: bool
+                                      ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None: ...
+    def prepare_continuity_anchor(self, identity: tuple[str, str, int], visible: tuple[str, ...], *,
+                                  references: bool) -> NativeContinuityAnchor | None: ...
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> NativeSettledHistory | None: ...
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None: ...
     @property
@@ -218,8 +250,16 @@ class TurnTable(Protocol):
     def frozen_preamble(self, epoch: str) -> PreamblePin | None: ...
     def context_facts(self, turn: L1TurnIR, *, settled: bool) -> ContextRecordFacts | None: ...
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence: ...
+    def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]: ...
+    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None: ...
+    def prepare_cold_records(self, original: list[Mapping[str, Any]], raw_root: Any = None) -> NativeColdRestore | None: ...
+    def prepare_cold_recovery(self, history: NativeRecoveryHistory) -> NativeColdRestore: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
+    def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> NativeArchiveCapture | None: ...
+    def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture | None: ...
     def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]: ...
+    def summary_identity(self) -> tuple[str, str, int] | None: ...
+    def summary_presentation(self, identity: tuple[str, str, int]) -> Continuity | None: ...
     def ids(self) -> tuple[str, ...]: ...
     def read_boundary(self, turn_id: str, count: int, *, prefix: bool) -> L1TurnIR | None: ...
     def identity_at(self, position: int) -> str | None: ...
@@ -237,9 +277,9 @@ class TurnTable(Protocol):
     def prepare_tool_result(self, turn_id: str, result: ToolResultIR, timestamp: str,
                             *, rollback: bool, references: bool, hint: ToolSuccessHint | None = None) -> NativeToolMutation | None: ...
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation: ...
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool: ...
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool: ...
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None: ...
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool: ...
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool: ...
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None: ...
     def has_open_round(self, turn_id: str) -> bool: ...
     def message(self, turn_id: str, message_id: str) -> LLMMessageIR | None: ...
 
@@ -350,6 +390,8 @@ class _ActiveRound:
 class PythonTurnTable:
     """Rollback backend. No native records are constructed on this path."""
 
+    conversation_stamps_owned = False
+
     def __init__(self) -> None:
         self._records: list[L1TurnIR] = []
         self._positions: dict[str, int] = {}
@@ -420,6 +462,19 @@ class PythonTurnTable:
     def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
         return None
 
+    @property
+    def supports_selected_seed(self) -> bool:
+        return False
+
+    def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
+                                      active: NativeHistoryBatch | None, tail_header: bool
+                                      ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
+        return None
+
+    def prepare_continuity_anchor(self, identity: tuple[str, str, int], visible: tuple[str, ...], *,
+                                  references: bool) -> NativeContinuityAnchor | None:
+        return None
+
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> NativeSettledHistory | None:
         return None  # explicitly not a native record owner
 
@@ -458,11 +513,37 @@ class PythonTurnTable:
                                    whole: int, intra: int, ids: tuple[str, ...]) -> bool:
         return False  # another backend's proof has no authority here
 
+    def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]:
+        total = len(self._records)
+        count = len(self._records[position].messages) if include_boundary and position < total else 0
+        return total, count
+
+    def prepare_cold_records(self, original: list[Mapping[str, Any]], raw_root: Any = None) -> NativeColdRestore | None:
+        return None  # explicit portable history composition
+
+    def prepare_cold_recovery(self, history: NativeRecoveryHistory) -> NativeColdRestore:
+        raise L1TurnProtocolError("detached native recovery requires a native history owner")
+
+    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None:
+        return None
+
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None:
         return None  # Explicitly unsupported on the Python table.
 
+    def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> NativeArchiveCapture | None:
+        return None
+
+    def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture | None:
+        return None
+
     def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]:
         return len(self._records), tuple(turn.turn_id for turn in self._records[start:stop])
+
+    def summary_identity(self) -> tuple[str, str, int] | None:
+        return None
+
+    def summary_presentation(self, identity: tuple[str, str, int]) -> Continuity | None:
+        return None
 
     def ids(self) -> tuple[str, ...]:
         return tuple(turn.turn_id for turn in self._records)
@@ -526,13 +607,19 @@ class PythonTurnTable:
     def prepare_tool_rollback(self, publication: NativeToolPublication, *, references: bool) -> NativeToolMutation:
         raise L1TurnProtocolError("native tool rollback requires its original owner")
 
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         return False
 
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         return False
 
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None:
+        if owned_stamp:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         current = self._rounds.get(turn_id)
         if current is not None and current.message.message_id == message.message_id:
             current.update(message)

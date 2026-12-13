@@ -1,6 +1,16 @@
 #pragma once
 #include "worker_authority.hpp"
-#include "logical_state.hpp"
+#include "logical_pool_owner.hpp"
+#include "file_execution_bindings.hpp"
+#include <utility/close_gate.h>
+#include "file_registry.hpp"
+#include "file_registry_scope.hpp"
+#include "file_commit_awaitable.hpp"
+#include "file_io_awaitable.hpp"
+#include "file_read_service.hpp"
+#include "file_text_awaitable.hpp"
+#include "file_mutation_service.hpp"
+#include "file_helper_intents.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -65,7 +75,14 @@ class GateLane final {
         lease::access::make_rw(registry_)};
     GateAuthority authority_;
     WorkerAuthority workers_;
-    logical::StorePool logical_;
+    logical::PoolOwner logical_;
+    template <class> friend struct file_execution::Bindings;
+    std::optional<OwnerCell<file_registry::Registry>> file_registry_;
+    std::optional<file_scope::Boundary> file_scope_;
+    std::optional<OwnerCell<file_mutation::Intents>> file_helpers_;
+    std::optional<file_execution::Service> file_execution_;
+    flux_foundry::detail::close_gate file_calls_, file_replies_;
+    std::atomic<bool> file_stopping_{false}, file_join_scheduled_{false};
     snapshots::Pool snapshots_;
     snapshots::files::CapturePool captures_;
     GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
@@ -113,8 +130,66 @@ class GateLane final {
             ready_.release();
             return;
         }
-        executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + worker_capacity_ * 2 + 96, 32);
+        executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + worker_capacity_ * 2 + 256, 32);
         if (executor_->error() != 0) {
+            executor_.reset();
+            (void)uv_loop_close(&loop_);
+            ready_.release();
+            return;
+        }
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+        try {
+#endif
+            file_helpers_.emplace();
+            file_registry_.emplace();
+            file_scope_.emplace(32);
+            file_execution_.emplace(file_execution::Bindings<GateLane>::make(
+                {this,
+                 [](void* route, file_execution::Ticket ticket) noexcept {
+                     auto* lane = static_cast<GateLane*>(route);
+                     lane->file_execution_->progress(ticket);
+                     lane->file_execution_->pump();
+                 },
+                 [](void* route) noexcept {
+                     auto* lane = static_cast<GateLane*>(route);
+                     lane->file_calls_.release();
+                     lane->return_credit(requests_shift);
+                     lane->maybe_close_file_executor();
+                 }},
+                &loop_, &*executor_,
+                [](void* route) noexcept {
+                    auto* lane = static_cast<GateLane*>(route);
+                    return lane->closing() ? logical::Code::closed : lane->file_scope_->health();
+                },
+                [](void* route) noexcept {
+                    auto* lane = static_cast<GateLane*>(route);
+                    if (!lane->reserve(requests_shift,
+                                       lane->capacity_ + file_execution::work_capacity + 1))
+                        return false;
+                    if (lane->file_calls_.try_acquire())
+                        return true;
+                    lane->return_credit(requests_shift);
+                    return false;
+                },
+                [](void* route) noexcept {
+                    return static_cast<GateLane*>(route)->file_replies_.try_acquire();
+                },
+                [](void* route) noexcept {
+                    auto* lane = static_cast<GateLane*>(route);
+                    lane->file_replies_.release();
+                    lane->maybe_close_file_executor();
+                }));
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+        } catch (std::bad_alloc const&) {
+        }
+#endif
+        if (!file_scope_ || !*file_scope_ || !file_execution_) {
+            file_execution_.reset();
+            file_scope_.reset();
+            file_registry_.reset();
+            file_helpers_.reset();
+            executor_->close();
+            uv_run(&loop_, UV_RUN_DEFAULT);
             executor_.reset();
             (void)uv_loop_close(&loop_);
             ready_.release();
@@ -141,6 +216,20 @@ class GateLane final {
             exit_ = GateCode::busy;
             std::fputs("native snapshot owner teardown failed\n", stderr);
         }
+        // Keep the closed transport inventory alive until the facade is destroyed:
+        // late Portal calls inspect its closed gates after the owner loop has joined.
+        const auto files_closed = logical_.write([this](logical::StorePool& pool) {
+            return file_registry_->write(
+                [&](file_registry::Registry& value) { return value.close(pool); });
+        });
+        if (files_closed.code != logical::Code::ok ||
+            files_closed.value != file_registry::Error::none) {
+            exit_ = GateCode::busy;
+            std::fputs("native file registry stopped with unjoined file operation\n", stderr);
+        }
+        file_registry_.reset();
+        file_helpers_.reset();
+        file_scope_.reset();
         if (logical_.close_all() != logical::Code::ok) {
             exit_ = GateCode::wrong_phase;
             std::fputs("native logical owner teardown failed\n", stderr);
@@ -228,7 +317,9 @@ class GateLane final {
     [[nodiscard]] R command(F fn, R closed, R busy, unsigned shift) noexcept {
         return boundary_command<R>(
             [this, fn = std::move(fn)](auto receipt) mutable noexcept {
-                receipt.deliver(fn(authority_));
+                auto result = fn(authority_);
+                receipt.deliver(std::move(result));
+                file_execution_->pump();
             },
             [closed = std::move(closed), busy = std::move(busy)](bool stopped) mutable -> R {
                 return stopped ? std::move(closed) : std::move(busy);
@@ -534,14 +625,45 @@ class GateLane final {
         if (!started_ || joined_)
             return exit_;
         admission_.fetch_or(stop, std::memory_order_acq_rel);
-        if (executor_)
-            executor_->close();
+        if (init_ == GateCode::ok && executor_ && file_calls_.request_close(true)) {
+            Executor::task_t stop_files([this]() noexcept {
+                file_scope_->stop();
+                file_execution_->stop();
+                file_stopping_.store(true, std::memory_order_release);
+                maybe_close_file_executor();
+            });
+            file_commit::require(executor_->try_dispatch_batch(&stop_files, 1) == 1);
+        }
         if (uv_thread_join(&thread_) != 0) {
             std::fputs("native execution gate thread join failed\n", stderr);
             return GateCode::io_error;
         }
         joined_ = true;
         return exit_;
+    }
+
+    void maybe_close_file_executor() noexcept {
+        if (!file_stopping_.load(std::memory_order_acquire) || file_calls_.pending() != 1)
+            return;
+        if (!file_replies_.closing())
+            (void)file_replies_.request_close(true);
+        if (file_replies_.pending() != 1 || file_join_scheduled_.exchange(true))
+            return;
+        Executor::task_t finish([this]() noexcept {
+            file_replies_.release();
+            file_calls_.release();
+            executor_->close();
+        });
+        file_commit::require(executor_->try_dispatch_batch(&finish, 1) == 1);
+    }
+    template <class F> auto with_file_authority(F function) {
+        return logical_.write([&](logical::StorePool& pool) {
+            return file_registry_->write([&](file_registry::Registry& registry) {
+                return file_helpers_->write([&](file_mutation::Intents& helpers) {
+                    return function(pool, registry, helpers);
+                });
+            });
+        });
     }
 
   public:
@@ -575,15 +697,337 @@ class GateLane final {
         return init_;
     }
 
+    [[nodiscard]] GateCode retire() noexcept {
+        return force_stop();
+    }
+    file_execution::Submission file_registry_submit(file_execution::Request request) noexcept {
+        if (init_ != GateCode::ok)
+            return {logical::Code::unavailable};
+        return file_execution_->submit(std::move(request));
+    }
+    logical::Receipt<file_execution::Output>
+    file_registry_take(file_execution::Ticket ticket) noexcept {
+        if (init_ != GateCode::ok)
+            return {logical::Code::unavailable};
+        return file_execution_->take(ticket);
+    }
+    logical::Status file_registry_feedback(file_execution::Feedback input) noexcept {
+        if (init_ != GateCode::ok)
+            return {logical::Code::unavailable};
+        return file_execution_->feedback(std::move(input));
+    }
     [[nodiscard]] logical::Receipt<logical::StoreNumber> logical_create() noexcept {
         using R = logical::Receipt<logical::StoreNumber>;
         return command<R>([this](GateAuthority&) noexcept { return logical_.create(); },
                           R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
     }
+    template <class F> logical::Code with_registry_scope(F function) {
+        if (init_ != GateCode::ok)
+            return logical::Code::unavailable;
+        auto caller = uv_thread_self();
+        if (uv_thread_equal(&caller, &thread_))
+            return logical::Code::invalid;
+        if (!reserve(requests_shift, capacity_))
+            return closing() ? logical::Code::closed : logical::Code::full;
+        if (!file_calls_.try_acquire()) {
+            return_credit(requests_shift);
+            return logical::Code::closed;
+        }
+        struct Pin {
+            GateLane* owner;
+            ~Pin() {
+                owner->file_calls_.release();
+                owner->return_credit(requests_shift);
+                owner->maybe_close_file_executor();
+            }
+        } pin{this};
+        auto access = file_scope_->acquire(
+            &*executor_,
+            {this, [](void* value) noexcept { return static_cast<GateLane*>(value)->closing(); },
+             [](void*) noexcept {}});
+        if (access.code != logical::Code::ok)
+            return access.code;
+        function();
+        return logical::Code::ok;
+    }
+    template <class R, class F> [[nodiscard]] R file_registry_call(F fn) noexcept {
+        return command<R>(
+            [this, fn = std::move(fn)](GateAuthority&) mutable noexcept {
+                if (file_scope_->health() != logical::Code::ok)
+                    return R{file_scope_->health()};
+                return logical_.write([&](logical::StorePool& pool) {
+                    return file_registry_->write(
+                        [&](file_registry::Registry& value) { return fn(value, pool); });
+                });
+            },
+            R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+    }
+    file_cancellation::Control file_registry_controller() const noexcept {
+        return file_scope::Boundary::controller(this);
+    }
+    logical::Status file_registry_cancel(file_registry::Cancel request) noexcept {
+        return file_registry_call<logical::Status>(
+            [this, request = std::move(request)](file_registry::Registry& registry,
+                                                 logical::StorePool&) {
+                auto result = registry.cancel(request);
+                if (result.code == logical::Code::ok && !result.value)
+                    result.value = file_execution_->cancel(request);
+                return result;
+            });
+    }
+    logical::Receipt<file_commit::Result>
+    file_registry_commit(file_commit::Request request) noexcept {
+        return file_backend_call<file_commit::Operation>(std::move(request));
+    }
+    logical::Receipt<file_io::Result> file_registry_io(file_io::Request request) noexcept {
+        return file_backend_call<file_io::Operation>(std::move(request));
+    }
+    logical::Receipt<file_text::Result> file_registry_text(file_text::Request request) noexcept {
+        return file_backend_call<file_text::Operation>(std::move(request));
+    }
+    logical::Receipt<file_read::Result>
+    file_registry_read_view(file_read::Request request) noexcept {
+        using R = logical::Receipt<file_read::Result>;
+        if (!file_registry_controller())
+            return {logical::Code::invalid};
+        return boundary_command<R>(
+            [this, request = std::move(request),
+             control = file_registry_controller()](auto receipt) mutable noexcept {
+                auto check = [this](file_read::Request const& request) {
+                    return logical_
+                        .inspect<logical::Status>(
+                            request.store,
+                            [&](logical::Store const& store) {
+                                auto code = file_read::preflight(store, request);
+                                return logical::Status{code, code == logical::Code::ok};
+                            })
+                        .code;
+                };
+                auto authorize = [this](file_read::Source const& source) {
+                    return logical_.inspect<logical::Receipt<file_read::Authorization>>(
+                        source.request.store, [&](logical::Store const& store) {
+                            return file_read::authorize(store, source);
+                        });
+                };
+                auto publish = [this](file_read::Result const& result) {
+                    return logical_.apply<logical::Status>(
+                        result.source.request.store,
+                        [&](logical::Store& store) { return file_read::publish(store, result); });
+                };
+                auto sink = [receipt](R value) noexcept { receipt.deliver(std::move(value)); };
+                file_read::start(&loop_, std::move(request), std::move(check), std::move(authorize),
+                                 std::move(publish), std::move(sink), control);
+            },
+            [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; },
+            logical_shift);
+    }
+    logical::Receipt<file_mutation::Result>
+    file_registry_mutation(file_mutation::Request request) noexcept {
+        using R = logical::Receipt<file_mutation::Result>;
+        if (!file_registry_controller())
+            return {logical::Code::invalid};
+        return boundary_command<R>(
+            [this, request = std::move(request),
+             control = file_registry_controller()](auto receipt) mutable noexcept {
+                auto authorization = [this](file_mutation::Context& value) {
+                    return logical_.inspect<logical::Status>(
+                        value.request.store, [&](logical::Store const& store) {
+                            return file_mutation::authorize(store, value);
+                        });
+                };
+                auto admission = [this](file_mutation::Context& value) {
+                    return logical_.inspect<logical::Status>(
+                        value.request.store, [&](logical::Store const& store) {
+                            return file_mutation::admit(store, value);
+                        });
+                };
+                auto publication = [this](file_mutation::Context& value) {
+                    return logical_.apply<logical::Status>(
+                        value.request.store, [&](logical::Store& store) {
+                            return file_mutation::publish(store, value);
+                        });
+                };
+                auto sink = [this, receipt](R value) noexcept {
+                    if (value.value.context && value.value.context->effect.work_started) {
+                        auto const& result = *value.value.context;
+                        file_registry_->write([&](file_registry::Registry& registry) noexcept {
+                            return registry.retain_effect(
+                                result.request.store,
+                                {result.effect, static_cast<std::uint64_t>(result.failure),
+                                 result.owner_code, result.plan.after_digest, result.plan.total});
+                        });
+                    }
+                    receipt.deliver(std::move(value));
+                };
+                file_mutation::start(&loop_, std::move(request), std::move(authorization),
+                                     std::move(admission), std::move(publication), std::move(sink),
+                                     control);
+            },
+            [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; },
+            logical_shift);
+    }
+    void retain_mutation(file_mutation::Context const& result, bool confirmed = false) noexcept {
+        if (!confirmed && !result.effect.work_started)
+            return;
+        file_registry_->write([&](file_registry::Registry& registry) noexcept {
+            return registry.retain_effect(
+                result.request.store,
+                {result.effect, static_cast<std::uint64_t>(result.failure), result.owner_code,
+                 result.plan.after_digest, result.plan.total});
+        });
+    }
+    logical::Receipt<file_mutation::Prepared>
+    file_registry_helper_prepare(file_mutation::Request request) noexcept {
+        using R = logical::Receipt<file_mutation::Prepared>;
+        if (!file_registry_controller())
+            return {logical::Code::invalid};
+        return boundary_command<R>(
+            [this, request = std::move(request),
+             control = file_registry_controller()](auto receipt) mutable noexcept {
+                auto authorization = [this](file_mutation::Context& value) {
+                    return logical_.inspect<logical::Status>(
+                        value.request.store, [&](logical::Store const& store) {
+                            return file_mutation::authorize(store, value);
+                        });
+                };
+                auto admission = [this](file_mutation::Context& value) {
+                    return logical_.inspect<logical::Status>(
+                        value.request.store, [&](logical::Store const& store) {
+                            return file_mutation::admit(store, value);
+                        });
+                };
+                auto prepared =
+                    [this, receipt,
+                     control](logical::Receipt<file_mutation::Result> input) mutable noexcept {
+                        if (input.code != logical::Code::ok) {
+                            receipt.deliver(R{input.code});
+                            return;
+                        }
+                        auto held = file_helpers_->write([&](file_mutation::Intents& intents) {
+                            return intents.hold(std::move(input.value), control);
+                        });
+                        if (held.code == logical::Code::ok && held.value.intent) {
+                            file_helpers_->read([&](file_mutation::Intents const& intents) {
+                                return intents.inspect(held.value.intent,
+                                                       [this](file_mutation::Context const& value) {
+                                                           retain_mutation(value);
+                                                       });
+                            });
+                        }
+                        receipt.deliver(std::move(held));
+                    };
+                file_mutation::prepare(&loop_, std::move(request), std::move(authorization),
+                                       std::move(admission), std::move(prepared), control);
+            },
+            [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; },
+            logical_shift);
+    }
+    logical::Receipt<file_mutation::Claimed>
+    file_registry_helper_claim(std::uint64_t intent) noexcept {
+        using R = logical::Receipt<file_mutation::Claimed>;
+        if (!file_registry_controller())
+            return {logical::Code::invalid};
+        return command<R>(
+            [this, intent, control = file_registry_controller()](GateAuthority&) mutable noexcept {
+                auto admission = [this](file_mutation::Context& value) {
+                    return logical_.inspect<logical::Status>(
+                        value.request.store, [&](logical::Store const& store) {
+                            return file_mutation::admit(store, value);
+                        });
+                };
+                auto claimed = file_helpers_->write([&](file_mutation::Intents& intents) {
+                    return intents.claim(intent, control, admission);
+                });
+                if (claimed.code == logical::Code::ok && claimed.value.accepted) {
+                    file_helpers_->read([&](file_mutation::Intents const& intents) {
+                        return intents.inspect(intent, [this](file_mutation::Context const& value) {
+                            retain_mutation(value);
+                        });
+                    });
+                }
+                return claimed;
+            },
+            R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+    }
+    logical::Receipt<file_mutation::Result>
+    file_registry_helper_finish(file_mutation::HelperCompletion completion) noexcept {
+        using R = logical::Receipt<file_mutation::Result>;
+        if (!file_registry_controller())
+            return {logical::Code::invalid};
+        return command<R>(
+            [this, completion,
+             control = file_registry_controller()](GateAuthority&) mutable noexcept {
+                auto output = file_helpers_->write([&](file_mutation::Intents& intents) {
+                    return intents.finish(completion, control);
+                });
+                if (output.code == logical::Code::ok) {
+                    auto publication = [this](file_mutation::Context& value) {
+                        return logical_.apply<logical::Status>(
+                            value.request.store, [&](logical::Store& store) {
+                                return file_mutation::publish(store, value);
+                            });
+                    };
+                    file_mutation::finalize(output.value, std::move(publication));
+                    if (output.value.context)
+                        retain_mutation(*output.value.context, true);
+                }
+                return output;
+            },
+            R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+    }
+    logical::Receipt<std::uint64_t> file_registry_helper_release() noexcept {
+        using R = logical::Receipt<std::uint64_t>;
+        if (!file_registry_controller())
+            return {logical::Code::invalid};
+        return command<R>(
+            [this, control = file_registry_controller()](GateAuthority&) mutable noexcept {
+                return file_helpers_->write([&](file_mutation::Intents& intents) -> R {
+                    return {
+                        logical::Code::ok,
+                        intents.release(control, [this](file_mutation::Context& value) noexcept {
+                            if (!value.effect.work_started)
+                                return;
+                            auto publication = [this](file_mutation::Context& context) {
+                                return logical_.apply<logical::Status>(
+                                    context.request.store, [&](logical::Store& store) {
+                                        return file_mutation::publish(store, context);
+                                    });
+                            };
+                            auto status = file_mutation::guard(publication, value);
+                            if (status.code != logical::Code::ok)
+                                value.owner_code = status.code;
+                            retain_mutation(value);
+                        })};
+                });
+            },
+            R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+    }
+    template <class Operation>
+    logical::Receipt<typename Operation::Result>
+    file_backend_call(typename Operation::Request request) noexcept {
+        using R = logical::Receipt<typename Operation::Result>;
+        if (!file_registry_controller())
+            return {logical::Code::invalid};
+        return boundary_command<R>(
+            [this, request = std::move(request),
+             control = file_registry_controller()](auto receipt) mutable noexcept {
+                auto sink = [receipt](R result) noexcept { receipt.deliver(std::move(result)); };
+                file_backend::start<Operation>(
+                    &loop_, std::move(request),
+                    file_backend::Receiver<Operation, decltype(sink)>{std::move(sink)}, control);
+            },
+            [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; },
+            logical_shift);
+    }
     [[nodiscard]] logical::Status logical_retire(logical::StoreNumber id) noexcept {
         using R = logical::Status;
-        return command<R>([this, id](GateAuthority&) noexcept { return logical_.retire(id); },
-                          R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+        return command<R>(
+            [this, id](GateAuthority&) noexcept {
+                if (file_execution_->uses_store(id))
+                    return R{logical::Code::full, false};
+                return logical_.retire(id);
+            },
+            R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
     }
     template <class R, class F>
     [[nodiscard]] R logical_call(logical::StoreNumber id, F fn) noexcept {

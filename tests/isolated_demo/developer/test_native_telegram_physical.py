@@ -1,0 +1,908 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from pal.channel.native_physical_provider import PhysicalBinding
+from pal.channel.native_physical_queue import NativePhysicalQueue, SLEEP_NOTICE_TEXT, SLEEP_NOTICE_EXTENT
+from pal.shared.agent_io import ChannelDeliveryError, ResponseHandle
+from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate  # noqa: F401
+from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _native_image_args, _installed_language_args
+from tests.runtime_channel_providers import load_runtime_channel_provider_module
+
+MODULE = "pal.channel.native_installed_provider"
+VERSION = "0.3.19"
+
+
+def _endpoint_row(db, *, retain=False):
+    with sqlite3.connect(db) as connection:
+        if not retain:
+            connection.execute("DELETE FROM channel_endpoints")
+        connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ("telegram-fixture", "telegram", "chat_user:100:200", 1, 4096, "MarkdownV2",
+                            1, 1, 0, 1, 0, json.dumps({"bot_token": "offline-fixture-bot-token"}),
+                            "{}", "fixture", "fixture", None))
+        return connection.execute("SELECT * FROM channel_endpoints").fetchall()
+
+
+def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
+    checkout = Path(__file__).resolve().parents[3]
+    installed = root / "channel/providers/telegram"
+    shutil.copytree(checkout / "providers/telegram", installed, ignore=shutil.ignore_patterns("__pycache__"))
+    sdk = tmp_path / "sdk/telegram"
+    sdk.mkdir(parents=True)
+    fixture = "tests.isolated_demo.developer.telegram_physical_sdk_fixture"
+    (sdk / "__init__.py").write_text(f"from {fixture} import Update, ReactionTypeEmoji, InlineKeyboardButton, InlineKeyboardMarkup, ForceReply\n")
+    (sdk / "ext.py").write_text(f"from {fixture} import ApplicationBuilder, TypeHandler\n")
+    (sdk / "request.py").write_text(f"from {fixture} import HTTPXRequest\n")
+    (sdk / "error.py").write_text(f"from {fixture} import BadRequest\n")
+    registry = tmp_path / "language.json"
+    registry.write_text(json.dumps({
+        "schema": 1, "python_executable": os.path.abspath(sys.executable),
+        "search_paths": [str(sdk.parent), str(checkout / "src"), str(checkout)],
+        "providers": [{"provider": "telegram", "version": VERSION, "module": MODULE, "kinds": ["telegram"]}],
+    }))
+    env = _edge_environment()
+    env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = mode
+    if mode in {"cache-owner-paid-cancel", "cache-owner-hot-cancel"}:
+        env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
+    args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
+    if deployment is not None:
+        args.extend(("--deployment", str(deployment)))
+    if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1":
+        # The physical Python image has known import-only third-party
+        # loss records; retain unsuppressed logs for exact comparison,
+        # rather than treating a leak-exit-code as application behavior.
+        args = ["valgrind", "--leak-check=full", "--show-leak-kinds=all", "--track-fds=yes",
+                f"--log-file={tmp_path / 'memcheck.log'}", *args]
+    try:
+        return subprocess.run(args, capture_output=True, text=True, env=env,
+                              timeout=90 if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1" else 35)
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError((error.stdout, error.stderr)) from error
+
+
+@pytest.mark.parametrize("mode", ["normal", "derived", "startup-failure", "send-failure", "cleanup-failure", "command-menu-failure", "image", "image-no-vision", "attachment-refused"])
+def test_actual_installed_telegram_physical(tmp_path, provider, mode):
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    original = _endpoint_row(db)
+    if mode == "image":
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
+    result = _installed_run(tmp_path, root, mode, derived=mode == "derived")
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    menu = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
+    menu_button = [item for item in messages if item["event"] == "telegram_command_menu_button"]
+    if mode == "startup-failure":
+        assert not menu and not menu_button
+        assert result.returncode == 1 and not seen, (messages, result.stderr)
+        assert not any(item["event"] == "ready" for item in messages)
+    else:
+        ready = next(item for item in messages if item["event"] == "ready")
+        assert ready["channel_endpoints"] == ["telegram-fixture"]
+        assert len(menu) == 1
+        # The diagnostic registry composition includes its configured
+        # cache control; installed declaration mode does not mount it
+        # unless the actual plugin is installed and enabled.
+        expected = ["btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint",
+                    "log", "think"]
+        if mode != "derived":
+            expected.append("cache_policy")
+        expected += ["compact", "reset", "memory_review"]
+        assert [row["command"] for row in menu[0]] == expected
+        assert all(row["description"] for row in menu[0])
+        assert len(menu_button) == (0 if mode == "command-menu-failure" else 1)
+        if mode == "command-menu-failure":
+            assert "telegram control command menu update failed" in result.stderr
+        if mode in ("image-no-vision", "attachment-refused"):
+            assert not seen
+        else:
+            assert len(seen) == 1
+            wire = json.dumps(seen[0])
+            if mode == "image":
+                body = next(message["content"] for message in seen[0]["messages"] if message["role"] == "user")
+                assert body == [
+                    {"type": "text", "text": "/caption is ordinary image text"},
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,YWJj"}},
+                ]
+            else:
+                assert "Native Telegram ordinary fixture" in wire
+            for private in ("offline-fixture-bot-token", "telegram-fixture", "old-opaque-callback", "unpaired", "100:11",
+                            "offline-image", "private-fixture-path"):
+                assert private not in wire
+        sends = [item for item in messages if item["event"] == "telegram_send"]
+        assert len(sends) == 3, sends
+        if mode == "image-no-vision":
+            assert "does not support image input" in sends[0]["text"]
+        elif mode == "attachment-refused":
+            assert "could not confirm acceptance" in sends[0]["text"]
+        else:
+            assert "answer 1" in sends[0]["text"]
+        assert all(item["chat_id"] == 100 and item["message_thread_id"] == 7 for item in sends)
+        assert [item["message"] for item in messages if item["event"] == "telegram_reaction"] == ([12, 13] if mode == "attachment-refused" else [11, 12, 13])
+        assert len([item for item in messages if item["event"] == "telegram_callback_refused"]) == 1
+        if mode == "cleanup-failure":
+            assert result.returncode == 1, (messages, result.stderr)
+            assert any(item.get("remaining_hubs") == 1 for item in messages)
+        else:
+            assert result.returncode == 0, (messages, result.stderr)
+            closed = next(item for item in messages if item["event"] == "closed")
+            assert closed["delivery_failed"] == int(mode == "send-failure")
+            assert closed["delivered"] == 3 - int(mode == "send-failure") - int(mode == "attachment-refused")
+    assert any(item["event"] == "telegram_shutdown" for item in messages)
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
+def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    original = _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        _insert_endpoint(connection, url, "mirror")
+    result = _installed_run(tmp_path, root, "model-controls", derived=True)
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (messages, result.stderr)
+    assert not [item for item in messages if item["event"] == "telegram_fixture_mismatch"], messages
+    sends = [item["text"].replace("\\", "") for item in messages if item["event"] == "telegram_send"]
+    assert len(sends) == 11, sends
+    assert "/model" in sends[0] and "/think [<level>]" in sends[0] and "/btw <question>" in sends[0]
+    menu, = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
+    assert {row["command"] for row in menu} == {
+        "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint",
+        "log", "think", "compact", "reset", "memory_review",
+    }
+    for row in menu:
+        assert "/" + row["command"] in sends[0] and row["description"] in sends[0]
+    assert not any(row["command"] in {"confirm", "quit", "cache_policy"} for row in menu)
+    assert "fixture-offline" in sends[1] and "mirror-offline" in sends[1] and "[active]" in sends[1]
+    assert "/model <endpoint> <effort>" in sends[1]
+    assert "off, low, high" in sends[2]
+    assert "mirror-offline" in sends[3] and "off, low, high" in sends[3]
+    assert "/confirm" in sends[4]
+    assert "Target model: mirror-offline" in sends[4] and "Target thinking level: low" in sends[4]
+    assert "mirror-offline" in sends[5] and "low" in sends[5]
+    assert "high" in sends[6]
+    assert "mirror-offline" in sends[7] and "high" in sends[7] and "Usage" in sends[7]
+    assert "Token usage: not reported" in sends[7] or "Usage: unavailable" in sends[7]
+    assert "1 requests" in sends[9] and "20 input" in sends[9]
+    assert len(seen) == 1
+    wire = json.dumps(seen[0])
+    assert "ordinary after changing settings" in wire
+    assert "Model switch is ready" not in wire and "Pal controls:" not in wire
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
+def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
+        _insert_endpoint(connection, url, "mirror")
+    result = _installed_run(tmp_path, root, "model-confirmation-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_model_callback"]
+    assert len(callbacks) == 7, callbacks
+    assert callbacks[0] == "Selection received."  # physical admission, domain stale
+    assert all("unavailable" in callbacks[index] for index in (1, 2, 3, 4, 6)), callbacks
+    assert callbacks[5] == "Selection received."
+    sends = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
+    assert any("no_confirmation" in item for item in sends), sends
+    assert sum("Active model: mirror-offline" in item for item in sends) == 1
+    assert any("Target thinking level: high" in item for item in sends)
+    keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
+    assert len(keyboards) == 2 and all(item["labels"] == ["Confirm switch"] for item in keyboards)
+    assert any(item["event"] == "telegram_keyboard_revoked" and item["message_id"] == keyboards[0]["message_id"] for item in records)
+    assert len(seen) == 1 and seen[0]["reasoning_effort"] == "high"
+    assert "ordinary after exact card confirmation" in json.dumps(seen[0])
+    assert "model_switch_" not in json.dumps(seen[0])
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
+def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
+        _insert_endpoint(connection, url, "mirror")
+    result = _installed_run(tmp_path, root, "model-menu-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_menu_callback"]
+    assert len(callbacks) == 12, callbacks
+    assert all("unavailable" in callbacks[i] for i in (1, 2, 4, 8, 11)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 9, 10)), callbacks
+    messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
+    assert any("no_confirmation" in item for item in messages)
+    assert sum("Active model: mirror-offline" in item for item in messages) == 1
+    assert sum("Thinking level: low" in item for item in messages) == 1
+    assert len(seen) == 1 and seen[0]["reasoning_effort"] == "low"
+    assert "ordinary after native model menus" in json.dumps(seen[0])
+    assert "model_menu_" not in json.dumps(seen[0])
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
+def test_actual_installed_telegram_native_control_panel(tmp_path, provider):
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+    result = _installed_run(tmp_path, root, "control-panel-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_panel_callback"]
+    assert len(callbacks) == 10, callbacks
+    assert all("unavailable" in callbacks[i] for i in (0, 1, 2, 3, 5)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (4, 6, 7, 8, 9)), callbacks
+    assert len(seen) == 1 and "ordinary after control panel" in json.dumps(seen[0])
+    assert "control_panel_" not in json.dumps(seen[0]) and "cp1:" not in json.dumps(seen[0])
+    assert len([item for item in records if item["event"] == "telegram_keyboard"]) == 6
+
+
+def test_actual_installed_telegram_native_reset_confirmation_card(tmp_path, provider):
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
+    result = _installed_run(tmp_path, root, "reset-confirmation-card", derived=True)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (records, result.stderr)
+    callbacks = [item["text"] for item in records if item["event"] == "telegram_reset_callback"]
+    assert len(callbacks) == 9, callbacks
+    assert all("unavailable" in callbacks[i] for i in (0, 1, 2, 3, 5, 8)), callbacks
+    assert all(callbacks[i] == "Selection received." for i in (4, 6, 7)), callbacks
+    messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
+    assert sum("Reset cancelled." in item for item in messages) == 1
+    assert any("no_confirmation" in item for item in messages)
+    keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
+    assert len(keyboards) == 4 and all(item["labels"] == ["Confirm Reset", "Cancel"] for item in keyboards)
+    assert any(item["event"] == "telegram_keyboard_revoked" and item["message_id"] == keyboards[0]["message_id"] for item in records)
+    assert len(seen) == 3
+    wire = [json.dumps(body) for body in seen]
+    assert "private conversation before reset" in wire[0] and "private conversation before reset" in wire[1]
+    assert "private continuation after cancelled reset" in wire[1]
+    assert "private conversation after confirmed reset" in wire[2] and "private conversation before reset" not in wire[2]
+    assert "private continuation after cancelled reset" not in wire[2]
+    assert all("reset_confirmation" not in body and "rr1:" not in body for body in wire)
+    archive = [json.loads(line) for path in (root / "data/conversation-history").glob("*.jsonl") for line in path.read_text().splitlines()]
+    assert any(row.get("text") == "private conversation before reset" for row in archive)
+    assert any(row.get("text") == "private continuation after cancelled reset" for row in archive)
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
+
+
+def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
+    root = tmp_path / "runtime"
+    db = _seed(root, "http://127.0.0.1:1")
+    _endpoint_row(db)
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    assert module.native_registration().auth_fields == ("bot_token",)
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, sleep_notice=True, task_notice=True, task_attachment=True, task_card=True)
+    physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
+    endpoint = physical.endpoint
+
+    async def run():
+        # The endpoint's own SDK hooks are replaced only in this local
+        # unit fixture; no real polling or sending is ever started.
+        endpoint.start_async = AsyncMock()
+        endpoint.stop_async = AsyncMock()
+        endpoint._authorized = endpoint._polling_running = True
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(
+            send_message=AsyncMock(), set_message_reaction=AsyncMock(),
+            get_file=AsyncMock(return_value=SimpleNamespace(file_size=3, download_as_bytearray=AsyncMock(return_value=bytearray(b"abc")))),
+        ))
+        await physical.start()
+        def update(text, identity, **parts):
+            return SimpleNamespace(callback_query=None, effective_message=SimpleNamespace(
+                text=text, message_id=identity, message_thread_id=7,
+                chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=200), **parts))
+        await endpoint._on_update(update("/caption", 1, photo=[SimpleNamespace(file_id="private-file", file_size=3)]), None)
+        value = queue.take_input()
+        assert value is not None
+        actor, request, token, body = value
+        assert body == (("text", "/caption"), ("image", "data:image/jpeg;base64,YWJj", "image/jpeg"))
+        assert actor == "100:7:200" and request == "100:1"
+        target = queue.route_snapshot(request, token, True)
+        assert target and "private-file" not in target
+        assert queue.submit((1, request, token, (("text", "first "),), 6, "preview")) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (1, 0, 6)
+        endpoint.application.bot.send_message.assert_not_awaited()
+        assert queue.submit((2, request, token, (("text", "second"), ("complete", "generation", "stop")), 7, "terminal")) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (2, 0, 7)
+        assert endpoint.application.bot.send_message.await_args.kwargs["text"] == "first second"
+        assert queue.submit_sleep_notice(3, request, target) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (3, 0, SLEEP_NOTICE_EXTENT)
+        assert "切换记忆后端" in endpoint.application.bot.send_message.await_args.kwargs["text"]
+        scope = "telegram-fixture:100:7:200"
+        assert queue.submit_task_notice(4, scope, target, "task-1", "Observation complete") == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (4, 0, 1)
+        sent = endpoint.application.bot.send_message
+        assert sent.await_args.kwargs["message_thread_id"] == 7
+        assert sent.await_args.kwargs["text"] == "Observation complete"
+        count = sent.await_count
+        for invalid in ("telegram-fixture:100:8:200", "telegram-fixture:100:7:201"):
+            assert queue.submit_task_notice(5, invalid, target, "task-2", "must not escape") == 0
+            assert await queue.render_one(physical.render)
+            assert queue.take_receipt() == (5, 1, 0)
+        assert sent.await_count == count
+        destination = module.native_registration().task_destination
+        default_scope, default_target = destination(physical)
+        assert default_scope == "telegram-fixture:100:root:200"
+        assert json.loads(default_target)["message_id"] == ""
+        binding = endpoint.binding
+        endpoint.binding = type(binding).parse("chat:100")
+        assert destination(physical) is None
+        assert queue.submit_task_notice(55, default_scope, default_target, "stale", "must not escape") == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (55, 1, 0)
+        assert sent.await_count == count
+        endpoint.binding = type(binding).parse("user:200")
+        assert destination(physical)[0] == "telegram-fixture:200:root:200"
+        endpoint.binding = binding
+        sent.side_effect = TimeoutError("offline unknown")
+        assert queue.submit_task_notice(6, scope, target, "task-3", "Observation complete") == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (6, 2, 0)
+        assert sent.await_count == count + 1
+        sent.side_effect = None
+        source = tmp_path / "verified"
+        source.write_bytes(b"original")
+        file = (str(source), "report.md", "text/markdown", "Task report", hashlib.sha256(b"original").hexdigest())
+        endpoint.application.bot.send_document = AsyncMock()
+        assert queue.submit_task_notice(7, scope, target, "task-4", file) == 0
+        source.write_bytes(b"changed")
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (7, 1, 0)
+        endpoint.application.bot.send_document.assert_not_awaited()
+        from pal.bunshin.task_cards import task_card
+        card = task_card({"event_kind": "clarification_requested", "clarification_id": "private-key",
+                          "questions": [{"id": "source", "question": "Where?", "options": [{"label": "Local"}]}]})
+        projection, tokens = card.project()
+        sent.side_effect = [SimpleNamespace(message_id=n) for n in (81, 82, 83)]
+        assert queue.submit_task_notice(8, scope, target, "task-5", ("open", json.dumps(projection))) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (8, 0, 1)
+        keyboard = sent.await_args_list[-2].kwargs["reply_markup"].inline_keyboard
+        callback = keyboard[0][0].callback_data
+        assert callback.startswith("tc1:") and callback not in tokens
+        cards = endpoint.memory_cards
+        assert cards.callback((100, 7, 201), 82, callback) is None
+        assert cards.callback((100, 8, 200), 82, callback) is None
+        choice = cards.callback((100, 7, 200), 82, callback)
+        assert choice and choice.body == ("interaction", card.identity, next(iter(tokens)), None)
+        prompt = SimpleNamespace(message_id=83, text=sent.await_args.kwargs["text"])
+        reply = SimpleNamespace(reply_to_message=prompt, text="Custom")
+        used, choice = cards.input((100, 7, 200), reply)
+        assert used and choice and choice.body[-1] == "Custom"
+        endpoint.application.bot.edit_message_reply_markup = AsyncMock()
+        sent.side_effect = None
+        projection.update(buttons=[], inputs=[], text="Closed")
+        assert queue.submit_task_notice(9, scope, target, "task-6", ("resolve", json.dumps(projection))) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == (9, 0, 1)
+        assert cards.callback((100, 7, 200), 82, callback) is None
+        assert cards.input((100, 7, 200), reply) == (True, None)
+        with pytest.raises(ChannelDeliveryError):
+            await physical.render(ResponseHandle("telegram-fixture", {"chat_id": "999", "user_id": "200"}),
+                                  (("text", SLEEP_NOTICE_TEXT),), "maintenance")
+        before = endpoint.application.bot.get_file.await_count
+        await endpoint._on_update(update("caption must not pass", 2, document=SimpleNamespace(mime_type="application/pdf", file_id="doc")), None)
+        assert queue.take_input() is None and endpoint.application.bot.get_file.await_count == before
+        assert "could not confirm acceptance" in endpoint.application.bot.send_message.await_args.kwargs["text"]
+        assert not endpoint.mailbox.has_pending() and not endpoint.status_outbox
+        assert endpoint._interaction_store is None and not endpoint.data_root.exists()
+        await physical.stop()
+
+    try:
+        asyncio.run(run())
+    finally:
+        assert queue.close()
+
+
+def test_native_telegram_does_not_retry_unknown_physical_submission(tmp_path, monkeypatch):
+    from telegram.error import BadRequest
+    from pal.shared.agent_io import EndpointConfig
+
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    endpoint_module = sys.modules[module.NativeTelegramEndpoint.__mro__[1].__module__]
+    endpoint = module.NativeTelegramEndpoint(
+        endpoint=EndpointConfig("telegram-fixture", "telegram", "chat_user:100:200"),
+        runtime_root=tmp_path, data_root=tmp_path / "private",
+    )
+    endpoint.physical_ingress_only = True
+    monkeypatch.setattr(endpoint_module, "_telegram_text_segments", lambda text, limit: [
+        endpoint_module._TelegramTextSegment(rendered_text="formatted", fallback_text="plain", parse_mode="MarkdownV2")
+    ])
+    target = ResponseHandle("telegram-fixture", {"chat_id": "100", "user_id": "200"})
+
+    async def run():
+        send = AsyncMock(side_effect=OSError("unknown submission"))
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(send_message=send))
+        with pytest.raises(ChannelDeliveryError):
+            await endpoint._send_reply_async(target, "fixture")
+        assert send.await_count == 1
+        send = AsyncMock(side_effect=[BadRequest("Can't parse entities: malformed"), None])
+        endpoint.application.bot.send_message = send
+        await endpoint._send_reply_async(target, "fixture")
+        assert send.await_count == 2
+        assert send.await_args_list[0].kwargs["parse_mode"] == "MarkdownV2"
+        assert "parse_mode" not in send.await_args_list[1].kwargs and send.await_args_list[1].kwargs["text"] == "plain"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode,derived", [("review-reject", False), ("review-edit", False), ("review-reject", True)])
+def test_actual_installed_telegram_memory_review(tmp_path, provider, mode, derived):
+    from tests.isolated_demo.developer.test_native_memory_review_control import _legacy, SEED, _rows, ORACLE_STEP
+
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    _endpoint_row(db)
+    # Chat-scoped pairing allows multiple users, so the physical
+    # card's exact owner must still refuse another user in that chat.
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+    seed = SEED.replace("ControlRoute(endpoint, 'socket', {'session_id':'old-session'})",
+                        "ControlRoute(endpoint, 'telegram', {'chat_id':'100','user_id':'200','thread_id':'7'})")
+    seed = seed.replace("'fixture-socket'", "'telegram-fixture'")
+    if derived:
+        seed = seed.replace("storage.initialize()", "storage.create_initial()").replace("fixture-memory", "sqlite_vec_l3")
+        manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        checkout = Path(__file__).resolve().parents[3]
+        shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+        ORACLE_STEP = ORACLE_STEP.replace("fixture-memory", "sqlite_vec_l3")
+    seeded = _legacy(root, seed, "normal")
+    batch = seeded["own"]["batch_id"]
+    oracle = tmp_path / "oracle"
+    (oracle / "memory").mkdir(parents=True)
+    with sqlite3.connect(root / "memory/archive.sqlite3") as source, sqlite3.connect(oracle / "memory/archive.sqlite3") as target:
+        source.backup(target)
+    result = _installed_run(tmp_path, root, mode, derived=derived)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events[-1]["event"] == "closed"
+    if derived:
+        assert next(item for item in events if item["event"] == "ready")["review_provider_bound"]
+    assert len(seen) == 1 and "ordinary after Memory review" in json.dumps(seen[0])
+    for private in ("private review", "Human edited title", "stale correction", "must not persist"):
+        assert private not in json.dumps(seen[0])
+    callbacks = [item["text"] for item in events if item["event"] == "telegram_review_callback"]
+    assert callbacks[:3] == ["This interaction is unavailable in the current native channel."] * 3
+    assert callbacks.count("Selection received for review.") == (4 if mode == "review-edit" else 2)
+    if mode == "review-edit":
+        assert any(item["event"] == "telegram_prompt" for item in events)
+        assert sum("Memory review input is unavailable" in item.get("text", "") for item in events) == 2
+    assert len([item for item in events if item["event"] == "telegram_keyboard_revoked"]) == (5 if mode == "review-edit" else 2)
+    route = _rows(root)[batch]["route"]
+    prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route})
+    operations = [("skip", "c1", "", None), ("submit", "", "", None)]
+    if mode == "review-edit":
+        operations = [("edit", "c1", "", None), ("field", "c1", "title", None),
+                      ("save", "c1", "title", "Human edited title")] + operations
+    for operation, candidate, field, value in operations:
+        action = {"decision": operation, "revision": str(prior["state"]["revision"]), "candidate_id": candidate, "field": field}
+        if value is not None:
+            action["input_values"] = {"value": value}
+        prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route, "action": action})
+    assert _rows(root)[batch] == prior["state"]
+    assert _rows(root)[seeded["foreign"]["batch_id"]] == seeded["foreign"]
+
+
+def test_model_menu_projection_requires_opaque_single_choice_rows():
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "model_menu_fixture", "interaction_kind": "model_menu", "text": "Available models",
+             "revision": "model_menu_fixture", "expires_at": None, "buttons": [[{"label": "Model", "token": "opaque"}]],
+             "items": [], "inputs": []}
+    assert module.parse_projection("open", json.dumps(value)).kind == "model_menu"
+    for invalid in ({**value, "revision": "other"},
+                    {**value, "buttons": [[]]},
+                    {**value, "buttons": [[{"label": "Model", "token": "opaque", "command": "/model"}]]}):
+        with pytest.raises(ChannelDeliveryError):
+            module.parse_projection("open", json.dumps(invalid))
+
+
+def test_control_panel_projection_is_opaque_and_distinct_from_model_menu():
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "control_panel_fixture", "interaction_kind": "control_panel",
+             "text": "Pal controls:", "revision": "control_panel_fixture", "expires_at": None,
+             "buttons": [[{"label": "Pal Status", "token": "opaque"}]], "items": [], "inputs": []}
+    assert module.parse_projection("open", json.dumps(value)).kind == "control_panel"
+    for invalid in ({**value, "interaction_kind": "model_menu"},
+                    {**value, "revision": "other"},
+                    {**value, "buttons": [[{"label": "Pal Status", "token": "opaque", "command": "/status"}]]}):
+        with pytest.raises(ChannelDeliveryError):
+            module.parse_projection("open", json.dumps(invalid))
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("update", json.dumps(value))
+
+
+def test_reset_card_requires_two_exact_opaque_choices():
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "reset_fixture", "interaction_kind": "reset_confirmation",
+             "text": "Reset working dialogue?", "revision": "reset_card_native-confirm", "expires_at": None,
+             "buttons": [[{"label": "Confirm Reset", "token": "native-confirm"}],
+                         [{"label": "Cancel", "token": "native-cancel"}]], "items": [], "inputs": []}
+    assert module.parse_projection("open", json.dumps(value)).kind == "reset_confirmation"
+    for invalid in ({**value, "revision": "other"},
+                    {**value, "buttons": value["buttons"][:1]},
+                    {**value, "buttons": [[{"label": "Confirm Reset", "token": "same"}],
+                                          [{"label": "Cancel", "token": "same"}]]},
+                    {**value, "buttons": [[{"label": "Other", "token": "native-confirm"}], value["buttons"][1]]}):
+        with pytest.raises(ChannelDeliveryError):
+            module.parse_projection("open", json.dumps(invalid))
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("update", json.dumps(value))
+
+
+def test_native_memory_card_projection_failure_never_publishes_selection(tmp_path):
+    from pal.shared.agent_io import EndpointConfig
+
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    value = {"interaction_id": "review-id", "interaction_kind": "memory_candidate_approval",
+             "text": "A" * 5000, "revision": "1", "expires_at": None,
+             "buttons": [[{"label": "Reject", "token": "native-reject"}]], "items": [], "inputs": []}
+    wrong = {**value, "interaction_kind": "unrelated"}
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("open", json.dumps(wrong))
+    with pytest.raises(ChannelDeliveryError):
+        module.parse_projection("resolve", json.dumps(value))
+    projection = module.parse_projection("open", json.dumps(value))
+    card_owner = module.MemoryCards()
+    emitted = []
+
+    async def send_message(**kwargs):
+        emitted.append(kwargs)
+        raise OSError("physical keyboard receipt unknown")
+
+    async def send_document(**kwargs):
+        assert kwargs["filename"] == "memory-review.md"
+        assert kwargs["document"].read() == b"A" * 5000
+
+    endpoint = SimpleNamespace(endpoint=EndpointConfig("endpoint", "telegram", "chat:100"),
+                               _send_reply_async=AsyncMock(),
+                               application=SimpleNamespace(bot=SimpleNamespace(send_message=send_message, send_document=send_document)))
+    handle = ResponseHandle("endpoint", {"chat_id": "100", "user_id": "200", "thread_id": "7"})
+
+    async def run():
+        with pytest.raises(OSError):
+            await card_owner.render(endpoint, handle, projection)
+        token = emitted[0]["reply_markup"].inline_keyboard[0][0].callback_data
+        assert card_owner.callback((100, 7, 200), 1, token) is None
+        endpoint._send_reply_async.assert_not_awaited()
+        # An old ForceReply prompt cannot become a model input when the
+        # card owner was replaced or the presentation never published.
+        old = SimpleNamespace(reply_to_message=SimpleNamespace(message_id=9, text=module._PROMPT), text="correction")
+        assert card_owner.input((100, 7, 200), old) == (True, None)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_native_telegram_fixed_cache_notice_and_withdrawal(tmp_path, lost):
+    root = tmp_path / "runtime"
+    db = _seed(root, "http://127.0.0.1:1")
+    _endpoint_row(db)
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, interactive=True, cache_notice=True)
+    physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
+    endpoint = physical.endpoint
+
+    async def scenario():
+        endpoint.start_async = AsyncMock()
+        endpoint.stop_async = AsyncMock()
+        endpoint._authorized = endpoint._polling_running = True
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=50)),
+            edit_message_reply_markup=AsyncMock(), set_message_reaction=AsyncMock()))
+        await physical.start()
+
+        async def ordinary(identity):
+            msg = SimpleNamespace(text="ordinary", message_id=identity, message_thread_id=7,
+                                  chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=200))
+            await endpoint._on_update(SimpleNamespace(callback_query=None, effective_message=msg), None)
+            value = queue.take_input()
+            assert value is not None
+            _, request, token, _ = value
+            target = queue.route_snapshot(request, token, True)
+            assert queue.submit((identity, request, token, (("complete", "generation", "stop"),), 0, "terminal")) == 0
+            assert await queue.render_one(physical.render)
+            assert queue.take_receipt() == (identity, 0, 0)
+            return request, target
+
+        request, target = await ordinary(1)
+        bot = endpoint.application.bot
+        if lost:
+            bot.send_message.side_effect = OSError("SDK receipt unknown")
+        show = ("show", "cache_warm_fixture", "compact-token", "dismiss-token", "disable-token", 50000, 60, "none")
+        assert queue.submit_cache_notice(10, request, target, show) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == ((10, 1, 0) if lost else (10, 0, 1))
+        kwargs = bot.send_message.await_args.kwargs
+        assert "cache reuse is not guaranteed" in kwargs["text"] and "50,000" in kwargs["text"]
+        button = kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        query = SimpleNamespace(message=SimpleNamespace(message_id=50, message_thread_id=7, chat=SimpleNamespace(id=100)),
+                                from_user=SimpleNamespace(id=200), data=button, id="cache-callback", answer=AsyncMock())
+        assert endpoint.memory_cards.callback((100, 8, 200), 50, button) is None
+        assert endpoint.memory_cards.callback((100, 7, 200), 51, button) is None
+        if lost:
+            assert endpoint.memory_cards.callback((100, 7, 200), 50, button) is None
+        else:
+            await endpoint._on_update(SimpleNamespace(callback_query=query), None)
+            value = queue.take_input()
+            assert value is not None
+            _, choice_request, choice_token, body = value
+            assert body == ("cache_notice", "cache_warm_fixture", "compact-token", None)
+            assert endpoint.memory_cards.callback((100, 7, 200), 50, button) is None
+            assert queue.submit((11, choice_request, choice_token, (("complete", "control", "stop"),), 0, "terminal")) == 0
+            assert await queue.render_one(physical.render)
+            assert queue.take_receipt() == (11, 0, 0)
+        await ordinary(2)
+        assert queue.submit_cache_notice(12, request, target, ("withdraw", "cache_warm_fixture")) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == ((12, 1, 0) if lost else (12, 0, 1))
+        if lost:
+            bot.edit_message_reply_markup.assert_not_awaited()
+        else:
+            bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=100, message_id=50, reply_markup=None)
+        assert endpoint.memory_cards.callback((100, 7, 200), 50, button) is None
+        await physical.stop()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        assert queue.close() is not lost
+
+
+@pytest.mark.parametrize("provider", ["cache_notice"], indirect=True)
+@pytest.mark.parametrize("mode", ["cache-owner-dismiss", "cache-owner-disable", "cache-owner-expire", "cache-owner-compact",
+                                   "cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown", "cache-owner-fallback-dismiss"])
+def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+    root = tmp_path / "runtime"
+    url, seen = provider
+    declaration = {**DECLARATION, "prompt_cache": {"protocol": "openai_automatic", "reminder_ttl_seconds": 3 if mode.endswith("expire") else 30}}
+    db = _seed(root, url, declaration)
+    _endpoint_row(db)
+    checkout = Path(__file__).resolve().parents[3]
+    manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET context_window=16000")
+        connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+            [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
+             ("cache_warm_deadline_lead_seconds", "30", "fixture")])
+        if mode == "cache-owner-fallback-dismiss":
+            connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", ("cache_policy_mode", "keep-alive", "fixture"))
+    result = _installed_run(tmp_path, root, mode, derived=True)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    menu, = [item["commands"] for item in events if item["event"] == "telegram_command_menu"]
+    assert any(row["command"] == "cache_policy" for row in menu)
+    if mode.endswith("unknown"):
+        assert result.returncode != 0
+        assert any(e["event"] == "cache_reminder_diagnostic" and "withdrawal unconfirmed" in e["diagnostic"] for e in events)
+        assert any(e["event"] == "error" and e.get("stage") == "common_resident_close" and not e["cache_owner_clean"] for e in events)
+        assert not any(e["event"] == "telegram_keyboard_revoked" for e in events)
+        assert len(seen) == 1
+        return
+    assert result.returncode == 0, (events, result.stderr)
+    cards = [e["message_id"] for e in events if e["event"] == "telegram_keyboard"]
+    withdrawn = [e["message_id"] for e in events if e["event"] == "telegram_keyboard_revoked"]
+    assert cards and cards == withdrawn, events
+    assert len(cards) == (2 if mode.endswith("dismiss") else 1)
+    assert len(seen) == (2 if mode.endswith(("dismiss", "disable", "compact")) else 1)
+    assert not any(body.get("tools") for body in seen)
+    assert "cache_warm_" not in json.dumps(seen) and "Dismiss this reminder" not in json.dumps(seen)
+    if mode.endswith("compact"):
+        assert "Produce a bounded continuity checkpoint" in json.dumps(seen[-1])
+    if mode.endswith("disable"):
+        with sqlite3.connect(db) as connection:
+            assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='cache_warm_deadline_enabled'").fetchone() == ("false",)
+
+
+@pytest.mark.parametrize("provider", ["cache_paid", "cache_paid_cancel", "cache_paid_failed", "cache_paid_reasoning"], indirect=True)
+def test_actual_installed_paid_cache_deadline(tmp_path, provider, request):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+    root = tmp_path / "runtime"
+    url, seen = provider
+    declaration = {"native_model": {**DECLARATION["native_model"], "assembly": "fixture_paid_assembly"},
+                   "prompt_cache": {"protocol": "openai_responses_explicit", "mode": "explicit", "reminder_ttl_seconds": 10}}
+    db = _seed(root, url, declaration)
+    _endpoint_row(db)
+    checkout = Path(__file__).resolve().parents[3]
+    manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET wire_shape='openai_response',context_window=100000")
+        connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+            [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
+             ("cache_warm_deadline_lead_seconds", "30", "fixture"),
+             ("cache_policy_mode", "keep-alive", "fixture")])
+    build = _build()
+    def artifact(identity):
+        image = next(build.glob(f"pal_model_{identity}.*"))
+        return {"identity": identity, "path": str(image), "revision": "paid-cache-private-fixture"}
+    deployment = root / "explicit.json"
+    deployment.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "execution"],
+        "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_paid_assembly")],
+        "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+    mode = request.node.callspec.params["provider"]
+    cancelled = mode == "cache_paid_cancel"
+    fallback = mode in {"cache_paid_failed", "cache_paid_reasoning"}
+    fixture = "cache-owner-" + mode.replace("cache_", "", 1).replace("_", "-")
+    result = _installed_run(tmp_path, root, fixture, derived=True, deployment=deployment)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (events, result.stderr)
+    assert len(seen) == (2 if cancelled or fallback else 3), (seen, events, result.stderr)
+    assert seen[0]["max_output_tokens"] == 64 and all(body["max_output_tokens"] == 16 for body in seen[1:])
+    if fallback:
+        cards = [e["message_id"] for e in events if e["event"] == "telegram_keyboard"]
+        assert len(cards) == 1 and cards == [e["message_id"] for e in events if e["event"] == "telegram_keyboard_revoked"]
+    else:
+        expected = "Cache keepalive: 1 attempts (0 successful, 1 failed)" if cancelled else "Cache keepalive: 2 attempts (2 successful, 0 failed)"
+        assert any(e["event"] == "telegram_send" and expected in e["text"].replace("\\", "") for e in events)
+        assert not any(e["event"] == "telegram_keyboard" for e in events)
+    assert not any(e["event"] == "telegram_send" and "PING" in e["text"] for e in events)
+
+
+@pytest.mark.parametrize("outcome,card_mode", [
+    ("compacted", "none"), ("unavailable", "none"), ("failed", "none"),
+    ("compacted", "review"), ("compacted", "invalid"), ("compacted", "lost"),
+])
+def test_native_telegram_fixed_hot_compact_result(tmp_path, outcome, card_mode):
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    root = tmp_path / "runtime"
+    db = _seed(root, "http://127.0.0.1:1")
+    _endpoint_row(db)
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None, interactive=True, cache_notice=True, cache_hot_result=True)
+    physical = module.TelegramPhysical(PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1"), queue.offer)
+    endpoint = physical.endpoint
+
+    async def scenario():
+        endpoint.start_async = AsyncMock()
+        endpoint.stop_async = AsyncMock()
+        endpoint._authorized = endpoint._polling_running = True
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=50)), set_message_reaction=AsyncMock()))
+        await physical.start()
+        msg = SimpleNamespace(text="ordinary", message_id=1, message_thread_id=7,
+                              chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=200))
+        await endpoint._on_update(SimpleNamespace(callback_query=None, effective_message=msg), None)
+        _, request, token, _ = queue.take_input()
+        target = queue.route_snapshot(request, token, True)
+        assert queue.submit((1, request, token, (("complete", "generation", "stop"),), 0, "terminal")) == 0
+        assert await queue.render_one(physical.render) and queue.take_receipt() == (1, 0, 0)
+        bot = endpoint.application.bot
+        bot.send_message.reset_mock()
+        value = {"interaction_id": "review-id", "interaction_kind": "memory_candidate_approval",
+                 "text": "Private review", "revision": "1", "expires_at": None,
+                 "buttons": [[{"label": "Reject", "token": "native-reject"}]], "items": [], "inputs": []}
+        card = json.dumps(value) if card_mode in ("review", "lost") else "{}" if card_mode == "invalid" else None
+        if card_mode == "lost":
+            bot.send_message.side_effect = [SimpleNamespace(message_id=48), SimpleNamespace(message_id=49), OSError("unconfirmed card")]
+        result = ("result", "cache_warm_hot", outcome, card, False)
+        assert queue.submit_cache_notice(2, request, target, result) == 0
+        assert await queue.render_one(physical.render)
+        assert queue.take_receipt() == ((2, 1, 0) if card_mode in ("invalid", "lost") else (2, 0, 1))
+        assert queue.submit_cache_notice(3, request, target, result) == -1
+        if card_mode == "invalid":
+            bot.send_message.assert_not_awaited()
+        else:
+            expected = "Context compacted" if outcome == "compacted" else "Cache keep-alive ended"
+            assert expected in bot.send_message.await_args_list[0].kwargs["text"].replace("\\", "")
+            if card_mode in ("review", "lost"):
+                assert bot.send_message.await_count == 3
+                callback = bot.send_message.await_args_list[2].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+                selected = endpoint.memory_cards.callback((100, 7, 200), 50, callback)
+                assert (selected is not None) is (card_mode == "review")
+        await physical.stop()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        assert queue.close()
+
+
+
+@pytest.mark.parametrize("provider", ["cache_hot_compact", "cache_hot_compact_failed", "cache_hot_compact_cancel", "cache_hot_compact_proposal"], indirect=True)
+def test_actual_installed_paid_hot_compact(tmp_path, provider, request):
+    from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+    root = tmp_path / "runtime"
+    url, seen = provider
+    declaration = {"native_model": {**DECLARATION["native_model"], "assembly": "fixture_paid_assembly"},
+                   "prompt_cache": {"protocol": "openai_responses_explicit", "mode": "explicit", "reminder_ttl_seconds": 11}}
+    db = _seed(root, url, declaration)
+    _endpoint_row(db)
+    checkout = Path(__file__).resolve().parents[3]
+    manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    proposal = request.node.callspec.params["provider"] == "cache_hot_compact_proposal"
+    if proposal:
+        from tests.isolated_demo.developer.test_native_compact_proposals import INITIALIZE
+        from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
+        assert _legacy(root, INITIALIZE, None) == "initial"
+        manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        manifest.parent.mkdir(parents=True)
+        shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET wire_shape='openai_response',context_window=100000")
+        connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+            [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
+             ("cache_warm_deadline_lead_seconds", "30", "fixture"),
+             ("cache_policy_mode", "keep-alive", "fixture")])
+    build = _build()
+    def artifact(identity):
+        image = next(build.glob(f"pal_model_{identity}.*"))
+        return {"identity": identity, "path": str(image), "revision": "paid-hot-private-fixture"}
+    deployment = root / "explicit.json"
+    deployment.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "execution"],
+        "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_paid_assembly")],
+        "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+    mode = request.node.callspec.params["provider"].replace("cache_hot_compact", "cache-owner-hot").replace("_", "-")
+    result = _installed_run(tmp_path, root, mode, derived=True, deployment=deployment)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.returncode == 0, (events, result.stderr)
+    assert len(seen) == 4 and seen[1]["max_output_tokens"] == 16, (seen, events)
+    assert "Produce a bounded continuity checkpoint" in json.dumps(seen[2])
+    assert all(not body.get("tools") for body in seen)
+    rendered = [e["text"].replace("\\", "") for e in events if e["event"] == "telegram_send"]
+    assert not any("PING" in text for text in rendered)
+    installed = mode in {"cache-owner-hot", "cache-owner-hot-proposal"}
+    assert any("Context compacted after cache keep-alive" in text for text in rendered) is installed
+    assert ("Private hot checkpoint" in json.dumps(seen[3])) is installed
+    assert ("first cache-owner ordinary question" in json.dumps(seen[3])) is not installed
+    if mode == "cache-owner-hot-failed":
+        assert any("automatic warm compact did not complete" in text for text in rendered)
+    receipts = [e["receipt"] for e in events if e["event"] == "native_paid_hot_compact"]
+    assert any(e.get("installed") is installed for e in receipts), (receipts, events)
+    if proposal:
+        from tests.isolated_demo.developer.test_native_compact_proposals import _states
+        states = _states(root)
+        assert len(states) == 1, states
+        state = next(iter(states.values()))
+        assert state["drafts"][0]["decision"] == "skipped", state
+        assert state["route"]["endpoint_id"] == "telegram-fixture"
+        assert next(e for e in events if e["event"] == "ready")["review_provider_bound"]

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core as register_execution_with_core
 from pal.foundation import PalV2Database
 from pal.shared.tool_protocol import new_tool_call

@@ -1,50 +1,34 @@
 #pragma once
-#include "pal_native/prompt_ir.hpp"
+#include "pal_native/request_policy_values.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 
 namespace pal::native_v1::model::policy {
-enum class Code {
-    ok,
-    configured_level_required,
-    invalid_snapshot,
-    invalid_level,
-    unsupported_context,
-    unsupported_budget,
-    invalid_budget,
-    invalid_limits
+[[nodiscard]] constexpr std::optional<std::uint64_t>
+output_budget(std::optional<std::uint64_t> limit, std::optional<std::uint64_t> requested,
+              std::uint64_t fallback) noexcept {
+    if (!fallback || (requested && !*requested) || (limit && !*limit))
+        return {};
+    auto ceiling = limit.value_or(requested ? maximum_output_tokens : fallback);
+    auto budget = std::min(ceiling, maximum_output_tokens);
+    if (requested)
+        budget = std::min(budget, *requested);
+    return budget;
+}
+enum class EffortSettingCode { ok, invalid_declaration };
+struct EffortSettingInput {
+    std::vector<std::string> declared;
+    std::optional<std::vector<std::string>> allowed;
+    std::string persisted, default_level;
 };
-enum class Configured { unresolved, invalid, selected };
-struct Rules {
-    std::uint8_t levels;
-    std::uint64_t output_limit;
-    bool manual_budget, reasoning_context;
-    std::optional<ir::ReasoningContext> default_context;
+struct EffortSettingDecision {
+    EffortSettingCode code;
+    std::optional<std::string> effective;
+    bool needs_persistence = false;
 };
-struct Selection {
-    Configured status;
-    std::optional<ir::Thinking> level;
-};
-struct Input {
-    Rules rules;
-    std::uint64_t output;
-    std::optional<ir::Thinking> level;
-    std::optional<std::uint64_t> budget;
-    std::optional<ir::ReasoningContext> context;
-    ir::ThinkingSelection selection;
-    Selection configured;
-};
-struct Decision {
-    Code code;
-    std::uint64_t output{};
-    std::optional<ir::Thinking> level{};
-    std::optional<std::uint64_t> budget{};
-    std::optional<ir::ReasoningContext> context{};
-};
-struct RetainedDecision {
-    Decision decision;
-    std::optional<ir::ResolvedPolicy> resolved;
-};
+[[gnu::visibility("default")]] EffortSettingDecision
+resolve_effort_setting(EffortSettingInput input) noexcept;
 [[gnu::visibility("default")]] Decision compile(Input input) noexcept;
 [[gnu::visibility("default")]] RetainedDecision compile_retained(Input input) noexcept;
 }

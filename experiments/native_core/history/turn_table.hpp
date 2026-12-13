@@ -1,5 +1,8 @@
 #pragma once
+#include "result_retirement.hpp"
+#include "../persistence/background_inbox.hpp"
 #include "visibility.hpp"
+#include "owner_stamp.hpp"
 #include "pal_native/batch_series.hpp"
 #include "effort.hpp"
 #include "pal_native/prompt_ir.hpp"
@@ -7,13 +10,21 @@
 #include "pal_native/utf8_whitespace.hpp"
 #include "round_phase.hpp"
 #include "submission.hpp"
+#include "archive_projection.hpp"
+#include "artifact_projection.hpp"
+#include "pal_native/archive_reference.hpp"
+#include "pal_native/archive_calendar.hpp"
 #include "frozen_text_stamp.hpp"
 #include "interjection.hpp"
 #include "replay_repair_loader.hpp"
+#include "cold_record.hpp"
+#include "summary_presentation.hpp"
 #include <openssl/rand.h>
 #include <array>
 #include <atomic>
 #include <limits>
+#include <ostream>
+#include <streambuf>
 #include <list>
 #include <ranges>
 #include <map>
@@ -42,6 +53,32 @@ struct TableCheckpoint {
     CheckpointCursor cursor{};
     std::vector<std::uint8_t> payload{};
     std::string references{};
+};
+struct TableArchiveCheckpoint {
+    TableCheckpoint checkpoint;
+    TableOutcome archive_outcome;
+    std::string archive_rows;
+    std::vector<std::string> compact_ids;
+    std::string archive_identities{};
+    std::size_t index_projected{}, index_reused{};
+    bool index_cache_hit{};
+};
+struct TableArchiveMembership {
+    TableOutcome outcome{};
+    std::vector<std::string> live, compact_ids;
+};
+struct TableCutExtent {
+    TableOutcome outcome;
+    std::size_t total{}, boundary_messages{};
+};
+struct TableRestoreStamp {
+    TableOutcome outcome;
+    std::optional<OwnerStamp> stamp;
+};
+struct TableRestoreComparison {
+    TableOutcome outcome;
+    std::uint64_t intra{};
+    bool changed_left{};
 };
 struct RecordRange {
     std::ptrdiff_t start, stop;
@@ -72,6 +109,10 @@ struct ConversationMembership {
     // In request order, one nonempty-turn flag followed by its message flags.
     std::vector<std::uint8_t> present{};
 };
+struct TableIdentity {
+    TableOutcome outcome;
+    std::uint64_t table{};
+};
 struct TableIndex {
     TableOutcome outcome;
     std::vector<TurnKey> keys;
@@ -93,6 +134,64 @@ struct TablePreambleBatch {
     ir::MessageBatch messages{}, wire{};
     bool plain_instruction = false;
 };
+// Detached next-epoch authored fixed instructions. This becomes a
+// History-owned preamble only as part of compact table publication.
+struct FixedPreambleCommit {
+    std::string epoch;
+    ir::MessageBatch messages;
+    ir::Json sources;
+};
+inline std::string fixed_epoch_id(std::string const& incarnation, std::uint64_t generation) {
+    return ir::Json::array({incarnation, generation}).dump(-1, ' ', true);
+}
+inline bool detached_model_copy_needed(ir::Message const& message) noexcept {
+    auto const& owner = message.owner;
+    return !message.metadata.empty() || owner.conversation.present() ||
+           !owner.context.fields.empty() || owner.provider_diagnostics ||
+           owner.legacy_effort_record || owner.legacy_continuity_record ||
+           owner.legacy_recovery_replay ||
+           !std::holds_alternative<std::monostate>(owner.committed_items) ||
+           !std::holds_alternative<std::monostate>(owner.protocol_adaptation);
+}
+inline TableOutcome validate_fixed_preamble_commit(OwnerStamp const& source,
+                                                   FixedPreambleCommit const& value) {
+    if (source.generation == std::numeric_limits<std::uint64_t>::max() ||
+        !ir::valid_utf8(source.incarnation) ||
+        value.epoch != fixed_epoch_id(source.incarnation, source.generation + 1) ||
+        !value.messages || !prompt_context::valid_sources(value.sources))
+        return {TableCode::schema, "invalid next prompt epoch"};
+    auto digest = prompt_context::digest(value.epoch);
+    auto* hash = std::get_if<std::string>(&digest);
+    if (!hash)
+        return {TableCode::plan, "next prompt epoch identity unavailable"};
+    bool system = false, developer = false;
+    for (auto const& message : *value.messages) {
+        if ((message.role != ir::Role::system && message.role != ir::Role::developer) ||
+            message.prompt_region != ir::Region::stable_system ||
+            message.state != ir::State::complete ||
+            message.instruction_scope != ir::Scope::persistent || message.replay ||
+            message.controls.has_effort() ||
+            message.controls.cache_boundary != ir::CacheBoundary::none ||
+            message.controls.recovery_replay != ir::RecoveryReplay::none ||
+            detached_model_copy_needed(message) || message.owner.context_projection ||
+            std::any_of(message.parts.begin(), message.parts.end(),
+                        [](auto const& part) { return !std::holds_alternative<ir::Text>(part); }))
+            return {TableCode::schema, "invalid next fixed instruction"};
+        auto is_system = message.role == ir::Role::system;
+        if ((is_system && (system || developer)) || (!is_system && developer) ||
+            message.message_id != "preamble:" + *hash + (is_system ? ":system" : ":developer"))
+            return {TableCode::schema, "invalid next fixed instruction identity"};
+        if (is_system)
+            system = true;
+        else
+            developer = true;
+    }
+    for (auto const& source : value.sources)
+        if (!prompt_context::truth(source, "instruction") ||
+            !prompt_context::truth(source, "prefix") || prompt_context::truth(source, "withdrawn"))
+            return {TableCode::schema, "invalid next fixed instruction evidence"};
+    return {};
+}
 struct TablePreamble {
     TableOutcome outcome;
     TableNumber token{};
@@ -105,6 +204,10 @@ struct TableBoundaryRead {
 struct TableRead {
     TableOutcome outcome;
     std::string payload;
+};
+struct ConversationStampRead {
+    TableOutcome outcome;
+    std::optional<ir::ConversationAnnotation> payload{};
 };
 struct ProjectionFacts {
     bool image = false, native_window = false, unbound_reasoning = false, effort_update = false,
@@ -145,6 +248,24 @@ struct TableProjectionWithFacts {
     TableProjectionBatch batch;
 };
 using ProjectionHead = std::variant<ir::MessageBatch, ir::ActiveInput>;
+// Detached data facts issued with exactly one settled selection. They
+// retain only the necessary immutable leading pins, never a mutable table
+// borrow; another selection cannot invalidate them.
+struct SelectedSeedFacts {
+    std::uint64_t table{}, token{};
+    std::string turn, source;
+    std::uint64_t summary_token{};
+    bool selected = false, duplicate = false;
+    ir::MessageBatch head{}, empty_head{};
+};
+struct SelectedSeedRequest {
+    bool valid = true;
+    SelectedSeedFacts facts{};
+    std::string source;
+    SubmissionPosition cut{};
+    std::optional<ProjectionHead> active{};
+    bool tail_header = false;
+};
 struct TableSeedProjection {
     TableProjectionBatch wire{};
     ir::MessageBatch raw{};
@@ -164,6 +285,34 @@ struct TablePrepared {
     TableNumber ticket;
     std::vector<std::uint64_t> tokens;
 };
+// Passive index of the compact summary selected by the published table.
+struct SummaryIdentity {
+    std::string turn_id, source_id;
+    std::uint64_t token{};
+    std::size_t position{};
+};
+struct TableSummaryIdentity {
+    TableOutcome outcome;
+    SummaryIdentity value;
+};
+struct ModelContinuityState {
+    TableOutcome outcome{};
+    SummaryIdentity identity{};
+    bool standalone = false;
+    std::string anchor;
+};
+struct TableColdPrepared {
+    TableOutcome outcome;
+    TableNumber ticket;
+    std::vector<std::uint64_t> tokens;
+    std::vector<std::string> conversation_turns;
+    std::string summary_turn;
+    std::optional<SummaryPresentation> summary;
+};
+struct TableColdSnapshotPrepared {
+    TableColdPrepared records;
+    std::optional<OwnerStamp> stamp;
+};
 struct RegisteredOpening {
     RegisteredBody body;
     bool track_source;
@@ -173,6 +322,7 @@ struct OpeningInput {
     std::variant<std::monostate, IngressMessage, RegisteredOpening> source;
     std::optional<std::string> timestamp;
     std::variant<std::string, EffortPolicy> effort;
+    std::vector<background::Item> handoffs{};
 };
 struct TurnInputs {
     std::vector<std::string> payloads;
@@ -198,6 +348,7 @@ struct ToolResultPublicationInput {
 struct ToolContextBody {
     std::string content, semantic_kind, metadata_payload;
     std::vector<std::string> artifacts;
+    std::string background_id{}; // checkpoint sideband, never serialized into the message
 };
 struct ToolContexts {
     ir::ResponseRef accepted;
@@ -210,6 +361,26 @@ struct Turn {
     std::uint64_t revision;
     ir::Json metadata;
     MessageSeries messages;
+    TurnConversationRecord conversation{};
+};
+// Reset retains immutable native message series and detached turn headers,
+// not the live table or a packed checkpoint. Capture premeasures the exact
+// portable bytes before any destructive effect. Cold read encodes the pin.
+struct ResetRecoveryProof {
+    TableOutcome outcome;
+    CheckpointCursor cursor{};
+    std::vector<Turn> turns{};
+    std::string references{};
+    std::size_t packed_size{};
+};
+struct ResetRecoveryRead {
+    ResetRecoveryProof checkpoint;
+};
+struct TableResetArchiveCheckpoint {
+    ResetRecoveryProof checkpoint;
+    TableOutcome archive_outcome;
+    std::optional<persistence::archive_outbox::PreparedBatch> batch{};
+    std::string legacy_rows{};
 };
 // An exact detached rollback proof for one published tool-result append.
 // The table token is the authority; a later publication invalidates it.
@@ -264,6 +435,17 @@ struct TableToolPrepared {
     ToolRollbackPin rollback{};
     ToolReferencePin references{};
 };
+struct ContinuityAnchorRequest {
+    bool valid = true;
+    std::string turn, source;
+    TableNumber expected{};
+    std::vector<std::string> visible;
+    bool references = false;
+};
+struct TableContinuityAnchor {
+    TableToolPrepared mutation{};
+    std::string anchor;
+};
 struct InitialSnapshotReferences {
     TableOutcome outcome{};
     TableNumber epoch{};
@@ -304,7 +486,7 @@ struct LegacyPrefixToken {
 };
 struct PromptPlanInput {
     prompt_context::Request request;
-    std::string stable_payload;
+    std::variant<std::string, ir::MessageBatch> stable_payload;
     std::optional<LegacyPrefixToken> legacy{};
     std::vector<TableSelectionPin> settled;
     TurnInputs portable_evidence;
@@ -433,9 +615,41 @@ struct TableSelection {
     ProjectionFacts summary{};
     std::size_t message_count = 0;
 };
+// Exact model-facing pins from the History owner. No raw owner metadata
+// or materialized history crosses this boundary. A subsequent active
+// publication does not invalidate the settled series.
+struct TableModelProjection {
+    TableOutcome outcome{};
+    std::uint64_t table{};
+    TableNumber selection{}, active{};
+    bool reused_settled = false;
+    ir::StableBatchList stable{};
+    ir::ActiveInput right{};
+};
+struct TableIdleProjection {
+    TableOutcome outcome;
+    TableNumber selection;
+    ir::BatchSeries series;
+    bool handoff = false, incompatible = false;
+};
 struct TableControlSelection {
     TableOutcome outcome{};
     bool handoff = false, unbound_opaque = false;
+};
+struct TableControlAdjustment {
+    std::size_t batch_index{}, absolute_offset{};
+    bool inserted = false;
+    TableProjectionBatch batch;
+    ir::MessageBatch raw; // a single detached adjusted message for the explicit cold reader
+    ir::BatchSeries series;
+    ProjectionFacts facts;
+    std::size_t message_count{};
+};
+struct TableControlProjection {
+    TableOutcome outcome{};
+    bool handoff = false, unbound_opaque = false;
+    std::optional<TableSeedProjection> seed;
+    std::optional<TableControlAdjustment> adjustment;
 };
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
     struct Rules {
@@ -465,6 +679,8 @@ struct DecodedTurn {
 };
 using TurnResult = std::variant<DecodedTurn, TableOutcome>;
 [[nodiscard]] inline TurnResult validate_turn(Turn turn) {
+    if (!turn.conversation.import(turn.metadata))
+        return TableOutcome{TableCode::schema, "invalid or duplicate turn conversation record"};
     auto const& batch = turn.messages;
     if (!batch)
         return TableOutcome{TableCode::schema, "missing history message series"};
@@ -596,7 +812,8 @@ inline TableRead read_frozen_turn(FrozenSpanPin pin, TableNumber position) {
         messages.push_back(std::move(std::get<ir::Json>(encoded)));
     }
     return {{},
-            encode_turn_fields(turn.turn_id, turn.header->state, turn.header->metadata,
+            encode_turn_fields(turn.turn_id, turn.header->state,
+                               turn.header->conversation.export_fields(turn.header->metadata),
                                turn.header->revision, std::move(messages))
                 .dump()};
 }
@@ -613,7 +830,8 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
 }
 [[nodiscard]] inline ir::Json encode_turn_fields(Turn const& turn, std::uint64_t revision,
                                                  ir::Json messages) {
-    return encode_turn_fields(turn.id, turn.state, turn.metadata, revision, std::move(messages));
+    return encode_turn_fields(turn.id, turn.state, turn.conversation.export_fields(turn.metadata),
+                              revision, std::move(messages));
 }
 [[nodiscard]] inline EncodedTurn encode_turn_value(Turn const& turn) {
     auto messages = ir::Json::array();
@@ -637,6 +855,208 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
     for (auto const& key : keys)
         result.push_back(ir::Json::array({key.id, key.token}));
     return result;
+}
+inline constexpr std::size_t max_checkpoint_capture_bytes = 256ull * 1024 * 1024;
+// Use the actual MessagePack writer against a bounded counting sink. It
+// never copies string bodies into a recovery buffer during preparation.
+class CheckpointCountingSink final : public std::streambuf {
+    std::size_t size_{};
+    std::size_t limit_;
+    bool exceeded_{};
+    void charge(std::size_t count) noexcept {
+        if (exceeded_ || count > limit_ - size_)
+            exceeded_ = true;
+        else
+            size_ += count;
+    }
+
+  protected:
+    std::streamsize xsputn(char const*, std::streamsize count) override {
+        if (count < 0)
+            return 0;
+        charge(static_cast<std::size_t>(count));
+        return count;
+    }
+    int_type overflow(int_type ch) override {
+        if (!traits_type::eq_int_type(ch, traits_type::eof()))
+            charge(1);
+        return traits_type::not_eof(ch);
+    }
+
+  public:
+    explicit CheckpointCountingSink(std::size_t limit) noexcept : limit_(limit) {}
+    std::optional<std::size_t> size() const noexcept {
+        return exceeded_ ? std::nullopt : std::optional<std::size_t>(size_);
+    }
+};
+inline std::optional<std::size_t> checkpoint_packed_size(ir::Json const& value, std::size_t limit) {
+    CheckpointCountingSink sink(limit);
+    std::ostream stream(&sink);
+    ir::Json::to_msgpack(value, stream);
+    return stream.good() ? sink.size() : std::nullopt;
+}
+inline ir::Json checkpoint_payload(CheckpointCursor const& current, CheckpointCursor const& prior,
+                                   ir::Json changed) {
+    return {
+        {"table", current.table},
+        {"prior_table", prior.table == current.table ? current.table : 0},
+        {"prior", prior.table == current.table ? checkpoint_keys(prior.keys) : ir::Json::array()},
+        {"keys", checkpoint_keys(current.keys)},
+        {"changed", std::move(changed)}};
+}
+// The output sink owns its byte buffer and never allocates beyond the
+// transfer limit, even when a single encoded field would exceed it.
+class CheckpointBufferSink final : public std::streambuf {
+    std::vector<std::uint8_t> packed_;
+    std::size_t limit_;
+    bool exceeded_{};
+
+  protected:
+    std::streamsize xsputn(char const* source, std::streamsize count) override {
+        if (count < 0)
+            return 0;
+        auto size = static_cast<std::size_t>(count);
+        if (!size)
+            return 0;
+        if (exceeded_ || size > limit_ - packed_.size()) {
+            exceeded_ = true;
+            return 0;
+        }
+        auto required = packed_.size() + size;
+        if (required > packed_.capacity()) {
+            auto capacity = packed_.capacity();
+            auto growth = capacity > limit_ / 2 ? limit_ : capacity * 2;
+            packed_.reserve(
+                std::max(required, std::max(growth, std::min(limit_, std::size_t{4096}))));
+        }
+        auto first = reinterpret_cast<std::uint8_t const*>(source);
+        packed_.insert(packed_.end(), first, first + size);
+        return count;
+    }
+    int_type overflow(int_type ch) override {
+        if (traits_type::eq_int_type(ch, traits_type::eof()))
+            return traits_type::not_eof(ch);
+        char byte = traits_type::to_char_type(ch);
+        return xsputn(&byte, 1) == 1 ? ch : traits_type::eof();
+    }
+
+    bool bytes(std::string_view value) {
+        if (exceeded_ || value.size() > limit_ - packed_.size()) {
+            exceeded_ = true;
+            return false;
+        }
+        return xsputn(value.data(), static_cast<std::streamsize>(value.size())) ==
+               static_cast<std::streamsize>(value.size());
+    }
+    bool number(std::uint8_t tag, std::uint64_t value, unsigned extent) {
+        std::array<char, 9> data{};
+        data[0] = static_cast<char>(tag);
+        for (unsigned i = 0; i < extent; ++i)
+            data[i + 1] = static_cast<char>(value >> (8 * (extent - 1 - i)));
+        return bytes({data.data(), extent + 1});
+    }
+    bool integer(std::uint64_t value) {
+        if (value <= 0x7f)
+            return number(static_cast<std::uint8_t>(value), 0, 0);
+        if (value <= 0xff)
+            return number(0xcc, value, 1);
+        if (value <= 0xffff)
+            return number(0xcd, value, 2);
+        if (value <= 0xffffffff)
+            return number(0xce, value, 4);
+        return number(0xcf, value, 8);
+    }
+    bool array(std::size_t count) {
+        if (count <= 15)
+            return number(static_cast<std::uint8_t>(0x90 | count), 0, 0);
+        if (count <= 65535)
+            return number(0xdc, count, 2);
+        if (count <= std::numeric_limits<std::uint32_t>::max())
+            return number(0xdd, count, 4);
+        exceeded_ = true;
+        return false;
+    }
+    bool string(std::string_view value) {
+        auto size = value.size();
+        if (size <= 31) {
+            if (!number(static_cast<std::uint8_t>(0xa0 | size), 0, 0))
+                return false;
+        } else if (size <= 255) {
+            if (!number(0xd9, size, 1))
+                return false;
+        } else if (size <= 65535) {
+            if (!number(0xda, size, 2))
+                return false;
+        } else if (size <= std::numeric_limits<std::uint32_t>::max()) {
+            if (!number(0xdb, size, 4))
+                return false;
+        } else {
+            exceeded_ = true;
+            return false;
+        }
+        return bytes(value);
+    }
+    bool keys(std::vector<TurnKey> const& value) {
+        if (!array(value.size()))
+            return false;
+        for (auto const& key : value)
+            if (!array(2) || !string(key.id) || !integer(key.token))
+                return false;
+        return true;
+    }
+
+  public:
+    explicit CheckpointBufferSink(std::size_t limit, std::size_t initial = 0) : limit_(limit) {
+        packed_.reserve(std::min(limit, initial));
+    }
+    bool append(ir::Json const& value) {
+        std::ostream stream(this);
+        ir::Json::to_msgpack(value, stream);
+        return stream.good() && !exceeded_;
+    }
+    bool begin(CheckpointCursor const& current, CheckpointCursor const& prior, std::size_t count) {
+        if (!packed_.empty() || exceeded_)
+            return false;
+        // Only this fixed ordered envelope is directly encoded; arbitrary
+        // record values still use the canonical library writer. The independent
+        // whole-DOM oracle checks bytes, including all MessagePack size classes.
+        bool same = current.table == prior.table;
+        return number(0x85, 0, 0) && string("table") && integer(current.table) &&
+               string("prior_table") && integer(same ? current.table : 0) && string("prior") &&
+               (same ? keys(prior.keys) : array(0)) && string("keys") && keys(current.keys) &&
+               string("changed") && array(count);
+    }
+    bool exceeded() const noexcept {
+        return exceeded_;
+    }
+    std::size_t size() const noexcept {
+        return packed_.size();
+    }
+    std::vector<std::uint8_t> finish() {
+        return std::move(packed_);
+    }
+};
+inline TableCheckpoint read_reset_recovery(ResetRecoveryRead value) {
+    auto& proof = value.checkpoint;
+    if (!proof.outcome)
+        return {proof.outcome};
+    auto count = proof.turns.size();
+    if (!proof.packed_size || proof.packed_size > max_checkpoint_capture_bytes ||
+        count != proof.cursor.keys.size() || count > std::numeric_limits<std::uint32_t>::max())
+        return {{TableCode::invalid, "invalid reset recovery extent"}};
+    CheckpointBufferSink packed(proof.packed_size, proof.packed_size);
+    if (!packed.begin(proof.cursor, {}, count))
+        return {{TableCode::invalid, "reset recovery envelope changed"}};
+    for (auto const& turn : proof.turns) {
+        auto encoded = encode_turn_value(turn);
+        if (auto* failure = std::get_if<TableOutcome>(&encoded))
+            return {*failure};
+        if (!packed.append(std::get<ir::Json>(encoded)))
+            return {{TableCode::invalid, "reset recovery encoding extent changed"}};
+    }
+    if (packed.size() != proof.packed_size)
+        return {{TableCode::invalid, "reset recovery encoding extent changed"}};
+    return {{}, std::move(proof.cursor), packed.finish(), std::move(proof.references)};
 }
 // Only explicit IR references acquire durable snapshot ownership.
 [[nodiscard]] inline std::variant<ir::Json, TableOutcome>
@@ -689,8 +1109,7 @@ inline TableRead read_frozen_compact_refs(FrozenSpanPin pin, bool scope_safe) {
         auto const& message = pin.value->turns[position.turn].messages.at(position.message);
         if (scope_safe && message.role == ir::Role::developer &&
             message.semantic_kind == "pal_prompt_context") {
-            auto authored = message.metadata.find("pal_authored");
-            if (authored != message.metadata.end() && visibility::truthy(*authored))
+            if (message.owner.context.truthy(ir::ContextField::authored))
                 continue;
         }
         if (!append(message.metadata, "result_snapshots"))
@@ -839,6 +1258,8 @@ class TurnTable final {
         bool has_retained_results = false, has_snapshot_references = false;
         std::unique_ptr<TableSeedProjection> seed_projection{};
         bool legacy_candidate = false, legacy_canonical = false;
+        // Derived passive facts only, valid for this exact record revision.
+        std::unique_ptr<ArchiveRecordIndex> archive_index{};
     };
     static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
     static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -854,12 +1275,28 @@ class TurnTable final {
         std::size_t count;
         std::uint64_t token;
     };
+    [[nodiscard]] static SummaryIdentity summary_in(Record const& record) {
+        SummaryIdentity result{record.turn.id, {}, record.token};
+        for (std::size_t i = 0; i < record.turn.messages->size(); ++i) {
+            auto const& message = (*record.turn.messages)[i];
+            if (message.semantic_kind != "runtime_context_summary")
+                continue;
+            if (summary_rendered_text(message).empty() &&
+                !(message.replay && message.replay->payload.contains("_pal_compaction")))
+                continue;
+            result.source_id = message.message_id;
+            result.position = i;
+            break;
+        }
+        return result;
+    }
     struct Data {
         std::list<Record> records;
         std::map<std::string, std::list<Record>::iterator, std::less<>> index;
         std::map<std::string, std::size_t, std::less<>> successes;
         std::map<std::string, Preamble, std::less<>> preambles;
         std::size_t legacy_candidates = 0;
+        SummaryIdentity summary;
     };
     struct Candidate {
         TableChange kind;
@@ -883,7 +1320,24 @@ class TurnTable final {
     const std::uint64_t table_id_ = allocate_table();
     const std::thread::id owner_ = std::this_thread::get_id();
     Data current_;
+    // First observed assistant timestamps are owner-only, not part of the
+    // semantic request or the history revision. Compact retires dead keys.
+    struct ConversationStamp {
+        ir::ConversationAnnotation value;
+        bool present = false;
+    };
+    using ConversationStamps = std::map<std::string, ConversationStamp, std::less<>>;
+    std::map<std::string, ConversationStamps, std::less<>> conversation_stamps_;
+    // One exact ordered inventory; never owns history or a projection pin.
+    struct MergedArchiveIndex {
+        std::vector<TurnKey> keys;
+        std::string encoded;
+        std::vector<std::string> compact_ids;
+    };
+    std::optional<MergedArchiveIndex> merged_archive_index_;
+    static constexpr std::size_t max_merged_archive_cache_bytes = 4ull * 1024 * 1024;
     std::map<std::uint64_t, Candidate> pending_;
+    const HistoricalArtifactProjection artifact_projection_;
     std::uint64_t epoch_ = 0, next_ticket_ = 1, next_token_ = 1;
     // Derived closed-record revision, independent of active R mutations.
     std::uint64_t settled_epoch_ = 0, next_selection_ = 1;
@@ -891,7 +1345,25 @@ class TurnTable final {
         std::uint64_t epoch = 0, token = 0;
         std::string input;
         std::size_t record_count = 0;
-        bool control_exact = false, control_handoff = false, control_unbound = false;
+        bool control_exact = false, control_handoff = false, control_unbound = false,
+             seed_duplicate = false;
+        ir::BatchSeries series;
+        std::vector<TableSelectionPin> checklist_evidence;
+        ir::MessageBatch seed_head{};
+        std::optional<std::pair<std::size_t, std::size_t>> first_model_history{};
+        ir::MessageBatch placed_model_seed{};
+        ir::BatchSeries placed_model_series{};
+        std::string placed_model_anchor;
+        std::string model_anchor;
+        std::optional<std::pair<std::size_t, std::size_t>> model_anchor_location{};
+        bool model_anchor_ambiguous = false;
+        SummaryIdentity seed_identity{};
+        bool seed_selected = false;
+        ProjectionFacts control_facts;
+        std::vector<TurnKey> control_keys;
+        std::size_t control_count{};
+        SubmissionPosition control_cut{};
+        std::optional<TableControlProjection> control_adjustment;
     };
     std::array<SelectionCache, 2> selections_{};
     struct SettledChecklistCache {
@@ -922,6 +1394,28 @@ class TurnTable final {
     static ir::Message const& visible_at(Record const& record, std::size_t position) noexcept {
         return position < base_extent(record) ? (*record.turn.messages)[position]
                                               : record.draft->message;
+    }
+    void prune_conversation_stamps() noexcept {
+        for (auto turn = conversation_stamps_.begin(); turn != conversation_stamps_.end();) {
+            auto record = current_.index.find(turn->first);
+            if (record == current_.index.end() || !visible_extent(*record->second)) {
+                turn = conversation_stamps_.erase(turn);
+                continue;
+            }
+            auto& stamps = turn->second;
+            for (auto& [id, stamp] : stamps)
+                stamp.present = false;
+            visit_visible(*record->second, [&stamps](ir::Message const& message, std::size_t) {
+                auto stamp = stamps.find(message.message_id);
+                if (stamp != stamps.end())
+                    stamp->second.present = true;
+            });
+            std::erase_if(stamps, [](auto const& entry) { return !entry.second.present; });
+            if (stamps.empty())
+                turn = conversation_stamps_.erase(turn);
+            else
+                ++turn;
+        }
     }
     static bool closed_at(Record const& record, std::size_t end) noexcept {
         auto base = base_extent(record);
@@ -1070,8 +1564,9 @@ class TurnTable final {
                     if (message.role != ir::Role::system && message.role != ir::Role::developer)
                         return {TableCode::schema, "non-instruction in frozen prompt"};
                 auto wire = messages;
-                if (std::any_of(messages->begin(), messages->end(),
-                                [](auto const& message) { return !message.metadata.empty(); })) {
+                if (std::any_of(messages->begin(), messages->end(), [](auto const& message) {
+                        return message.controls.has_effort() || detached_model_copy_needed(message);
+                    })) {
                     std::vector<ir::Message> projected;
                     projected.reserve(messages->size());
                     ProjectionFacts facts;
@@ -1097,7 +1592,7 @@ class TurnTable final {
                         return m.prompt_region == ir::Region::stable_system &&
                                m.state == ir::State::complete &&
                                m.instruction_scope == ir::Scope::persistent && !m.replay &&
-                               !m.metadata.contains("pal_effort_update") &&
+                               !m.controls.has_effort() &&
                                std::all_of(m.parts.begin(), m.parts.end(), [](auto const& part) {
                                    return std::holds_alternative<ir::Text>(part);
                                });
@@ -1165,8 +1660,7 @@ class TurnTable final {
             if (turn.state != TurnState::active) {
                 record.has_effort_window |=
                     message.replay && message.replay->payload.contains("_pal_compaction");
-                record.has_effort_update |= !ir::authored_tool_context(message) &&
-                                            message.metadata.contains("pal_effort_update");
+                record.has_effort_update |= message.controls.has_effort();
             }
             for (std::size_t p = 0; p < message.parts.size(); ++p) {
                 auto const& part = message.parts[p];
@@ -1325,11 +1819,8 @@ class TurnTable final {
                     message.parts.emplace_back(value);
                     message.semantic_kind = "assistant_tool_call";
                 } else {
-                    constexpr std::array<std::string_view, 4> kinds{"message", "reasoning",
-                                                                    "tool_call", "unknown"};
-                    message.metadata.at("committed_items")
-                        .push_back({{"item_id", value.item_id},
-                                    {"item_kind", kinds[static_cast<unsigned>(value.kind)]}});
+                    std::get<ir::ProviderItemReceipts>(message.owner.committed_items)
+                        .push_back({value.item_id, value.kind});
                 }
             },
             delta);
@@ -1362,9 +1853,9 @@ class TurnTable final {
                 auto batch = visible_series(record);
                 if (auto* e = std::get_if<TableOutcome>(&batch))
                     return {*e, {}};
-                reanchored.emplace(Turn{record.turn.id, record.turn.state, record.draft->revision,
-                                        record.turn.metadata,
-                                        std::move(std::get<MessageSeries>(batch))});
+                reanchored.emplace(Turn{
+                    record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata,
+                    std::move(std::get<MessageSeries>(batch)), record.turn.conversation});
             }
             auto prepared = prepare_round(reanchored ? *reanchored : record.turn, record.token,
                                           std::move(message));
@@ -1392,9 +1883,76 @@ class TurnTable final {
     }
 
   public:
-    explicit TurnTable(TableNumber initial = {}) noexcept : epoch_(initial.value) {}
+    explicit TurnTable(TableNumber initial = {}, HistoricalArtifactProjection artifact_projection =
+                                                     HistoricalArtifactProjection::refuse) noexcept
+        : artifact_projection_(artifact_projection), epoch_(initial.value) {}
+    [[nodiscard]] HistoricalArtifactProjection artifact_projection() const noexcept {
+        return artifact_projection_;
+    }
     TurnTable(TurnTable const&) = delete;
     TurnTable& operator=(TurnTable const&) = delete;
+    [[nodiscard]] TableSummaryIdentity summary_identity() const {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        auto result = current_.summary;
+        if (result.turn_id.empty())
+            return {{}, std::move(result)};
+        auto record = current_.index.find(result.turn_id);
+        if (record == current_.index.end())
+            return {{TableCode::schema, "missing summary owner record"}};
+        // Direct active-record mutations may change its token without replacing
+        // a table node. Re-read that exact record only, never the settled range.
+        if (record->second->token != result.token)
+            result = summary_in(*record->second);
+        return {{}, std::move(result)};
+    }
+    [[nodiscard]] ModelContinuityState model_continuity_state(SubmissionPosition cut) const {
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {summary.outcome};
+        auto identity = std::move(summary.value);
+        if (identity.source_id.empty())
+            return {{}, std::move(identity)};
+        auto found = current_.index.find(identity.turn_id);
+        if (found == current_.index.end() || found->second->draft ||
+            found->second->turn.state == TurnState::active ||
+            identity.position >= found->second->turn.messages->size())
+            return {{TableCode::schema, "missing closed model continuity source"}};
+        auto const& record = *found->second;
+        auto const& seed = (*record.turn.messages)[identity.position];
+        if (seed.replay && seed.replay->payload.contains("_pal_compaction"))
+            return {{}, std::move(identity), true};
+        if (cut.whole > current_.records.size())
+            return {{TableCode::invalid, "model continuity cut outside history"}};
+        auto included = prefix_contains_turn(identity.turn_id, cut);
+        if (!included.outcome)
+            return {included.outcome};
+        if (included.seen)
+            return {{}, std::move(identity), true};
+        std::string anchor;
+        if (auto found = record.turn.metadata.find("continuity_anchor");
+            found != record.turn.metadata.end() && !found->is_null()) {
+            if (!found->is_string())
+                return {{TableCode::unsupported, "noncanonical model continuity anchor"}};
+            anchor = found->get<std::string>();
+        }
+        return {{}, std::move(identity), false, std::move(anchor)};
+    }
+    [[nodiscard]] SummaryPresentation read_summary(std::string turn, std::string source,
+                                                   TableNumber expected) const {
+        auto identity = summary_identity();
+        if (!identity.outcome)
+            return {identity.outcome};
+        auto const& value = identity.value;
+        if (value.turn_id != turn || value.source_id.empty() || value.source_id != source ||
+            value.token != expected.value)
+            return {{TableCode::stale, "summary identity changed"}};
+        auto record = current_.index.find(turn);
+        if (record == current_.index.end())
+            return {{TableCode::schema, "missing summary owner record"}};
+        return summary_presentation((*record->second->turn.messages)[value.position],
+                                    record->second->turn.metadata);
+    }
     [[nodiscard]] TableIdRange index_range(RecordRange range) const {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -1412,6 +1970,13 @@ class TurnTable final {
         for (auto n = first; n < last; ++n, ++it)
             result.ids.push_back(it->turn.id);
         return result;
+    }
+    [[nodiscard]] TableIdentity identity() const noexcept {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        if (!table_id_)
+            return {{TableCode::exhausted, "history table identity exhausted"}};
+        return {{}, table_id_};
     }
     [[nodiscard]] TableIndex index() const {
         if (!on_owner())
@@ -1455,6 +2020,17 @@ class TurnTable final {
                 found->second.value->messages,
                 found->second.value->wire,
                 found->second.value->plain_instruction};
+    }
+    // Native cold/warm decision needs identity only, not the compatibility
+    // JSON spelling of the pinned instructions.
+    [[nodiscard]] TablePreamble preamble_identity(std::string const& epoch) const {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        if (epoch.empty())
+            return {{TableCode::invalid, "empty prompt epoch"}};
+        auto found = current_.preambles.find(epoch);
+        return found == current_.preambles.end() ? TablePreamble{}
+                                                 : TablePreamble{{}, {found->second.token}, {}};
     }
     [[nodiscard]] TablePreamble frozen_preamble(std::string const& epoch, TableNumber known) const {
         if (!on_owner())
@@ -1605,8 +2181,11 @@ class TurnTable final {
                 continue;
             for (std::size_t i = 0, end = visible_extent(record); i < end; ++i) {
                 auto const& message = visible_at(record, i);
-                if (!ir::authored_tool_context(message) &&
-                    route.matches(prompt_context::field(message.metadata, "pal_effort_update")))
+                if (auto* update = std::get_if<ir::EffortUpdate>(&message.controls.effort);
+                    update && route.matches(*update))
+                    return {{}, true};
+                if (auto* old = std::get_if<ir::MalformedEffortUpdate>(&message.controls.effort);
+                    old && old->historical_binding && route.matches(*old->historical_binding))
                     return {{}, true};
                 if (!include_window)
                     continue;
@@ -1703,11 +2282,14 @@ class TurnTable final {
             return {TableCode::stale, "history changed while binding snapshot references"};
         return {};
     }
-    template <class Part> [[nodiscard]] CompactReferences compact_references() const {
+    template <class Part>
+    [[nodiscard]] CompactReferences compact_references(std::size_t first = 0) const {
         static_assert(std::is_same_v<Part, ir::ToolResult> ||
                       std::is_same_v<Part, ir::ArtifactRef>);
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
+        if (first > current_.records.size())
+            return {{TableCode::invalid, "logical reference range outside history"}};
         CompactReferences result;
         // Views live only during this synchronous read of the owned record nodes.
         std::set<std::string_view> seen;
@@ -1727,7 +2309,10 @@ class TurnTable final {
                 }
             }
         };
+        std::size_t at = 0;
         for (auto const& record : current_.records) {
+            if (at++ < first)
+                continue;
             if (record.turn.state == TurnState::active) {
                 visit_visible(record, [&](ir::Message const& message, std::size_t) {
                     for (auto const& part : message.parts)
@@ -1755,6 +2340,71 @@ class TurnTable final {
             }
         }
         return result;
+    }
+    [[nodiscard]] std::variant<LogicalResultCut, TableOutcome>
+    logical_result_cut(std::optional<std::uint64_t> whole = {}) const {
+        if (!on_owner())
+            return TableOutcome{TableCode::wrong_owner, "foreign turn owner"};
+        if (whole && *whole > current_.records.size())
+            return TableOutcome{TableCode::invalid, "logical retirement cut outside history"};
+        auto before = compact_references<ir::ToolResult>();
+        auto remaining = compact_references<ir::ToolResult>(whole ? static_cast<std::size_t>(*whole)
+                                                                  : current_.records.size());
+        if (!before.outcome)
+            return before.outcome;
+        if (!remaining.outcome)
+            return remaining.outcome;
+        if (!before.legacy.empty() || !remaining.legacy.empty())
+            return TableOutcome{TableCode::unsupported, "legacy result reference identity"};
+        for (auto const& id : before.ids) {
+            auto [start, count] = utf8::trim_extent(id);
+            if (id.empty() || start || count != id.size())
+                return TableOutcome{TableCode::schema, "ambiguous logical result identity"};
+        }
+        std::set<std::string_view> kept;
+        for (auto const& id : remaining.ids)
+            kept.emplace(id);
+        LogicalResultCut result{table_id_, epoch_, whole, std::move(before.ids), {}};
+        for (auto const& id : result.before)
+            if (!kept.contains(id))
+                result.removed.push_back(id);
+        return result;
+    }
+    [[nodiscard]] ConversationStampRead conversation_stamp(std::string id, std::string message,
+                                                           ir::ConversationAnnotation offered) {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
+        auto record = current_.index.find(id);
+        if (record == current_.index.end())
+            return {{TableCode::missing, "turn absent"}, {}};
+        if (record->second->turn.state != TurnState::active)
+            return {{TableCode::invalid, "conversation stamp requires an active turn"}, {}};
+        if (!record->second->turn.conversation.tracked())
+            return {};
+        if (message.empty())
+            return {{TableCode::schema, "empty conversation message identity"}, {}};
+        auto previous = conversation_stamps_.find(id);
+        if (previous != conversation_stamps_.end()) {
+            auto stamp = previous->second.find(message);
+            if (stamp != previous->second.end())
+                return {{}, stamp->second.value};
+        }
+        // A restored draft already has its original stamp; preserve it instead
+        // of making a subsequent fragment appear to belong to a new day.
+        auto const& row = *record->second;
+        if (row.draft && row.draft->message.message_id == message &&
+            ir::conversation_truthy(row.draft->message.owner.conversation.timestamp))
+            offered = row.draft->message.owner.conversation.timestamp;
+        if (!ir::conversation_truthy(offered)) {
+            auto now = persistence::archive_calendar::now();
+            if (!now)
+                return {{TableCode::invalid, "conversation clock unavailable"}, {}};
+            offered = std::move(now->recorded_at);
+        }
+        auto& stamps = conversation_stamps_[std::move(id)];
+        auto stamp =
+            stamps.try_emplace(std::move(message), ConversationStamp{std::move(offered)}).first;
+        return {{}, stamp->second.value};
     }
     [[nodiscard]] ConversationMembership
     conversation_membership(ConversationKeys const& keys) const {
@@ -1830,58 +2480,75 @@ class TurnTable final {
                                    r.draft->revision};
         return VisibleMessages{r.turn.messages, r.turn.messages->size(), {}, r.turn.revision};
     }
-    static std::variant<bool, TableOutcome>
-    wire_needs_normalization(ir::Message const& message, ProjectionFacts& facts,
-                             bool active_generation = false) {
+    static std::variant<bool, TableOutcome> wire_needs_normalization(
+        ir::Message const& message, ProjectionFacts& facts, bool active_generation = false,
+        HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
         if (message.state != ir::State::complete)
             return TableOutcome{TableCode::unsupported, "unclosed projection message"};
         // Active requests preserve authored control text. The compact/source
         // path still refuses developer context whose lifetime cannot be proved.
         if (message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" &&
-            message.metadata.contains("pal_authored") &&
+            ir::context_author(message) != ir::ContextAuthor::absent &&
             message.instruction_scope != ir::Scope::next_user_message) {
             if (!active_generation || !ir::authored_prompt_context(message))
                 return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
             facts.control_exact = false;
         }
+        bool unavailable = false;
         for (auto const& part : message.parts) {
-            if (std::holds_alternative<ir::ArtifactRef>(part))
-                return TableOutcome{TableCode::unsupported,
-                                    "projection requires artifact exposure"};
+            if (std::holds_alternative<ir::ArtifactRef>(part)) {
+                // A tool's declared reference is reference material. Where the table has no exposure for
+                // artifacts, the request goes on without its content, as the legacy runtime does for a model
+                // without vision; the record keeps the reference. A person's attachment is still refused.
+                if (artifacts != HistoricalArtifactProjection::unavailable ||
+                    message.role != ir::Role::user ||
+                    (active_generation && !tool_declared_context(message)))
+                    return TableOutcome{TableCode::unsupported,
+                                        "projection requires artifact exposure"};
+                unavailable = true;
+            }
             facts.image |= std::holds_alternative<ir::Image>(part);
             facts.unbound_reasoning |=
                 std::holds_alternative<ir::Reasoning>(part) && !message.replay;
         }
-        bool tool_context = ir::authored_tool_context(message);
-        facts.effort_update |= !tool_context && message.metadata.contains("pal_effort_update");
+        if (ir::invalid_model_context(message))
+            return TableOutcome{TableCode::unsupported, "invalid authored context identity"};
+        facts.effort_update |= message.controls.has_effort();
         facts.observe_replay(message);
-        bool normalize = false;
-        for (auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-            if (!tool_context && (it.key() == "committed_items" || it.key() == "pal_effort_update"))
-                continue;
-            if (!ir::model_local_field(message, it.key()))
-                return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
-            normalize = true;
-        }
-        return normalize;
+        if (message.controls.recovery_replay != ir::RecoveryReplay::none &&
+            (!active_generation ||
+             message.controls.recovery_replay != ir::RecoveryReplay::preserve ||
+             message.role != ir::Role::assistant || !message.replay ||
+             message.prompt_region == ir::Region::stable_system ||
+             message.prompt_region == ir::Region::settled_history))
+            return TableOutcome{TableCode::unsupported, "invalid private recovery replay"};
+        return unavailable || detached_model_copy_needed(message);
     }
     static ir::Message normalized_message(ir::Message const& source) {
         auto view = ir::MetadataView(source, ir::MetadataSelection::model);
         auto metadata = view.materialize();
-        if (view.continuity_start())
-            metadata["continuity_part_index"] = 0;
-        return {source.role,   source.parts,         source.message_id,
-                source.state,  source.semantic_kind, source.prompt_region,
-                source.replay, std::move(metadata),  source.instruction_scope};
+        return {source.role,
+                source.parts,
+                source.message_id,
+                source.state,
+                source.semantic_kind,
+                source.prompt_region,
+                source.replay,
+                std::move(metadata),
+                source.instruction_scope,
+                ir::projected_context_owner(source),
+                source.controls};
     }
-    static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message,
-                                                                   ir::Region region,
-                                                                   ProjectionFacts& facts,
-                                                                   bool active_generation = false) {
-        auto normalization = wire_needs_normalization(message, facts, active_generation);
+    static std::variant<ir::Message, TableOutcome>
+    wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts,
+                    bool active_generation = false,
+                    HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+        auto normalization = wire_needs_normalization(message, facts, active_generation, artifacts);
         if (auto* error = std::get_if<TableOutcome>(&normalization))
             return *error;
         auto value = std::get<bool>(normalization) ? normalized_message(message) : message;
+        if (artifacts == HistoricalArtifactProjection::unavailable && has_artifact_refs(value))
+            value = unavailable_artifacts(std::move(value));
         value.prompt_region = region;
         return value;
     }
@@ -1950,7 +2617,36 @@ class TurnTable final {
         if (auto cached = cached_request_seed(id, token, head))
             return std::move(*cached);
         auto& record = *current_.index.find(id)->second;
-        auto message = project(record.turn.messages->front());
+        return seal_request_seed(record, token, 0, std::move(project));
+    }
+    // Exact published summary source for the independent history owner.
+    // Unlike the compatibility fast path, this is a detached seal: its
+    // eventual placement is decided by the selected model projection.
+    template <class Project> TableSeedProjection project_summary_seed(Project project) {
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {{summary.outcome}};
+        auto const& identity = summary.value;
+        if (identity.source_id.empty())
+            return {};
+        auto& record = *current_.index.find(identity.turn_id)->second;
+        if (record.draft || record.turn.state == TurnState::active ||
+            identity.position >= record.turn.messages->size())
+            return {{{TableCode::unsupported, "continuity requires a closed summary source"}}};
+        auto const& source = (*record.turn.messages)[identity.position];
+        if (source.message_id != identity.source_id ||
+            source.semantic_kind != "runtime_context_summary")
+            return {{{TableCode::schema, "continuity source identity changed"}}};
+        if (record.seed_projection && record.seed_projection->wire.token.value == identity.token)
+            return *record.seed_projection;
+        return seal_request_seed(record, {identity.token}, identity.position, std::move(project));
+    }
+
+  private:
+    template <class Project>
+    TableSeedProjection seal_request_seed(Record& record, TableNumber token, std::size_t position,
+                                          Project project) {
+        auto message = project((*record.turn.messages)[position]);
         if (auto* error = std::get_if<TableOutcome>(&message))
             return {{*error}};
         std::vector<ir::Message> single;
@@ -1977,6 +2673,72 @@ class TurnTable final {
                                    value};
         record.seed_projection = std::make_unique<TableSeedProjection>(result);
         return result;
+    }
+
+  public:
+    template <class Project>
+    [[nodiscard]] TableSeedProjection project_selected_request_seed(SelectedSeedRequest input,
+                                                                    Project project) {
+        if (!on_owner())
+            return {{{TableCode::wrong_owner, "foreign turn owner"}}};
+        if (!input.valid || !input.facts.token || input.facts.table != table_id_ ||
+            input.source.empty())
+            return {{{TableCode::invalid, "invalid selected seed query"}}};
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {{summary.outcome}};
+        auto const& identity = summary.value;
+        if (identity.source_id != input.source)
+            return {{{TableCode::stale, "request continuity changed"}}};
+        auto& facts = input.facts;
+        if (!facts.selected || facts.turn != identity.turn_id || facts.source != identity.source_id)
+            return {{{TableCode::unsupported, "continuity not in settled selection"}}};
+        if (facts.summary_token != identity.token)
+            return {{{TableCode::stale, "selected continuity record changed"}}};
+        if (facts.duplicate)
+            return {{{TableCode::unsupported, "duplicate selected continuity"}}};
+        auto const& record = *current_.index.find(identity.turn_id)->second;
+        if (identity.position >= record.turn.messages->size())
+            return {{{TableCode::schema, "missing selected continuity source"}}};
+        auto const& source = (*record.turn.messages)[identity.position];
+        bool opaque = source.replay && source.replay->payload.contains("_pal_compaction");
+        if (!opaque) {
+            if (input.cut.whole > current_.records.size())
+                return {{{TableCode::invalid, "request seed cut outside history"}}};
+            auto included = prefix_contains_turn(identity.turn_id, input.cut);
+            if (!included.outcome)
+                return {{included.outcome}};
+            if (!included.seen)
+                return {{{TableCode::unsupported, "continuity requires anchored placement"}}};
+        }
+        if (!facts.empty_head)
+            return {{{TableCode::schema, "missing selected seed series"}}};
+        // Scan only the independently pinned R, never the frozen settled L.
+        bool active_nonempty = false, duplicate = false;
+        auto const model_seed = "continuity:" + identity.source_id;
+        if (input.active) {
+            auto observe = [&](auto messages) {
+                for (auto const& message : messages) {
+                    active_nonempty = true;
+                    duplicate |= message.message_id == model_seed;
+                }
+            };
+            if (auto batch = std::get_if<ir::MessageBatch>(&*input.active); batch && *batch)
+                observe(ir::MessageRange(*batch));
+            else if (auto active = std::get_if<ir::ActiveInput>(&*input.active); active && *active)
+                for (auto const& slice : (*active)->slices())
+                    observe(slice.messages());
+            else
+                return {{{TableCode::invalid, "missing active seed projection"}}};
+        }
+        if (duplicate)
+            return {{{TableCode::unsupported, "duplicate active continuity"}}};
+        if (!facts.head && !active_nonempty && input.tail_header)
+            return {{{TableCode::unsupported, "continuity follows authored instructions"}}};
+        ProjectionHead head = facts.head        ? ProjectionHead(facts.head)
+                              : active_nonempty ? std::move(*input.active)
+                                                : ProjectionHead(facts.empty_head);
+        return project_request_seed(identity.turn_id, {identity.token}, head, std::move(project));
     }
     [[nodiscard]] TableProjectionBatch
     project_settled(std::string const& id, TableNumber token,
@@ -2017,15 +2779,14 @@ class TurnTable final {
             if (message.semantic_kind == "runtime_context_summary" ||
                 excluded.contains(message.message_id))
                 continue;
-            bool authored = false;
-            if (auto flag = message.metadata.find("pal_authored"); flag != message.metadata.end()) {
-                if (!flag->is_boolean())
-                    return {{TableCode::unsupported, "noncanonical authored context"}};
-                authored = flag->get<bool>();
-            }
-            if (message.semantic_kind == "pal_prompt_context" && authored) {
-                auto context_key = message.metadata.find("context_key");
-                if (context_key != message.metadata.end() &&
+            auto authored = message.owner.context.author();
+            if (message.semantic_kind == "pal_prompt_context" &&
+                authored == ir::ContextAuthor::malformed)
+                return {{TableCode::unsupported, "noncanonical authored context"}};
+            if (message.semantic_kind == "pal_prompt_context" &&
+                authored == ir::ContextAuthor::yes) {
+                auto context_key = message.owner.context.text(ir::ContextField::key);
+                if (context_key &&
                     *context_key ==
                         "reference:memory.prompt.default:memory_current_summary:Conversation summary")
                     continue;
@@ -2033,10 +2794,10 @@ class TurnTable final {
                     message.instruction_scope != ir::Scope::next_user_message)
                     continue;
             }
-            if (message.instruction_scope == ir::Scope::next_user_message) {
+            if (message.instruction_scope == ir::Scope::next_user_message &&
+                scope == ProjectionScope::ordinary) {
                 facts.control_exact = false;
-                if (scope == ProjectionScope::ordinary)
-                    continue;
+                continue;
             }
             facts.control_handoff |=
                 (message.replay && message.replay->payload.contains("_pal_compaction")) ||
@@ -2048,7 +2809,8 @@ class TurnTable final {
                         auto* reasoning = std::get_if<ir::Reasoning>(&part);
                         return reasoning && !reasoning->text.empty();
                     });
-            auto projected = wire_projection(message, ir::Region::settled_history, facts);
+            auto projected = wire_projection(message, ir::Region::settled_history, facts, false,
+                                             artifact_projection_);
             if (auto* error = std::get_if<TableOutcome>(&projected))
                 return {*error};
             auto value = std::move(std::get<ir::Message>(projected));
@@ -2071,10 +2833,11 @@ class TurnTable final {
         if (auto* error = std::get_if<TableOutcome>(&raw))
             return *error;
         auto revision = record.draft ? record.draft->revision : record.turn.revision;
-        record.selected_raw = {std::make_shared<Turn const>(Turn{
-                                   record.turn.id, record.turn.state, revision,
-                                   record.turn.metadata, std::move(std::get<MessageSeries>(raw))}),
-                               owner_};
+        record.selected_raw = {
+            std::make_shared<Turn const>(
+                Turn{record.turn.id, record.turn.state, revision, record.turn.metadata,
+                     std::move(std::get<MessageSeries>(raw)), record.turn.conversation}),
+            owner_};
         record.selected_token = record.token;
         return {};
     }
@@ -2124,16 +2887,15 @@ class TurnTable final {
             }
             facts.metadata = summary;
         } else
-            facts.metadata = record.turn.metadata.dump();
+            facts.metadata = record.turn.conversation.export_fields(record.turn.metadata).dump();
         facts.raw = record.selected_raw;
         facts.context = {{}, *record.active_view};
         facts.raw_ids.reserve(visible_extent(record));
         visit_visible(record, [&](ir::Message const& message, std::size_t position) {
             facts.raw_ids.push_back(message.message_id);
             facts.last_role = message.role;
-            auto history = message.metadata.find("history_fact");
             if (message.semantic_kind == "pal_prompt_context" &&
-                (history == message.metadata.end() || !visibility::truthy(*history)) &&
+                !message.owner.context.truthy(ir::ContextField::history_fact) &&
                 message.instruction_scope != ir::Scope::next_user_message)
                 facts.excludable.push_back(message.message_id);
             if (std::any_of(message.parts.begin(), message.parts.end(), [](ir::Part const& part) {
@@ -2248,7 +3010,8 @@ class TurnTable final {
                                       : ir::Region::active_history;
                     if (dynamic_offset == i)
                         region = ir::Region::active_dynamic;
-                    auto value = wire_projection(message, region, local, true);
+                    auto value =
+                        wire_projection(message, region, local, true, artifact_projection_);
                     if (auto* error = std::get_if<TableOutcome>(&value))
                         return {{*error}};
                     projected.push_back(std::get<ir::Message>(std::move(value)));
@@ -2322,6 +3085,25 @@ class TurnTable final {
             return TableSelection{{}, known, true, {}};
         return {};
     }
+    [[nodiscard]] std::optional<SelectedSeedFacts>
+    selected_seed_facts(TableNumber token, ProjectionScope scope) const {
+        if (!on_owner() || !token.value)
+            return {};
+        auto const& cache = selections_[projection_index(scope)];
+        if (cache.token != token.value || cache.epoch != settled_epoch_)
+            return {};
+        auto const& identity = cache.seed_identity;
+        return SelectedSeedFacts{table_id_,
+                                 token.value,
+                                 identity.turn_id,
+                                 identity.source_id,
+                                 identity.token,
+                                 cache.seed_selected,
+                                 cache.seed_duplicate,
+                                 cache.seed_head,
+                                 cache.series && cache.series.size() ? cache.series.local(0)
+                                                                     : ir::MessageBatch{}};
+    }
     [[nodiscard]] TableSelection select_history(std::string const& input,
                                                 ProjectionScope scope = ProjectionScope::ordinary) {
         if (!on_owner())
@@ -2333,6 +3115,31 @@ class TurnTable final {
         result.records.reserve(current_.records.size());
         std::vector<ir::MessageBatch> selected_batches;
         selected_batches.reserve(current_.records.size());
+        std::vector<TableSelectionPin> checklist_evidence;
+        // Derive the seed placement facts once per settled selection, not
+        // once per model round. The exact published summary is part of the
+        // same owner observation as the selected series.
+        const bool inspect_control = input.empty();
+        std::vector<TurnKey> control_keys;
+        control_keys.reserve(current_.records.size());
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {summary.outcome};
+        auto identity = std::move(summary.value);
+        std::string seed_id =
+            identity.source_id.empty() ? std::string{} : "continuity:" + identity.source_id;
+        bool seed_duplicate = false, seed_selected = false;
+        ir::MessageBatch seed_head;
+        std::optional<std::pair<std::size_t, std::size_t>> first_model_history,
+            model_anchor_location;
+        std::string model_anchor;
+        bool model_anchor_ambiguous = false;
+        if (!identity.source_id.empty()) {
+            auto const& metadata = current_.index.find(identity.turn_id)->second->turn.metadata;
+            if (auto anchor = metadata.find("continuity_anchor");
+                anchor != metadata.end() && anchor->is_string())
+                model_anchor = anchor->get<std::string>();
+        }
         for (auto& record : current_.records) {
             auto include = select_record(record, input);
             if (auto* error = std::get_if<TableOutcome>(&include))
@@ -2356,6 +3163,28 @@ class TurnTable final {
             if (batch.ids.size() > std::numeric_limits<std::size_t>::max() - result.message_count)
                 return {{TableCode::limit, "selected series extent overflow"}};
             result.message_count += batch.ids.size();
+            if (!seed_head && !batch.ids.empty())
+                seed_head = batch.messages;
+            if (!seed_id.empty() && !first_model_history)
+                for (std::size_t i = 0; i < batch.messages->size(); ++i) {
+                    auto role = (*batch.messages)[i].role;
+                    if (role != ir::Role::system && role != ir::Role::developer) {
+                        first_model_history = std::pair{selected_batches.size(), i};
+                        break;
+                    }
+                }
+            seed_selected |= record.turn.id == identity.turn_id && record.token == identity.token;
+            if (!seed_id.empty() && !seed_duplicate)
+                seed_duplicate =
+                    std::find(batch.ids.begin(), batch.ids.end(), seed_id) != batch.ids.end();
+            if (!model_anchor.empty())
+                for (std::size_t i = 0; i < batch.ids.size(); ++i)
+                    if (batch.ids[i] == model_anchor) {
+                        if (model_anchor_location)
+                            model_anchor_ambiguous = true;
+                        else
+                            model_anchor_location = std::pair{selected_batches.size(), i};
+                    }
             selected_batches.push_back(batch.messages);
             auto const& f = batch.facts;
             result.summary.image |= f.image;
@@ -2368,6 +3197,11 @@ class TurnTable final {
             result.summary.control_unbound_opaque |= f.control_unbound_opaque;
             result.summary.replay_bindings.insert(f.replay_bindings.begin(),
                                                   f.replay_bindings.end());
+            // Retain only the indexed evidence used by checklist projection.
+            // The actual message bodies stay in their existing immutable pins.
+            if (scope == ProjectionScope::ordinary && !record.selected_raw.checklist->empty())
+                checklist_evidence.push_back(record.selected_raw);
+            control_keys.push_back({record.turn.id, record.token});
             result.records.push_back(
                 {record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
         }
@@ -2379,22 +3213,622 @@ class TurnTable final {
         cache.epoch = settled_epoch_;
         cache.token = next_selection_++;
         cache.record_count = result.records.size();
+        cache.series = result.series;
+        cache.checklist_evidence = std::move(checklist_evidence);
         cache.control_exact = result.summary.control_exact;
         cache.control_handoff = result.summary.control_handoff;
         cache.control_unbound = result.summary.control_unbound_opaque;
+        cache.seed_duplicate = seed_duplicate;
+        cache.seed_head = std::move(seed_head);
+        cache.first_model_history = first_model_history;
+        cache.placed_model_seed = {};
+        cache.placed_model_series = {};
+        cache.placed_model_anchor.clear();
+        cache.model_anchor = std::move(model_anchor);
+        cache.model_anchor_location = model_anchor_location;
+        cache.model_anchor_ambiguous = model_anchor_ambiguous;
+        cache.seed_identity = std::move(identity);
+        cache.seed_selected = seed_selected;
+        cache.control_facts = inspect_control ? result.summary : ProjectionFacts{};
+        cache.control_keys = std::move(control_keys);
+        cache.control_count = inspect_control ? result.message_count : 0;
+        cache.control_adjustment.reset();
         result.token = {cache.token};
         return result;
     }
-    [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
+    [[nodiscard]] std::variant<std::vector<TableSelectionPin>, TableOutcome>
+    ordinary_checklist_evidence() {
+        if (!on_owner())
+            return TableOutcome{TableCode::wrong_owner, "foreign turn owner"};
+        auto const& cache = selections_[projection_index(ProjectionScope::ordinary)];
+        if (!cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() ||
+            !cache.series) {
+            auto selected = select_history("", ProjectionScope::ordinary);
+            if (!selected.outcome)
+                return selected.outcome;
+        }
+        return cache.checklist_evidence;
+    }
+    // The stable preamble is obtained from the active record's committed
+    // epoch, never reconstructed from a caller's request description.
+    [[nodiscard]] TableModelProjection
+    model_projection(std::string const& input, std::string const& id, TableNumber token,
+                     ProjectionScope scope = ProjectionScope::ordinary,
+                     std::string_view dynamic_id = {}) {
+        auto projected = project_active(id, token, scope, dynamic_id);
+        if (!projected.batch.outcome)
+            return {projected.batch.outcome};
+        if (!projected.active)
+            return {{TableCode::schema, "missing native active projection"}};
+        auto const& record = *current_.index.find(id)->second;
+        std::vector<ir::MessageBatch> leading;
+        if (!record.preamble_epoch.empty()) {
+            auto pinned = current_.preambles.find(record.preamble_epoch);
+            if (pinned == current_.preambles.end() || !pinned->second.value->wire)
+                return {{TableCode::schema, "missing committed prompt epoch"}};
+            leading.push_back(pinned->second.value->wire);
+        }
+        auto const& cache = selections_[projection_index(scope)];
+        bool reused = cache.token && cache.epoch == settled_epoch_ && cache.input == input &&
+                      bool(cache.series);
+        if (!reused) {
+            auto selected = select_history(input, scope);
+            if (!selected.outcome)
+                return {selected.outcome};
+        }
+        if (!cache.series)
+            return {{TableCode::schema, "missing settled projection"}};
+        return {{},
+                table_id_,
+                {cache.token},
+                token,
+                reused,
+                ir::StableBatchList(std::move(leading), cache.series),
+                std::move(projected.active)};
+    }
+    // Place the existing standalone continuity seal in the exact detached
+    // model view. Only the cold settled selection may re-seal one affected
+    // L batch; every warm R-only capture keeps that series identity.
+    [[nodiscard]] TableModelProjection place_model_standalone_seed(TableModelProjection projected,
+                                                                   ProjectionScope scope,
+                                                                   ir::MessageBatch seed) {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        if (!projected.outcome)
+            return projected;
+        auto& cache = selections_[projection_index(scope)];
+        if (projected.table != table_id_ || !projected.selection.value ||
+            projected.selection.value != cache.token || cache.epoch != settled_epoch_ ||
+            !cache.series || !projected.stable.matches_series(cache.series) || !projected.right)
+            return {{TableCode::stale, "model continuity selection changed"}};
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {summary.outcome};
+        auto const& identity = summary.value;
+        if (!seed || seed->size() != 1 || identity.source_id.empty() ||
+            seed->front().message_id != "continuity:" + identity.source_id)
+            return {{TableCode::invalid, "invalid model continuity seal"}};
+        if (!cache.seed_selected || cache.seed_identity.turn_id != identity.turn_id ||
+            cache.seed_identity.source_id != identity.source_id ||
+            cache.seed_identity.token != identity.token)
+            return {{TableCode::stale, "model continuity source changed"}};
+        if (cache.seed_duplicate)
+            return {{TableCode::unsupported, "duplicate settled model continuity"}};
+        auto header = [](auto role) {
+            return role == ir::Role::system || role == ir::Role::developer;
+        };
+        std::size_t active_headers = 0;
+        bool active_history = false;
+        // R is independently sealed and may change every round. No settled
+        // range is inspected here; the first L history coordinate is cached.
+        for (auto const& slice : projected.right->slices())
+            for (auto const& message : slice.messages()) {
+                if (message.message_id == seed->front().message_id)
+                    return {{TableCode::unsupported, "duplicate active model continuity"}};
+                if (!active_history && header(message.role))
+                    ++active_headers;
+                else
+                    active_history = true;
+            }
+        if (!cache.first_model_history && active_headers) {
+            auto placed = ir::NativeValues::splice_input(projected.right.pin(), active_headers,
+                                                         std::move(seed));
+            if (auto* error = std::get_if<ir::Error>(&placed))
+                return {table_error(*error)};
+            auto active =
+                ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(std::move(placed)));
+            if (auto* error = std::get_if<ir::Error>(&active))
+                return {table_error(*error)};
+            projected.right = std::get<ir::ActiveInput>(std::move(active));
+            return projected;
+        }
+        if (!cache.seed_head || !header(cache.seed_head->front().role)) {
+            projected.stable.append_leading(std::move(seed));
+            return projected;
+        }
+        if (!cache.placed_model_series || cache.placed_model_seed != seed ||
+            !cache.placed_model_anchor.empty()) {
+            if (cache.series.size() == std::numeric_limits<std::size_t>::max())
+                return {{TableCode::limit, "model continuity series extent overflow"}};
+            auto location =
+                cache.first_model_history.value_or(std::pair{cache.series.size(), std::size_t{0}});
+            std::vector<ir::MessageBatch> batches;
+            batches.reserve(cache.series.size() + 1);
+            for (std::size_t i = 0; i < cache.series.size(); ++i) {
+                auto batch = cache.series.local(i);
+                if (i == location.first) {
+                    if (!location.second)
+                        batches.push_back(seed);
+                    else {
+                        if (location.second >= batch->size())
+                            return {{TableCode::schema, "invalid model continuity location"}};
+                        std::vector<ir::Message> messages;
+                        messages.reserve(batch->size() + 1);
+                        for (std::size_t j = 0; j < batch->size(); ++j) {
+                            if (j == location.second)
+                                messages.push_back(seed->front());
+                            messages.push_back((*batch)[j]);
+                        }
+                        auto merged = ir::NativeValues::seal_messages(std::move(messages));
+                        if (auto* error = std::get_if<ir::Error>(&merged))
+                            return {table_error(*error)};
+                        batch = std::get<ir::MessageBatch>(std::move(merged));
+                    }
+                }
+                batches.push_back(std::move(batch));
+            }
+            if (location.first == cache.series.size())
+                batches.push_back(seed);
+            auto sealed = ir::BatchSeries::seal(std::move(batches));
+            if (!sealed)
+                return {{TableCode::schema, "missing placed model continuity batch"}};
+            cache.placed_model_seed = std::move(seed);
+            cache.placed_model_series = std::move(*sealed);
+            cache.placed_model_anchor.clear();
+        }
+        if (!projected.stable.replace_series(cache.series, cache.placed_model_series))
+            return {{TableCode::stale, "model continuity series changed"}};
+        return projected;
+    }
+    // Exact legacy text attachment to a selected durable user. Unaffected
+    // L/R pins retain their ownership; only one wire message changes.
+    [[nodiscard]] TableModelProjection
+    place_model_anchored_seed(TableModelProjection projected, ProjectionScope scope,
+                              std::string active_id, std::string anchor, ir::MessageBatch seed) {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        if (!projected.outcome)
+            return projected;
+        auto& cache = selections_[projection_index(scope)];
+        if (projected.table != table_id_ || !projected.selection.value ||
+            projected.selection.value != cache.token || cache.epoch != settled_epoch_ ||
+            !cache.series || !projected.stable.matches_series(cache.series) || !projected.right)
+            return {{TableCode::stale, "anchored model selection changed"}};
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {summary.outcome};
+        auto const& identity = summary.value;
+        if (anchor.empty() || !seed || seed->size() != 1 || identity.source_id.empty() ||
+            seed->front().parts.size() != 1 ||
+            !std::holds_alternative<ir::Text>(seed->front().parts.front()) ||
+            seed->front().message_id != "continuity:" + identity.source_id)
+            return {{TableCode::invalid, "invalid anchored continuity seal"}};
+        if (!cache.seed_selected || cache.seed_identity.turn_id != identity.turn_id ||
+            cache.seed_identity.source_id != identity.source_id ||
+            cache.seed_identity.token != identity.token || cache.model_anchor != anchor)
+            return {{TableCode::stale, "anchored model source changed"}};
+        if (cache.seed_duplicate || cache.model_anchor_ambiguous)
+            return {{TableCode::unsupported, "ambiguous settled model continuity"}};
+        std::optional<std::pair<std::size_t, ir::Region>> active_location;
+        std::size_t position = 0;
+        for (auto const& slice : projected.right->slices())
+            for (auto const& message : slice.messages()) {
+                if (message.message_id == seed->front().message_id)
+                    return {{TableCode::unsupported, "duplicate active model continuity"}};
+                if (message.message_id == anchor) {
+                    if (active_location || cache.model_anchor_location)
+                        return {{TableCode::unsupported, "ambiguous active model anchor"}};
+                    active_location = std::pair{position, message.prompt_region};
+                }
+                ++position;
+            }
+        if (!cache.model_anchor_location && !active_location)
+            return place_model_standalone_seed(std::move(projected), scope, std::move(seed));
+
+        using Adjusted = std::variant<std::optional<ir::Message>, TableOutcome>;
+        auto attach = [&](TurnKey key, ir::Region region, bool active) -> Adjusted {
+            auto found = current_.index.find(key.id);
+            if (found == current_.index.end() || found->second->token != key.token ||
+                (found->second->turn.state == TurnState::active) != active)
+                return TableOutcome{TableCode::stale, "continuity anchor record changed"};
+            auto const& record = *found->second;
+            std::optional<ir::Message> raw;
+            for (std::size_t i = 0; i < visible_extent(record); ++i) {
+                auto const& message = visible_at(record, i);
+                if (message.message_id == anchor) {
+                    if (raw)
+                        return TableOutcome{TableCode::unsupported, "ambiguous raw model anchor"};
+                    raw = message;
+                }
+            }
+            if (!raw || raw->role != ir::Role::user || raw->replay ||
+                raw->semantic_kind == "pal_prompt_context" ||
+                raw->semantic_kind == "runtime_context_summary")
+                return TableOutcome{TableCode::unsupported,
+                                    "model continuity requires a durable user anchor"};
+            auto* prior = std::get_if<std::string>(&raw->owner.conversation.continuity_id);
+            if (prior && *prior == identity.source_id)
+                return std::optional<ir::Message>{};
+            if (raw->owner.conversation.continuity_id.index() != 0)
+                return TableOutcome{TableCode::unsupported, "foreign model continuity anchor"};
+            raw->parts.insert(raw->parts.begin(), seed->front().parts.front());
+            raw->owner.conversation.continuity_id = identity.source_id;
+            raw->owner.legacy_continuity_record.reset();
+            raw->controls.cache_boundary = ir::CacheBoundary::continuity_start;
+            ProjectionFacts facts;
+            auto wire = wire_projection(*raw, region, facts, active, artifact_projection_);
+            if (auto* error = std::get_if<TableOutcome>(&wire))
+                return *error;
+            return std::optional<ir::Message>{std::get<ir::Message>(std::move(wire))};
+        };
+        if (cache.model_anchor_location) {
+            auto [batch_index, within] = *cache.model_anchor_location;
+            if (batch_index >= cache.series.size() || batch_index >= cache.control_keys.size() ||
+                within >= cache.series.local(batch_index)->size())
+                return {{TableCode::schema, "invalid selected model anchor coordinate"}};
+            if (!cache.placed_model_series || cache.placed_model_seed != seed ||
+                cache.placed_model_anchor != anchor) {
+                auto adjusted =
+                    attach(cache.control_keys[batch_index], ir::Region::settled_history, false);
+                if (auto* error = std::get_if<TableOutcome>(&adjusted))
+                    return {*error};
+                auto message = std::get<std::optional<ir::Message>>(std::move(adjusted));
+                if (!message)
+                    return projected;
+                auto original = cache.series.local(batch_index);
+                std::vector<ir::Message> messages;
+                messages.reserve(original->size());
+                for (std::size_t i = 0; i < original->size(); ++i)
+                    messages.push_back(i == within ? std::move(*message) : (*original)[i]);
+                auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+                if (auto* error = std::get_if<ir::Error>(&sealed))
+                    return {table_error(*error)};
+                auto changed = std::get<ir::MessageBatch>(std::move(sealed));
+                std::vector<ir::MessageBatch> batches;
+                batches.reserve(cache.series.size());
+                for (std::size_t i = 0; i < cache.series.size(); ++i)
+                    batches.push_back(i == batch_index ? changed : cache.series.local(i));
+                auto series = ir::BatchSeries::seal(std::move(batches));
+                if (!series)
+                    return {{TableCode::schema, "missing anchored model series"}};
+                cache.placed_model_seed = std::move(seed);
+                cache.placed_model_anchor = std::move(anchor);
+                cache.placed_model_series = std::move(*series);
+            }
+            if (!projected.stable.replace_series(cache.series, cache.placed_model_series))
+                return {{TableCode::stale, "anchored model series changed"}};
+            return projected;
+        }
+        auto [at, region] = *active_location;
+        if (at >= projected.right->count)
+            return {{TableCode::schema, "invalid active model anchor coordinate"}};
+        auto adjusted = attach({std::move(active_id), projected.active.value}, region, true);
+        if (auto* error = std::get_if<TableOutcome>(&adjusted))
+            return {*error};
+        auto message = std::get<std::optional<ir::Message>>(std::move(adjusted));
+        if (!message)
+            return projected;
+        auto sealed = ir::NativeValues::seal_messages({std::move(*message)});
+        if (auto* error = std::get_if<ir::Error>(&sealed))
+            return {table_error(*error)};
+        std::vector<ir::InputRange> ranges;
+        if (at)
+            ranges.push_back({projected.right.pin(), 0, at, {}});
+        ranges.push_back({std::get<ir::MessageBatch>(std::move(sealed)), 0, 1, {}});
+        auto remaining = projected.right->count - at - 1;
+        if (remaining)
+            ranges.push_back({projected.right.pin(), at + 1, remaining, {}});
+        auto composed = ir::NativeValues::compose_input(std::move(ranges));
+        if (auto* error = std::get_if<ir::Error>(&composed))
+            return {table_error(*error)};
+        auto active =
+            ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(std::move(composed)));
+        if (auto* error = std::get_if<ir::Error>(&active))
+            return {table_error(*error)};
+        projected.right = std::get<ir::ActiveInput>(std::move(active));
+        return projected;
+    }
+    [[nodiscard]] TableOutcome validate_model_projection(std::uint64_t table, TableNumber selection,
+                                                         std::string const& input,
+                                                         std::string const& id, TableNumber active,
+                                                         ProjectionScope scope) const {
+        if (!on_owner())
+            return {TableCode::wrong_owner, "foreign turn owner"};
+        if (!table || table != table_id_)
+            return {TableCode::stale, "foreign prompt table"};
+        auto key = lookup(id);
+        if (!key.outcome)
+            return key.outcome;
+        if (!active.value || key.token.value != active.value ||
+            current_.index.find(id)->second->turn.state != TurnState::active)
+            return {TableCode::stale, "active prompt record changed"};
+        auto const& cache = selections_[projection_index(scope)];
+        if (!selection.value || cache.token != selection.value || cache.epoch != settled_epoch_ ||
+            cache.input != input || !cache.series)
+            return {TableCode::stale, "settled prompt selection changed"};
+        return {};
+    }
+    // Human model-switch advice is an idle read of the complete semantic
+    // history. Keep scoped instructions rather than mistaking their ordinary
+    // projection omission for provider incompatibility. No generation pin
+    // or active record is created by this capture.
+    // A side owner borrows the ordinary closed selection even if the main
+    // record is active. The immutable series outlives later main publication.
+    [[nodiscard]] TableIdleProjection borrow_closed_model_projection() {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
         auto const& cache = selections_[projection_index(ProjectionScope::ordinary)];
+        if (!cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() ||
+            !cache.series) {
+            auto selected = select_history("", ProjectionScope::ordinary);
+            if (!selected.outcome)
+                return {selected.outcome};
+        }
+        if (!cache.series)
+            return {{TableCode::schema, "missing borrowed history projection"}};
+        return {{}, {cache.token}, cache.series, cache.control_handoff, cache.control_unbound};
+    }
+    [[nodiscard]] TableIdleProjection
+    idle_model_projection(ProjectionScope scope = ProjectionScope::preserve) {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        auto const& cache = selections_[projection_index(scope)];
+        if (!cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() ||
+            !cache.series) {
+            auto selected = select_history("", scope);
+            if (!selected.outcome)
+                return {selected.outcome};
+        }
+        if (cache.record_count != current_.records.size())
+            return {{TableCode::stale, "idle model advice requires closed history"}};
+        if (!cache.series)
+            return {{TableCode::schema, "missing idle history projection"}};
+        return {{}, {cache.token}, cache.series, cache.control_handoff, cache.control_unbound};
+    }
+    [[nodiscard]] TableControlSelection
+    control_selection(TableNumber token,
+                      ProjectionScope scope = ProjectionScope::ordinary) const noexcept {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        auto const& cache = selections_[projection_index(scope)];
         if (!token.value || token.value != cache.token || cache.epoch != settled_epoch_ ||
             !cache.input.empty())
             return {{TableCode::stale, "control history selection changed"}};
         if (!cache.control_exact || cache.record_count != current_.records.size())
             return {{TableCode::unsupported, "control history differs from settled projection"}};
         return {{}, cache.control_handoff, cache.control_unbound};
+    }
+    // Preserve the canonical standalone seal on the common path. A
+    // legacy anchored or leading-header placement adjusts only one batch
+    // on a cold selection and retains that detached series for warm advice.
+    // Neither path publishes a cut, summary anchor or history change.
+    enum class ClosedContinuityView { idle_control, borrowed_ordinary };
+    template <class Project>
+    [[nodiscard]] TableControlProjection
+    closed_continuity_projection(TableNumber token, SubmissionPosition cut,
+                                 ClosedContinuityView view, Project project) {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        auto scope = view == ClosedContinuityView::idle_control ? ProjectionScope::preserve
+                                                                : ProjectionScope::ordinary;
+        auto& cache = selections_[projection_index(scope)];
+        auto control =
+            view == ClosedContinuityView::idle_control
+                ? control_selection(token, scope)
+                : TableControlSelection{{}, cache.control_handoff, cache.control_unbound};
+        if (!control.outcome)
+            return {control.outcome};
+        if (!token.value || token.value != cache.token || cache.epoch != settled_epoch_ ||
+            !cache.input.empty() || !cache.series || cache.series.size() != cache.record_count ||
+            cache.control_keys.size() != cache.record_count)
+            return {{TableCode::stale, "closed continuity selection changed"}};
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {summary.outcome};
+        auto& identity = summary.value;
+        if (identity.source_id.empty())
+            return {{}, control.handoff, control.unbound_opaque};
+        // The borrowed view must not consume an active or foreign summary.
+        // Revalidate even a cached adjustment before reusing its immutable pin.
+        if (!cache.seed_selected || cache.seed_identity.turn_id != identity.turn_id ||
+            cache.seed_identity.source_id != identity.source_id ||
+            cache.seed_identity.token != identity.token)
+            return {{TableCode::stale, "summary is not in the selected closed history"}};
+        if (cache.control_adjustment && cache.control_cut == cut)
+            return *cache.control_adjustment;
+        if (cache.seed_duplicate)
+            return {{TableCode::unsupported, "duplicate continuity in control projection"}};
+        auto const& record = *current_.index.find(identity.turn_id)->second;
+        if (identity.position >= record.turn.messages->size())
+            return {{TableCode::schema, "missing control continuity source"}};
+        auto const& source = (*record.turn.messages)[identity.position];
+        bool opaque = source.replay && source.replay->payload.contains("_pal_compaction");
+        bool standalone = opaque;
+        if (!opaque) {
+            if (cut.whole > current_.records.size())
+                return {{TableCode::invalid, "control cut outside history"}};
+            auto included = prefix_contains_turn(identity.turn_id, cut);
+            if (!included.outcome)
+                return {included.outcome};
+            standalone = included.seen;
+        }
+        if (!cache.series || !cache.series.size() || cache.series.size() != cache.record_count)
+            return {{TableCode::schema, "missing control selection head"}};
+        auto head = cache.seed_head ? cache.seed_head : cache.series.local(0);
+        auto header = [](ir::Message const& value) {
+            return value.role == ir::Role::system || value.role == ir::Role::developer;
+        };
+        if (standalone && identity.position == 0 && record.turn.messages->size() == 1 &&
+            (head->empty() || !header(head->front()))) {
+            auto seed = project_request_seed(identity.turn_id, {identity.token}, std::move(head),
+                                             std::move(project));
+            if (!seed.wire.outcome)
+                return {seed.wire.outcome};
+            if (!seed.raw || !seed.wire.messages || seed.wire.ids.size() != 1)
+                return {{TableCode::schema, "invalid control continuity receipt"}};
+            return {{},
+                    control.handoff || seed.wire.facts.native_window,
+                    control.unbound_opaque,
+                    std::move(seed)};
+        }
+        auto projected = project(source);
+        if (auto* error = std::get_if<TableOutcome>(&projected))
+            return {*error};
+        auto adjusted = std::get<ir::Message>(std::move(projected));
+        std::string anchor;
+        if (!standalone) {
+            if (auto found = record.turn.metadata.find("continuity_anchor");
+                found != record.turn.metadata.end() && !found->is_null()) {
+                if (!found->is_string())
+                    return {{TableCode::unsupported, "noncanonical control continuity anchor"}};
+                anchor = found->get<std::string>();
+            }
+        }
+        // The legacy missing-anchor choice is computed against the immutable
+        // visible history. It is not persisted by this read-only query.
+        struct Location {
+            std::size_t batch, message, offset;
+        };
+        std::optional<Location> first_history, first_user, explicit_anchor;
+        std::size_t offset = 0;
+        for (std::size_t i = 0; i < cache.series.size(); ++i) {
+            auto const& batch = cache.series.local(i);
+            for (std::size_t j = 0; j < batch->size(); ++j, ++offset) {
+                auto const& value = (*batch)[j];
+                if (!first_history && !header(value))
+                    first_history = Location{i, j, offset};
+                if (!first_user && value.role == ir::Role::user &&
+                    value.semantic_kind != "pal_prompt_context" &&
+                    value.semantic_kind != "runtime_context_summary")
+                    first_user = Location{i, j, offset};
+                if (!anchor.empty() && value.message_id == anchor) {
+                    if (explicit_anchor)
+                        return {{TableCode::unsupported, "ambiguous control continuity anchor"}};
+                    explicit_anchor = Location{i, j, offset};
+                }
+            }
+        }
+        if (offset != cache.control_count)
+            return {{TableCode::schema, "control selection extent changed"}};
+        auto target = standalone       ? std::optional<Location>{}
+                      : anchor.empty() ? first_user
+                                       : explicit_anchor;
+        bool inserted = !target;
+        auto location = target ? *target
+                               : first_history.value_or(Location{
+                                     cache.series.size() - 1,
+                                     cache.series.local(cache.series.size() - 1)->size(), offset});
+        auto const& key = cache.control_keys[location.batch];
+        auto found = current_.index.find(key.id);
+        if (found == current_.index.end() || found->second->token != key.token)
+            return {{TableCode::stale, "adjusted closed record changed"}};
+        auto actual = found->second;
+        auto original = project_settled(key.id, {key.token}, scope);
+        if (!original.outcome)
+            return {original.outcome};
+        if (original.messages != cache.series.local(location.batch))
+            return {{TableCode::stale, "adjusted control batch changed"}};
+        if (!inserted) {
+            auto const& selected = (*original.messages)[location.message];
+            std::optional<ir::Message> raw;
+            for (auto const& value : *actual->turn.messages)
+                if (value.message_id == selected.message_id) {
+                    if (raw)
+                        return {
+                            {TableCode::unsupported, "ambiguous raw control continuity anchor"}};
+                    raw = value;
+                }
+            if (!raw || raw->role != ir::Role::user || raw->replay ||
+                raw->semantic_kind == "pal_prompt_context" ||
+                raw->semantic_kind == "runtime_context_summary" || adjusted.parts.size() != 1)
+                return {{TableCode::unsupported, "control continuity requires a user anchor"}};
+            auto* prior = std::get_if<std::string>(&raw->owner.conversation.continuity_id);
+            if (prior && *prior == identity.source_id) {
+                cache.control_cut = cut;
+                cache.control_adjustment =
+                    TableControlProjection{{}, control.handoff, control.unbound_opaque};
+                return *cache.control_adjustment;
+            }
+            if (raw->owner.conversation.continuity_id.index() != 0)
+                return {{TableCode::unsupported, "foreign control continuity anchor"}};
+            raw->parts.insert(raw->parts.begin(), std::move(adjusted.parts.front()));
+            raw->owner.conversation.continuity_id = identity.source_id;
+            raw->owner.legacy_continuity_record.reset();
+            raw->controls.cache_boundary = ir::CacheBoundary::continuity_start;
+            raw->prompt_region = ir::Region::settled_history;
+            adjusted = std::move(*raw);
+        }
+        ProjectionFacts added;
+        auto wire = wire_projection(adjusted, ir::Region::settled_history, added, false,
+                                    artifact_projection_);
+        if (auto* error = std::get_if<TableOutcome>(&wire))
+            return {*error};
+        auto raw_pin = ir::NativeValues::seal_messages({std::move(adjusted)});
+        if (auto* error = std::get_if<ir::Error>(&raw_pin))
+            return {table_error(*error)};
+        auto raw = std::get<ir::MessageBatch>(std::move(raw_pin));
+        // Only the touched batch is re-sealed. The series retains every
+        // other batch's original owner and provider-facing bytes.
+        std::vector<ir::Message> messages;
+        messages.reserve(original.messages->size() + static_cast<std::size_t>(inserted));
+        for (std::size_t i = 0; i < original.messages->size(); ++i)
+            messages.push_back((*original.messages)[i]);
+        if (inserted) {
+            messages.insert(messages.begin() + static_cast<std::ptrdiff_t>(location.message),
+                            std::move(std::get<ir::Message>(wire)));
+            original.ids.insert(original.ids.begin() +
+                                    static_cast<std::ptrdiff_t>(location.message),
+                                raw->front().message_id);
+        } else
+            messages[location.message] = std::move(std::get<ir::Message>(wire));
+        auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+        if (auto* error = std::get_if<ir::Error>(&sealed))
+            return {table_error(*error)};
+        original.messages = std::get<ir::MessageBatch>(std::move(sealed));
+        original.facts.merge(added);
+        std::vector<ir::MessageBatch> batches;
+        batches.reserve(cache.series.size());
+        for (std::size_t i = 0; i < cache.series.size(); ++i)
+            batches.push_back(i == location.batch ? original.messages : cache.series.local(i));
+        auto series = ir::BatchSeries::seal(std::move(batches));
+        if (!series || (inserted && offset == std::numeric_limits<std::size_t>::max()))
+            return {{TableCode::limit, "control adjustment extent overflow"}};
+        auto facts = cache.control_facts;
+        facts.merge(added);
+        TableControlAdjustment adjustment{
+            location.batch,   location.offset,
+            inserted,         std::move(original),
+            std::move(raw),   std::move(*series),
+            std::move(facts), offset + static_cast<std::size_t>(inserted)};
+        cache.control_cut = cut;
+        cache.control_adjustment = TableControlProjection{{},
+                                                          control.handoff || added.native_window,
+                                                          control.unbound_opaque,
+                                                          {},
+                                                          std::move(adjustment)};
+        return *cache.control_adjustment;
+    }
+    template <class Project>
+    [[nodiscard]] TableControlProjection
+    control_projection(TableNumber token, SubmissionPosition cut, Project project) {
+        return closed_continuity_projection(token, cut, ClosedContinuityView::idle_control,
+                                            std::move(project));
+    }
+    template <class Project>
+    [[nodiscard]] TableControlProjection
+    borrowed_continuity_projection(TableNumber token, SubmissionPosition cut, Project project) {
+        return closed_continuity_projection(token, cut, ClosedContinuityView::borrowed_ordinary,
+                                            std::move(project));
     }
     [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
         if (!on_owner())
@@ -2570,9 +4004,9 @@ class TurnTable final {
                 return TableOutcome{TableCode::schema, "frozen span contains open protocol"};
             FrozenTurnSpan frozen{it->turn.id, pin_span(*it, 0, end), {}};
             if (borrowed)
-                frozen.header.emplace(it->turn.state,
-                                      it->draft ? it->draft->revision : it->turn.revision,
-                                      it->turn.metadata, live_view ? it->token : 0);
+                frozen.header.emplace(
+                    it->turn.state, it->draft ? it->draft->revision : it->turn.revision,
+                    it->turn.metadata, live_view ? it->token : 0, it->turn.conversation);
             proof.turns.push_back(std::move(frozen));
         }
         return proof;
@@ -2592,7 +4026,9 @@ class TurnTable final {
         for (auto it = position_at(cut.whole); it != current_.records.end(); ++it) {
             auto end = visible_extent(*it);
             if (begin < end)
-                if (auto status = visit(it->turn.metadata, pin_span(*it, begin, end)); !status)
+                if (auto status =
+                        visit(it->turn.metadata, pin_span(*it, begin, end), it->turn.state);
+                    !status)
                     return status;
             begin = 0;
         }
@@ -2631,6 +4067,43 @@ class TurnTable final {
                 {std::make_shared<FrozenSpanProof const>(
                      std::move(std::get<FrozenSpanProof>(captured))),
                  owner_, std::move(stamp)}};
+    }
+    // Native-only compact captures rely on the exact sealed range proof and
+    // the cut owner's value, not the compatibility digest of JSON spellings.
+    // The same validate_frozen_span and publication fence consume this pin.
+    [[nodiscard]] TableFrozenSource capture_owned_compact_source(OwnerStamp stamp) const {
+        if (stamp.incarnation.empty() || stamp.cut_id.empty())
+            return {{TableCode::invalid, "compact cut identity missing"}};
+        const auto key = "native-cut:" + stamp.incarnation + ":" +
+                         std::to_string(stamp.generation) + ":" + std::to_string(stamp.revision) +
+                         ":" + stamp.cut_id;
+        BorrowedTurnTokens detached;
+        auto captured = freeze_prefix({stamp.whole, stamp.intra}, key, &detached);
+        if (auto* failure = std::get_if<TableOutcome>(&captured))
+            return {*failure};
+        auto proof = std::get<FrozenSpanProof>(std::move(captured));
+        auto& references = proof.compact_reference_messages.emplace();
+        bool summary_only = true;
+        for (std::size_t position = 0; position < proof.turns.size(); ++position) {
+            auto const& turn = proof.turns[position];
+            if (!turn.messages.size())
+                summary_only = false;
+            for (std::size_t i = 0; i < turn.messages.size(); ++i) {
+                auto const& message = turn.messages.at(i);
+                if (message.semantic_kind != "runtime_context_summary")
+                    summary_only = false;
+                if (message.metadata.contains("result_snapshots") ||
+                    message.metadata.contains("_pal_result_state") ||
+                    std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
+                        auto* result = std::get_if<ir::ToolResult>(&part);
+                        return result && !result->snapshot_refs.empty();
+                    }))
+                    references.push_back({position, i});
+            }
+        }
+        return {{},
+                {std::make_shared<FrozenSpanProof const>(std::move(proof)), owner_, key},
+                summary_only};
     }
     [[nodiscard]] TableMixedSource capture_mixed_source(SubmissionPosition cut, std::string suffix,
                                                         BorrowedTurnTokens const& borrowed,
@@ -2737,6 +4210,29 @@ class TurnTable final {
         }
         return {{}, true};
     }
+    [[nodiscard]] TableSuccess validate_owned_compact_span(FrozenSpanPin pin,
+                                                           OwnerStamp stamp) const {
+        auto key = "native-cut:" + stamp.incarnation + ":" + std::to_string(stamp.generation) +
+                   ":" + std::to_string(stamp.revision) + ":" + stamp.cut_id;
+        auto matched = validate_frozen_span(pin, {stamp.whole, stamp.intra}, key);
+        if (!matched.outcome || !matched.seen)
+            return matched;
+        auto it = current_.records.cbegin();
+        for (auto const& frozen : pin.value->turns) {
+            // Archive visibility and compact exclusions are sourced from the
+            // record header as well as the sealed semantic messages.
+            auto revision = it->draft ? it->draft->revision : it->turn.revision;
+            if (!frozen.header || frozen.header->borrowed_token ||
+                frozen.header->state != it->turn.state || frozen.header->revision != revision ||
+                !submission_detail::frozen_json_equal(frozen.header->metadata, it->turn.metadata) ||
+                !submission_detail::turn_conversation_equal(frozen.header->conversation,
+                                                            it->turn.conversation,
+                                                            submission_detail::frozen_json_equal))
+                return {{}, false};
+            ++it;
+        }
+        return matched;
+    }
     [[nodiscard]] TableBoundaryRead read_boundary(std::string const& id, TableNumber token,
                                                   TableNumber count, bool prefix) const {
         auto key = lookup(id);
@@ -2779,7 +4275,208 @@ class TurnTable final {
         if (auto* e = std::get_if<TableOutcome>(&batch))
             return {*e, {}};
         return encode_turn(Turn{record.turn.id, record.turn.state, record.draft->revision,
-                                record.turn.metadata, std::move(std::get<MessageSeries>(batch))});
+                                record.turn.metadata, std::move(std::get<MessageSeries>(batch)),
+                                record.turn.conversation});
+    }
+    [[nodiscard]] TableCutExtent restored_cut_extent(TableNumber position,
+                                                     bool include_boundary) const {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        auto total = current_.records.size();
+        if (!include_boundary || position.value >= total)
+            return {{}, total, 0};
+        auto record = current_.records.begin();
+        std::advance(record, static_cast<std::ptrdiff_t>(position.value));
+        return {{}, total, visible_extent(*record)};
+    }
+    // Compare the old frozen prefix with the already prepared native
+    // records, using the legacy payload equality contract. This is a cold
+    // read: the caller sends the saved records once and receives scalar
+    // cut facts. No restored message or table state escapes the owner.
+  private:
+    // A synchronous, non-escaping view of either the current table or its
+    // detached candidate; no borrow survives the receipt.
+    using RestoredInputs = std::variant<TurnInputs, ir::Json>;
+    [[nodiscard]] static std::size_t restored_count(RestoredInputs const& input) {
+        if (auto* texts = std::get_if<TurnInputs>(&input))
+            return texts->payloads.size();
+        return std::get<ir::Json>(input).size();
+    }
+    [[nodiscard]] static ir::Result<ir::Json> restored_record(RestoredInputs const& input,
+                                                              std::size_t index) {
+        if (auto* texts = std::get_if<TurnInputs>(&input))
+            return ir::parse_json(texts->payloads[index]);
+        return std::get<ir::Json>(input)[index];
+    }
+    [[nodiscard]] TableRestoreComparison compare_restored_data(Data const& data,
+                                                               RestoredInputs const& original,
+                                                               TableNumber whole, TableNumber intra,
+                                                               bool full_inventory) const {
+        auto total = data.records.size();
+        if (whole.value > total || (intra.value && whole.value == total))
+            return {{TableCode::invalid, "restored cut exceeds history"}};
+        auto frozen_count = whole.value + bool(intra.value);
+        if (restored_count(original) != (full_inventory ? total : frozen_count))
+            return {{TableCode::invalid, "restored source extent changed"}};
+        TableRestoreComparison result{{}, intra.value, false};
+        auto record = data.records.begin();
+        for (std::size_t position = 0; position < frozen_count; ++position, ++record) {
+            auto parsed = restored_record(original, position);
+            if (auto* error = std::get_if<ir::Error>(&parsed))
+                return {table_error(*error)};
+            auto saved = std::get<ir::Json>(std::move(parsed));
+            auto id = saved.find("turn_id"), messages = saved.find("messages");
+            if (id == saved.end() || !id->is_string() || *id != record->turn.id ||
+                messages == saved.end() || !messages->is_array())
+                return {{TableCode::schema, "restored source record identity changed"}};
+            auto frozen = position < whole.value ? messages->size() : intra.value;
+            if (frozen > messages->size())
+                return {{TableCode::invalid, "restored source cut exceeds messages"}};
+            std::set<std::string, std::less<>> ids;
+            for (std::size_t i = 0; i < frozen; ++i) {
+                auto identity = (*messages)[i].find("message_id");
+                if (identity == (*messages)[i].end() || !identity->is_string())
+                    return {{TableCode::schema, "restored source message identity missing"}};
+                ids.emplace(identity->get<std::string>());
+            }
+            std::size_t selected = 0;
+            for (std::size_t i = 0; i < visible_extent(*record); ++i) {
+                auto const& message = visible_at(*record, i);
+                if (!ids.contains(message.message_id))
+                    continue;
+                if (selected < frozen) {
+                    auto encoded = ir::encode_message(message);
+                    if (auto* error = std::get_if<ir::Error>(&encoded))
+                        return {table_error(*error)};
+                    if (!submission_detail::json_equal(std::get<ir::Json>(encoded),
+                                                       (*messages)[selected]))
+                        result.changed_left = true;
+                }
+                ++selected;
+            }
+            if (selected != frozen)
+                result.changed_left = true;
+            if (position == whole.value)
+                result.intra = selected;
+        }
+        return result;
+    }
+    // Produce the complete detached owner stamp before the caller installs
+    // any restored state. Generation exhaustion or identity creation failure
+    // cannot leave a partially installed root.
+    [[nodiscard]] TableRestoreStamp prepare_restored_stamp_data(Data const& data,
+                                                                RestoredInputs const& original,
+                                                                OwnerStamp stamp,
+                                                                bool full_inventory) const {
+        auto identity = [](std::string_view value) {
+            return value.find_first_not_of(" \t\r\n\v\f") != value.npos &&
+                   value.find('\0') == value.npos && ir::valid_utf8(value);
+        };
+        if (!identity(stamp.incarnation) || !identity(stamp.cut_id))
+            return {{TableCode::schema, "invalid restored owner identity"}};
+        auto compared =
+            compare_restored_data(data, original, {stamp.whole}, {stamp.intra}, full_inventory);
+        if (!compared.outcome)
+            return {compared.outcome};
+        stamp.intra = compared.intra;
+        if (compared.changed_left) {
+            if (stamp.generation == std::numeric_limits<std::uint64_t>::max() ||
+                stamp.revision == std::numeric_limits<std::uint64_t>::max())
+                return {{TableCode::exhausted, "restored owner generation exhausted"}};
+            auto generated = closure_identity();
+            if (std::holds_alternative<TableOutcome>(generated))
+                return {{TableCode::invalid, "recovery identity generation failed"}};
+            auto id = std::get<std::string>(std::move(generated));
+            std::erase(id, '-');
+            stamp.cut_id = "recovery-" + id;
+            ++stamp.generation;
+            ++stamp.revision;
+        }
+        return {{}, std::move(stamp)};
+    }
+    // Cold legacy root import; normalized string representations from the
+    // compatibility edge are values only. Shape, extent and generation
+    // decisions belong to the same native owner as the prepared stamp.
+    [[nodiscard]] TableRestoreStamp prepare_restored_root_value(Data const& data,
+                                                                RestoredInputs const& original,
+                                                                ir::Json root,
+                                                                bool full_inventory) const {
+        auto invalid = [](std::string_view reason) -> TableRestoreStamp {
+            return {{TableCode::schema, reason}};
+        };
+        if (!root.is_object())
+            return invalid("memory runtime snapshot history_root is invalid");
+        for (auto const& item : root.items())
+            if (item.key() != "incarnation" && item.key() != "left_generation" &&
+                item.key() != "cut" && item.key() != "abandoned_run")
+                return invalid("memory runtime snapshot history_root has unknown fields");
+        auto incarnation = root.find("incarnation"), cut = root.find("cut");
+        if (incarnation == root.end() || !incarnation->is_string() ||
+            incarnation->get_ref<std::string const&>().empty())
+            return invalid("memory runtime snapshot history_root has no incarnation");
+        if (cut == root.end() || !cut->is_object())
+            return invalid("memory runtime snapshot history_root has no cut");
+        for (auto const& item : cut->items())
+            if (item.key() != "turn_count" && item.key() != "intra_messages" &&
+                item.key() != "revision" && item.key() != "cut_id")
+                return invalid("memory runtime snapshot history_root cut has unknown fields");
+        auto natural = [](ir::Json const& object, char const* key) -> std::optional<std::uint64_t> {
+            auto value = object.find(key);
+            if (value == object.end() || !value->is_number_integer())
+                return {};
+            if (!value->is_number_unsigned() && value->get<std::int64_t>() < 0)
+                return {};
+            return value->get<std::uint64_t>();
+        };
+        auto generation = natural(root, "left_generation");
+        auto whole = natural(*cut, "turn_count"), intra = natural(*cut, "intra_messages"),
+             revision = natural(*cut, "revision");
+        auto cut_id = cut->find("cut_id");
+        if (!generation)
+            return invalid("memory runtime snapshot history_root left_generation is invalid");
+        if (!whole || !intra || !revision)
+            return invalid("memory runtime snapshot history_root cut counters are invalid");
+        if (cut_id == cut->end() || !cut_id->is_string() ||
+            cut_id->get_ref<std::string const&>().empty())
+            return invalid("memory runtime snapshot history_root cut has no cut_id");
+        if (auto abandoned = root.find("abandoned_run");
+            abandoned != root.end() && !abandoned->is_null()) {
+            if (!abandoned->is_object())
+                return invalid("memory runtime snapshot history_root abandoned_run is invalid");
+            auto run_id = abandoned->find("run_id");
+            if (run_id == abandoned->end() || !run_id->is_string() ||
+                run_id->get_ref<std::string const&>().empty())
+                return invalid("memory runtime snapshot history_root abandoned_run is invalid");
+        }
+        return prepare_restored_stamp_data(data, original,
+                                           {incarnation->get<std::string>(),
+                                            cut_id->get<std::string>(), *whole, *intra, *revision,
+                                            *generation},
+                                           full_inventory);
+    }
+
+  public:
+    [[nodiscard]] TableRestoreComparison
+    compare_restored_cut(TurnInputs original, TableNumber whole, TableNumber intra) const {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        return compare_restored_data(current_, std::move(original), whole, intra, false);
+    }
+    [[nodiscard]] TableRestoreStamp prepare_restored_stamp(TurnInputs original,
+                                                           OwnerStamp stamp) const {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        return prepare_restored_stamp_data(current_, std::move(original), std::move(stamp), false);
+    }
+    [[nodiscard]] TableRestoreStamp prepare_restored_root(TurnInputs original,
+                                                          std::string payload) const {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        auto parsed = ir::parse_json(payload);
+        if (auto* error = std::get_if<ir::Error>(&parsed))
+            return {table_error(*error)};
+        return prepare_restored_root_value(current_, std::move(original),
+                                           std::get<ir::Json>(std::move(parsed)), false);
     }
     // The table owner exclusively refreshes derived reference caches. Only
     // detached values survive this call; no borrowed record crosses the lane.
@@ -2795,10 +4492,28 @@ class TurnTable final {
                     return {{TableCode::invalid, "invalid checkpoint cursor"}};
         }
         auto current = index();
-        auto changed = ir::Json::array(), refs = ir::Json::array();
+        std::vector<bool> changes;
+        changes.reserve(current.keys.size());
+        std::size_t changed_count = 0;
+        for (auto const& key : current.keys) {
+            auto previous = old.find(key.id);
+            bool modified = previous == old.end() || previous->second != key.token;
+            changes.push_back(modified);
+            changed_count += modified;
+        }
+        // A different table identity starts a new full capture. A same-table
+        // delta retains its exact base and only emits the modified rows.
+        CheckpointCursor cursor{table_id_, std::move(current.keys)};
+        CheckpointBufferSink packed(max_checkpoint_capture_bytes);
+        if (!packed.begin(cursor, prior, changed_count))
+            return {{packed.exceeded() || changed_count > std::numeric_limits<std::uint32_t>::max()
+                         ? TableCode::limit
+                         : TableCode::invalid,
+                     "checkpoint envelope refused"}};
+        auto refs = ir::Json::array();
+        std::size_t position = 0;
         for (auto& record : current_.records) {
-            auto previous = old.find(record.turn.id);
-            bool modified = previous == old.end() || previous->second != record.token;
+            bool modified = changes[position++];
             if (modified || record.refs_token != record.token) {
                 EncodedTurn encoded;
                 if (record.draft) {
@@ -2807,7 +4522,8 @@ class TurnTable final {
                         return {*err};
                     encoded = encode_turn_value(Turn{record.turn.id, record.turn.state,
                                                      record.draft->revision, record.turn.metadata,
-                                                     std::move(std::get<MessageSeries>(batch))});
+                                                     std::move(std::get<MessageSeries>(batch)),
+                                                     record.turn.conversation});
                 } else
                     encoded = encode_turn_value(record.turn);
                 if (auto* err = std::get_if<TableOutcome>(&encoded))
@@ -2820,26 +4536,317 @@ class TurnTable final {
                     record.references = std::move(std::get<ir::Json>(references));
                     record.refs_token = record.token;
                 }
-                if (modified)
-                    changed.push_back(std::move(value));
+                if (modified && !packed.append(value))
+                    return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
             }
             for (auto const& reference : record.references)
                 refs.push_back(reference);
         }
-        // A mismatched table identity explicitly starts a full capture, including
-        // after restore/reset. Same-table partial captures carry the exact base.
-        ir::Json payload = {
-            {"table", table_id_},
-            {"prior_table", prior.table == table_id_ ? table_id_ : 0},
-            {"prior", prior.table == table_id_ ? checkpoint_keys(prior.keys) : ir::Json::array()},
-            {"keys", checkpoint_keys(current.keys)},
-            {"changed", std::move(changed)}};
-        auto packed = ir::Json::to_msgpack(payload);
         auto references = refs.dump();
-        constexpr std::size_t max_capture_bytes = 256ull * 1024 * 1024;
-        if (packed.size() > max_capture_bytes || references.size() > max_capture_bytes)
+        if (references.size() > max_checkpoint_capture_bytes)
             return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
-        return {{}, {table_id_, std::move(current.keys)}, std::move(packed), std::move(references)};
+        return {{}, std::move(cursor), packed.finish(), std::move(references)};
+    }
+    // Both detached views are captured in one native owner call. No caller
+    // reconstitutes a history IR or observes a later turn between the views.
+    // Shared full projection for detached diagnostic rows and reset staging.
+    // Index-only reconciliation still never creates a body.
+    [[nodiscard]] std::variant<ArchiveProjection, TableOutcome> project_complete_archive() {
+        ArchiveProjection projection;
+        projection.compact_ids.emplace();
+        for (auto& record : current_.records) {
+            auto visible = visible_series(record);
+            if (auto* error = std::get_if<TableOutcome>(&visible))
+                return *error;
+            auto series = std::move(std::get<MessageSeries>(visible));
+            auto extent = series->size();
+            auto outcome =
+                project_archive_turn(projection, record.turn.id, record.turn.conversation,
+                                     {std::move(series), 0, extent, {}});
+            if (!outcome)
+                return outcome;
+        }
+        auto finalized = projection.finalize();
+        if (!finalized)
+            return finalized;
+        return projection;
+    }
+    [[nodiscard]] ResetRecoveryProof capture_reset_recovery() {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign turn owner"}};
+        if (!table_id_)
+            return {{TableCode::exhausted, "history table identity exhausted"}};
+        auto current = index();
+        ResetRecoveryProof proof{{}, {table_id_, std::move(current.keys)}};
+        auto count = proof.cursor.keys.size();
+        if (count > std::numeric_limits<std::uint32_t>::max())
+            return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+        auto header = checkpoint_packed_size(
+            checkpoint_payload(proof.cursor, {}, ir::Json::array()), max_checkpoint_capture_bytes);
+        // Empty changed array already contributed its one-byte marker. Account
+        // only for the array header growth at the actual number of turn rows.
+        std::size_t additional = count <= 15 ? 0 : count <= 65535 ? 2 : 4;
+        if (!header || additional > max_checkpoint_capture_bytes - *header)
+            return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+        proof.packed_size = *header + additional;
+        proof.turns.reserve(count);
+        auto refs = ir::Json::array();
+        for (auto& record : current_.records) {
+            auto visible = visible_series(record);
+            if (auto* error = std::get_if<TableOutcome>(&visible))
+                return {*error};
+            Turn saved{record.turn.id,
+                       record.turn.state,
+                       record.draft ? record.draft->revision : record.turn.revision,
+                       record.turn.metadata,
+                       std::move(std::get<MessageSeries>(visible)),
+                       record.turn.conversation};
+            // Validate the same per-record IR as the normal checkpoint. The
+            // encoded temporary dies per row; no whole checkpoint DOM is retained.
+            auto encoded = encode_turn_value(saved);
+            if (auto* error = std::get_if<TableOutcome>(&encoded))
+                return {*error};
+            auto const& row = std::get<ir::Json>(encoded);
+            auto bytes =
+                checkpoint_packed_size(row, max_checkpoint_capture_bytes - proof.packed_size);
+            if (!bytes)
+                return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+            proof.packed_size += *bytes;
+            if (record.refs_token != record.token) {
+                auto references = checkpoint_references(row);
+                if (auto* error = std::get_if<TableOutcome>(&references))
+                    return {*error};
+                record.references = std::move(std::get<ir::Json>(references));
+                record.refs_token = record.token;
+            }
+            for (auto const& reference : record.references)
+                refs.push_back(reference);
+            proof.turns.push_back(std::move(saved));
+        }
+        proof.references = refs.dump();
+        if (proof.references.size() > max_checkpoint_capture_bytes)
+            return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+        return proof;
+    }
+    [[nodiscard]] TableResetArchiveCheckpoint
+    checkpoint_reset_archive(persistence::archive_reference::ResetRequest request) {
+        auto captured = capture_reset_recovery();
+        if (!captured.outcome)
+            return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}};
+        ArchiveProjection projection;
+        projection.compact_ids.emplace();
+        // The archive and recovery pin consume the identical visible series,
+        // including a frozen active draft. No second live-table read is needed.
+        for (auto const& turn : captured.turns) {
+            auto outcome = project_archive_turn(projection, turn.id, turn.conversation,
+                                                {turn.messages, 0, turn.messages->size(), {}});
+            if (!outcome)
+                return {std::move(captured), outcome};
+        }
+        auto finalized = projection.finalize();
+        if (!finalized)
+            return {std::move(captured), finalized};
+        auto prepared = persistence::archive_reference::prepare_reset(std::move(request),
+                                                                      std::move(projection.rows));
+        using Code = persistence::archive_reference::Code;
+        if (prepared.code == Code::ok)
+            return {std::move(captured), {}, std::move(prepared.batch), {}};
+        if (prepared.code == Code::legacy_comparison)
+            return {std::move(captured), {}, {}, std::move(prepared.legacy_rows)};
+        return {std::move(captured),
+                {prepared.code == Code::limit ? TableCode::limit : TableCode::schema,
+                 "reset archive preparation refused"}};
+    }
+
+  private:
+    struct ArchiveMembershipProjection {
+        ArchiveProjection value;
+        std::size_t projected, reused;
+    };
+    [[nodiscard]] std::variant<ArchiveMembershipProjection, TableOutcome>
+    collect_archive_membership() {
+        ArchiveProjection projection;
+        projection.compact_ids.emplace();
+        projection.identities_only = true;
+        std::size_t projected = 0, reused = 0;
+        for (auto& record : current_.records) {
+            if (!record.archive_index || record.archive_index->token != record.token) {
+                auto visible = visible_series(record);
+                if (auto* error = std::get_if<TableOutcome>(&visible))
+                    return *error;
+                auto series = std::move(std::get<MessageSeries>(visible));
+                auto extent = series->size();
+                ArchiveProjection one;
+                one.identities_only = true;
+                one.compact_ids.emplace();
+                auto outcome = project_archive_turn(one, record.turn.id, record.turn.conversation,
+                                                    {std::move(series), 0, extent, {}});
+                if (!outcome)
+                    return outcome;
+                record.archive_index = std::make_unique<ArchiveRecordIndex>(
+                    ArchiveRecordIndex{record.token,
+                                       std::move(one.identities),
+                                       {one.compact_ids->begin(), one.compact_ids->end()}});
+                ++projected;
+            } else
+                ++reused;
+            // Global first-occurrence order is recomposed from record facts.
+            // The record owner retains the small immutable derived cache.
+            for (auto const& item : record.archive_index->identities)
+                projection.emit_identity(item.id, item.timestamp);
+            projection.compact_ids->insert(record.archive_index->compact_ids.begin(),
+                                           record.archive_index->compact_ids.end());
+        }
+
+        return ArchiveMembershipProjection{std::move(projection), projected, reused};
+    }
+
+  public:
+    // One exact whole active record may remain outside the frozen L.
+    // It must be the sole right tail, with no unpublished assistant draft.
+    // This is a value guard; the caller still owns its logical turn.
+    [[nodiscard]] TableOutcome validate_active_tail(TurnKey target) const {
+        auto key = lookup(target.id);
+        if (!key.outcome)
+            return key.outcome;
+        auto active = is_active(target.id);
+        if (!active.outcome)
+            return active.outcome;
+        auto draft = open_round(target.id);
+        if (!draft.outcome)
+            return draft.outcome;
+        if (!target.token || key.token.value != target.token || !active.seen || draft.token.value)
+            return {TableCode::stale, "compact active tail changed or has an open round"};
+        return {};
+    }
+    [[nodiscard]] TableOutcome
+    validate_owned_compact_boundary(OwnerStamp stamp, std::optional<TurnKey> active = {}) const {
+        if (!stamp.whole || stamp.intra)
+            return {TableCode::invalid, "compact requires nonempty closed left"};
+        auto extent = restored_cut_extent({stamp.whole}, false);
+        auto closed = promotable({0, 0}, false);
+        if (!extent.outcome)
+            return extent.outcome;
+        if (!closed.outcome)
+            return closed.outcome;
+        if (stamp.whole > extent.total || closed.position.intra)
+            return {TableCode::stale, "compact cut changed"};
+        if (!active)
+            return closed.position.whole == extent.total
+                       ? TableOutcome{}
+                       : TableOutcome{TableCode::stale, "compact requires idle closed history"};
+        if (stamp.whole != closed.position.whole || extent.total - stamp.whole != 1)
+            return {TableCode::stale, "compact requires exactly one active right record"};
+        return validate_active_tail(std::move(*active));
+    }
+    [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const& observed,
+                                                            std::optional<TurnKey> active = {}) {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign archive membership owner"}};
+        if (!observed.table || observed.table != table_id_)
+            return {{TableCode::stale, "foreign archive checkpoint table"}};
+        auto keys = index();
+        if (!keys.outcome)
+            return {keys.outcome};
+        if (keys.keys != observed.keys)
+            return {{TableCode::stale, "archive membership differs from checkpoint"}};
+        auto closed = promotable({0, 0}, false);
+        if (!closed.outcome)
+            return {closed.outcome};
+        if (active) {
+            if (closed.position.intra || keys.keys.empty() ||
+                closed.position.whole != keys.keys.size() - 1 || keys.keys.back() != *active)
+                return {
+                    {TableCode::stale, "archive membership active tail differs from checkpoint"}};
+            if (auto valid = validate_active_tail(std::move(*active)); !valid)
+                return {valid};
+        } else if (closed.position.whole != keys.keys.size() || closed.position.intra)
+            return {{TableCode::unsupported, "archive membership requires closed records"}};
+        auto projected = collect_archive_membership();
+        if (auto* error = std::get_if<TableOutcome>(&projected))
+            return {*error};
+        auto value = std::get<ArchiveMembershipProjection>(std::move(projected));
+        TableArchiveMembership result;
+        result.live.reserve(value.value.identities.size());
+        for (auto& item : value.value.identities)
+            result.live.push_back(std::move(item.id));
+        result.compact_ids.assign(value.value.compact_ids->begin(), value.value.compact_ids->end());
+        return result;
+    }
+    [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior,
+                                                            bool identities_only) {
+        auto captured = checkpoint(std::move(prior));
+        if (!captured.outcome)
+            return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
+        if (!identities_only) {
+            auto projected = project_complete_archive();
+            if (auto* error = std::get_if<TableOutcome>(&projected))
+                return {std::move(captured), *error, {}};
+            auto projection = std::move(std::get<ArchiveProjection>(projected));
+            auto encoded = projection.rows.dump();
+            if (encoded.size() > 256ull * 1024 * 1024)
+                return {std::move(captured),
+                        {TableCode::limit, "archive capture exceeds transfer bound"},
+                        {}};
+            return {std::move(captured),
+                    {},
+                    std::move(encoded),
+                    {projection.compact_ids->begin(), projection.compact_ids->end()}};
+        }
+        if (merged_archive_index_) {
+            if (merged_archive_index_->keys == captured.cursor.keys) {
+                auto reused = captured.cursor.keys.size();
+                return {std::move(captured),
+                        {},
+                        {},
+                        merged_archive_index_->compact_ids,
+                        merged_archive_index_->encoded,
+                        0,
+                        reused,
+                        true};
+            }
+            // A changed order or record revision never publishes the former merge.
+            merged_archive_index_.reset();
+        }
+        auto collected = collect_archive_membership();
+        if (auto* error = std::get_if<TableOutcome>(&collected))
+            return {std::move(captured), *error, {}};
+        auto facts = std::get<ArchiveMembershipProjection>(std::move(collected));
+        auto& projection = facts.value;
+        auto projected = facts.projected, reused = facts.reused;
+        auto indices = ir::Json::array();
+        indices.get_ref<ir::Json::array_t&>().reserve(projection.identities.size());
+        for (auto& item : projection.identities)
+            indices.push_back(ir::Json::array({std::move(item.id), std::move(item.timestamp)}));
+        auto encoded = indices.dump();
+        if (encoded.size() > 256ull * 1024 * 1024)
+            return {std::move(captured),
+                    {TableCode::limit, "archive capture exceeds transfer bound"},
+                    {}};
+        std::vector<std::string> compact_ids{projection.compact_ids->begin(),
+                                             projection.compact_ids->end()};
+        // Cap the extra detached cache, including key/ID storage. Large
+        // indices still produce identical receipts without retention.
+        auto remaining = max_merged_archive_cache_bytes;
+        auto charge = [&](std::size_t bytes) {
+            if (bytes > remaining)
+                return false;
+            remaining -= bytes;
+            return true;
+        };
+        auto fits = charge(sizeof(MergedArchiveIndex)) && charge(encoded.size());
+        for (auto const& key : captured.cursor.keys)
+            if (fits)
+                fits = charge(sizeof(TurnKey)) && charge(key.id.size());
+        for (auto const& id : compact_ids)
+            if (fits)
+                fits = charge(sizeof(std::string)) && charge(id.size());
+        if (fits)
+            merged_archive_index_.emplace(
+                MergedArchiveIndex{captured.cursor.keys, encoded, compact_ids});
+
+        return {std::move(captured), {},        {},     std::move(compact_ids),
+                std::move(encoded),  projected, reused, false};
     }
     [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin,
                                                      SubmissionPosition floor) const {
@@ -2926,6 +4933,7 @@ class TurnTable final {
                 RoundWire{draft->base_token, draft->revision, draft->prefix_count,
                           draft->message.message_id, std::get<ir::Json>(encoded).dump()}};
     }
+    template <bool owned_stamp = false>
     [[nodiscard]] TableLookup stream_assistant(std::string const& id, std::string_view payload) {
         auto key = lookup(id);
         if (!key.outcome)
@@ -2941,6 +4949,14 @@ class TurnTable final {
         if (auto* e = std::get_if<ir::Error>(&decoded))
             return {table_error(*e), {}};
         auto message = std::move(std::get<ir::Message>(decoded));
+        if constexpr (owned_stamp) {
+            auto stamp =
+                conversation_stamp(id, message.message_id, message.owner.conversation.timestamp);
+            if (!stamp.outcome)
+                return {stamp.outcome, {}};
+            if (stamp.payload)
+                message.owner.conversation.timestamp = std::move(*stamp.payload);
+        }
         return accept_fragment(record, std::move(message));
     }
     // Native codecs can pass an already validated, sealed one-message value.
@@ -2958,6 +4974,7 @@ class TurnTable final {
             return {{TableCode::schema, "stream requires one sealed message"}, {}};
         return accept_fragment(record, value->front());
     }
+    template <bool owned_stamp = false>
     [[nodiscard]] TableLookup stream_delta(std::string const& id, std::string message_id,
                                            TableNumber sequence, ir::AssistantDeltaRef delta,
                                            std::string timestamp) {
@@ -2971,6 +4988,16 @@ class TurnTable final {
         if (!delta || message_id.find_first_not_of(" \t\n\r\v\f") == message_id.npos ||
             message_id.find('\0') != message_id.npos || !sequence.value)
             return {{TableCode::schema, "invalid assistant delta identity"}, {}};
+        ir::ConversationAnnotation selected;
+        if constexpr (owned_stamp) {
+            auto stamp = conversation_stamp(id, message_id,
+                                            ir::ConversationAnnotation{std::move(timestamp)});
+            if (!stamp.outcome)
+                return {stamp.outcome, {}};
+            if (stamp.payload)
+                selected = std::move(*stamp.payload);
+        } else if (!timestamp.empty())
+            selected = std::move(timestamp);
         auto same = record.draft && record.draft->message.message_id == message_id;
         if (!same) {
             if (sequence.value != 1)
@@ -2980,9 +5007,8 @@ class TurnTable final {
             message.message_id = std::move(message_id);
             message.semantic_kind = "assistant_reply";
             message.state = ir::State::in_progress;
-            message.metadata["committed_items"] = ir::Json::array();
-            if (!timestamp.empty())
-                message.metadata["conversation_timestamp"] = timestamp;
+            message.owner.committed_items = ir::ProviderItemReceipts{};
+            message.owner.conversation.timestamp = selected;
             // An item commitment for a tool cannot be the first fragment.
             if (auto* item = std::get_if<ir::AssistantItemCommit>(&*delta);
                 item && item->tool_call_id)
@@ -3004,10 +5030,8 @@ class TurnTable final {
             return {{TableCode::stale, "assistant delta sequence changed"}, {}};
         if (round.revision == std::numeric_limits<std::uint64_t>::max())
             return {{TableCode::exhausted, "turn revision exhausted"}, {}};
-        auto old_timestamp = round.message.metadata.find("conversation_timestamp");
-        if ((timestamp.empty() && old_timestamp != round.message.metadata.end()) ||
-            (!timestamp.empty() &&
-             (old_timestamp == round.message.metadata.end() || *old_timestamp != timestamp)))
+        auto const& old_timestamp = round.message.owner.conversation.timestamp;
+        if (old_timestamp != selected)
             return {{TableCode::stale, "assistant delta timestamp changed"}, {}};
         if (auto* call = std::get_if<ir::ToolCall>(&*delta);
             call &&
@@ -3028,6 +5052,7 @@ class TurnTable final {
         record.token = next_token_++;
         return {{}, {record.token}};
     }
+    template <bool owned_stamp = false>
     [[nodiscard]] TableLookup stream_response(std::string const& id, ir::ResponseRef response,
                                               bool provisional, std::string timestamp) {
         auto key = lookup(id);
@@ -3048,19 +5073,20 @@ class TurnTable final {
             value.semantic_kind = has_calls ? "assistant_tool_call" : "assistant_reply";
         if (provisional && has_calls)
             value.state = ir::State::in_progress;
-        if (!timestamp.empty())
-            value.metadata["conversation_timestamp"] = std::move(timestamp);
+        if constexpr (owned_stamp) {
+            auto stamp = conversation_stamp(id, value.message_id,
+                                            ir::ConversationAnnotation{std::move(timestamp)});
+            if (!stamp.outcome)
+                return {stamp.outcome, {}};
+            if (stamp.payload)
+                value.owner.conversation.timestamp = std::move(*stamp.payload);
+        } else if (!timestamp.empty())
+            value.owner.conversation.timestamp = std::move(timestamp);
         return accept_fragment(record, std::move(value));
     }
 
   private:
     static bool same_model_fields(ir::Json const& a, ir::Json const& b) {
-        const bool left_continuity =
-            ir::MetadataView(a, ir::MetadataSelection::model).continuity_start();
-        const bool right_continuity =
-            ir::MetadataView(b, ir::MetadataSelection::model).continuity_start();
-        if (left_continuity != right_continuity)
-            return false;
         auto left = a.begin(), right = b.begin();
         for (;;) {
             while (left != a.end() && ir::history_local_field(left.key()))
@@ -3096,7 +5122,8 @@ class TurnTable final {
             !std::ranges::equal(
                 *before.messages, *after.messages, [](auto const& a, auto const& b) {
                     return submission_detail::message_equal_with(
-                        a, b, submission_detail::frozen_json_equal, same_model_fields);
+                        a, b, submission_detail::frozen_json_equal, same_model_fields,
+                        submission_detail::MessageEquality::model);
                 }))
             return;
         for (std::size_t i = 0; i < prior.projections.size(); ++i) {
@@ -3145,6 +5172,12 @@ class TurnTable final {
             count - std::size_t(count != 0) > max - next_token_)
             return {{TableCode::exhausted, "turn identity exhausted"}, {}, {}};
         Data data;
+        if (kind != TableChange::replace_all) {
+            auto summary = summary_identity();
+            if (!summary.outcome)
+                return {summary.outcome, {}, {}};
+            data.summary = std::move(summary.value);
+        }
         std::vector<std::uint64_t> tokens;
         tokens.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
@@ -3174,6 +5207,14 @@ class TurnTable final {
             }
             for (auto const& alias : node->successful_tools)
                 ++data.successes[alias];
+            if (kind == TableChange::replace) {
+                if (data.summary.turn_id == node->turn.id)
+                    data.summary = summary_in(*node);
+            } else if (data.summary.source_id.empty()) {
+                auto summary = summary_in(*node);
+                if (!summary.source_id.empty())
+                    data.summary = std::move(summary);
+            }
             data.index.emplace(node->turn.id, node);
             tokens.push_back(token);
         }
@@ -3205,6 +5246,68 @@ class TurnTable final {
     }
 
   public:
+    // Legacy text anchors are owner metadata, not provider control. Select
+    // the first visible durable user in physical history order and prepare
+    // the exact metadata-only record replacement under the normal
+    // Jacquard table publication contract. Nothing is published here.
+    [[nodiscard]] TableContinuityAnchor prepare_continuity_anchor(ContinuityAnchorRequest input) {
+        if (!on_owner())
+            return {{{TableCode::wrong_owner, "foreign turn owner"}}};
+        if (!input.valid || input.turn.empty() || input.source.empty() || !input.expected.value)
+            return {{{TableCode::invalid, "invalid continuity anchor query"}}};
+        auto summary = summary_identity();
+        if (!summary.outcome)
+            return {{summary.outcome}};
+        auto const& observed = summary.value;
+        if (observed.turn_id != input.turn || observed.source_id != input.source ||
+            observed.token != input.expected.value)
+            return {{{TableCode::stale, "continuity source changed"}}};
+        auto found = current_.index.find(observed.turn_id);
+        if (found == current_.index.end())
+            return {{{TableCode::schema, "missing continuity record"}}};
+        auto const& record = *found->second;
+        if (record.draft || record.turn.state == TurnState::active ||
+            observed.position >= record.turn.messages->size())
+            return {{{TableCode::unsupported, "continuity anchor requires a closed summary"}}};
+        auto const& seed = (*record.turn.messages)[observed.position];
+        if (seed.replay && seed.replay->payload.contains("_pal_compaction"))
+            return {{{TableCode::unsupported, "opaque continuity cannot bind a text anchor"}}};
+        auto existing = record.turn.metadata.find("continuity_anchor");
+        if (existing != record.turn.metadata.end() && !existing->is_null()) {
+            if (!existing->is_string())
+                return {{{TableCode::unsupported, "noncanonical continuity anchor"}}};
+            auto anchor = existing->get<std::string>();
+            if (!anchor.empty())
+                return {{{}, {}, input.expected}, std::move(anchor)};
+        }
+        if (record.turn.revision == std::numeric_limits<std::uint64_t>::max())
+            return {{{TableCode::exhausted, "continuity revision exhausted"}}};
+        std::set<std::string, std::less<>> visible(input.visible.begin(), input.visible.end());
+        std::string anchor;
+        for (auto const& candidate : current_.records) {
+            for (std::size_t i = 0; i < visible_extent(candidate); ++i) {
+                auto const& message = visible_at(candidate, i);
+                if (message.role == ir::Role::user &&
+                    message.semantic_kind != "pal_prompt_context" &&
+                    message.semantic_kind != "runtime_context_summary" &&
+                    visible.contains(message.message_id)) {
+                    anchor = message.message_id;
+                    break;
+                }
+            }
+            if (!anchor.empty())
+                break;
+        }
+        if (anchor.empty())
+            anchor = "continuity:" + observed.source_id;
+        auto next = record.turn;
+        ++next.revision;
+        next.metadata["continuity_anchor"] = anchor;
+        auto prepared = prepare_owned_value(std::move(next), {}, input.references);
+        if (!prepared.outcome)
+            return {std::move(prepared)};
+        return {std::move(prepared), std::move(anchor)};
+    }
     [[nodiscard]] TableContextPrepared prepare_opening(std::string const& id, OpeningInput input,
                                                        bool include_refs) {
         auto const* registered = std::get_if<RegisteredOpening>(&input.source);
@@ -3245,8 +5348,8 @@ class TurnTable final {
                     return {{TableCode::schema, "invalid opening timestamp"}};
                 if (message.semantic_kind.empty())
                     message.semantic_kind = "user_request";
-                message.metadata["conversation_origin"] = "user";
-                message.metadata["conversation_timestamp"] = std::move(*input.timestamp);
+                message.owner.conversation.origin = std::string("user");
+                message.owner.conversation.timestamp = std::move(*input.timestamp);
             }
             if (policy) {
                 auto retained = [&](bool include_window) {
@@ -3268,6 +5371,15 @@ class TurnTable final {
             messages.emplace_back(std::move(message));
         } else if (policy || !update_payload->empty())
             return {{TableCode::schema, "effort update requires an opening message"}};
+        for (auto& item : input.handoffs) {
+            if (messages.empty() || item.id.empty() || item.text.empty())
+                return {{TableCode::schema, "invalid background handoff"}};
+            ir::Message context;
+            context.message_id = "background-result:" + item.id;
+            context.semantic_kind = "runtime_context";
+            context.parts.emplace_back(ir::Text{std::move(item.text)});
+            messages.emplace_back(std::move(context));
+        }
         auto sealed = ir::NativeValues::seal_messages(std::move(messages));
         if (auto* error = std::get_if<ir::Error>(&sealed))
             return {table_error(*error)};
@@ -3281,6 +5393,118 @@ class TurnTable final {
     [[nodiscard]] TablePrepared prepare(TableChange kind, TurnInputs inputs) {
         return prepare_values(kind, inputs.payloads.size(),
                               [&](std::size_t i) { return decode_turn(inputs.payloads[i]); });
+    }
+
+    // Only a fresh detached table may import a cold snapshot. No live turn or
+    // continuation is installed by this operation. Reuse the existing exact
+    // table prepare/publish transaction and its generated publication relation.
+  private:
+    [[nodiscard]] TableColdPrepared prepare_cold_values(RestoredInputs const& inputs,
+                                                        std::string repair_root) {
+        if (!on_owner())
+            return {{TableCode::wrong_owner, "foreign cold history owner"}};
+        if (!current_.records.empty() || !pending_.empty())
+            return {{TableCode::invalid, "cold history candidate is not empty"}};
+        TableColdPrepared receipt{};
+        auto prepared = prepare_values(
+            TableChange::replace_all, restored_count(inputs), [&](std::size_t i) -> TurnResult {
+                auto value = restored_record(inputs, i);
+                if (auto* error = std::get_if<ir::Error>(&value))
+                    return table_error(*error);
+                auto decoded =
+                    cold_record::decode_value(std::get<ir::Json>(std::move(value)), repair_root);
+                if (auto* error = std::get_if<TableOutcome>(&decoded))
+                    return *error;
+                auto row = std::get<cold_record::Record>(std::move(decoded));
+                auto state = row.state == "active"        ? TurnState::active
+                             : row.state == "settled"     ? TurnState::settled
+                             : row.state == "interrupted" ? TurnState::interrupted
+                                                          : TurnState::aborted;
+                auto decoded_turn =
+                    validate_turn({std::move(row.id), state, row.revision, std::move(row.metadata),
+                                   std::move(row.messages)});
+                if (auto* value = std::get_if<DecodedTurn>(&decoded_turn);
+                    value && value->value.conversation.tracked())
+                    receipt.conversation_turns.push_back(value->value.id);
+                return decoded_turn;
+            });
+        if (!prepared.outcome)
+            return {prepared.outcome};
+        auto pending = pending_.find(prepared.ticket.value);
+        if (pending == pending_.end())
+            return {{TableCode::wrong_ticket, "missing cold history candidate"}};
+        auto const& summary = pending->second.data.summary;
+        if (!summary.source_id.empty()) {
+            auto record = pending->second.data.index.find(summary.turn_id);
+            if (record == pending->second.data.index.end()) {
+                auto discarded = abort(prepared.ticket);
+                return {discarded ? TableOutcome{TableCode::schema, "missing cold summary record"}
+                                  : discarded};
+            }
+            receipt.summary_turn = summary.turn_id;
+            receipt.summary = summary_presentation(
+                (*record->second->turn.messages)[summary.position], record->second->turn.metadata);
+        }
+        receipt.ticket = prepared.ticket;
+        receipt.tokens = std::move(prepared.tokens);
+        return receipt;
+    }
+
+  public:
+    [[nodiscard]] TableColdPrepared prepare_cold_records(TurnInputs inputs,
+                                                         std::string repair_root) {
+        return prepare_cold_values(inputs, std::move(repair_root));
+    }
+    // Ordinary recovery joins the saved cut to the exact pending record
+    // inventory. A refusal discards that candidate before it can publish.
+  private:
+    [[nodiscard]] TableColdSnapshotPrepared
+    prepare_cold_snapshot_values(RestoredInputs inputs, std::string repair_root,
+                                 std::optional<ir::Json> root) {
+        auto prepared = prepare_cold_values(inputs, std::move(repair_root));
+        if (!prepared.outcome || !root)
+            return {std::move(prepared), {}};
+        auto candidate = pending_.find(prepared.ticket.value);
+        if (candidate == pending_.end())
+            return {{{TableCode::wrong_ticket, "cold history candidate missing"}}, {}};
+        auto stamp =
+            prepare_restored_root_value(candidate->second.data, inputs, std::move(*root), true);
+        if (!stamp.outcome || !stamp.stamp) {
+            auto discarded = abort(prepared.ticket);
+            if (!discarded)
+                return {{discarded}, {}};
+            return {{stamp.outcome ? TableOutcome{TableCode::invalid, "cold history stamp missing"}
+                                   : stamp.outcome},
+                    {}};
+        }
+        return {std::move(prepared), std::move(stamp.stamp)};
+    }
+
+  public:
+    [[nodiscard]] TableColdSnapshotPrepared
+    prepare_cold_snapshot(TurnInputs inputs, std::string repair_root, std::string root_payload) {
+        std::optional<ir::Json> root;
+        if (!root_payload.empty()) {
+            auto parsed = ir::parse_json(root_payload);
+            if (auto* error = std::get_if<ir::Error>(&parsed))
+                return {{table_error(*error)}, {}};
+            root.emplace(std::get<ir::Json>(std::move(parsed)));
+        }
+        return prepare_cold_snapshot_values(std::move(inputs), std::move(repair_root),
+                                            std::move(root));
+    }
+    // Bounded MessagePack has already been decoded by the persistence reader.
+    // The table owns the detached values and uses the very same cold record
+    // and cut validation as its explicit legacy text adapter.
+    [[nodiscard]] TableColdSnapshotPrepared prepare_cold_snapshot_value(ir::Json payload,
+                                                                        std::string repair_root) {
+        if (!payload.is_array() || payload.size() != 2 || !payload[0].is_array())
+            return {{{TableCode::schema, "invalid packed cold history inventory"}}, {}};
+        std::optional<ir::Json> root;
+        if (!payload[1].is_null())
+            root.emplace(std::move(payload[1]));
+        return prepare_cold_snapshot_values(std::move(payload[0]), std::move(repair_root),
+                                            std::move(root));
     }
 
   private:
@@ -3374,23 +5598,19 @@ class TurnTable final {
                 return {{TableCode::schema, "only user messages can use append_user_once"}};
             auto found = identities.find(message.message_id);
             if (kind == ContextAppendKind::user) {
-                auto tracking = record.turn.metadata.find("conversation_tracking");
-                if (tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) {
-                    message.metadata["conversation_origin"] = "user";
-                    auto prior_timestamp = message.metadata.find("conversation_timestamp");
-                    if (prior_timestamp == message.metadata.end() ||
-                        !visibility::truthy(*prior_timestamp)) {
+                if (record.turn.conversation.tracked()) {
+                    message.owner.conversation.origin = std::string("user");
+                    if (!ir::conversation_truthy(message.owner.conversation.timestamp)) {
                         // A public append timestamp is generated once. On an interjection
                         // retry compare against its original timestamp and all actual input.
-                        auto& stamp = message.metadata["conversation_timestamp"];
-                        stamp = timestamp;
+                        auto stamp = timestamp;
                         if (replay_interjection && found != identities.end()) {
-                            auto const& metadata =
-                                visible_at(record, found->second.position).metadata;
-                            auto original = metadata.find("conversation_timestamp");
-                            if (original != metadata.end() && original->is_string())
-                                stamp = *original;
+                            auto const& original = visible_at(record, found->second.position)
+                                                       .owner.conversation.timestamp;
+                            if (auto text = std::get_if<std::string>(&original))
+                                stamp = *text;
                         }
+                        message.owner.conversation.timestamp = std::move(stamp);
                     }
                 }
             }
@@ -3447,10 +5667,10 @@ class TurnTable final {
         auto sealed = std::get<MessageSeries>(visible).append_to_prefix(base, std::move(additions));
         if (auto* error = std::get_if<ir::Error>(&sealed))
             return {table_error(*error)};
-        auto prepared =
-            prepare_owned_value({id, TurnState::active, revision + advance, std::move(metadata),
-                                 std::get<MessageSeries>(std::move(sealed))},
-                                {}, include_refs);
+        auto prepared = prepare_owned_value(
+            {id, TurnState::active, revision + advance, std::move(metadata),
+             std::get<MessageSeries>(std::move(sealed)), record.turn.conversation},
+            {}, include_refs);
         if (!prepared.outcome)
             return {prepared.outcome};
         return {{}, prepared.ticket, prepared.token, true, std::move(prepared.references)};
@@ -3578,14 +5798,18 @@ class TurnTable final {
                 if (!metadata.is_object())
                     return TableOutcome{TableCode::schema,
                                         "tool context metadata must be an object"};
-                metadata["source_tool_call_id"] = source.call_id;
-                metadata["source_tool_name"] = source.name;
+                // The actual accepted source supplies these identities; the
+                // body cannot override them with arbitrary satellites.
+                metadata.erase("source_tool_call_id");
+                metadata.erase("source_tool_name");
                 ir::Message message;
                 message.role = ir::Role::user;
                 message.message_id =
                     "tool-context:" + source.call_id + ':' + std::to_string(position++);
                 message.semantic_kind = std::move(body.semantic_kind);
                 message.metadata = std::move(metadata);
+                message.owner.context.fields = {{ir::ContextField::source_call, source.call_id},
+                                                {ir::ContextField::source_name, source.name}};
                 message.parts.reserve(1 + body.artifacts.size());
                 message.parts.emplace_back(ir::Text{std::move(body.content)});
                 for (auto it = body.artifacts.begin(); it != body.artifacts.end(); ++it)
@@ -3635,12 +5859,26 @@ class TurnTable final {
             if (!read)
                 return {read};
         } else if (pinned == current_.preambles.end()) {
-            auto stable = ir::parse_json(input.stable_payload);
-            if (auto* error = std::get_if<ir::Error>(&stable))
-                return {table_error(*error)};
-            input.request.stable = std::get<ir::Json>(std::move(stable));
-            if (!input.request.stable.is_array())
-                return {{TableCode::plan, "invalid authored stable instruction list"}};
+            if (auto* typed = std::get_if<ir::MessageBatch>(&input.stable_payload)) {
+                if (!*typed)
+                    return {{TableCode::plan, "missing authored stable instruction pin"}};
+                input.request.stable = ir::Json::array();
+                for (auto const& message : **typed) {
+                    if (message.role != ir::Role::system && message.role != ir::Role::developer)
+                        return {{TableCode::plan, "non-instruction in authored stable pin"}};
+                    auto encoded = ir::encode_message(message);
+                    if (auto* error = std::get_if<ir::Error>(&encoded))
+                        return {table_error(*error)};
+                    input.request.stable.push_back(std::get<ir::Json>(std::move(encoded)));
+                }
+            } else {
+                auto stable = ir::parse_json(std::get<std::string>(input.stable_payload));
+                if (auto* error = std::get_if<ir::Error>(&stable))
+                    return {table_error(*error)};
+                input.request.stable = std::get<ir::Json>(std::move(stable));
+                if (!input.request.stable.is_array())
+                    return {{TableCode::plan, "invalid authored stable instruction list"}};
+            }
         }
         auto observe_settled =
             [&](prompt_context::ChecklistView& view) -> std::optional<prompt_context::Failure> {
@@ -3748,7 +5986,7 @@ class TurnTable final {
         message.semantic_kind = "runtime_generated_closure";
         message.parts.emplace_back(
             ir::Text{"Tool interaction closed without a further assistant reply."});
-        message.metadata["pal_authored"] = true;
+        message.owner.context.fields.push_back({ir::ContextField::authored, true});
         messages.push_back(std::move(message));
         return {};
     }
@@ -3809,14 +6047,13 @@ class TurnTable final {
             batch = std::move(builder).finish();
         }
         return prepare_record_value({record.turn.id, TurnState::active, revision + 1,
-                                     record.turn.metadata, std::move(batch)},
+                                     record.turn.metadata, std::move(batch),
+                                     record.turn.conversation},
                                     {}, include_refs);
     }
     [[nodiscard]] TableRecordPrepared prepare_reply(Record const& record, ReplyAction action,
                                                     bool include_refs) {
-        auto tracking = record.turn.metadata.find("conversation_tracking");
-        if (action.text.empty() || tracking == record.turn.metadata.end() ||
-            !visibility::truthy(*tracking))
+        if (action.text.empty() || !record.turn.conversation.tracked())
             return {{}, {}, {record.token}, false};
         std::string source;
         for (auto n = visible_extent(record); n > 0; --n) {
@@ -3828,37 +6065,40 @@ class TurnTable final {
         }
         if (source.empty() && visible_extent(record))
             source = visible_at(record, 0).message_id;
-        auto metadata = record.turn.metadata;
-        if (!metadata.contains("conversation_replies"))
-            metadata["conversation_replies"] = ir::Json::array();
-        auto& replies = metadata["conversation_replies"];
-        if (!replies.is_array())
+        auto conversation = record.turn.conversation;
+        if (conversation.replies.index() == 0)
+            conversation.replies = ConversationReplies{};
+        auto* replies = std::get_if<ConversationReplies>(&conversation.replies);
+        if (!replies)
             return {{TableCode::schema, "invalid conversation reply ledger"}};
-        if (!replies.empty()) {
-            auto const& prior = replies.back();
-            if (!prior.is_object() || !prior.contains("source_message_id") ||
-                !prior.contains("text"))
-                return {{TableCode::schema, "invalid conversation reply record"}};
-            if (prior["source_message_id"] == source && prior["text"] == action.text)
-                return {{}, {}, {record.token}, false};
+        if (!replies->empty()) {
+            auto const& prior = replies->back();
+            if (auto* typed = std::get_if<ConversationReply>(&prior)) {
+                if (typed->source == source && typed->text == action.text)
+                    return {{}, {}, {record.token}, false};
+            } else {
+                auto const& old = std::get<ir::Json>(prior);
+                if (!old.is_object() || !old.contains("source_message_id") || !old.contains("text"))
+                    return {{TableCode::schema, "invalid conversation reply record"}};
+                if (old["source_message_id"] == source && old["text"] == action.text)
+                    return {{}, {}, {record.token}, false};
+            }
         }
         if (auto allowed = fragment_admission(record); !allowed)
             return {allowed};
         auto revision = record.draft ? record.draft->revision : record.turn.revision;
         if (revision == std::numeric_limits<std::uint64_t>::max())
             return {{TableCode::exhausted, "turn revision exhausted"}};
-        replies.push_back(
-            {{"message_id", "reply:" + record.turn.id + ":" + std::to_string(replies.size())},
-             {"source_message_id", std::move(source)},
-             {"timestamp", std::move(action.timestamp)},
-             {"partial", action.partial},
-             {"text", std::move(action.text)}});
+        replies->emplace_back(ConversationReply{
+            "reply:" + record.turn.id + ":" + std::to_string(replies->size()), std::move(source),
+            std::move(action.text), std::move(action.timestamp), action.partial});
         auto raw = visible_series(record);
         if (auto* error = std::get_if<TableOutcome>(&raw))
             return {*error};
         // Metadata-only publication pins the existing immutable message batch.
         return prepare_record_value({record.turn.id, TurnState::active, revision + 1,
-                                     std::move(metadata), std::get<MessageSeries>(std::move(raw))},
+                                     record.turn.metadata, std::get<MessageSeries>(std::move(raw)),
+                                     std::move(conversation)},
                                     {}, include_refs);
     }
     [[nodiscard]] TableRecordPrepared prepare_close(Record const& record, CloseAction action,
@@ -3885,12 +6125,12 @@ class TurnTable final {
         auto metadata = record.turn.metadata;
         RecordRollbackPin rollback;
         if (action.capture_rollback)
-            rollback = {
-                std::make_shared<RecordRollbackProof const>(RecordRollbackProof{
-                    table_id_,
-                    next_token_,
-                    {record.turn.id, TurnState::active, revision, record.turn.metadata, batch}}),
-                owner_};
+            rollback = {std::make_shared<RecordRollbackProof const>(RecordRollbackProof{
+                            table_id_,
+                            next_token_,
+                            {record.turn.id, TurnState::active, revision, record.turn.metadata,
+                             batch, record.turn.conversation}}),
+                        owner_};
         if (settled) {
             auto frozen = static_cast<std::size_t>(
                 std::min<std::uint64_t>(action.keep_prefix, batch->size()));
@@ -3930,7 +6170,8 @@ class TurnTable final {
                 batch = std::move(builder).finish();
             }
             return prepare_record_value({record.turn.id, TurnState::settled, revision + 1,
-                                         std::move(metadata), std::move(batch)},
+                                         std::move(metadata), std::move(batch),
+                                         record.turn.conversation},
                                         std::move(rollback), include_refs);
         }
         std::set<std::string_view> committed;
@@ -3951,10 +6192,10 @@ class TurnTable final {
             if (message.role != ir::Role::user)
                 return {{TableCode::schema, "only user messages can use append_user_once"}};
             if (action.filter_committed) {
-                auto call = message.metadata.find("source_tool_call_id");
-                if (call == message.metadata.end() || !call->is_string())
+                auto call = message.owner.context.text(ir::ContextField::source_call);
+                if (!call)
                     return {{TableCode::schema, "invalid completed tool context identity"}};
-                if (!committed.contains(call->get_ref<std::string const&>()))
+                if (!committed.contains(*call))
                     continue;
             }
             std::size_t count = 0;
@@ -4016,9 +6257,10 @@ class TurnTable final {
         if (!rewrite) {
             if (!action.reason.empty())
                 metadata["settlement_reason"] = std::move(action.reason);
-            return prepare_record_value(
-                {record.turn.id, terminal, revision + 1, std::move(metadata), std::move(batch)},
-                std::move(rollback), include_refs);
+            return prepare_record_value({record.turn.id, terminal, revision + 1,
+                                         std::move(metadata), std::move(batch),
+                                         record.turn.conversation},
+                                        std::move(rollback), include_refs);
         }
         std::vector<ir::Message> closed;
         closed.reserve(batch->size() + contexts.size() + 1);
@@ -4082,10 +6324,10 @@ class TurnTable final {
         auto sealed = ir::NativeValues::seal_messages(std::move(closed));
         if (auto* error = std::get_if<ir::Error>(&sealed))
             return {table_error(*error)};
-        return prepare_record_value({record.turn.id, terminal, revision + contexts.size() + 1,
-                                     std::move(metadata),
-                                     std::get<ir::MessageBatch>(std::move(sealed))},
-                                    std::move(rollback), include_refs);
+        return prepare_record_value(
+            {record.turn.id, terminal, revision + contexts.size() + 1, std::move(metadata),
+             std::get<ir::MessageBatch>(std::move(sealed)), record.turn.conversation},
+            std::move(rollback), include_refs);
     }
 
   public:
@@ -4203,11 +6445,11 @@ class TurnTable final {
         auto const& source = std::get<MessageSeries>(previous);
         ToolRollbackPin rollback;
         if (capture_rollback) {
-            auto proof =
-                ToolRollbackProof{table_id_,
-                                  next_token_,
-                                  result.call_id,
-                                  {id, TurnState::active, revision, record.turn.metadata, source}};
+            auto proof = ToolRollbackProof{table_id_,
+                                           next_token_,
+                                           result.call_id,
+                                           {id, TurnState::active, revision, record.turn.metadata,
+                                            source, record.turn.conversation}};
             rollback = {std::make_shared<ToolRollbackProof const>(std::move(proof)), owner_};
         }
         ir::Message message;
@@ -4215,16 +6457,16 @@ class TurnTable final {
         message.message_id = std::move(message_id);
         message.semantic_kind = "tool_result";
         message.parts.emplace_back(std::move(result));
-        auto tracking = record.turn.metadata.find("conversation_tracking");
-        if (tracking != record.turn.metadata.end() && visibility::truthy(*tracking))
-            message.metadata["conversation_timestamp"] = std::move(timestamp);
+        if (record.turn.conversation.tracked())
+            message.owner.conversation.timestamp = std::move(timestamp);
         std::vector<ir::Message> added;
         added.emplace_back(std::move(message));
         auto sealed = source.append_to_prefix(source->size(), std::move(added));
         if (auto* error = std::get_if<ir::Error>(&sealed))
             return {table_error(*error)};
         return prepare_owned_value({id, TurnState::active, revision + 1, record.turn.metadata,
-                                    std::get<MessageSeries>(std::move(sealed))},
+                                    std::get<MessageSeries>(std::move(sealed)),
+                                    record.turn.conversation},
                                    std::move(rollback), include_refs);
     }
 
@@ -4276,7 +6518,55 @@ class TurnTable final {
         auto decoded = decode(seed_payload);
         if (auto* error = std::get_if<TableOutcome>(&decoded))
             return {*error};
-        auto seed = std::get<DecodedTurn>(std::move(decoded));
+        return prepare_compact_install_decoded(cut, std::get<DecodedTurn>(std::move(decoded)),
+                                               include_refs);
+    }
+    [[nodiscard]] TableCompactPrepared
+    prepare_owned_compact_install(FrozenSpanPin pin, OwnerStamp stamp, Turn seed, bool include_refs,
+                                  std::optional<FixedPreambleCommit> next_preamble = {}) {
+        auto fence = validate_owned_compact_span(std::move(pin), stamp);
+        if (!fence.outcome)
+            return {fence.outcome};
+        if (!fence.seen)
+            return {{TableCode::stale, "native frozen compact source changed"}};
+        if (seed.id != "compact-summary" || !seed.metadata.is_object() || !seed.messages ||
+            seed.messages->size() != 1 || seed.messages->front().role != ir::Role::assistant ||
+            seed.messages->front().state != ir::State::complete ||
+            seed.messages->front().semantic_kind != "runtime_context_summary")
+            return {{TableCode::schema, "invalid native compact seed"}};
+        if (next_preamble) {
+            if (auto valid = validate_fixed_preamble_commit(stamp, *next_preamble); !valid)
+                return {valid};
+            if (seed.metadata.contains("prompt_context_state"))
+                return {{TableCode::schema, "duplicate compact preamble authority"}};
+            ir::Json stable = ir::Json::array();
+            for (auto const& message : *next_preamble->messages) {
+                auto encoded = ir::encode_message(message);
+                if (auto* error = std::get_if<ir::Error>(&encoded))
+                    return {table_error(*error)};
+                stable.push_back(std::get<ir::Json>(std::move(encoded)));
+            }
+            // Use the existing checkpoint/restore record schema. The summary's
+            // metadata owns the same pin as later ordinary records, not an
+            // additional provider-facing History message.
+            seed.metadata["prompt_context_state"] = {
+                {"version", 1},
+                {"stable", std::move(stable)},
+                {"preamble_epoch", std::move(next_preamble->epoch)},
+                {"preamble_sources", std::move(next_preamble->sources)},
+                {"sources", ir::Json::object()},
+                {"events", ir::Json::object()}};
+        }
+        auto decoded = validate_turn(std::move(seed));
+        if (auto* error = std::get_if<TableOutcome>(&decoded))
+            return {*error};
+        return prepare_compact_install_decoded(
+            {stamp.whole, stamp.intra}, std::get<DecodedTurn>(std::move(decoded)), include_refs);
+    }
+
+  private:
+    [[nodiscard]] TableCompactPrepared
+    prepare_compact_install_decoded(SubmissionPosition cut, DecodedTurn seed, bool include_refs) {
         if (seed.value.state != TurnState::settled || seed.value.messages->empty())
             return {{TableCode::schema, "compact seed must be a settled record"}};
         auto seed_id = seed.value.id;
@@ -4311,6 +6601,11 @@ class TurnTable final {
             index_record(*node);
             for (auto const& alias : node->successful_tools)
                 ++data.successes[alias];
+            if (data.summary.source_id.empty()) {
+                auto summary = summary_in(*node);
+                if (!summary.source_id.empty())
+                    data.summary = std::move(summary);
+            }
             data.index.emplace(node->turn.id, node);
             order.push_back(node->turn.id);
             return {};
@@ -4321,6 +6616,11 @@ class TurnTable final {
                 return {TableCode::duplicate, "duplicate compact successor identity"};
             // Reserve index and ordering nodes now; no current-table iterator is
             // retained in the plan. Publication resolves the exact retained ID.
+            if (data.summary.source_id.empty()) {
+                auto summary = summary_in(old);
+                if (!summary.source_id.empty())
+                    data.summary = std::move(summary);
+            }
             data.index.emplace(id, std::list<Record>::iterator{});
             order.push_back(id);
             retained.insert(id);
@@ -4370,7 +6670,7 @@ class TurnTable final {
                 return {table_error(*error)};
             auto value =
                 validate_turn({it->turn.id, it->turn.state, revision + 1, it->turn.metadata,
-                               std::get<MessageSeries>(std::move(sealed))});
+                               std::get<MessageSeries>(std::move(sealed)), it->turn.conversation});
             if (auto* error = std::get_if<TableOutcome>(&value))
                 return {*error};
             if (auto result = add_new(std::get<DecodedTurn>(std::move(value))); !result)
@@ -4387,6 +6687,8 @@ class TurnTable final {
                                                std::move(retained)});
         return {{}, {ticket}, {seed_token}, std::move(refs), std::move(retired)};
     }
+
+  public:
     [[nodiscard]] TableOutcome publish(TableNumber ticket) noexcept {
         if (!on_owner())
             return {TableCode::wrong_owner, "foreign turn owner"};
@@ -4480,9 +6782,30 @@ class TurnTable final {
             current_.preambles.swap(p.data.preambles);
             std::swap(current_.legacy_candidates, p.data.legacy_candidates);
         }
+        current_.summary = std::move(p.data.summary);
+        if (p.kind == TableChange::replace_all || p.kind == TableChange::compact_replace)
+            prune_conversation_stamps();
         ++epoch_;
         if (closed_change) {
             settled_epoch_ = epoch_;
+            for (auto& selection : selections_) {
+                selection.series = {};
+                selection.checklist_evidence.clear();
+                selection.seed_head = {};
+                selection.first_model_history.reset();
+                selection.placed_model_seed = {};
+                selection.placed_model_series = {};
+                selection.placed_model_anchor.clear();
+                selection.model_anchor.clear();
+                selection.model_anchor_location.reset();
+                selection.model_anchor_ambiguous = false;
+                selection.seed_identity = {};
+                selection.seed_selected = false;
+                selection.control_facts = {};
+                selection.control_keys.clear();
+                selection.control_count = 0;
+                selection.control_adjustment.reset();
+            }
             settled_checklist_.reset();
         }
         pending_.erase(pos);

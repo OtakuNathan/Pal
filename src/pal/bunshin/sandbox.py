@@ -8,6 +8,7 @@ import shutil
 import site
 import sys
 import sysconfig
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -17,7 +18,9 @@ from pal.foundation.bwrap_permissions import ReadOnlyBind, append_bind_path, app
 from pal.foundation.sidecar import python_subprocess_env
 from pal.bunshin.ipc import (
     BUNSHIN_RUNTIME_DB_PATH_ENV,
+    MODEL_ENTRY_SOCKET_ENV,
     ROLE_GATEWAY_TOKEN_ENV,
+    ROLE_MODEL_TOKEN_ENV,
 )
 from pal.bunshin.permissions import (
     BUNSHIN_SANDBOX_REFERENCE_ROOT,
@@ -69,6 +72,22 @@ class BunshinSandboxSpec:
             "network": "isolated",
             "secret_policy": "manager_llm_transport",
         }
+
+
+@dataclass(frozen=True)
+class NativeRoleSandbox:
+    """What a native role's launch line needs from outside its own root.
+
+    The root the Manager built is the role's runtime inside, and the resident's
+    own installation is bound beside it. The installed language is the one its
+    Python tool providers are written in, spelled as their launch line spells
+    it.
+    """
+
+    root: Path
+    binary: Path
+    python: Path
+    language_paths: tuple[Path, ...]
 
 
 def sandbox_supported_backend() -> str:
@@ -208,9 +227,19 @@ def build_sandboxed_runner_invocation(
     env: dict[str, str] | None = None,
     role_runtime: bool = True,
     runtime_mounts: tuple[ReadOnlyBind, ...] = (),
+    native_role: NativeRoleSandbox | None = None,
 ) -> tuple[list[str], dict[str, str]]:
+    """The launch line of one role attempt under its OS sandbox.
+
+    With ``native_role`` the attempt is a native role: the root the Manager
+    built is its runtime inside, the Manager's own runtime is not mounted, and
+    the resident's installation and its language are bound as named. The role
+    still has its workspace.
+    """
     if runtime_mounts and not role_runtime:
         raise ValueError("runtime dependency mounts require a role runtime")
+    if native_role is not None and role_runtime:
+        raise ValueError("a native role's root is its runtime: the Manager's is not mounted beside it")
     metadata = dict(pack.metadata or {})
     sandbox = dict(metadata.get("sandbox") or {})
     if not bool(sandbox.get("enabled")):
@@ -224,10 +253,12 @@ def build_sandboxed_runner_invocation(
             pack=pack,
             scratch_dir=sandbox.get("scratch_dir"),
         )
+        if native_role is not None:
+            _carry_native_role_env(final_env, env or {}, role_root=native_role.root)
         return _build_bwrap_invocation(
             runtime_root=runtime_root, pack=pack, sandbox=sandbox, argv=argv,
             env=final_env, role_runtime=role_runtime,
-            runtime_mounts=runtime_mounts,
+            runtime_mounts=runtime_mounts, native_role=native_role,
         )
     if backend == "docker":
         raise RuntimeError("macOS Docker bunshin sandbox requires PAL_BUNSHIN_DOCKER_IMAGE; the Docker launcher is not wired yet")
@@ -472,6 +503,59 @@ def _python_sandbox(bwrap: str, tmp_mount: list[str]) -> list[str]:
     return args
 
 
+def _carry_native_role_env(target: dict[str, str], source: Mapping[str, str], *, role_root: Path) -> None:
+    """What a native role's process needs and the scrub puts aside: the entry's token, the entry's socket, its own root."""
+    for name in (ROLE_MODEL_TOKEN_ENV, MODEL_ENTRY_SOCKET_ENV):
+        if str(source.get(name) or ""):
+            target[name] = str(source[name])
+    # When the attempt is bound to the Manager's role gateway, PAL_BUNSHIN_RUNTIME_ROOT
+    # stays on the Manager's root so git_shim and draft clients reach role-gateway.sock.
+    if not str(target.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip():
+        target[PAL_BUNSHIN_RUNTIME_ROOT_ENV] = str(Path(role_root).expanduser().resolve())
+
+
+def _bind_installed_language(args: list[str], role: NativeRoleSandbox) -> None:
+    """Bind a native role's root, the resident's installation, and the language its tool providers are written in.
+
+    The interpreter goes in by its installed name, not its resolved target: a
+    virtualenv's launcher finds its own packages through the `pyvenv.cfg`
+    beside it. The import roots are bound as the launch line names them, since
+    the resident checks each one is a directory before it starts.
+    """
+    # The root the Manager built is the role's runtime inside: writable, at the path it has outside,
+    # so a socket the Manager dials is the socket the resident binds.
+    append_bind_path(args, Path(role.root), read_only=False)
+    # The resident's own installation: its executable, and the libraries it loads beside it.
+    binary = Path(role.binary)
+    if not binary.is_absolute() or not binary.is_file():
+        raise RuntimeError(f"a sandboxed native role needs an absolute resident executable: {binary}")
+    if binary.parent.name == "bin":
+        # Installed RUNPATH is $ORIGIN/../lib/pal-native. Binding all of
+        # bin would also introduce the venv's python symlink at the exact
+        # destination where the launcher must be mounted below.
+        libraries = binary.parent.parent / "lib" / "pal-native"
+        if binary.is_symlink() or binary.parent.is_symlink() or libraries.parent.is_symlink() or libraries.is_symlink() or not libraries.is_dir():
+            raise RuntimeError(f"invalid native role installation under {binary.parent.parent}")
+        append_bind_path(args, binary, read_only=True)
+        append_bind_path(args, libraries, read_only=True)
+    else:
+        # Private CMake builds colocate the resident and its images.
+        append_bind_path(args, binary.parent, read_only=True)
+    python = Path(role.python).absolute()
+    if not python.is_file():
+        raise RuntimeError(f"a sandboxed native role's language interpreter is unavailable: {python}")
+    append_bind_path(args, python, read_only=True)
+    configuration = python.parent.parent / "pyvenv.cfg"
+    if configuration.is_file():
+        append_bind_path(args, configuration, read_only=True)
+    if not role.language_paths:
+        raise RuntimeError("a sandboxed native role needs the import roots of its language")
+    for path in role.language_paths:
+        if not Path(path).is_absolute() or not Path(path).is_dir():
+            raise RuntimeError(f"a sandboxed native role's import root is not a directory: {path}")
+        append_bind_path(args, Path(path), read_only=True)
+
+
 def _build_bwrap_invocation(
     *,
     runtime_root: Path,
@@ -481,6 +565,7 @@ def _build_bwrap_invocation(
     env: dict[str, str],
     role_runtime: bool = True,
     runtime_mounts: tuple[ReadOnlyBind, ...] = (),
+    native_role: NativeRoleSandbox | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     bwrap = shutil.which("bwrap")
     if not bwrap:
@@ -497,17 +582,31 @@ def _build_bwrap_invocation(
 
     args = _python_sandbox(bwrap, ["--bind", str(scratch / "tmp"), "/tmp"])
     append_dir_scaffold(args, Path(runtime_root))
+    if native_role is not None:
+        _bind_installed_language(args, native_role)
+        run_dir_value = str(pack.workspace.get("run_dir") or "").strip()
+        run_dir = Path(run_dir_value).expanduser() if run_dir_value else None
+        if run_dir is not None and run_dir.is_dir():
+            append_bind_path(args, run_dir, read_only=False)
+        if str(env.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip():
+            from pal.bunshin.ipc import bunshin_role_socket_path
+
+            endpoint_path = bunshin_role_socket_path(Path(runtime_root).expanduser())
+            if not endpoint_path.exists():
+                raise RuntimeError("sandboxed Bunshin requires the assignment-scoped Unix role gateway")
+            append_bind_path(args, endpoint_path, read_only=True)
     if role_runtime:
         mount_role_runtime(args, Path(runtime_root), pack, env=env)
     source_root = _pal_source_root()
     append_bind_path(args, source_root, read_only=True)
     for python_path in _python_dependency_paths():
         append_bind_path(args, Path(python_path), read_only=True)
-    from pal.execution.worker_extensions import worker_dependency_paths
-    for dependency_path in worker_dependency_paths(
-        Path(runtime_root), env, database_path=env.get(BUNSHIN_RUNTIME_DB_PATH_ENV) or None
-    ):
-        append_bind_path(args, dependency_path, read_only=True)
+    if native_role is None:
+        from pal.execution.worker_extensions import worker_dependency_paths
+        for dependency_path in worker_dependency_paths(
+            Path(runtime_root), env, database_path=env.get(BUNSHIN_RUNTIME_DB_PATH_ENV) or None
+        ):
+            append_bind_path(args, dependency_path, read_only=True)
     nvm_root = Path.home() / ".nvm"
     if nvm_root.exists():
         append_bind_path(args, nvm_root, read_only=True)
@@ -539,7 +638,7 @@ def _build_bwrap_invocation(
         mount_role_runtime_dependencies(args, runtime_root, scratch / "tmp", runtime_mounts)
     args.extend(["--chdir", _sandbox_cwd(pack), "--"])
     args.extend(argv)
-    if role_runtime and files:
+    if (role_runtime or native_role is not None) and files:
         from pal.execution.mounted_file_editor import with_mounted_file_editor
 
         editor = _python_sandbox(bwrap, ["--tmpfs", "/tmp"])

@@ -63,6 +63,24 @@ Step Admission::pending_count(TokenCount count) noexcept {
         return reject("Pending input already fills the next request budget");
     return allow_describe();
 }
+ProgramEffect Admission::program_effect() const noexcept {
+    switch (machine_.state()) {
+    case State::Source:
+        return ProgramEffect::source;
+    case State::Pending:
+        return ProgramEffect::pending;
+    case State::Describe:
+        return ProgramEffect::describe;
+    case State::Submit:
+        return ProgramEffect::submit;
+    case State::Successor:
+        return ProgramEffect::successor;
+    case State::Binding:
+        return ProgramEffect::binding;
+    default:
+        return ProgramEffect::invalid;
+    }
+}
 bool Admission::describing() const noexcept {
     return machine_.state() == State::Describe;
 }

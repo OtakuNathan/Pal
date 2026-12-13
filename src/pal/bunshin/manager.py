@@ -5,12 +5,11 @@ import contextlib
 import logging
 import os
 import signal
-from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
-from pal.execution import CapabilityCall
+from pal.execution.contracts import CapabilityCall
 from pal.foundation import utc_now
 from pal.foundation.lifecycle_gate import WriterPreferredRWGate
 from pal.foundation.workers import join_owned_task
@@ -18,21 +17,20 @@ from pal.foundation.service_logging import current_service_log_sink_description
 from pal.foundation.sidecar import dispatch_sidecar_request, pack_sidecar_message, read_sidecar_message
 from pal.foundation.fd_lease import fd_lease_snapshot
 from pydantic import ValidationError
+from pal.bunshin.workflow_queries import WORKFLOW_QUERIES, apply_workflow_query
+from pal.bunshin.workflow_operations import WORKFLOW_WRITES, apply_workflow_write
 from pal.bunshin.verifier_tool_diagnostics import VerifierToolDiagnostic, is_verifier_pack
 from pal.bunshin.producer_tool_diagnostics import (
     MAX_PRODUCER_TOOL_DIAGNOSTICS, ProducerToolDiagnostic, is_producer_pack,
 )
 from pal.bunshin.catalog import BunshinCatalogService
-from pal.bunshin.llm_admission import authorize_role_request, authorize_role_semantic_request, semantic_role_scope
-from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
-from pal.bunshin.llm_replay_authority import selected_checkpoint_replays
-from pal.bunshin.llm_proxy import LLMProxy, serve_llm_stream
 from pal.bunshin.run_ledger import BunshinRunState, ProcessStatusView, RunLedger
 from pal.bunshin.config import effective_bunshin_runtime_config
 from pal.bunshin.event_delivery import BunshinEventDelivery
 from pal.bunshin.event_contracts import channel_result_requested, terminal_has_user_actions
 from pal.bunshin.ipc import (
-    LLM_TRANSPORT_STREAM_METHOD, LLM_SEMANTIC_STREAM_METHOD,
+    NATIVE_ROLE_MODEL_SERVICE,
+    WORKFLOW_QUERY_PROTOCOL,
     cleanup_manager_endpoint,
     cleanup_role_gateway_endpoint,
     start_manager_server,
@@ -41,6 +39,10 @@ from pal.bunshin.ipc import (
 from pal.bunshin.harnesses import builtin_harness_generation
 from pal.bunshin.web_broker import web_result_to_payload
 from pal.bunshin.contracts import AggregateType
+from pal.bunshin.memory_source import (
+    MemoryProposalSourceGuard, NativeMemoryProposalSourceGuard, PortableMemoryProposalSourceGuard,
+    SourceCode, SourceObservation, SourceStage,
+)
 from pal.bunshin.coroutine_runtime import CoroutineRunSemaphore
 from pal.bunshin.dag_scheduling import NodeScheduler
 from pal.bunshin.effect_dispatcher import WorkflowEffectDispatcher
@@ -53,6 +55,10 @@ from pal.bunshin.interaction_gateway import record_clarification_answer
 from pal.bunshin.role_gateway import RoleAssignmentGateway
 from pal.bunshin.submission_errors import role_gateway_error_kind
 from pal.shared import BunshinApprovalDecision, BunshinInvocationPack, RuntimeStatus
+
+
+if TYPE_CHECKING:
+    from pal.bunshin.host_web_runtime import HostWebRuntime
 
 
 _DEFAULT_MAX_PARALLEL_NODES = 5
@@ -77,18 +83,17 @@ class BunshinManager:
     catalog_bootstrap: dict[str, Any] = field(init=False, default_factory=dict)
     events: BunshinEventDelivery = field(init=False)
     workflow_service: BunshinWorkflowService = field(init=False)
+    memory_source_guard: MemoryProposalSourceGuard = field(init=False, repr=False)
     capacity_pool: CoroutineRunSemaphore = field(init=False)
     workflow_outbox: WorkflowEffectDispatcher = field(init=False)
     semantic_orchestrator: SemanticOrchestrator = field(init=False)
     role_gateway: RoleAssignmentGateway = field(init=False)
-    _host_tool_bundle: Any | None = field(default=None, init=False, repr=False)
+    _host_tool_bundle: HostWebRuntime | None = field(default=None, init=False, repr=False)
     _host_tool_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _host_tool_gate: WriterPreferredRWGate = field(default_factory=WriterPreferredRWGate, init=False, repr=False)
     _host_tools_closing: bool = field(default=False, init=False, repr=False)
     _close_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     run_ledger: RunLedger = field(init=False, repr=False)
-    llm_proxy: LLMProxy = field(init=False, repr=False)
-    native_semantic_broker: NativeSemanticBroker | None = field(default=None, init=False, repr=False)
     _shutdown_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _drain_requested: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _wake_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
@@ -100,18 +105,33 @@ class BunshinManager:
     _skill_inject_tool: Any | None = field(default=None, init=False, repr=False)
     prompt_log_enabled: bool = field(default=False, init=False)
 
+    @staticmethod
+    def _load_role_guards() -> Any:
+        from pal.bunshin.native_guards import load_role_guards
+
+        return load_role_guards()
+
     def __post_init__(self) -> None:
         self.runtime_root = Path(self.runtime_root)
         if self.runtime_db_path is not None:
             self.runtime_db_path = Path(self.runtime_db_path)
+        from pal.bunshin.checkpoint import RoleCheckpointOpener, PortableRoleCheckpointOpener
+        checkpoint_opener: RoleCheckpointOpener = PortableRoleCheckpointOpener()
+        native_source_guard: NativeMemoryProposalSourceGuard | None = None
+        if self.native_model_service:
+            from pal.bunshin.native_checkpoint import NativeRoleCheckpointOpener
+            extension = self._load_role_guards()
+            checkpoint_opener = NativeRoleCheckpointOpener(extension)
+            native_source_guard = NativeMemoryProposalSourceGuard(extension, self.runtime_root, self.logger)
         self.run_ledger = RunLedger(self.runs)
-        self.llm_proxy = LLMProxy(self.runtime_root)
         self.catalog = BunshinCatalogService(Path(self.runtime_root))
         self.catalog_bootstrap = self.catalog.bootstrap()
         config = effective_bunshin_runtime_config(Path(self.runtime_root))
         configured = config.get("max_parallel_llm_nodes", config.get("max_parallel_modules", _DEFAULT_MAX_PARALLEL_NODES))
         self.max_parallel_modules = max(1, int(self.max_parallel_modules or configured or _DEFAULT_MAX_PARALLEL_NODES))
-        self.workflow_service = BunshinWorkflowService(Path(self.runtime_root))
+        self.workflow_service = BunshinWorkflowService(Path(self.runtime_root), checkpoint_opener=checkpoint_opener)
+        self.memory_source_guard = (native_source_guard if native_source_guard is not None
+                                    else PortableMemoryProposalSourceGuard(self.workflow_service.repository.snapshots))
         try:
             self.workflow_service.repository.role_maintenance.reconcile_terminal_role_runtime()
             self.workflow_service.repository.role_maintenance.reconcile_role_session_checkpoints()
@@ -148,9 +168,6 @@ class BunshinManager:
         )
 
         self.workflow_outbox = WorkflowEffectDispatcher(handlers)
-
-        if self.native_model_service:
-            self.native_semantic_broker = NativeSemanticBroker.from_runtime_root(self.runtime_root, usage=self.llm_proxy.usage)
 
     @property
     def event_queue(self) -> list[dict[str, Any]]:
@@ -195,6 +212,14 @@ class BunshinManager:
             self._outbox_task = asyncio.create_task(self._run_outbox(), name="bunshin-outbox")
             try:
                 await self._shutdown_event.wait()
+                if self._drain_task is not None:
+                    if not self._drain_task.done():
+                        # Immediate shutdown superseded a graceful request.
+                        self._drain_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await self._drain_task
+                    else:
+                        await self._drain_task
             finally:
                 remove_signals()
                 self.semantic_orchestrator.request_stop()
@@ -407,6 +432,8 @@ class BunshinManager:
                 if_generation=str(params.get("if_generation") or ""),
             )
         workflow_method = method.removeprefix("v2_")  # Older client processes can finish pending deliveries.
+        if workflow_method == "select_task_card":
+            return await self._select_task_card(params)
         if workflow_method == "wake":
             self._wake_event.set()
             return {"ok": True, "status": "woken"}
@@ -437,6 +464,14 @@ class BunshinManager:
                 return {"status": "rejected", "error": str(exc)}
             self._wake_event.set()
             return result
+        if method in WORKFLOW_QUERIES:
+            from pal.foundation.workers import run_worker
+            return await run_worker(lambda: apply_workflow_query(self.workflow_service, method, params))
+        if method in WORKFLOW_WRITES:
+            from pal.foundation.workers import run_worker
+            result = await run_worker(lambda: apply_workflow_write(self.workflow_service, method, params))
+            self._wake_event.set()
+            return result
         if workflow_method == "start_workflow":
             from pal.foundation.workers import run_worker
             result = await run_worker(lambda: self.workflow_service.start_workflow(params))
@@ -463,6 +498,18 @@ class BunshinManager:
                     str(params.get("delivery_id") or "")
                 )
             }
+        if method == "validate_memory_proposal_source_v1":
+            # One passive observation of the already-bound local producer.
+            # The old portable Manager cannot satisfy this versioned contract.
+            guard = self.memory_source_guard
+            if not isinstance(guard, NativeMemoryProposalSourceGuard):
+                observed = SourceObservation(SourceCode.INVALID_VERSION, SourceStage.INPUT)
+            elif set(params) != {"source_json"} or not isinstance(params["source_json"], str):
+                observed = SourceObservation(SourceCode.INVALID_SOURCE, SourceStage.INPUT)
+            else:
+                observed = guard.observe_json(params["source_json"])
+            return {"contract": 1, "code": int(observed.code), "stage": int(observed.stage),
+                    "sqlite_code": observed.sqlite_code, "system_code": observed.system_code}
         if workflow_method == "validate_memory_proposal_source":
             return {"valid": self._validate_memory_proposal_source(dict(params.get("source") or {}))}
         if workflow_method == "list_task_delivery_parts":
@@ -528,32 +575,16 @@ class BunshinManager:
         return payload
 
     async def _serve_llm_stream_request(
-        self,
-        request: dict[str, Any],
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-        *,
-        worker: bool,
+        self, request: dict[str, Any], reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, worker: bool,
     ) -> None:
-        async def open_stream() -> AsyncGenerator[dict[str, Any], None]:
-            method = request.get("method")
-            if method not in {LLM_TRANSPORT_STREAM_METHOD, LLM_SEMANTIC_STREAM_METHOD}:
-                raise ValueError(f"sidecar method is not streamable: {method}")
-            params = dict(request.get("params") or {})
-            if worker:
-                params = await self._authorize_worker_broker_params(params)
-            if method == LLM_SEMANTIC_STREAM_METHOD:
-                if self.native_semantic_broker is None:
-                    raise ValueError("native semantic LLM broker is not configured")
-                return self.llm_semantic_stream_updates(params)
-            if self.native_semantic_broker is not None:
-                raise ValueError("encoded provider wire is not admitted by the semantic LLM broker")
-            return self.llm_transport_stream_frames(params)
-
-        await serve_llm_stream(
-            reader, writer, open_stream, request_id=str(request.get("id") or ""),
-            error_kind="role_gateway" if worker else "manager", logger=self.logger,
-        )
+        # Retired workers may still have a v2/v3 stream queued during handoff.
+        # Refuse without reading a model payload, opening transport or admitting a tool.
+        writer.write(pack_sidecar_message({
+            "type": "stream_end", "id": str(request.get("id") or ""), "ok": False,
+            "error": {"kind": "unsupported", "provider_started": False,
+                      "message": "Model streaming belongs to the native role resident."},
+        }))
+        await writer.drain()
 
     async def _run_outbox(self) -> None:
         while not self._shutdown_event.is_set():
@@ -787,27 +818,8 @@ class BunshinManager:
         else:
             self.events.queue_event(item)
 
-    def _validate_memory_proposal_source(self, source):
-        dependency = source.get("source_dependencies")
-        if not isinstance(dependency, dict):
-            return False
-        repository = self.workflow_service.repository
-        workflow = repository.snapshots.read_snapshot(AggregateType.WORKFLOW, str(source.get("workflow_id") or ""))
-        if workflow is None or str(workflow.payload.get("task_id") or "") != str(source.get("task_id") or ""):
-            return False
-        epoch_id = str(dependency.get("epoch_id") or "")
-        if epoch_id and str(workflow.payload.get("execution_epoch_id") or "") != epoch_id:
-            return False
-        node_id = str(dependency.get("node_run_id") or "")
-        if node_id:
-            node = repository.snapshots.read_snapshot(AggregateType.DAG_NODE_RUN, node_id)
-            if node is None or node.workflow_id != workflow.aggregate_id or node.state in {"STALE", "SUPERSEDED", "CANCELLED"}:
-                return False
-            if epoch_id and str(node.payload.get("epoch_id") or "") != epoch_id:
-                return False
-            if dependency.get("requires_accepted") and node.state != "ACCEPTED":
-                return False
-        return True
+    def _validate_memory_proposal_source(self, source: Mapping[str, Any]) -> bool:
+        return self.memory_source_guard.validate(source)
 
     def _queue_task_delivery_event(
         self,
@@ -924,9 +936,61 @@ class BunshinManager:
                 "cannot unregister worker before its process owner completes cleanup"
             )
         self.run_ledger.reap(run_id)
-        if self.native_semantic_broker is not None:
-            self.native_semantic_broker.retain_scopes({semantic_role_scope(row.run_id, row.attempt_id)
-                for row in self.runs.values() if row.active and row.attempt_id and row.run_id != run_id})
+
+    async def _select_task_card(self, params: dict[str, Any]) -> dict[str, Any]:
+        from pal.bunshin.event_contracts import delivery_payload
+        from pal.bunshin.task_cards import task_card
+        from pal.foundation.workers import run_worker
+
+        refused = {"ok": False}
+        version = params.get("binding_version")
+        delivery_id = params.get("delivery_id")
+        if type(version) is not int or not isinstance(delivery_id, str):
+            return refused
+        repo = self.workflow_service.repository
+        row = repo.deliveries.delivered_card(delivery_id, version)
+        if not row or any(row["binding"][key] != params.get(key)
+                          for key in ("channel_id", "channel_kind", "control_scope_key")):
+            return refused
+        event = delivery_payload(_delivery_event_from_row(row))
+        try:
+            card = task_card(event)
+            if card.identity != params.get("interaction_id"):
+                return refused
+            action = card.select(params["index"], params.get("input"))
+        except (KeyError, ValueError, TypeError):
+            return refused
+        if card.kind == "bunshin_architecture_review":
+            token = event["decision_token"]
+            record = repo.human_decisions.inspect_human_decision_token(token)
+            if (not record or record["status"] != "issued" or record["actor_id"] != (event.get("actor_id") or "pal") or
+                    any(record[key] != event[key] for key in ("workflow_id", "architecture_revision_id", "manifest_sha"))):
+                return refused
+            result = await run_worker(lambda: self.workflow_service.submit_human_decision({
+                **action, "decision_token": token, "actor": event.get("actor_id") or "pal", "source_channel": "control",
+            }))
+            self._wake_event.set()
+            return {"ok": result.get("status") == "accepted" and result.get("workflow_id") == event["workflow_id"]
+                    and result.get("revision_id") == event["architecture_revision_id"]}
+        run_id = event.get("run_id")
+        if not run_id:
+            return refused
+        approval = card.kind == "bunshin_approval"
+        key = "approval_id" if approval else "clarification_id"
+        wait = repo.interaction_waits.get(event[key])
+        if wait is None:
+            state = self.runs.get(run_id)
+            if not state or not state.accepts_interactions or state.bunshin_id != event.get("bunshin_id"):
+                return refused
+            pending = state.pending_approval if approval else state.pending_clarification
+            if pending.get(key) != event[key]:
+                return refused
+        elif (wait["state"] != "open" or wait["request"].get("workflow_id") != event["workflow_id"]
+              or wait["request"].get("run_id") != run_id):
+            return refused
+        request = {**action, key: event[key], "run_id": run_id, "bunshin_id": event.get("bunshin_id") or ""}
+        result = await self.send_decision(request) if approval else await self.send_clarification(request)
+        return {"ok": result.get("ok") is True}
 
     async def send_decision(self, payload: dict[str, Any]) -> dict[str, Any]:
         decision = BunshinApprovalDecision.from_dict(payload)
@@ -943,6 +1007,8 @@ class BunshinManager:
                 item
                 for item in self.runs.values()
                 if str(item.pending_approval.get("approval_id") or "") == decision.approval_id
+                and (not decision.run_id or decision.run_id == item.run_id)
+                and (not decision.bunshin_id or decision.bunshin_id == item.bunshin_id)
             ),
             None,
         )
@@ -1168,44 +1234,14 @@ class BunshinManager:
         )
         return result
 
-    async def llm_semantic_stream_updates(self, params: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
-        state = self._require_broker_run(params)
-        broker = self.native_semantic_broker
-        if broker is None:
-            raise ValueError("native semantic LLM broker is not configured")
-        accepted = authorize_role_semantic_request(state.pack.metadata, params,
-            run_id=state.run_id, attempt_id=state.attempt_id)
-        broker.retain_scopes({semantic_role_scope(row.run_id, row.attempt_id)
-                             for row in self.runs.values() if row.active and row.attempt_id})
-        scope = accepted.request.logical_scope_id
-        if not broker.has_seeded_scope(scope):
-            messages = selected_checkpoint_replays(self.runtime_root, state.bunshin_id, state.pack.metadata)
-            broker.seed_scope(scope, messages)
-        async with contextlib.aclosing(broker.stream(accepted)) as stream:
-            async for update in stream:
-                yield update
-
-    async def llm_transport_stream_frames(self, params: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
-        state = self._require_broker_run(params)
-        if self.native_semantic_broker is not None:
-            raise ValueError("encoded provider wire is not admitted by the semantic LLM broker")
-        endpoint, request = authorize_role_request(state.pack.metadata, params)
-        async with contextlib.aclosing(self.llm_proxy.stream(state.run_id, state.attempt_id, endpoint, request)) as stream:
-            async for frame in stream:
-                yield frame
-
     async def llm_usage_receipt(self, params: dict[str, Any]) -> dict[str, Any]:
-        state = self._require_broker_run(params)
-        if self.native_semantic_broker is not None:
-            raise ValueError("semantic attempt usage is Manager-owned")
-        return self.llm_proxy.record_usage(state.run_id, state.attempt_id, params)
+        self._require_broker_run(params)
+        raise ValueError("Model usage belongs to the native role resident")
 
     async def refresh_llm_endpoints(self, _params: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        if self.native_semantic_broker is not None:
-            result = self.native_semantic_broker.refresh_endpoints()
-            return {"ok": True, "runtime_loaded": True, "refreshed": True, **result}
-        refreshed = await self.llm_proxy.retire_transport()
-        return {"ok": True, "runtime_loaded": False, "refreshed": refreshed}
+        # Each new attempt reads its issued endpoint from storage. In-flight
+        # roles keep their original binding until the attempt is retired.
+        return {"ok": True, "runtime_loaded": False, "refreshed": False}
 
     def _require_broker_run(self, params: Mapping[str, Any]) -> BunshinRunState:
         state = self.run_ledger.require_active(str(params.get("run_id") or ""))
@@ -1213,12 +1249,12 @@ class BunshinManager:
             raise PermissionError("broker attempt changed after authorization")
         return state
 
-    async def _host_tool_runtime_bundle(self) -> Any:
+    async def _host_tool_runtime_bundle(self) -> HostWebRuntime:
         async with self._web_request_admission():
             return await self._admitted_host_tool_runtime_bundle()
 
-    async def _admitted_host_tool_runtime_bundle(self) -> Any:
-        from pal.bunshin.runner_components.host_web_runtime import build_host_web_runtime
+    async def _admitted_host_tool_runtime_bundle(self) -> HostWebRuntime:
+        from pal.bunshin.host_web_runtime import build_host_web_runtime
         from pal.foundation.workers import run_worker
         async with self._host_tool_lock:
             if self._host_tool_bundle is None:
@@ -1276,23 +1312,12 @@ class BunshinManager:
                 f"role assignment does not allow {canonical_path}"
             )
         bundle = await self._admitted_host_tool_runtime_bundle()
-        runtime = bundle.execution_runtime
-        record = runtime.registry_generation.direct_aliases.get(alias)
-        if record is None or record.canonical_path != canonical_path:
-            raise RuntimeError(f"host web broker capability is unavailable: {alias}")
-        if record.input_model is None:
-            raise RuntimeError(f"host web broker has no input contract: {alias}")
-        validated = record.input_model.model_validate(
-            dict(params.get("args") or {}),
-            strict=True,
-        )
-        result = await runtime.call_registered_async(
-            CapabilityCall(
-                name=canonical_path,
-                args=validated.model_dump(mode="python", exclude_none=True),
-                meta={"broker_run_id": state.run_id},
-            )
-        )
+        arguments = params.get("args", {})
+        if not isinstance(arguments, dict):
+            raise ValueError("web broker arguments must be an object")
+        result = await bundle.invoke(alias, CapabilityCall(
+            name=canonical_path, args=arguments, meta={"broker_run_id": state.run_id},
+        ))
         return {"ok": True, "result": web_result_to_payload(result)}
 
     def health(self) -> dict[str, Any]:
@@ -1302,7 +1327,9 @@ class BunshinManager:
             "health_source": "bunshin_manager",
             "lifecycle_protocol": "plugin_raii.v1",
             "manager_pid": os.getpid(),
-            "llm_model_service": "native_semantic_v3" if self.native_semantic_broker is not None else "portable_wire_v2",
+            "llm_model_service": NATIVE_ROLE_MODEL_SERVICE,
+            "workflow_query_protocol": WORKFLOW_QUERY_PROTOCOL,
+            "native_memory_checks": self.native_model_service,
             "started_at": self.started_at,
             "run_count": len(self.runs),
             "active_count": len(active),
@@ -1317,8 +1344,6 @@ class BunshinManager:
             "max_parallel_llm_nodes": self.max_parallel_modules,
             "prompt_log_enabled": self.prompt_log_enabled,
             "pending_event_count": len(self.event_queue),
-            **self.llm_proxy.health(),
-            **(self.native_semantic_broker.health() if self.native_semantic_broker is not None else {}),
             "fd_leases": fd_lease_snapshot(resource_kind=None),
             "event_subscriber_count": len(self.event_subscribers),
             "bunshin_db_path": str(self.workflow_service.repository.database.db_path),
@@ -1364,7 +1389,7 @@ class BunshinManager:
         self.semantic_orchestrator.request_stop()
         if graceful:
             self._drain_requested.set()
-            if self._drain_task is None or self._drain_task.done():
+            if self._drain_task is None and not self._shutdown_event.is_set():
                 self._drain_task = asyncio.create_task(
                     self._drain_for_shutdown(),
                     name="bunshin-manager-graceful-drain",
@@ -1381,6 +1406,14 @@ class BunshinManager:
         }
 
     async def _drain_for_shutdown(self) -> None:
+        try:
+            await self._wait_for_workers()
+        finally:
+            # Wake run() even on control failure. It observes the exception
+            # and closes both servers before propagating it to the owner.
+            self._shutdown_event.set()
+
+    async def _wait_for_workers(self) -> None:
         deadline = asyncio.get_running_loop().time() + self.graceful_shutdown_timeout_seconds
         notified_runs: set[str] = set()
         while True:
@@ -1388,6 +1421,7 @@ class BunshinManager:
                 process = state.process
                 if (
                     run_id in notified_runs
+                    or self.semantic_orchestrator.processes.drains_at_attempt_end(run_id)
                     or not state.active
                     or process is None
                     or process.returncode is not None
@@ -1429,7 +1463,6 @@ class BunshinManager:
                 )
                 break
             await asyncio.sleep(0.05)
-        self._shutdown_event.set()
 
     async def close_all(self) -> None:
         self._host_tools_closing = True
@@ -1464,10 +1497,6 @@ class BunshinManager:
                 if self._host_tool_bundle is not None:
                     await self._host_tool_bundle.close()
                     self._host_tool_bundle = None
-        if self.native_semantic_broker is not None:
-            await self.native_semantic_broker.aclose()
-            self.native_semantic_broker = None
-        await self.llm_proxy.retire_transport()
 
     def _install_signal_handlers(self):
         loop = asyncio.get_running_loop()
@@ -1495,6 +1524,7 @@ class BunshinManager:
 
 def _delivery_event_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     event = dict(row.get("payload") or {})
-    event["delivery_id"] = str(row.get("delivery_id") or "")
-    event["task_id"] = str(row.get("task_id") or "")
+    for key in ("delivery_id", "task_id", "workflow_id", "event_kind"):
+        if key in row:
+            event[key] = str(row[key] or "")
     return event

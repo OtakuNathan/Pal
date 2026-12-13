@@ -12,8 +12,38 @@ installer_path="$dist_dir/install-pal.sh"
 install_bundle_dir="$dist_dir/install_bundle"
 install_bundle_path="$dist_dir/pal_v2-install-bundle.tar.gz"
 
+if [[ -n "${PAL_NATIVE_RELEASE_BUILD:-}" && "${PAL_BUILD_NATIVE:-}" == "1" ]]; then
+  echo "The transitional extension wheel is incompatible with a standalone release." >&2
+  exit 1
+fi
+native_args=(--build "${PAL_NATIVE_RELEASE_BUILD:-}")
+if [[ -n "${PAL_NATIVE_RELEASE_WHEELS:-}" ]]; then
+  if [[ -z "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
+    echo "PAL_NATIVE_RELEASE_WHEELS requires PAL_NATIVE_RELEASE_BUILD." >&2
+    exit 1
+  fi
+  native_args+=(--dependency-wheels "$PAL_NATIVE_RELEASE_WHEELS")
+fi
 mkdir -p "$dist_dir"
-rm -rf "$repo_root/build" "$repo_root/src/pal_v2.egg-info"
+# CMake artifacts, dependency pins and detached oracle checkouts share build/.
+# Give setuptools a private source tree so a failed wheel build leaves them intact.
+wheel_source="$(mktemp -d "${TMPDIR:-/tmp}/pal-wheel.XXXXXXXX")"
+trap 'rm -rf -- "$wheel_source"' EXIT
+"$python_bin" - "$wheel_source" <<'PYTHON'
+import os
+from pathlib import Path
+import shutil
+import sys
+
+root = Path(sys.argv[1])
+for name in ("pyproject.toml", "setup.py", "LICENSE", "README.md", "MANIFEST.in"):
+    shutil.copy2(name, root / name)
+ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info", "build", "dist")
+shutil.copytree("licenses", root / "licenses")
+shutil.copytree("src", root / "src", ignore=ignore)
+if os.environ.get("PAL_BUILD_NATIVE") == "1":
+    shutil.copytree("experiments/native_core", root / "experiments/native_core", ignore=ignore)
+PYTHON
 rm -f "$dist_dir"/pal_v2-*.whl
 rm -rf "$provider_dist_dir"
 rm -rf "$dist_dir/runtime_root"
@@ -22,7 +52,7 @@ rm -f "$installer_path"
 rm -rf "$install_bundle_dir"
 rm -f "$install_bundle_path"
 
-"$python_bin" -m pip wheel . --no-deps --no-build-isolation -w "$dist_dir"
+"$python_bin" -m pip wheel "$wheel_source" --no-deps --no-build-isolation -w "$dist_dir"
 PYTHON="$python_bin" "$repo_root/scripts/build_provider_packages.sh" "$provider_dist_dir"
 
 wheel_path="$(ls -t "$dist_dir"/pal_v2-*.whl | head -n 1)"
@@ -56,13 +86,14 @@ required_wheel_paths=(
   "pal/bunshin/harnesses.py"
   "pal/bunshin/profiles.py"
   "pal/bunshin/manager.py"
-  "pal/bunshin/runner.py"
+  "pal/bunshin/native_role.py"
   "pal/bunshin/sandbox.py"
   "pal/bunshin/scoped_execution.py"
   "pal/bunshin/family_templates/general.toml"
   "pal/bunshin/family_templates/lifestyle.toml"
   "pal/bunshin/family_templates/software_engineering.toml"
   "pal/bunshin/profile_templates/generic.toml"
+  "pal/bunshin/profile_templates/proactive_worker.toml"
   "pal/bunshin/profile_templates/general/architect.toml"
   "pal/bunshin/profile_templates/general/reviewer.toml"
   "pal/bunshin/profile_templates/general/verifier.toml"
@@ -132,7 +163,7 @@ required_wheel_paths=(
   "pal/bunshin/verification.py"
   "pal/bunshin/verification_builder.py"
   "pal/bunshin/work_items.py"
-  "pal/bunshin/worker_main.py"
+  "pal/bunshin/worker_processes.py"
   "pal/bunshin/workflow_runtime.py"
   "pal/bunshin/semantic_orchestration/architecture.py"
   "pal/bunshin/semantic_orchestration/contracts.py"
@@ -291,7 +322,8 @@ with zipfile.ZipFile(wheel_path) as wheel:
     telegram_endpoint = read_provider_text("telegram", "endpoint.py")
     for token in (
         "TelegramInteractionStore",
-        "_segment_text(interaction_text(spec)",
+        "_telegram_text_segments(interaction_text(spec)",
+        "_segment_text(normalized, limit=effective_limit)",
         "data_root=",
     ):
         if token not in telegram_endpoint:
@@ -306,7 +338,12 @@ with zipfile.ZipFile(wheel_path) as wheel:
     ):
         fail("wheel metadata does not declare the websockets dependency")
 
+    sys.path.insert(0, str(repo_root / "scripts"))
+    from check_native_resident_cutover import retired_wheel_members
+
     legacy_paths = {
+        "pal/bunshin/runner.py",
+        "pal/bunshin/worker_main.py",
         "pal/bunshin/plan_builder.py",
         "pal/bunshin/plan_store.py",
         "pal/bunshin/serial_scheduler.py",
@@ -332,9 +369,9 @@ with zipfile.ZipFile(wheel_path) as wheel:
         "pal/bunshin/profile_templates/software_engineering/v2_architecture_reviewer.toml",
         "pal/bunshin/workers.py",
     }
-    leaked = sorted(legacy_paths & names)
+    leaked = sorted((legacy_paths & names) | retired_wheel_members(names))
     if leaked:
-        fail(f"legacy Bunshin workflow files were packaged: {leaked}")
+        fail(f"retired host or workflow files were packaged: {leaked}")
 
     required_roles = {"architect", "reviewer", "implementation", "verifier"}
     for family_id in ("general", "lifestyle", "software_engineering"):
@@ -369,8 +406,10 @@ with zipfile.ZipFile(wheel_path) as wheel:
             fail(f"{path} references a non-V2 adapter")
 
     profile_paths = sorted(name for name in names if name.startswith("pal/bunshin/profile_templates/") and name.endswith(".toml"))
-    if len(profile_paths) != 11:
-        fail(f"expected 11 builtin role profiles, found {len(profile_paths)}")
+    expected_profiles = {name for name in package_source_paths
+                         if name.startswith("pal/bunshin/profile_templates/") and name.endswith(".toml")}
+    if set(profile_paths) != expected_profiles:
+        fail(f"builtin profile inventory differs: {sorted(set(profile_paths) ^ expected_profiles)}")
     for path in profile_paths:
         payload = tomllib.loads(read_text(path))
         if not str(payload.get("profile_id") or "").strip() or not str(payload.get("profile_group") or "").strip():
@@ -413,7 +452,7 @@ with zipfile.ZipFile(wheel_path) as wheel:
         if forbidden in scoped_execution:
             fail(f"scoped execution contains legacy capability {forbidden}")
 
-    generated_models = read_text("pal/execution/generated_tool_models.py")
+    generated_models = read_text("pal/execution/generated_tool_models.py") + "\n" + read_text("pal/execution/io_tool_models.py") + "\n" + read_text("pal/execution/memory_tool_models.py")
     for forbidden in (
         "BunshinContractBuilder",
         "BunshinSkeletonBuilder",
@@ -450,6 +489,9 @@ mkdir -p "$install_bundle_dir/providers"
 for provider_wheel in "$provider_dist_dir"/pal_channel_provider_*.whl; do
   install -m 0644 "$provider_wheel" "$install_bundle_dir/providers/$(basename "$provider_wheel")"
 done
+if [[ -n "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
+  "$python_bin" -I "$repo_root/scripts/native_bundle.py" "$install_bundle_dir" "$wheel_path" "${native_args[@]}"
+fi
 tar -czf "$install_bundle_path" -C "$install_bundle_dir" .
 rm -rf "$install_bundle_dir"
 

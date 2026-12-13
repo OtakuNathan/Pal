@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+from pal.memory.persistence.atomic_json import atomic_json as atomic_json, fsync_directory as _fsync_directory
 from pal.memory.persistence.contracts import validate_runtime_snapshot
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journal_fence, mapped_present
@@ -21,29 +22,6 @@ RESIDENT_LOGICAL_COROUTINE_ID = "pal:resident"
 
 class ResidentCheckpointError(ValueError):
     pass
-
-
-def atomic_json(path: Path, value: dict) -> None:
-    """Durably replace a small recovery sidecar without exposing a partial file."""
-    missing = []
-    parent = path.parent
-    while not parent.exists():
-        missing.append(parent)
-        parent = parent.parent
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for directory in reversed(missing):
-        _fsync_directory(directory.parent)
-    temporary = path.parent / f".{path.name}.{uuid4().hex}.tmp"
-    try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        _fsync_directory(path.parent)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -183,17 +161,6 @@ def _normalize_envelope(value: object) -> dict[str, Any]:
     if not str(envelope.get("ciphertext") or "").strip():
         raise ResidentCheckpointError("resident checkpoint ciphertext is missing")
     return envelope
-
-
-def _fsync_directory(path: Path) -> None:
-    try:
-        descriptor = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 __all__ = [

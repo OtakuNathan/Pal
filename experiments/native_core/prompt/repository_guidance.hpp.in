@@ -1,0 +1,6 @@
+#pragma once
+#include <string_view>
+
+namespace pal::native_v1::prompt {
+inline constexpr std::string_view repository_work_guidance = R"pal_repo(@PAL_REPOSITORY_WORK_GUIDANCE@)pal_repo";
+}

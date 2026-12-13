@@ -3,8 +3,25 @@
 #include <bit>
 
 namespace pal::native_v1::model::policy {
+EffortSettingDecision resolve_effort_setting(EffortSettingInput input) noexcept {
+    constexpr std::string_view vocabulary[] = {"off",  "minimal", "low", "medium",
+                                               "high", "xhigh",   "max"};
+    for (auto const& level : input.declared)
+        if (std::ranges::find(vocabulary, level) == std::end(vocabulary) ||
+            (input.allowed && std::ranges::find(*input.allowed, level) == input.allowed->end()))
+            return {EffortSettingCode::invalid_declaration, {}};
+    if (input.declared.empty())
+        return {EffortSettingCode::ok, {}};
+    auto known = [&](std::string_view level) {
+        return std::ranges::find(input.declared, level) != input.declared.end();
+    };
+    if (known(input.persisted))
+        return {EffortSettingCode::ok, std::move(input.persisted), false};
+    auto effective = known(input.default_level) ? std::move(input.default_level)
+                                                : std::move(input.declared.front());
+    return {EffortSettingCode::ok, std::move(effective), true};
+}
 Decision compile(Input input) noexcept {
-    constexpr std::uint64_t maximum_output = 65535;
     constexpr auto level_count = static_cast<unsigned>(ir::Thinking::max) + 1;
     if (!input.rules.levels || (input.rules.levels >> level_count) || !input.output)
         return {Code::invalid_limits};
@@ -29,7 +46,7 @@ Decision compile(Input input) noexcept {
     if (level && (static_cast<unsigned>(*level) >= level_count ||
                   !(input.rules.levels & (1u << static_cast<unsigned>(*level)))))
         return {Code::invalid_level};
-    auto output = std::min(input.output, maximum_output);
+    auto output = std::min(input.output, maximum_output_tokens);
     if (input.rules.output_limit)
         output = std::min(output, input.rules.output_limit);
     if (budget) {

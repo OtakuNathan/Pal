@@ -1,5 +1,6 @@
 #pragma once
 #include "snapshot_ledger.hpp"
+#include "snapshot_file_failure.hpp"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <array>
@@ -20,41 +21,6 @@ namespace pal::native_v1::execution::snapshots::files {
 // Business code moves the sole owning OpenWriter between an FF owner and
 // an I/O work item. The syscall-facing descriptors and OpenSSL context
 // never leave this value, and no access token survives that handoff.
-enum class FileCode { ok, invalid, system, crypto, overflow };
-enum class FileStage {
-    none,
-    directory,
-    identity,
-    open,
-    digest,
-    write,
-    mode,
-    sync_file,
-    close_file,
-    publish,
-    remove_pending,
-    sync_directory,
-    unlink,
-    scan,
-    close_directory,
-    source_open,
-    source_range,
-    source_read,
-    source_close,
-    preview_open,
-    preview_read,
-    preview_size,
-    preview_close
-};
-struct Failure {
-    FileCode code = FileCode::ok;
-    FileStage stage = FileStage::none;
-    int system_error = 0;
-    int cleanup_error = 0;
-    [[nodiscard]] bool ok() const noexcept {
-        return code == FileCode::ok;
-    }
-};
 template <class T> struct Outcome {
     Failure failure{};
     T value{};

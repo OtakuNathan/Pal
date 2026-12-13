@@ -9,7 +9,7 @@ import pytest
 
 from pal.bunshin.ipc import BunshinManagerRpcError
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.module_registry import ModuleHandle, MODULE_TIER_DETACHABLE
 from pal.execution import register_with_core as register_execution
 from pal.foundation import PalV2Database

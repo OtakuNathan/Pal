@@ -34,6 +34,92 @@ model-service integration remain subsequent steps. Do not claim a whole-Pal memo
 isolated typed value roundtrip.
 
 
+## Request owner boundary (IR 22 / model ABI 81)
+
+The native semantic Request has no generic metadata member. Selected
+model input consists of the sealed messages/semantic policy, tools,
+explicit instructions and projection/affinity identities. A legacy
+serialized request can retain local owner data in the separate
+LegacyRequestRecord codec (pal_native/legacy_request_record.hpp).
+The semantic decoder validates the legacy metadata container but never
+retains its content; explicit record import/export preserves it without
+passing it to any shape. The Python native input adapter emits the
+semantic envelope only. Unknown local request annotations cannot affect
+native route or budget selection. Real provider policy and protocol
+validation remains in effect.
+
+Message-level owner data and model-control separation is still in
+progress; do not infer completion of that migration from Request
+layout or the independent wire oracle.
+
+## Provider diagnostics (IR 23 / model ABI 82)
+
+Native decoders write provider diagnostics into MessageOwnerRecord, not
+message metadata. The old durable/legacy record codec alone restores the
+historical provider_response_metadata satellite. Model input and budget
+fingerprint serialization exclude it. Diagnostic-only history changes
+do not invalidate the model projection. The other owner fields and
+ordered model controls still require the full Message cutover.
+
+## Conversation provenance (IR 26 / model ABI 85)
+
+Conversation origin and timestamp are typed owner annotations. Native
+history authors them directly, and a cold legacy converter detaches them
+from the message metadata map. The explicit durable record export
+restores their old JSON representation, including non-string legacy values
+and the distinction between absent and null. A combined interjection's
+nested source records also preserve their own annotations.
+
+The semantic encoder excludes the annotations. Model projection equality
+ignores them while record equality includes them; changing provenance does
+not invalidate a previously published model projection. This migrates
+conversation provenance storage, not the remaining context and protocol
+receipt fields in the full Message cutover.
+
+## Interjection provenance (IR 27 / model ABI 86)
+
+The native History Owner stores a merged conversation's source inventory
+as typed InterjectionProvenance records with message identity, source-local
+metadata, and optional conversation text. The legacy converter retains
+noncanonical source arrays and other historical values as owner-only JSON.
+The native interjection producer constructs the typed source vector
+directly; only durable/legacy export reconstructs the old nested objects.
+Both canonical and noncanonical source records are excluded from the
+model semantic envelope and its projection equality.
+
+## Continuity identity and historical channel annotations (IR 28 / model ABI 87)
+
+Native Compact history now authors its conversation continuity identity
+directly on the owner record. Historical channel sender, source metadata
+and legacy control payload fields are opaque archival values in that same
+record. They do not participate in model encoding or model equality.
+Channel ingress still strips private fields and owns control interpretation.
+The durable compatibility converter restores the old representation,
+including nested interjection source records and absent/null distinctions.
+
+## Summary archive references (IR 29 / model ABI 88)
+
+Recognized text and native-window summaries move their existing
+`conversation_history` reference into the conversation owner record.
+The compact operation identity is a typed annotation, and all remaining
+legacy reference fields are preserved opaquely for durable roundtrip.
+The semantic request does not carry this reference. The passive archive
+index reads the typed identity; malformed reference values remain
+detached archive errors. Unclassified summaries retain the previous
+metadata and admission behavior.
+
+## Text summary document (IR 30 / model ABI 89)
+
+The recognized text-summary schema and kind are now a `TextSummaryRecord`
+inside the conversation owner, not fields in its model metadata. The
+kind is a closed native enum. Optional summary/continuity/candidate and
+diagnostic document values remain opaque for old checkpoint roundtrip,
+including null versus absent and nested value precision. Only the cold
+record export reconstructs the original document fields. Unrecognized
+summary schemas, message roles and unrelated metadata retain their previous
+admission behavior. Record equality includes this typed document and the
+separate summary archive reference; model equality excludes both.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its
@@ -186,3 +272,42 @@ budget, retained generation and effective-left compatibility publication.
 It decodes only the authored JSON shell and attaches the semantic values
 natively. Old compact output slots and native history range shells use
 the same validation. No new state machine is introduced.
+
+Recognized skill identity/title and prompt contribution provenance
+(`source_provider`, `source_section`, `source_title`) now occupy the typed
+`PromptProvenanceRecord` in the owner track. Recognized context kinds
+are explicit. Noncanonical legacy annotation values remain lossless,
+and unclassified metadata remains untouched. Ordinary messages allocate
+no provenance vector storage. Exact durable export restores the old
+fields; model projection does not consume them. Changing only these
+values is an owner-record change, not a change in model equality.
+Existing authored-context identity and protocol checks are unchanged.
+The Message layout introduced image ABI 92 / IR SONAME 32 / host SONAME 129.
+The subsequent native model control/retained preparation port requires
+host SONAME 130; the subsequent bound catalogue opening requires host
+SONAME 131 and bound selection control requires SONAME 132. The typed
+cold endpoint declaration port requires host SONAME 133; compiled
+endpoint policy inventory requires SONAME 134. Persisted catalogue
+publication requires host SONAME 135 and image ABI 93 (new cold
+model binding descriptor). The Message and IR layouts are unchanged.
+
+
+### Cold JSON member lexemes
+
+`split_json_object` is an additive IR library entry point for cold
+persisted configuration. It uses the same bounded scanner grammar
+(UTF-8, escapes, number grammar, depth/node/byte limits) with a separate
+compile-time capture consumer. The result owns decoded member names
+and exact JSON value lexemes; duplicate top-level names refuse.
+Numbers in this raw capture mode are not converted to floating point.
+The existing typed scalar/batched/SIMD and reference scanner contracts
+remain unchanged. Actual policy fields still enter the strict native
+DOM parser; purely opaque catalogue metadata can be retained verbatim.
+No IR value layout or existing token sink ABI changes.
+
+The additive `split_json_object_strict` entry point uses the same raw
+capture grammar but rejects duplicate decoded member names at every
+object depth. The durable Memory Review owner uses it to retain opaque
+source and provider-result values while interpreting its actual typed
+policy fields separately. The original scanner modes, existing raw
+catalogue entry point and typed numeric restrictions remain unchanged.

@@ -2,6 +2,8 @@
 #include "pal_native/model_types.hpp"
 #include "pal_native/keepalive_account_values.hpp"
 #include "pal_native/cache_reminder_values.hpp"
+#include "pal_native/cache_deadline_values.hpp"
+#include "pal_native/paid_cache_deadline_values.hpp"
 #include "pal_native/model_cache_lifetime.hpp"
 #include "pal_native/model_binding_policy.hpp"
 #include "pal_native/cache_anchor_values.hpp"
@@ -10,6 +12,15 @@
 #include "pal_native/compact_request.hpp"
 #include "pal_native/model_registry_status.hpp"
 #include "pal_native/replay_policy_values.hpp"
+#include "pal_native/request_policy_values.hpp"
+#include "pal_native/switch_advice.hpp"
+#include "pal_native/model_settings_values.hpp"
+#include "pal_native/cache_configuration_values.hpp"
+#include "pal_native/endpoint_catalog_values.hpp"
+#include "pal_native/endpoint_declaration_values.hpp"
+#include "pal_native/model_usage_values.hpp"
+#include "pal_native/model_retry_values.hpp"
+#include <array>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -19,6 +30,356 @@ struct HostAccessSelection {
     std::string image;
     ColdAccessSelection input;
 };
+// Selection is prepared on the model lane before the facade supplies its
+// latest configuration identity for the final durable CAS.
+struct HostSelectionPrepare {
+    HostAccessSelection access;
+    std::optional<std::string> expected_active;
+    std::string level, digest;
+    std::uint64_t generation = 0;
+};
+struct HostSelectionCommit {
+    HostSelectionPrepare input;
+    std::string timestamp;
+};
+// Explicit selection refers to the exact already admitted configuration.
+// The Model lane supplies the existing cold access strategy descriptor.
+struct HostBoundSelectionPrepare {
+    replay::CatalogBinding target;
+    std::optional<std::string> expected_active;
+    std::string level;
+};
+struct HostBoundSelectionCommit {
+    HostBoundSelectionPrepare input;
+    std::string timestamp;
+};
+struct HostSelectionFinish {
+    std::uint64_t ticket = 0;
+    std::string digest, timestamp;
+    std::uint64_t generation = 0;
+    bool abort = false;
+};
+enum class HostSelectionCode { ok, busy, invalid, conflict, storage, effect, closed };
+struct HostSelectionReceipt {
+    HostSelectionCode code = HostSelectionCode::ok;
+    std::uint64_t ticket = 0;
+    bool access_settled = false, access_rearmed = false, keepalive_cleared = false,
+         transport_retired = false, settings_committed = false, published = false;
+    settings::SelectionReceipt setting;
+    std::optional<Failure> failure;
+};
+struct HostGenerationRules {
+    std::uint64_t output_limit;
+    std::optional<ir::ReasoningContext> default_context;
+    std::optional<std::vector<std::string>> allowed;
+    std::string default_level;
+    std::vector<std::string> declared{};
+};
+struct HostBudgetRules {
+    std::uint64_t window, max_input, standard, watermark;
+    bool counter;
+};
+struct HostRecoveryRules {
+    bool enabled;
+    std::uint64_t endpoint_default, upper, continuations;
+};
+// Native assembly/shape policy interprets the open cache options once.
+// The committed observer identity is detached data, not cache evidence.
+struct HostCacheReminderDeclaration {
+    std::string mode, binding;
+    bool paid_carrier_capture = false;
+    bool cache_turn_plan = false;
+};
+struct HostCacheDeclaration {
+    std::string provider, base_url;
+    ir::Json options;
+    std::optional<HostCacheReminderDeclaration> reminder{};
+};
+// Presentation of existing bound policy facts, not another replay guard.
+struct HostPublicMetadataDeclaration {
+    std::array<bool, 5> instructions;
+    bool effort_relation;
+    std::vector<replay::Binding> ordered_bindings;
+    // Public display only, including a lossless opaque capability document.
+    // No field in this descriptor grants provider or replay admission.
+    std::optional<ir::Json> presentation;
+};
+struct MountInput {
+    std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
+    std::vector<http::Header> headers;
+    bool direct = false;
+    std::string assembly_image, strategy_image;
+    bool operator==(MountInput const&) const = default;
+};
+// A pin owns configuration values only, not endpoint publication or send authority.
+class MountPin {
+    friend class MountRequest;
+    std::shared_ptr<const MountInput> value_;
+
+  public:
+    explicit MountPin(MountInput value)
+        : value_(std::make_shared<const MountInput>(std::move(value))) {}
+    bool valid() const noexcept {
+        return bool(value_);
+    }
+    // Synchronous owner-local view, never retained.
+    MountInput const& spec() const noexcept {
+        return *value_;
+    }
+};
+class MountRequest {
+    std::variant<MountInput, MountPin> value_;
+
+  public:
+    MountRequest() = default;
+    MountRequest(MountInput input) : value_(std::move(input)) {}
+    MountRequest(MountPin pin) : value_(std::move(pin)) {}
+    bool valid() const noexcept {
+        auto* pin = std::get_if<MountPin>(&value_);
+        return !pin || pin->valid();
+    }
+    // Local implementation borrow, never returned across the owner boundary.
+    MountInput const& spec() const noexcept {
+        if (auto* input = std::get_if<MountInput>(&value_))
+            return *input;
+        return std::get<MountPin>(value_).spec();
+    }
+    std::string_view endpoint() const noexcept {
+        return valid() ? std::string_view(spec().endpoint_id) : std::string_view{};
+    }
+    std::string_view model() const noexcept {
+        return valid() ? std::string_view(spec().model_id) : std::string_view{};
+    }
+    bool matches(MountPin const& old) const noexcept {
+        if (!valid() || !old.valid())
+            return false;
+        if (auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_)
+            return true;
+        return spec() == old.spec();
+    }
+    MountPin retain() && {
+        if (auto* pin = std::get_if<MountPin>(&value_))
+            return std::move(*pin);
+        return MountPin(std::move(std::get<MountInput>(value_)));
+    }
+};
+// The selected SO owns this cold route declaration. No provider name
+// or shape heuristic participates in resident compact selection.
+enum class HostCompactMode { semantic_checkpoint, opaque_window };
+struct HostCompactRoute {
+    HostCompactMode mode;
+    std::uint64_t visible_tokens;
+    bool operator==(HostCompactRoute const&) const = default;
+};
+// Explicit human-approved portable semantic export. The target is a
+// current committed catalogue binding, never provider submission authority.
+struct HostPortableHandoff {
+    replay::CatalogBinding target;
+    std::uint64_t history_budget;
+};
+struct HostEndpointFacts {
+    std::string endpoint, digest, replay_origin;
+    bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
+    std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
+    std::vector<std::string> declared_levels;
+    std::optional<replay::Policy> replay_policy{};
+    std::optional<HostGenerationRules> generation_rules{};
+    std::optional<HostBudgetRules> budget_rules{};
+    std::optional<bool> supports_vision{};
+    std::optional<HostRecoveryRules> recovery_rules{};
+    std::optional<HostCacheDeclaration> cache_declaration{};
+    std::optional<HostPublicMetadataDeclaration> public_declaration{};
+    std::optional<std::string> public_metadata{};
+    std::optional<std::string> public_summary{};
+    // Cold binding is published atomically with this catalogue row.
+    std::optional<MountPin> mount{};
+    std::optional<HostAccessSelection> access{};
+    std::optional<HostCompactRoute> compact_route{};
+    bool supports_streaming = false;
+};
+enum class HostCatalogueCompileCode { invalid, digest };
+struct HostCatalogueCompileRefusal {
+    HostCatalogueCompileCode code;
+    std::string endpoint;
+};
+struct HostCatalogUpdate {
+    std::uint64_t expected_generation = 0;
+    std::vector<HostEndpointFacts> endpoints;
+    bool require_bound_sources = false;
+    std::optional<HostCatalogueCompileRefusal> compile_refusal{};
+};
+enum class HostCatalogCode {
+    ok,
+    invalid,
+    stale,
+    replay_conflict,
+    busy,
+    effect,
+    closed,
+    compile,
+    compile_digest
+};
+struct HostCatalogReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::uint64_t generation = 0, before = 0, count = 0;
+    std::vector<std::string> added, removed;
+    std::string refused;
+    bool keepalive_cleared = false, transports_retired = false;
+    std::optional<Failure> failure;
+    // Ordered, bounded public descriptor JSON only. Absent for unbound catalogues.
+    std::optional<std::vector<std::string>> public_summaries{};
+};
+// Passive capture on the catalogue owner. Only the public snapshot may
+// cross the plugin boundary. The service retains the exact binding.
+struct HostTextEndpointQuery {
+    std::optional<std::string> preferred;
+};
+struct HostTextEndpoint {
+    replay::CatalogBinding binding;
+    std::string public_metadata;
+};
+struct HostTextEndpointReceipt {
+    HostCatalogCode code;
+    std::optional<HostTextEndpoint> endpoint{};
+};
+struct HostCatalogueRouteQuery {
+    std::uint64_t generation;
+    std::optional<std::string> preferred;
+    bool requires_vision;
+};
+struct HostCatalogueRouteReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::optional<std::string> endpoint{};
+};
+struct HostCatalogueBindingReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::optional<replay::CatalogBinding> binding{};
+    std::optional<HostCompactRoute> compact_route{};
+    bool supports_streaming = false;
+};
+// Passive committed catalogue view. No settings refresh, endpoint activation
+// or provider operation is performed by this query.
+struct HostCatalogueViewQuery {
+    std::uint64_t generation;
+};
+struct HostCatalogueViewEntry {
+    std::string endpoint, model, shape;
+    std::optional<std::string> public_summary{};
+};
+struct HostCatalogueViewReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::uint64_t generation = 0;
+    std::optional<std::string> selected, effective;
+    std::vector<HostCatalogueViewEntry> entries;
+};
+struct HostCatalogueMetadataReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::uint64_t generation = 0;
+    std::optional<std::string> selected;
+    std::optional<std::string> snapshot;
+};
+struct HostCatalogueCacheReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::uint64_t generation = 0;
+    std::string snapshot;
+};
+enum class HostCatalogueReminderReason : unsigned { observed, no_active_endpoint, cache_disabled };
+struct HostCatalogueReminderQuery {
+    std::uint64_t generation;
+    double now;
+};
+struct HostCatalogueReminderReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::uint64_t generation = 0;
+    HostCatalogueReminderReason reason = HostCatalogueReminderReason::observed;
+    reminder::Receipt observation;
+};
+// One lane receipt: persisted cache settings and the current committed
+// observer. The latter is detached evidence, not timer admission.
+struct HostCacheConfigurationObservation {
+    cache_configuration::Receipt configuration;
+    std::optional<HostCatalogueReminderReceipt> reminder;
+    // Exact monotonic plan made by the same model lane at observation.
+    // It is detached timing evidence, never paid-action authority.
+    std::optional<reminder::DeadlineResult> deadline;
+    std::optional<keepalive::DeadlineResult> paid_deadline;
+};
+struct HostCatalogueSettingsQuery {
+    std::uint64_t generation;
+    bool inventory;
+    std::string timestamp;
+};
+struct HostCatalogueSettingsReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    settings::SelectionReceipt setting{};
+    std::vector<std::string> rejected_allowed{};
+    std::optional<std::string> cache_snapshot{};
+};
+struct HostCatalogueOutputQuery {
+    std::uint64_t generation;
+    std::optional<std::string> preferred;
+    std::optional<std::uint64_t> requested;
+    std::uint64_t fallback;
+};
+struct HostCatalogueOutputReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::optional<std::uint64_t> endpoint_limit{};
+    std::uint64_t budget = 0;
+};
+struct HostCatalogueEffortRead {
+    std::uint64_t generation;
+    std::optional<std::string> preferred;
+    bool inventory;
+    std::string timestamp;
+};
+struct HostCatalogueEffortEntry {
+    std::string endpoint, model;
+    std::vector<std::string> levels;
+    std::optional<std::string> effective;
+    bool updates;
+};
+struct HostCatalogueEffortReadReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    settings::Reply storage{};
+    std::vector<HostCatalogueEffortEntry> entries{};
+    std::optional<std::string> rejected{};
+    std::vector<std::string> allowed{};
+};
+struct HostCatalogueEffortCommit {
+    std::uint64_t generation;
+    std::optional<std::string> endpoint;
+    std::string level, timestamp;
+};
+struct HostCatalogueEffortReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::optional<std::string> endpoint{};
+    std::vector<std::string> levels{};
+    settings::SelectionReceipt setting{};
+};
+struct HostCatalogReplayQuery {
+    std::string endpoint, digest;
+    std::uint64_t generation;
+    std::optional<bool> effort_updates;
+};
+struct HostCatalogReplayReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    std::optional<replay::PolicyPin> pin;
+};
+struct HostGenerationPolicyQuery {
+    std::string endpoint, digest;
+    std::uint64_t generation;
+    policy::Request request;
+    std::optional<std::uint64_t> authorized_output_ceiling;
+    bool persist;
+    std::string timestamp;
+    std::optional<bool> effort_updates{};
+};
+struct HostGenerationPolicyReceipt {
+    HostCatalogCode code = HostCatalogCode::ok;
+    settings::Reply storage{};
+    policy::RetainedDecision result{{policy::Code::invalid_limits}, {}};
+    std::optional<replay::PolicyPin> replay_pin{};
+};
 struct HostCacheLifetimeQuery {
     std::string image;
     CacheLifetimeQuery query;
@@ -27,8 +388,96 @@ using HostCacheLifetimeReply = RegistryValue<CacheLifetime>;
 struct HostBindingPolicyQuery {
     std::string image;
     BindingPolicyQuery query;
+    std::string expected_image{};
 };
 using HostBindingPolicyReply = RegistryValue<BindingPolicy>;
+// Host-only view of the model image's generic descriptor contract. The
+// assembly/shape ABI is unchanged; private strategy options stay opaque.
+struct HostTypedBindingPolicyReply {
+    RegistryStatus status{};
+    BindingPolicy value{};
+    std::optional<std::vector<std::string>> effort_allowed;
+    std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
+    std::string diagnostic;
+};
+// Trusted deployment registration. Persisted endpoint data contains
+// logical identities only and cannot introduce executable paths.
+struct ColdImageArtifact {
+    std::string identity, path, revision;
+};
+struct ColdEndpointSelection {
+    std::string endpoint, assembly, strategy;
+    std::string ca;
+    bool direct = false;
+};
+// Explicit declaration-authoritative deployment mode. SQLite supplies
+// logical image names only; transport policy and executable paths remain
+// in the trusted deployment. It is exclusive with per-endpoint selections.
+struct ColdDeclaredTransport {
+    std::string ca;
+    bool direct = false;
+};
+struct HostEndpointPolicyQuery {
+    endpoints::Query inventory;
+    std::vector<ColdImageArtifact> shapes, assemblies, strategies;
+    std::vector<ColdEndpointSelection> selections;
+    std::uint64_t minimum = 1024, threshold = 1024, default_recovery_attempts = 3;
+    std::optional<ColdDeclaredTransport> declared_transport;
+};
+struct HostEndpointPolicyRecord {
+    endpoints::Declaration declaration;
+    ColdImageArtifact shape, assembly, strategy;
+    std::string ca;
+    bool direct;
+    std::string replay_origin, declaration_digest, configuration_digest;
+    HostTypedBindingPolicyReply policy;
+};
+enum class HostEndpointPolicyCode {
+    ok,
+    storage,
+    declaration,
+    deployment,
+    missing_image,
+    assembly_refused,
+    policy,
+    digest,
+    closed,
+    busy
+};
+struct HostEndpointPolicyInventory {
+    HostEndpointPolicyCode code = HostEndpointPolicyCode::ok;
+    settings::Code storage = settings::Code::ok;
+    int sqlite_code = 0;
+    endpoints::DeclarationField field = endpoints::DeclarationField::none;
+    RegistryStatus image_status{};
+    std::string refused, diagnostic;
+    std::vector<HostEndpointPolicyRecord> rows;
+    explicit operator bool() const noexcept {
+        return code == HostEndpointPolicyCode::ok;
+    }
+};
+struct HostPersistedCatalogueQuery {
+    std::uint64_t expected_generation;
+    HostEndpointPolicyQuery policy;
+};
+using HostPersistedCatalogueReceipt = std::variant<HostCatalogReceipt, HostEndpointPolicyInventory>;
+// Human-bound refresh preserves the already admitted model and effort;
+// it cannot select a fallback or grant a new replay contract.
+// expected_active == "" denotes an explicitly observed absent selection;
+// the host must compare that exact absence against durable settings.
+struct HostCatalogueRefreshQuery {
+    HostPersistedCatalogueQuery candidate;
+    std::string expected_active;
+};
+enum class HostCatalogueRefreshCode { ok, stale, busy, settings, policy, catalogue, post_commit };
+struct HostCatalogueRefreshReceipt {
+    HostCatalogueRefreshCode code;
+    std::uint64_t generation;
+    bool ready = false, published = false;
+    std::optional<HostPersistedCatalogueReceipt> catalogue;
+    std::optional<settings::Reply> storage;
+    std::optional<settings::SelectionView> selection;
+};
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
 struct RecoveryPermit {
@@ -121,7 +570,10 @@ enum class Code {
     window_schema,
     window_origin,
     opaque_binding,
-    replay_payload
+    replay_payload,
+    history_feature,
+    request_feature,
+    stale_catalog
 };
 struct Reply {
     Code code = Code::ok;
@@ -163,11 +615,28 @@ struct Input {
     std::optional<ir::ResolvedPolicy> resolved_policy{};
     std::optional<Surface> surface{};
     ir::ActiveInput active_input{};
+    std::uint64_t generation_call =
+        0; // assigned on the FF catalogue lane, never decoded from request metadata
+};
+// Read-only switch advice consumes admitted history and fixed request
+// views on one model lane. Neither input carries a generation permit.
+struct SwitchAssessment {
+    Input history, fixed;
+    SwitchAdviceInput facts;
+};
+enum class SwitchStage { none, history, fixed };
+struct SwitchAssessmentReply {
+    Code code = Code::ok;
+    std::string_view diagnostic{};
+    SwitchStage stage = SwitchStage::none;
+    SwitchAdviceReceipt advice{};
+    std::size_t history_prepared{}, fixed_prepared{};
 };
 using Tokens = std::uint64_t;
 struct Limits {
     Tokens window, max_input, reserved_output, safety_margin, standard, watermark;
     bool verify, counter, compact;
+    bool catalogue_owned = false;
 };
 struct RecoveryFacts;
 using RecoveryFactsRef = std::shared_ptr<RecoveryFacts const>;
@@ -180,15 +649,26 @@ struct PlanningInput {
     Limits limits;
 };
 enum class CountAction { local, probe, required };
+struct AdmissionBasis {
+    Tokens generation_target{}, reserved_output{};
+    friend bool operator==(AdmissionBasis, AdmissionBasis) = default;
+};
+struct Admission {
+    bool compact_required;
+    AdmissionBasis basis;
+};
 struct CountTerms {
     Tokens physical, target, premium_threshold, margin, estimate, growth;
     bool uncertain, required;
+    AdmissionBasis admission{};
+    friend bool operator==(CountTerms, CountTerms) = default;
 };
 struct Plan {
     Tokens physical{}, target{};
     bool premium{};
     CountAction count = CountAction::local;
     std::optional<CountTerms> terms{};
+    std::optional<Admission> admission{};
 };
 struct Planned {
     Reply measured;
@@ -199,6 +679,7 @@ struct CountSettlement {
     bool premium;
     unsigned estimate_high = 0;
     std::optional<Failure> count_failure;
+    std::optional<Admission> admission{};
 };
 struct SourcePrice {
     Tokens standard;
@@ -216,6 +697,7 @@ struct MeasuredRequest {
     UsagePrefix usage{};
     ir::ActiveInput active_input{};
     RecoveryFactsRef recovery{};
+    std::optional<replay::CatalogBinding> catalog{};
     MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {},
                     UsagePrefix prefix = {}, ir::ActiveInput active = {},
                     RecoveryFactsRef facts = {}) noexcept
@@ -230,6 +712,8 @@ struct CountSeed {
     ir::RequestRef right;
     CountTerms terms;
     ir::ActiveInput active_input{};
+    std::optional<replay::CatalogBinding> catalog{};
+    std::uint64_t generation_call = 0;
 };
 struct CountPlan {
     Planned plan;
@@ -243,6 +727,14 @@ struct GenerationBudget {
     GenerationBudget(Code error, std::string_view diagnostic) noexcept
         : count{{{error, diagnostic}, {}}, {}} {}
 };
+// Detached paid semantic-compaction identity. Preparation may validate
+// this deadline without consuming the exact Book claim or carrier.
+struct PaidHotCompact {
+    keepalive::DeadlineKey key;
+    double expires_at;
+    bool operator==(PaidHotCompact const&) const = default;
+};
+enum class PaidHotCompactCheck { ok, stale, not_due, expired, unavailable, no_action };
 struct GenerateSeed {
     std::string endpoint;
     ir::RequestRef right;
@@ -250,6 +742,14 @@ struct GenerateSeed {
     compact::Facts compact_facts{};
     ir::ActiveInput active_input{};
     std::optional<RecoverySeed> recovery{};
+    std::optional<replay::CatalogBinding> catalog{};
+    // Exact detached semantic compact prefix measured by the actual
+    // catalogue lane. Ordinary/opaque legacy openings leave it empty.
+    ir::FrozenInput semantic_prefix{};
+    ir::FrozenInput opaque_prefix{};
+    std::optional<HostPortableHandoff> semantic_handoff{};
+    ir::FrozenInput opaque_successor{}; // exact detached fixed preamble and optional ordinary R
+    std::optional<PaidHotCompact> hot_compact{};
 };
 struct PrepareGeneration {
     PlanningInput budget;
@@ -268,6 +768,10 @@ struct RememberUsage {
     std::string response;
     Tokens tokens;
     ir::ResponseRef response_pin{};
+};
+struct TerminalUsageReceipt {
+    Reply reply;
+    bool published = false;
 };
 struct CountResult {
     CountTerms terms;
@@ -310,6 +814,44 @@ using HostCountPolicy = std::variant<budget::CountTerms, budget::SourcePrice, co
 struct HostNumber {
     std::uint64_t value = 0;
 };
+struct GenerationCallBegin {
+    HostCatalogueRouteQuery route;
+    bool permit_refresh;
+};
+struct GenerationCallFailure {
+    HostNumber id;
+    retry::Input facts;
+    bool invocation_started;
+    std::optional<usage::Identity> unaccounted_attempt;
+};
+struct GenerationCallResume {
+    HostNumber id;
+    std::uint64_t generation;
+};
+struct GenerationCallRetire {
+    HostNumber id;
+};
+using GenerationCallCommand = std::variant<GenerationCallBegin, GenerationCallFailure,
+                                           GenerationCallResume, GenerationCallRetire>;
+enum class GenerationCallCode : std::uint8_t {
+    ok,
+    no_endpoint,
+    stale,
+    invalid,
+    capacity,
+    accounting,
+    closed,
+    busy
+};
+enum class GenerationCallAction : std::uint8_t { none, admitted, refresh, failed, retired };
+struct GenerationCallReceipt {
+    GenerationCallCode code = GenerationCallCode::ok;
+    GenerationCallAction action = GenerationCallAction::none;
+    HostNumber id{};
+    std::string endpoint;
+    retry::Reason reason = retry::Reason::unknown;
+    bool provider_started = false;
+};
 struct DelayMilliseconds {
     std::uint32_t value = 0;
 };
@@ -334,6 +876,10 @@ struct RecoveryProjectionFacts {
     bool active_generation;
     std::optional<LeftAccess> left_access;
 };
+enum class PromptDebugCode : std::uint8_t { not_requested, ok, encoding_failed, write_failed };
+[[nodiscard]] constexpr bool prompt_debug_failed(PromptDebugCode value) noexcept {
+    return value == PromptDebugCode::encoding_failed || value == PromptDebugCode::write_failed;
+}
 struct HostOpened {
     HostNumber id;
     std::uint64_t wire_bytes = 0;
@@ -343,6 +889,7 @@ struct HostOpened {
     bool retry_pending =
         false; // initial open was explicitly refused; first poll carries exact receipt
     std::optional<RecoveryProjectionFacts> recovery_projection{};
+    PromptDebugCode debug_failure = PromptDebugCode::not_requested;
 };
 struct RetryOptions {
     std::uint32_t limit = 1;
@@ -361,65 +908,6 @@ struct AttemptOpened {
     GenerationEvidence evidence;
 };
 using AttemptNotice = std::variant<AttemptRejected, AttemptOpened>;
-struct MountInput {
-    std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
-    std::vector<http::Header> headers;
-    bool direct = false;
-    std::string assembly_image, strategy_image;
-    bool operator==(MountInput const&) const = default;
-};
-// A pin owns configuration values only, not endpoint publication or send authority.
-class MountPin {
-    friend class MountRequest;
-    std::shared_ptr<const MountInput> value_;
-
-  public:
-    explicit MountPin(MountInput value)
-        : value_(std::make_shared<const MountInput>(std::move(value))) {}
-    bool valid() const noexcept {
-        return bool(value_);
-    }
-    // Synchronous owner-local view, never retained.
-    MountInput const& spec() const noexcept {
-        return *value_;
-    }
-};
-class MountRequest {
-    std::variant<MountInput, MountPin> value_;
-
-  public:
-    MountRequest() = default;
-    MountRequest(MountInput input) : value_(std::move(input)) {}
-    MountRequest(MountPin pin) : value_(std::move(pin)) {}
-    bool valid() const noexcept {
-        auto* pin = std::get_if<MountPin>(&value_);
-        return !pin || pin->valid();
-    }
-    // Local implementation borrow, never returned across the owner boundary.
-    MountInput const& spec() const noexcept {
-        if (auto* input = std::get_if<MountInput>(&value_))
-            return *input;
-        return std::get<MountPin>(value_).spec();
-    }
-    std::string_view endpoint() const noexcept {
-        return valid() ? std::string_view(spec().endpoint_id) : std::string_view{};
-    }
-    std::string_view model() const noexcept {
-        return valid() ? std::string_view(spec().model_id) : std::string_view{};
-    }
-    bool matches(MountPin const& old) const noexcept {
-        if (!valid() || !old.valid())
-            return false;
-        if (auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_)
-            return true;
-        return spec() == old.spec();
-    }
-    MountPin retain() && {
-        if (auto* pin = std::get_if<MountPin>(&value_))
-            return std::move(*pin);
-        return MountPin(std::move(std::get<MountInput>(value_)));
-    }
-};
 struct EndpointIds {
     std::vector<std::string> values;
 };
@@ -458,6 +946,7 @@ struct HostRecoveryTransform {
     RecoveryTransform command;
     RecoveryBindingRef binding{};
 };
+enum class GenerationAccounting { none, human };
 struct HostGenerate {
     HostRequest input;
     std::string response_id;
@@ -471,6 +960,8 @@ struct HostGenerate {
     RetryOptions retry{};
     RecoveryOptions recovery{};
     std::optional<budget::RecoverySeed> recovery_budget{};
+    std::optional<replay::CatalogBinding> catalog{};
+    GenerationAccounting accounting = GenerationAccounting::none;
 };
 struct HostRecoveryGenerate {
     RecoveryPermit permit;
@@ -493,6 +984,43 @@ struct HostRecoveryBudgetFinish {
     bool cancelled;
 };
 using HostRecoveryBudgetOpening = std::variant<HostOpened, recovery::BudgetReceipt, Failure>;
+// Logical recovery program: the lane owns the transaction and all budget /
+// transform effects. Only physical-generation observer work crosses back.
+struct HostRecoveryProgramStart {
+    RecoveryBindingRef binding;
+    RecoveryFragment first;
+    bool explicit_present, explicit_truthy, explicit_true, discard;
+    std::optional<std::uint64_t> authorized_ceiling;
+    HostNumber generation_call{};
+};
+using HostRecoveryProgramStarted = std::variant<HostNumber, Failure>;
+// Initial logical generation terminal is admitted only after the exact
+// physical generation has joined. LENGTH hands off to the same recovery owner.
+struct HostGenerationSettled {
+    bool accepted;
+    budget::TerminalUsageReceipt usage{};
+};
+using HostGenerationSettlement = std::variant<HostGenerationSettled, HostNumber, Failure>;
+struct HostRecoveryProgramAdvance {
+    HostNumber id;
+    std::uint32_t timeout_ms;
+    bool poll, cancelled;
+    std::optional<RecoveryFragment> submitted;
+};
+struct HostRecoveryProposed {
+    RecoveryPermit permit;
+    std::string instruction;
+    std::optional<Completed> previous;
+};
+struct HostRecoveryFinished {
+    std::optional<Completed> result;
+    std::uint8_t event = 0; // none / succeeded / exhausted; observer only
+    bool escalated = false;
+    std::uint64_t attempt = 0, upper = 0;
+    budget::TerminalUsageReceipt usage{};
+};
+using HostRecoveryProgramResult =
+    std::variant<HostOpened, HostRecoveryProposed, HostRecoveryFinished, Failure>;
 struct HostAux {
     HostRequest input;
     AuxKind kind;
@@ -501,6 +1029,8 @@ struct HostAux {
     std::optional<MountRequest> mount;
     bool poll = false;
     std::optional<LeftAccess> left;
+    std::optional<replay::CatalogBinding> catalog{};
+    HostNumber generation_count_call{};
 };
 using HostAuxResult =
     std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence, compact::Step>;
@@ -524,6 +1054,12 @@ struct RetainedCount {
     std::uint32_t timeout_ms;
     bool poll;
 };
+// Native ordinary count uses the already committed catalogue binding.
+struct BoundRetainedCount {
+    budget::CountSeed seed;
+    CountProjection projection;
+    std::uint32_t timeout_ms;
+};
 struct GenerateOpening {
     budget::GenerateSeed seed;
     CountProjection projection;
@@ -541,11 +1077,45 @@ struct RetainedGenerate {
     RetryOptions retry{};
     RecoveryOptions recovery{};
 };
+// Explicit ordinary text path: endpoint configuration belongs to the
+// committed catalogue, not the request producer.
+struct BoundGenerateOpening {
+    budget::GenerateSeed seed;
+    CountProjection projection;
+    std::uint32_t timeout_ms;
+    bool poll;
+};
+struct BoundRetainedGenerate {
+    BoundGenerateOpening opening;
+    std::string response_id;
+    bool stream;
+};
+// Explicit human ordinary/semantic compact generation; no tool surface
+// or recovery program. Each kind still uses its existing bound admission.
+enum class HumanGenerateKind {
+    ordinary,
+    semantic_compact,
+    side_question,
+    tool_transform,
+    isolated_text
+};
+struct BoundHumanGenerate {
+    BoundRetainedGenerate input;
+    HumanGenerateKind kind = HumanGenerateKind::ordinary;
+    bool prompt_debug = false;
+    // Real ordinary turn identity; empty for transient/isolated operations.
+    std::string cache_turn{};
+};
 struct RetainedAux {
     GenerateOpening opening;
     AuxKind kind;
     CountMode mode;
     std::uint64_t target;
+};
+struct OwnedCompactPair {
+    GenerateOpening source;
+    std::optional<GenerateOpening> pending;
+    compact::AttemptId attempt;
 };
 struct OwnedCompactOpening {
     GenerateOpening opening;
@@ -565,9 +1135,17 @@ struct MarkerFacts {
 using MarkerResult = std::variant<replay::CompactMarkerPin, Failure>;
 struct CompleteReplay {
     AttemptId attempt;
-    bool same_adapter;
+    std::optional<bool> same_adapter;
 };
 using ReplayCompleted = std::variant<replay::CompactMarkerPin, Step, Failure>;
+struct CatalogueResult {
+    replay::CompactOutputPin output;
+    replay::CompactMarkerPin marker;
+    std::uint64_t tokens;
+    std::string endpoint, model;
+    ir::Json usage;
+};
+using CatalogueCompleted = std::variant<CatalogueResult, Step, Failure>;
 }
 struct PrepareCompactGeneration {
     budget::PlanningInput budget;
@@ -579,6 +1157,42 @@ struct PreparedCompactGeneration {
     compact::AttemptId attempt{0};
 };
 using PreparedCompact = std::variant<PreparedCompactGeneration, Failure>;
+struct CatalogueCompactIntent {
+    bool pending, tail;
+    std::optional<compact::MarkerRoute> replay{};
+};
+struct HostCatalogueSwitchQuery {
+    HostGenerationPolicyQuery policy;
+    budget::PlanningInput history;
+    std::optional<budget::Input> fixed; // absent only for a fully materialized advice input
+    bool handoff, incompatible;
+};
+struct HostCatalogueSwitchReceipt {
+    HostGenerationPolicyReceipt admission;
+    std::optional<budget::SwitchAssessmentReply> assessment{};
+};
+struct HostCataloguePreparation {
+    HostGenerationPolicyQuery policy;
+    budget::PlanningInput budget;
+    bool retain_usage, retain_input, check_route, check_history;
+    std::optional<CatalogueCompactIntent> compact{};
+    HostNumber generation_call{};
+    // Ordinary resident input must use the actual committed user selection.
+    // Explicit task/side-turn endpoint requests leave this false.
+    bool require_active_route = false;
+    bool semantic_checkpoint = false;
+    bool opaque_checkpoint = false;
+    std::optional<HostPortableHandoff> portable_handoff{};
+    ir::FrozenInput opaque_successor{};
+    std::optional<budget::PaidHotCompact> hot_compact{};
+};
+struct HostCataloguePrepared {
+    HostGenerationPolicyReceipt admission;
+    std::optional<budget::PreparedGeneration> prepared{};
+    compact::AttemptId attempt{0};
+    std::optional<Failure> failure{};
+    std::optional<budget::PaidHotCompactCheck> hot_compact{};
+};
 struct CompactStart {
     budget::GenerateSeed seed;
     bool pending, tail;
@@ -589,6 +1203,12 @@ struct CompactCountOpening {
     GenerateOpening opening;
     compact::AttemptId attempt;
     compact::CountStage stage;
+};
+struct CatalogueSuccessorOpening {
+    compact::AttemptId attempt;
+    MountRequest mount;
+    std::uint32_t timeout_ms;
+    bool poll;
 };
 struct OwnedSuccessorOpening {
     compact::AttemptId attempt;
@@ -602,6 +1222,28 @@ struct OwnedSuccessorOpening {
 };
 using OwnedSuccessorResult =
     std::variant<HostOpened, compact::CountReceipt, Failure, MountReply, budget::Reply>;
+struct CompactProgramAdvance {
+    compact::AttemptId attempt;
+    std::optional<GenerateOpening> measured;
+    std::uint32_t timeout_ms;
+    bool start, submit, poll;
+};
+struct CompactNeedPending {};
+struct CompactSubmitReady {};
+using CompactProgramResult =
+    std::variant<HostOpened, CompactNeedPending, CompactSubmitReady, compact::CatalogueResult,
+                 Failure, MountReply, compact::Step, budget::Reply>;
+// The selected catalogue owns the mount, adapter identity and native
+// opaque compact attempt. The caller supplies only the exact retained
+// detached prefix and explicit request-submission credit.
+struct BoundOpaqueAdvance {
+    compact::AttemptId attempt;
+    std::optional<BoundGenerateOpening> start{};
+    bool submit = false;
+    GenerationAccounting accounting = GenerationAccounting::none;
+    std::string debug_submission_id; // Only on the explicit submit credit.
+};
+
 using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply,
                                        budget::SourceTier, compact::CountReceipt>;
 struct OwnedCompactProposal {
@@ -655,6 +1297,99 @@ struct ObservedPoll {
     PollTaken raw() && {
         return {status, value ? std::optional{std::move(*value).raw()} : std::nullopt};
     }
+};
+// Native resident consumers await these exact operation receipts on
+// their own FF/uv lane. No Python event loop or synchronous wait is required.
+struct AsyncObserve {
+    HostNumber stream;
+    bool logical_poll = false;
+};
+struct AsyncClose {
+    HostNumber stream;
+};
+enum class OpaqueDebugOutcome : std::uint8_t { proposal, refused, cancelled, unavailable };
+struct AsyncHumanClose {
+    HostNumber stream;
+    bool prompt_debug = false;
+    ir::ResponseRef response{};
+    Extent extent = Extent::unknown;
+    std::string response_id;
+    std::optional<OpaqueDebugOutcome> opaque_outcome;
+    bool retain_cache = false;
+};
+struct HumanCloseReceipt {
+    CloseResult physical;
+    usage::Reply accounting{usage::Code::unavailable};
+    PromptDebugCode debug_failure = PromptDebugCode::not_requested;
+    std::optional<CacheRetireResult> cache_retirement;
+};
+struct AsyncCancel {
+    HostNumber stream;
+};
+struct AsyncAccept {
+    HostNumber stream;
+};
+// Fixed economic action: the caller supplies only previously observed
+// deadline identity; the Model lane owns the physical request and policy.
+struct PaidHeartbeat {
+    keepalive::DeadlineKey key;
+    double expires_at;
+};
+enum class PaidHeartbeatCode { refused, busy, not_due, renewed, stopped, failed };
+struct PaidHeartbeatReceipt {
+    PaidHeartbeatCode code = PaidHeartbeatCode::refused;
+    Extent extent = Extent::not_submitted;
+    std::optional<keepalive::DeadlineRefusal> refusal;
+    keepalive::Receipt account;
+    usage::Code accounting = usage::Code::unavailable;
+    bool accounted = false;
+    std::optional<Failure> failure, physical_cleanup, carrier_cleanup;
+    std::optional<usage::Reply> accounting_observation;
+};
+struct PaidHeartbeatCancel {
+    keepalive::DeadlineKey key;
+};
+// Admission of cancellation intent is not physical completion.
+struct PaidHeartbeatCancelReceipt {
+    bool accepted = false;
+};
+// Explicit human control operations share the existing model-lane owners.
+// No arbitrary repository write or model-generated control invocation.
+using ModelControlInput =
+    std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery,
+                 HostCatalogueEffortRead, HostCatalogueEffortCommit, HostCatalogueSwitchQuery,
+                 HostSelectionCommit, HostBoundSelectionCommit, HostCatalogueRouteQuery,
+                 HostCatalogueRefreshQuery, cache_configuration::Command, HostTextEndpointQuery>;
+using ModelControlResult =
+    std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt,
+                 HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
+                 HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt,
+                 HostCatalogueRefreshReceipt, HostCacheConfigurationObservation,
+                 HostTextEndpointReceipt>;
+using ModelAsyncInput =
+    std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel,
+                 AsyncAccept, ModelControlInput, BoundRetainedGenerate, BoundOpaqueAdvance,
+                 compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount,
+                 PaidHeartbeat, PaidHeartbeatCancel>;
+using ModelAsyncResult =
+    std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult,
+                 ModelControlResult, CompactProgramResult, compact::FailureDisposition,
+                 HumanCloseReceipt, HostBudgetOpening, PaidHeartbeatReceipt,
+                 PaidHeartbeatCancelReceipt>;
+struct ModelAsyncTicket {
+    std::uint64_t owner{};
+    std::size_t slot{};
+    PollTicket operation{};
+    friend bool operator==(ModelAsyncTicket, ModelAsyncTicket) = default;
+};
+struct ModelAsyncOpened {
+    PollStatus status{};
+    ModelAsyncTicket ticket{};
+    int fd = -1;
+};
+struct ModelAsyncTaken {
+    PollStatus status{};
+    std::optional<ModelAsyncResult> value{};
 };
 struct HostCompact {
     HostRequest input;

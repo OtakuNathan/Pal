@@ -10,6 +10,11 @@ struct Input {
     bool enabled, explicit_present, explicit_truthy, explicit_true;
     std::uint64_t requested, endpoint_default, upper, continuations;
 };
+struct Intent {
+    bool explicit_present, explicit_truthy, explicit_true;
+    std::optional<std::uint64_t> authorized_ceiling;
+};
+using Selection = std::variant<Input, Intent>;
 struct Decision {
     bool enabled;
     std::uint64_t upper, continuations;
@@ -25,15 +30,11 @@ inline constexpr Decision compile(Input value) noexcept {
 }
 inline bool committed_tools(lease::access::shared_access<ir::Message const> access) noexcept {
     return access.read([](ir::Message const& message) {
-        auto items = message.metadata.find("committed_items");
-        return items != message.metadata.end() && items->is_array() &&
+        auto* items = std::get_if<ir::ProviderItemReceipts>(&message.owner.committed_items);
+        return items &&
                std::any_of(items->begin(), items->end(),
                            [](auto const& item) {
-                               if (!item.is_object())
-                                   return false;
-                               auto kind = item.find("item_kind");
-                               return kind != item.end() && kind->is_string() &&
-                                      *kind == "tool_call";
+                               return item.kind == ir::AssistantItemKind::tool_call;
                            }) &&
                std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
                    return std::holds_alternative<ir::ToolCall>(part);

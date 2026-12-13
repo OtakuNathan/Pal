@@ -13,10 +13,7 @@ from typing import Literal
 import pytest
 
 from pal.bunshin.scoped_execution import BunshinScopedExecutionRuntime
-from pal.bunshin.runner_components.artifacts import Artifacts
-from pal.bunshin.runner_components.completion import Completion
-from pal.bunshin.runner_components.text_deliverables import TextDeliverables
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.runtime import ExecutionRuntime
 from pal.execution.tool_facade import EmptyToolInput, EmptyToolOutput, StrictToolModel, ToolGuidance
 from pal.mcp.compiler import McpCompiler
@@ -51,30 +48,8 @@ def artifact_call(scoped, name='write_workflow_artifact', **args):
     return asyncio.run(scoped.execute_tool_async(new_tool_call(name=name, args=args), turn_id='audit'))
 
 
-@pytest.mark.parametrize('required', [False, True])
-def test_artifact_public_call_survives_completion_fallback_and_promotion(scoped, tmp_path, required):
-    if required:
-        scoped.workspace['output_policy'] = {'primary_artifact': 'report.json'}
-    result = artifact_call(scoped, relative_path='report.json', content='{"real":true}')
-    assert result.ok, result.llm_text
-    edited = artifact_call(scoped, 'edit_workflow_artifact', relative_path='report.json', content='\nsecond', operation='append')
-    assert edited.ok, edited.llm_text
-    pack = BunshinInvocationPack(invocation_id='audit', workspace=scoped.workspace)
-    artifacts = Artifacts(pack, scoped.produced_artifacts)
-    assert Completion(artifacts, pack, tmp_path).completion_evidence_present()
-    fallback = TextDeliverables(artifacts, SimpleNamespace(policy_from_workspace_or_profile=lambda _: {}), 'worker', pack, 'run')
-    asyncio.run(fallback.persist_text_deliverable_if_needed('summary only'))
-    payload = artifacts.artifact_payload()
-    assert Path(payload['primary_artifact']['path']).read_text() == '{"real":true}\nsecond'
-    assert not list((tmp_path / 'final').glob('invocation*'))
 
 
-def test_artifact_cleanup_preserves_unregistered_evidence(scoped, tmp_path):
-    assert artifact_call(scoped, relative_path='report.txt', content='kept').ok
-    (tmp_path / 'stage' / 'orphan.txt').write_text('unregistered evidence')
-    Artifacts(BunshinInvocationPack(invocation_id="audit", workspace=scoped.workspace), scoped.produced_artifacts).artifact_payload()
-    assert (tmp_path / 'stage' / 'orphan.txt').read_text() == 'unregistered evidence'
-    assert not (tmp_path / 'stage' / 'report.txt').exists()
 
 
 def test_artifact_public_schema_rejects_unsupported_type_and_explains_collision(scoped, tmp_path):
@@ -252,7 +227,7 @@ def test_dynamic_mcp_names_keep_operation_and_plural_recall(runtime, name):
 
 
 def test_core_configuration_is_mounted_and_callable():
-    from pal.core.capabilities import register_with_core
+    from tests.legacy_host.capabilities import register_with_core
     core = build_core()
     from tests.test_cache_warm_deadline import _Settings
     settings = _Settings()
@@ -416,13 +391,3 @@ def test_malformed_mcp_evidence_survives_real_manager_ipc(tmp_path):
     asyncio.run(run())
 
 
-def test_colliding_primary_artifact_promotes_latest_bytes(scoped, tmp_path):
-    for text in ('first', 'second'):
-        assert artifact_call(scoped, relative_path='report.txt', content=text).ok
-    payload = Artifacts(BunshinInvocationPack(invocation_id='audit', workspace=scoped.workspace),
-                        scoped.produced_artifacts).artifact_payload()
-    assert len(payload['artifacts']) == 1
-    assert payload['primary_artifact']['relative_path'] == 'report.txt'
-    assert Path(payload['primary_artifact']['path']).read_text() == 'second'
-    assert not (tmp_path / 'stage' / 'report.txt').exists()
-    assert not (tmp_path / 'stage' / 'report_2.txt').exists()

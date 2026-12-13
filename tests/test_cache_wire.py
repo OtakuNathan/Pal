@@ -133,9 +133,9 @@ def test_compact_anchor_is_exact_interior_block_and_remains_next_turn(shape, pro
     assert coordinator.snapshot()["tail"] is None
 
 def test_compiler_anchors_last_real_user_interjection_not_runtime_user_context():
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.core.turns import TurnContinuation
-    from pal.core.capabilities import register_with_core
+    from tests.legacy_host.capabilities import register_with_core
     from pal.foundation import EventEnvelope
     from pal.memory import MemoryService, register_with_core as register_memory
     from pal.shared import PromptAssemblyContext

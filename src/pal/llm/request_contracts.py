@@ -2,32 +2,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Mapping, Protocol, runtime_checkable
 from weakref import ReferenceType
 
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import LLMRequestIR, NativeControlHistory, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR
 from pal.llm.projection_contracts import EndpointBinding
 
+if TYPE_CHECKING:
+    from pal.llm.native_model_service import NativeReplayGuard
 
-# These fields are consumed by the owner, prompt compiler or accounting, not
-# the provider codec. Unknown fields are refused until explicitly audited.
-NATIVE_LOCAL_REQUEST_FIELDS = frozenset({
-    "_pal_replay_compatible_bindings", "artifact_scope_key", "artifact_turn_id",
-    "cache_policy_selection", "cache_policy_snapshot", "context_candidates",
-    "continuity_id", "developer_sections", "failure_context", "fragment_sections",
-    "history_states", "history_visibility", "llm_capabilities", "llm_round_index",
-    "prompt_cache_scope_id", "prompt_ir", "prompt_log_enabled", "reminder_sections",
-    "runtime_reminder_text", "system_sections", "task_id", "think_levels",
-    "turn_id", "user_context_blocks", "timeout_seconds", "stream_wall_timeout_seconds",
-    "preferred_endpoint_id", "preferred_model_id", "purpose", "compaction_policy", "compact_includes_right_tail",
-    "compaction_strategy", "compaction_op_id", "retained_result_call_ids", "typed_l1_projection",
-    "compaction_attempt", "compaction_clock_kind", "compaction_clock_value", "response_mode_hint",
-    "model_hooks_already_applied", "single_compaction_attempt", "preferred_endpoint_source",
-    "endpoint_fallback_policy", "projection_scope_id", "transient_history",
-    "max_output_recovery_enabled", "max_output_recovery_stage", "max_output_recovery_attempt",
-    "retry_cause", "keepalive_compact_epoch",
-})
 
 @dataclass(frozen=True, slots=True)
 class NativeSwitchPrompt:
@@ -83,6 +67,13 @@ class NativeGenerationInput:
     handle: object = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class NativeBudgetAdvice:
+    compact_required: bool
+    generation_target: int
+    reserved_output: int
+
+
 @dataclass(frozen=True)
 class PreparedLLMRequest:
     endpoint: LLMEndpointSpec
@@ -93,8 +84,14 @@ class PreparedLLMRequest:
     usage_prefix: NativeUsagePrefix | None = field(default=None, repr=False, compare=False)
     generation_input: NativeGenerationInput | None = field(default=None, repr=False, compare=False)
 
+    switch_history_incompatible: bool = field(default=False, kw_only=True)
+    native_replay_guard: NativeReplayGuard | None = field(default=None, repr=False, compare=False, kw_only=True)
+    native_budget_advice: NativeBudgetAdvice | None = field(default=None, repr=False, compare=False, kw_only=True)
+
     @property
     def compact_required(self) -> bool:
+        if self.native_budget_advice is not None:
+            return self.native_budget_advice.compact_required
         return (
             self.target_input_budget > 0
             and self.estimated_input_tokens > self.target_input_budget

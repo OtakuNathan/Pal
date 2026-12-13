@@ -10,7 +10,7 @@ import tracemalloc
 
 import _pal_native_resident as module
 from pal.core.native_prompt_layout import NativePromptLayout
-from pal.core.prompt_compiler import PromptCompiler
+from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.shared.prompting import PromptAssemblyContext
 from tests.test_native_prompt_layout import fragment, context_for
 

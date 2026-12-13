@@ -120,7 +120,7 @@ def test_date_retirement_leaves_live_prefix_unchanged_and_creates_no_new_date():
     memory = MemoryService()
     register_memory(core.context, memory)
     core.context.prompt_fragment_registry.register(IdentityPromptFragmentProvider(
-        SimpleNamespace(get_persona=lambda: None, get_preferences=lambda: None)))
+        SimpleNamespace(native_prompt_supported=False, get_persona=lambda: None, get_preferences=lambda: None)))
     facts = LLMMetadata(endpoint_id="sol", model_id="gpt-6.2-sol", supports_suffix_instructions=True)
     core.context.port_registry["llm:llm"] = scripted_llm(metadata=lambda **_: facts)
     def build(turn_id):
@@ -182,7 +182,7 @@ def test_compiler_resident_50_rounds_without_clock_dependent_prefix(shape):
     core = build_core()
     memory = MemoryService()
     register_memory(core.context, memory)
-    identity = IdentityPromptFragmentProvider(SimpleNamespace(get_persona=lambda: None, get_preferences=lambda: None))
+    identity = IdentityPromptFragmentProvider(SimpleNamespace(native_prompt_supported=False, get_persona=lambda: None, get_preferences=lambda: None))
     core.context.prompt_fragment_registry.register(identity)
     checklist = ChecklistService()
     core.context.prompt_fragment_registry.register(ChecklistPromptFragmentProvider(checklist))

@@ -18,13 +18,13 @@ from unittest.mock import AsyncMock, Mock
 
 from pal.control.contracts import ControlAction
 from pal.llm.compaction_engine import CompactionClockKind, CompactionRunResult
-from pal.core.compaction_coordinator import (
+from tests.legacy_host.compaction_coordinator import (
     CompactionGate,
     CompactionPhase,
     CompactionTrigger,
 )
-from pal.core.interjection import inject_pending_interjection_async
-from pal.core.runtime import RESIDENT_COMPACTION_SCOPE, PalCore
+from tests.legacy_host.interjection import inject_pending_interjection_async
+from tests.legacy_host.runtime import RESIDENT_COMPACTION_SCOPE, PalCore
 from pal.foundation.io import EventEnvelope
 from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
 from pal.memory import MemoryService

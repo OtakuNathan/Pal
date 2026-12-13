@@ -3,11 +3,10 @@ from __future__ import annotations
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolResultIR, ToolSuccessHint
 from pal.shared import IntrospectionCall, IntrospectionResult
 from pal.shared.ports import PortKey
-from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, OpeningEffortPolicy
 from pal.memory.backend_contracts import SqliteGenerationPort
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -18,7 +17,7 @@ if False:  # pragma: no cover - typing-only names without runtime import cycles
     from pal.memory.native_selection import NativeSettledHistory
     from pal.foundation.native_ir_pin import NativeIRPin
     from pal.llm.compaction_engine import CompactionSnapshot, CompactionClockKind, CompactionCommitHooks
-    from pal.memory.history_contracts import LeftSnapshot
+    from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, OpeningEffortPolicy, LeftSnapshot
     from pal.memory.turn_ir import L1TurnIR
     from pal.memory.compaction_candidate import CompactionCandidate
     from pal.memory.native_selection import NativeActiveTurn
@@ -83,7 +82,7 @@ class StandaloneRequestSeedOwner(ABC):
     @abstractmethod
     def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
                                 stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
-                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None: ...
+                                ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None: ...
 
 
 class OpeningPublishedError(RuntimeError):
@@ -261,6 +260,21 @@ class L3BatchCommitResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class L3BatchReceipt:
+    request_hash: str
+    results_json: str
+
+
+class L3ReviewProviderPort(Protocol):
+    """Provider-owned receipt lookup and atomic review submission."""
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None: ...
+
+    def commit_review_batch(self, request: L3BatchCommitRequest,
+                            source_refs: tuple[str, ...]) -> L3BatchCommitResult: ...
+
+
 @dataclass(frozen=True)
 class L3RetireResult:
     status: str
@@ -278,6 +292,9 @@ class MemoryPackRequest:
     include_l1_recent_context: bool = True
     native_history_projection: bool = False
     preserve_scoped_instructions: bool = False
+    # Internal history consumers can request only the published summary
+    # identity; the ordinary public pack still includes presentation.
+    include_summary_presentation: bool = True
 
 
 @dataclass(frozen=True)
@@ -354,6 +371,9 @@ class L3ProviderPort(Protocol):
     @property
     def generation_port(self) -> SqliteGenerationPort | None: ...
 
+    @property
+    def review_port(self) -> L3ReviewProviderPort | None: ...
+
     def attach(self, call: IntrospectionCall) -> IntrospectionResult: ...
 
     def detach(self, call: IntrospectionCall) -> IntrospectionResult: ...
@@ -400,6 +420,15 @@ class ToolHintPublicationPort(Protocol):
                                       *, rollback: bool) -> "NativeToolPublication | None": ...
 
     def append_hinted_l1_tool_result(self, turn_id: str, result: ToolResultIR, hint: ToolSuccessHint) -> "L1TurnIR": ...
+
+
+class HandoffIds(Protocol):
+    def __contains__(self, item: object) -> bool: ...
+    def __iter__(self) -> Iterator[str]: ...
+    def __len__(self) -> int: ...
+    def add(self, value: str) -> None: ...
+    def update(self, *values: Iterable[str]) -> None: ...
+    def difference_update(self, *values: Iterable[str]) -> None: ...
 
 
 class MemoryServicePort(Protocol):
@@ -515,7 +544,8 @@ class MemoryServicePort(Protocol):
 
     async def append_interjection(self, turn_id: str, message: LLMMessageIR) -> L1TurnIR: ...
 
-    background_handoff_ids: set[str]
+    @property
+    def background_handoff_ids(self) -> HandoffIds: ...
 
     def append_l1_user_contexts(
         self,

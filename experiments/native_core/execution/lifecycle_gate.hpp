@@ -153,7 +153,9 @@ class GateAuthority final {
     }
 
   public:
-    GateAuthority() = default;
+    explicit GateAuthority(std::size_t refusal_capacity = 0) {
+        refusals_.reserve(refusal_capacity);
+    }
     GateAuthority(GateAuthority const&) = delete;
     GateAuthority& operator=(GateAuthority const&) = delete;
     [[nodiscard]] std::size_t size() const noexcept {

@@ -1,6 +1,7 @@
 #pragma once
 #include "layout.hpp"
 #include "render.hpp"
+#include <array>
 
 namespace pal::native_v1::prompt {
 // The authors retain body/metadata ownership; the native plan contains only
@@ -104,25 +105,82 @@ struct CompiledSurface {
 };
 // The layout owns the resolved IDs, titles and order; construct the
 // surface from those native values before returning either receipt.
-inline CompiledSurface compile_surface(Layout const& layout, SurfaceCompileInput input) noexcept {
-    if (input.layout.fragments.size() != input.facts.size())
+inline CompiledSurface compile_surface_value(Layout const& layout, Manifest manifest,
+                                             std::vector<FragmentSurfaceFacts> const& facts,
+                                             bool freeze_persona) noexcept {
+    if (manifest.fragments.size() != facts.size())
         return {{Code::invalid_manifest, 0, {}}, {}};
-    auto plan = layout.compile(std::move(input.layout));
+    auto plan = layout.compile(std::move(manifest));
     if (plan.code != Code::ok)
         return {std::move(plan), {}};
     SurfacePlan surface;
     surface.entries.reserve(plan.blocks.size());
     for (std::size_t i = 0; i < plan.blocks.size(); ++i) {
         auto const& block = plan.blocks[i];
-        auto const& facts = input.facts[block.ordinal];
+        auto const& fact = facts[block.ordinal];
         auto tag =
-            facts.authored_id ? std::string_view(facts.normalized_tag) : std::string_view(block.id);
-        append_surface(surface, i, block.region, block.id, block.title, facts.provider, tag,
-                       facts.history_state, input.freeze_persona);
+            fact.authored_id ? std::string_view(fact.normalized_tag) : std::string_view(block.id);
+        append_surface(surface, i, block.region, block.id, block.title, fact.provider, tag,
+                       fact.history_state, freeze_persona);
         if (surface.code != Code::ok)
             return {std::move(plan), {surface.code, surface.ordinal, {}}};
     }
     return {std::move(plan), std::move(surface)};
+}
+
+inline CompiledSurface compile_surface(Layout const& layout, SurfaceCompileInput input) noexcept {
+    return compile_surface_value(layout, std::move(input.layout), input.facts,
+                                 input.freeze_persona);
+}
+struct L1SurfaceCompileInput {
+    SurfaceCompileInput source;
+    std::vector<std::string> bodies; // none on a warm epoch; one value per input on cold
+    bool cold;
+};
+struct HistoryStatePlacement {
+    std::size_t ordinal;
+    std::string id;
+};
+struct CompiledL1Surface {
+    CompiledSurface base;
+    std::array<std::vector<std::string>, 4> sections;
+    std::vector<HistoryStatePlacement> history_states;
+    std::array<RenderGroups, 2> instructions;
+};
+// Pure native placement/section ledger. Opaque contributor state stays
+// with the plugin ABI; the exact input ordinal joins that payload.
+inline CompiledL1Surface compile_l1_surface(Layout const& layout,
+                                            L1SurfaceCompileInput input) noexcept {
+    CompiledL1Surface result;
+    if ((input.cold && input.bodies.size() != input.source.facts.size()) ||
+        (!input.cold && !input.bodies.empty())) {
+        result.base.layout = {Code::invalid_manifest, 0, {}};
+        return result;
+    }
+    result.base = compile_surface_value(layout, std::move(input.source.layout), input.source.facts,
+                                        input.source.freeze_persona);
+    if (result.base.layout.code != Code::ok || result.base.surface.code != Code::ok)
+        return result;
+    std::array<RenderBlocks, 2> instructions;
+    for (auto const& block : result.base.layout.blocks) {
+        auto region = static_cast<std::size_t>(block.region) - 1;
+        auto const& fact = input.source.facts[block.ordinal];
+        if (block.region == Region::reminder && fact.history_state)
+            result.history_states.push_back({block.ordinal, block.id});
+        else
+            result.sections[region].push_back(block.id);
+        if (input.cold && region < 2) {
+            auto tag = trim_render_text(block.id);
+            if (tag.empty())
+                tag = "system_context";
+            instructions[region].values.push_back(
+                {block.id, std::move(tag), std::move(input.bodies[block.ordinal])});
+        }
+    }
+    if (input.cold)
+        for (std::size_t i = 0; i < instructions.size(); ++i)
+            result.instructions[i] = group_blocks(std::move(instructions[i]));
+    return result;
 }
 
 }

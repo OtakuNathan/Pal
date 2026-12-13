@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pal.foundation.diagnostics import exception_report
 from pal.foundation.native_ir_pin import NativeIRPin
-from pal.memory.swap_state import binding_ready
 
 from pal.shared.result_snapshot import ResultSnapshotRef
 
@@ -21,6 +20,10 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+from collections.abc import Iterable, MutableMapping
+from pal.memory.metadata_state import MemoryMetadataState, PortableMemoryMetadataState
+from pal.memory.role_recall_ledger import RoleRecallLedger, PortableRoleRecallLedger
+from pal.memory.contracts import HandoffIds
 
 if TYPE_CHECKING:
     from pal.llm.ir import NativeControlHistory
@@ -28,6 +31,7 @@ if TYPE_CHECKING:
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.compaction_candidate import CompactionCandidate
+from pal.memory.backend_contracts import GenerationBindingPort
 from pal.memory.contracts import (
     OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix, StandaloneRequestSeedOwner, NativeControlHistoryOwner,
     DEFAULT_GHOST_TTL,
@@ -42,6 +46,10 @@ from pal.memory.contracts import (
     L2HeatState,
     L2Store,
     L3CommitRequest,
+    L3BatchCommitRequest,
+    L3BatchCommitResult,
+    L3BatchReceipt,
+    L3ReviewProviderPort,
     L3CorrectRequest,
     L3DeleteRequest,
     L3MutationResult,
@@ -64,12 +72,17 @@ from pal.memory.compact import (
     flatten_l1_context,
     normalize_l1_transcript,
 )
-from pal.memory.providers import L3PluginRegistry
+from pal.memory.providers import L3CatalogIdentity, L3PluginRegistry
+from pal.memory.proposals import MemoryCandidateNormalizer, normalize_memory_candidates
+from pal.memory.review_store import PortableReviewStore, ReviewStoreFactory
+from pal.memory.review_state import PortableReviewStatePolicy, ReviewStatePolicy
+from pal.memory.native_providers import NativeL3CatalogIdentity, NativeL3DirectoryRefusal, NativeL3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
+from pal.memory.recall import PortableRecallPolicy, RecallPolicy
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
 from pal.memory.visibility_values import LegacyStableInstructions, PreamblePin, RoundSafetyEvidence
-from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy
+from pal.memory.history_contracts import HistoryCheckpointFacts, HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy, CutPosition
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
 from pal.memory.turn_storage import apply_tool_success_hint, ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
@@ -125,6 +138,21 @@ class DetachedL3Provider:
     def commit(self, request: L3CommitRequest) -> L3MutationResult:
         _ = request
         return L3MutationResult(status=RuntimeStatus.SKIPPED, document_id="")
+
+    @property
+    def review_port(self) -> L3ReviewProviderPort:
+        return self
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None:
+        return None
+
+    def commit_review_batch(self, request: L3BatchCommitRequest,
+                            source_refs: tuple[str, ...]) -> L3BatchCommitResult:
+        return self.commit_batch(request)
+
+    def commit_batch(self, request: L3BatchCommitRequest) -> L3BatchCommitResult:
+        _ = request
+        return L3BatchCommitResult(status=RuntimeStatus.SKIPPED)
 
     def correct(self, request: L3CorrectRequest) -> L3MutationResult:
         _ = request
@@ -328,23 +356,49 @@ class InMemoryL2Store(L2Store):
 class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeControlHistoryOwner):
     l1_store: InMemoryL1Store = field(default_factory=InMemoryL1Store)
     l2_store: InMemoryL2Store | None = field(default_factory=InMemoryL2Store)
-    providers: L3PluginRegistry = field(default_factory=L3PluginRegistry)
+    providers: L3PluginRegistry | NativeL3PluginRegistry = field(default_factory=L3PluginRegistry)
     l3_selector: L3ProviderSelector | None = None
     failed_commits: list[MemoryCommitRequest] = field(default_factory=list)
     failed_retirements: list[L2Entry] = field(default_factory=list)
     review_storage: Any = None
-    context_epoch: int = 0
-    compaction_receipts: dict[str, CompactionReceipt] = field(default_factory=dict)
-    background_handoff_ids: set[str] = field(default_factory=set)
+    metadata_state: MemoryMetadataState = field(default_factory=PortableMemoryMetadataState, repr=False)
     _reviews: Any = field(default=None, init=False, repr=False)
     _conversation_turns: set[str] = field(default_factory=set, init=False, repr=False)
     _conversation_times: dict[tuple[str, str], str] = field(default_factory=dict, init=False, repr=False)
     on_generation_work: Callable[[], None] | None = field(default=None, repr=False)
-    _l3_catalog: Any = field(default=None, init=False, repr=False)
+    _l3_catalog: L3CatalogIdentity | NativeL3CatalogIdentity = field(default_factory=L3CatalogIdentity, init=False, repr=False)
     history_owner_factory: HistoryOwnerFactory | None = field(default=None, repr=False)
 
     # A role's result cites L3 identities. The resident needs no recall ledger.
-    role_recall_refs: dict[str, str] | None = field(default=None, repr=False)
+    role_recall_refs: MutableMapping[str, str] | None = field(default=None, repr=False)
+    memory_candidate_normalizer: MemoryCandidateNormalizer = field(default=normalize_memory_candidates, repr=False)
+    review_store_factory: ReviewStoreFactory = field(default=PortableReviewStore, repr=False)
+    review_state_policy: ReviewStatePolicy = field(default_factory=PortableReviewStatePolicy, repr=False)
+    recall_policy: RecallPolicy = field(default_factory=PortableRecallPolicy, repr=False)
+
+    @property
+    def context_epoch(self) -> int:
+        return self.metadata_state.epoch
+
+    @context_epoch.setter
+    def context_epoch(self, value: int) -> None:
+        self.metadata_state.epoch = value
+
+    @property
+    def compaction_receipts(self) -> MutableMapping[str, CompactionReceipt]:
+        return self.metadata_state.receipts
+
+    @compaction_receipts.setter
+    def compaction_receipts(self, value: Mapping[str, CompactionReceipt]) -> None:
+        self.metadata_state.set_receipts(value)
+
+    @property
+    def background_handoff_ids(self) -> HandoffIds:
+        return self.metadata_state.handoffs
+
+    @background_handoff_ids.setter
+    def background_handoff_ids(self, value: Iterable[str]) -> None:
+        self.metadata_state.set_handoffs(value)
 
     @property
     def reviews(self):
@@ -355,16 +409,34 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             self._reviews = MemoryReviewService(self, storage)
         return self._reviews
 
+    def close_reviews(self) -> None:
+        if self._reviews is not None:
+            self._reviews.close()
+
     def stage_memory_proposal(self, payload, route):
         state = self.reviews.stage_payload(payload, route)
         return self.reviews.delivery(state, route, opening=True)
 
     def __post_init__(self) -> None:
+        if self.role_recall_refs is not None and not isinstance(self.role_recall_refs, RoleRecallLedger):
+            self.role_recall_refs = PortableRoleRecallLedger(self.role_recall_refs)
+        if isinstance(self.providers, NativeL3PluginRegistry):
+            if self.l3_selector is not None and not self.providers.owns_selector(self.l3_selector):
+                raise RuntimeError("native L3 selection owner does not match its directory")
+            self._l3_catalog = self.providers.catalog_identity()
         if self.providers.get("null_l3") is None:
             self.providers.register(DetachedL3Provider())
         if self.l3_selector is None:
-            self.l3_selector = L3ProviderSelector(resolver=self.providers.require)
+            self.l3_selector = (self.providers.selector() if isinstance(self.providers, NativeL3PluginRegistry)
+                                else L3ProviderSelector(resolver=self.providers.require))
         self._history_root: Any = None
+
+    @property
+    def role_recall_ledger(self) -> RoleRecallLedger | None:
+        selected = self.role_recall_refs
+        if selected is not None and not isinstance(selected, RoleRecallLedger):
+            raise RuntimeError("role recall ledger owner is not bound")
+        return selected
 
     @property
     def history(self) -> HistoryReadPort:
@@ -378,47 +450,92 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                       for t in self.history_root.left_turns())
         context = MemoryService(l1_store=InMemoryL1Store(self.l1_store.turns.new_like(turns)), providers=self.providers,
                                 l3_selector=self.l3_selector, history_owner_factory=self.history_owner_factory,
+                                memory_candidate_normalizer=self.memory_candidate_normalizer,
+                                review_store_factory=self.review_store_factory,
+                                review_state_policy=self.review_state_policy,
+                                recall_policy=self.recall_policy,
                                 l2_store=InMemoryL2Store() if self.l2_store is not None else None)
         context.history_root.promote()
         return context
 
 
     def register_l3_provider(self, provider: L3ProviderPort) -> None:
+        selector = self.l3_selector
+        if selector is None:
+            raise RuntimeError("L3 provider selector is unavailable")
         self.validate_l3_provider(provider, module_id=f"l3.{provider.provider_id}")
         self.providers.register(provider)
-        port = provider.generation_port
+        port: GenerationBindingPort | None = provider.generation_port
         if port is not None:
-            self._l3_catalog = port.repository.catalog.catalog_path
-            generation = port.repository.generation_id if port.repository.read_only else port.repository.catalog.current()
-            self.l3_selector._adopt(port.repository.catalog.provider_for_generation(generation))
-        elif self.l3_selector.active_provider_id == "null_l3" and provider.provider_id != "null_l3":
-            self.l3_selector._adopt(provider.provider_id)
+            try:
+                facts = port.registration_facts()
+                self._l3_catalog.record(facts.catalog_path)
+            except BaseException as primary:
+                # A changed catalog must not leave a newly published
+                # candidate behind. Withdraw only this exact registration.
+                try:
+                    self.providers.unregister(provider)
+                except BaseException as cleanup:
+                    primary.add_note(f"L3 registration rollback failed: {cleanup}")
+                raise
+            selected = facts.selected_provider
+        else:
+            selected = provider.provider_id
+        try:
+            if port is not None:
+                selector._adopt(selected)
+            else:
+                selector.adopt_default(selected)
+        except NativeL3DirectoryRefusal as primary:
+            # A known native busy refusal cannot publish selection. A
+            # registration admitted just before that binding may therefore
+            # compensate its exact candidate, not leave a half publication.
+            # Unknown receipts are not interpreted as a known refusal.
+            if primary.code == 5:
+                try:
+                    self.providers.unregister(provider)
+                except BaseException as cleanup:
+                    primary.add_note(f"L3 registration settlement rollback failed: {cleanup}")
+            raise
         if self.on_generation_work is not None:
             self.on_generation_work()
 
     def adopt_l3_generation(self, provider_id: str, generation_id: str) -> None:
+        if isinstance(self.providers, NativeL3PluginRegistry):
+            if not self.providers.owns_selector(self.l3_selector):
+                raise RuntimeError("native L3 selection owner does not match its directory")
+            self.providers.bind_generation(provider_id, generation_id)
+            return
         provider = self.providers.require(provider_id)
-        port = provider.generation_port
-        if (port is None or port.repository.catalog.current() != generation_id
-                or port.repository.catalog.active_provider_id() != provider_id):
+        port: GenerationBindingPort | None = provider.generation_port
+        selector = self.l3_selector
+        if port is None or selector is None:
+            raise RuntimeError("L3 selection requires a committed memory generation")
+        facts = port.binding_facts(generation_id)
+        if not selector.is_committed(provider_id, generation_id, catalog_provider=facts.catalog_provider,
+                                     catalog_generation=facts.catalog_generation):
             raise RuntimeError("L3 selection requires a committed memory generation")
         port.bind_generation(generation_id)
-        self.l3_selector._adopt(provider_id)
+        selector._adopt(provider_id)
 
     def is_l3_generation_bound(self, provider_id: str, generation_id: str) -> bool:
         provider = self.providers.get(provider_id)
-        if provider is None or not provider.mounted or provider.generation_port is None:
+        if provider is None or not provider.mounted:
             return False
-        port = provider.generation_port
-        return binding_ready(port.repository.generation_id == generation_id,
-                             port.generation_is_bound(generation_id),
-                             self.l3_selector is not None and self.l3_selector.active_provider_id == provider_id)
+        port: GenerationBindingPort | None = provider.generation_port
+        if port is None:
+            return False
+        facts = port.backend_binding_facts(generation_id)
+        selector = self.l3_selector
+        return selector is not None and selector.is_bound(
+            provider_id, generation_id, repository_generation=facts.repository_generation,
+            backend_ready=facts.ready)
 
     def validate_l3_provider(self, provider: L3ProviderPort, *, module_id: str) -> None:
         self.providers.validate(provider, module_id=module_id)
-        port = provider.generation_port
-        if port is not None and self._l3_catalog is not None and self._l3_catalog != port.repository.catalog.catalog_path:
-            raise ValueError("L3 publication cannot replace the committed Memory catalog")
+        port: GenerationBindingPort | None = provider.generation_port
+        if port is not None:
+            self._l3_catalog.validate(port.catalog_identity())
 
     def unregister_l3_provider(self, provider: L3ProviderPort) -> None:
         self.providers.unregister(provider)
@@ -434,14 +551,14 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         return tuple(self.l2_store.items.values()) if self.l2_store is not None else ()
 
     def result_memory_refs(self) -> list[str]:
-        if self.role_recall_refs is not None:
-            refs = set(self.role_recall_refs.values())
-            if refs:
-                provider = self._resolve_l3_provider()
-                port = provider.generation_port if provider is not None else None
-                if port is not None:
-                    refs.difference_update(port.repository.catalog.deleted_refs())
-            return sorted(refs)
+        ledger = self.role_recall_ledger
+        if ledger is not None:
+            if not ledger:
+                return []
+            provider = self._resolve_l3_provider()
+            port = provider.generation_port if provider is not None else None
+            excluded = port.repository.catalog.deleted_refs() if port is not None else ()
+            return list(ledger.sources(excluded))
         return sorted({entry.source_ref for entry in self.l2_entries() if entry.source_ref.startswith(("fact:", "case:"))})
 
     def upsert_l2_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = False) -> list[L2Entry]:
@@ -477,6 +594,11 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         if self._history_root is None:
             return None
         return self.history_root.owner_state()
+
+    def history_checkpoint_facts_if_attached(self) -> HistoryCheckpointFacts | None:
+        if self._history_root is None:
+            return None
+        return self.history_root.checkpoint_facts()
 
     def left_transcripts(self) -> list[list[L1TranscriptMessage]]:
         """Transcript view of the compressible left segment only (v3 I10)."""
@@ -666,7 +788,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             return RuntimeError("compaction ticket cancelled")
         if commit_hooks is not None:
             import asyncio
-            staged = asyncio.create_task(asyncio.to_thread(commit_hooks.stage))
+            staged = asyncio.create_task(commit_hooks.stage_async())
             try:
                 await asyncio.shield(staged)
             except asyncio.CancelledError:
@@ -820,7 +942,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         self.l2_store.top_of_mind_refs.clear()
 
     def try_publish_opening(self, turn_id: str, opening: OpeningInput, *, effort: OpeningEffortPolicy | None = None) -> bool:
-        tracking = opening.metadata.get("conversation_tracking")
+        tracking = (not self.l1_store.turns.conversation_stamps_owned and opening.metadata.get("conversation_tracking"))
         try:
             admitted = self.l1_store.turns.publish_native_opening(turn_id, opening, effort=effort)
         except OpeningPublishedError:
@@ -858,7 +980,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         user_message: LLMMessageIR | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> L1TurnIR:
-        if (metadata or {}).get("conversation_tracking"):
+        if not self.l1_store.turns.conversation_stamps_owned and (metadata or {}).get("conversation_tracking"):
             self._conversation_turns.add(turn_id)
         existing = self.l1_store.turns.get(turn_id)
         if existing is not None:
@@ -905,8 +1027,14 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
     def native_control_history(self) -> "NativeControlHistory | None":
         from pal.llm.ir import NativeControlHistory
-        from pal.llm.compaction import is_native_window
-        selected = self.l1_store.turns.select_native_control_history()
+        store = self.l1_store.turns
+        if store.supports_native_control_projection:
+            # An unattached (or swapped) root has its original zero cut.
+            # Read-only advice does not attach or heal a history owner.
+            root = self._history_root
+            cut = root.cut if root is not None and root.store is store else CutPosition(0)
+            return store.select_native_control_projection(cut)
+        selected = store.select_native_control_history()
         if selected is None:
             return None
         history, handoff, unbound_opaque = selected
@@ -918,17 +1046,32 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         seed = self.standalone_request_seed(continuity.source_id, history, (), ())
         if seed is None:
             return None  # anchored or noncanonical continuity uses original reader
-        batch, message = seed
+        batch, read_seed = seed
         return NativeControlHistory((batch, *history.batches), history.series,
-                                    lambda: history.projected_left(message), handoff or is_native_window(message), unbound_opaque)
+                                    lambda: history.projected_left(read_seed()),
+                                    handoff or bool(batch.facts and batch.facts.has_native_window), unbound_opaque)
 
     def standalone_request_seed(self, source_id: str, settled: NativeSettledHistory,
                                 stable: Sequence[LLMMessageIR], right: tuple[LLMMessageIR, ...] | NativeRightMessages
-                                ) -> tuple[NativeHistoryBatch, LLMMessageIR] | None:
+                                ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
         """Use the installed seed when it precedes the visible model history."""
-        from pal.memory.continuity import is_summary_projection
+        from pal.memory.continuity import is_summary_projection, standalone_continuity_id
 
         store = self.l1_store.turns
+        tail = right.tail if isinstance(right, NativeRightMessages) else right
+        headers = {MessageRole.SYSTEM, MessageRole.DEVELOPER}
+        if any(m.role not in headers for m in stable):
+            return None
+        standalone = standalone_continuity_id(source_id)
+        if any(m.message_id == standalone or is_summary_projection(m) for m in (*stable, *tail)):
+            return None
+        if store.supports_selected_seed:
+            return store.project_selected_request_seed(source_id, settled, self.history_root.cut,
+                right.batch if isinstance(right, NativeRightMessages) else None, bool(tail and tail[0].role in headers))
+
+        # Older explicit comparison bindings use the former presentation
+        # path. No new per-request compatibility route exists in the default.
+
         continuity = store.continuity
         if continuity is None or continuity.source_id != source_id:
             raise L1TurnProtocolError("request continuity changed during assembly")
@@ -937,14 +1080,8 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         seed = next((r for r in settled.records if r.turn_id == store.summary_turn_id), None)
         if seed is None:
             return None
-        tail = right.tail if isinstance(right, NativeRightMessages) else right
-        headers = {MessageRole.SYSTEM, MessageRole.DEVELOPER}
-        if any(m.role not in headers for m in stable):
-            return None
         batches = (*settled.batches, right.batch) if isinstance(right, NativeRightMessages) else settled.batches
-        standalone = continuity.standalone_id
-        if (any(standalone in batch.message_ids for batch in batches)
-                or any(m.message_id == standalone or is_summary_projection(m) for m in (*stable, *tail))):
+        if any(standalone in batch.message_ids for batch in batches):
             return None
         head = next((batch for batch in batches if batch.message_ids), None)
         if head is None and tail and tail[0].role in headers:
@@ -956,7 +1093,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             return None
         if batch.message_ids != (standalone,):
             raise L1TurnProtocolError("continuity projection changed its source identity")
-        return batch, continuity.standalone_message()
+        return batch, continuity.standalone_message
 
     def project_continuity(self, messages: list[LLMMessageIR]) -> list[LLMMessageIR]:
         # v3 N11 (review NEXT_STEPS §3.2): when the cut already owns the
@@ -975,7 +1112,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         return self.l1_store.turns.project_continuity(messages)
 
     def _prune_conversation_tracking(self) -> None:
-        if not (self._conversation_turns or self._conversation_times):
+        if self.l1_store.turns.conversation_stamps_owned or not (self._conversation_turns or self._conversation_times):
             return
         grouped: dict[str, list[str]] = {turn_id: [] for turn_id in self._conversation_turns}
         for turn_id, identity in self._conversation_times:
@@ -1003,17 +1140,26 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
     def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta) -> bool:
         message = delta.source
-        timestamp = self._conversation_timestamp(turn_id, message) or ""
-        return self.l1_store.turns.stream_native_delta(turn_id, delta, str(timestamp))
+        turns = self.l1_store.turns
+        owned = turns.conversation_stamps_owned
+        timestamp = (message.metadata.get("conversation_timestamp") if owned else
+                     self._conversation_timestamp(turn_id, message)) or ""
+        return turns.stream_native_delta(turn_id, delta, str(timestamp), owned_stamp=owned)
 
     def stream_native_response(self, turn_id: str, message: LLMMessageIR, *, provisional: bool = False) -> bool:
         if message.native_response_pin is None:
             return False
-        timestamp = self._conversation_timestamp(turn_id, message) or ""
-        return self.l1_store.turns.stream_native_response(turn_id, message, provisional, str(timestamp))
+        turns = self.l1_store.turns
+        owned = turns.conversation_stamps_owned
+        timestamp = (message.metadata.get("conversation_timestamp") if owned else
+                     self._conversation_timestamp(turn_id, message)) or ""
+        return turns.stream_native_response(turn_id, message, provisional, str(timestamp), owned_stamp=owned)
 
     def stream_l1_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
         """Record a streaming update without materializing an entire turn snapshot."""
+        if self.l1_store.turns.conversation_stamps_owned:
+            self.l1_store.turns.stream_assistant(turn_id, message, owned_stamp=True)
+            return
         timestamp = self._conversation_timestamp(turn_id, message)
         if timestamp is not None:
             message = replace(message, metadata={**thaw_json(message.metadata),
@@ -1354,12 +1500,20 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                 self.remove_projected_entries([key for key, entry in self.l2_store.items.items()
                                                if key in deleted or entry.source_ref in deleted])
             hot_entries = self.l2_store.list_hot_entries()
-        continuity = self.l1_store.turns.continuity
-        current_summary = continuity.entry if continuity is not None else None
         active_input_id = str(request.active_input_id or "").strip()
         selected = (self.l1_store.turns.select_native_history(active_input_id, preserve_scoped=request.preserve_scoped_instructions)
                     if request.native_history_projection and not request.include_l1_recent_context
                     else None)
+        if request.include_summary_presentation:
+            continuity = (self.l1_store.turns.continuity_for_identity(selected.continuity_identity)
+                          if selected is not None and selected.continuity_identity is not None
+                          else self.l1_store.turns.continuity)
+            current_summary = continuity.entry if continuity is not None else None
+            continuity_id = continuity.source_id if continuity is not None else ""
+        else:
+            current_summary = None
+            continuity_id = (selected.continuity_id if selected is not None and selected.continuity_id is not None
+                             else self.l1_store.turns.continuity_source_id)
         if selected is not None:
             valid_l1_items = []
             settled_turns: Sequence[L1TurnIR] = selected
@@ -1400,7 +1554,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             current_summary=current_summary,
             l2_working_memory=hot_entries,
             metadata={
-                "continuity_id": continuity.source_id if continuity is not None else "",
+                "continuity_id": continuity_id,
                 "turn_kind": request.turn_kind,
                 "task_id": request.task_id,
                 "work_order_id": request.work_order_id,
@@ -1426,10 +1580,9 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             self.project_l3_entries(cool, touch=True, top_of_mind=False)
 
     def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None:
-        if self.role_recall_refs is not None:
-            for entry in entries:
-                if _is_memory_projection_entry(entry) and entry.source_ref.startswith(("fact:", "case:")):
-                    self.role_recall_refs[entry.entry_id] = entry.source_ref
+        ledger = self.role_recall_ledger
+        if ledger is not None:
+            ledger.record(entries)
         if self.l2_store is not None:
             self.project_l2_entries(entries, touch=touch, top_of_mind=top_of_mind)
 
@@ -1454,10 +1607,9 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         removed = set(entry_ids)
         self.failed_retirements[:] = [entry for entry in self.failed_retirements
                                       if entry.entry_id not in removed and entry.source_ref not in removed]
-        if self.role_recall_refs is not None:
-            for key in tuple(self.role_recall_refs):
-                if key in removed or self.role_recall_refs[key] in removed:
-                    del self.role_recall_refs[key]
+        ledger = self.role_recall_ledger
+        if ledger is not None:
+            ledger.remove_refs(removed)
         if self.l2_store is None:
             return
         for entry_id in entry_ids:

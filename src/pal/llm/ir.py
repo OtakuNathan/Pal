@@ -717,6 +717,8 @@ class LLMMessageIR:
     replay: ReplayEnvelope | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     instruction_scope: InstructionScopeIR = InstructionScopeIR.PERSISTENT
+    # Compatibility facade for a native owner record, never model input.
+    provider_diagnostics: Mapping[str, Any] | None = field(default=None, kw_only=True, repr=False)
     # Owner-issued native response provenance. init=False deliberately
     # strips the pin from dataclasses.replace (any authored transformation).
     native_response_pin: NativeIRPin | None = field(default=None, init=False, compare=False, repr=False)
@@ -743,7 +745,20 @@ class LLMMessageIR:
                           and self.instruction_scope == InstructionScopeIR.PERSISTENT)
         if not (native_preview and type(self.metadata) is NativePreviewMetadata
                 and type(self.parts) is NativePreviewParts and self.metadata.receipt is self.parts.receipt):
-            object.__setattr__(self, "metadata", freeze_json_mapping(self.metadata))
+            metadata = self.metadata
+            diagnostics = self.provider_diagnostics
+            if self.role is MessageRole.ASSISTANT and "provider_response_metadata" in metadata:
+                metadata = dict(metadata)
+                if diagnostics is not None:
+                    raise ValueError("duplicate provider diagnostic record")
+                diagnostics = metadata.pop("provider_response_metadata")
+                if not isinstance(diagnostics, Mapping):
+                    raise ValueError("invalid provider diagnostic record")
+            if diagnostics is not None:
+                if self.role is not MessageRole.ASSISTANT or not isinstance(diagnostics, Mapping):
+                    raise ValueError("invalid provider diagnostic record")
+                object.__setattr__(self, "provider_diagnostics", freeze_json_mapping(diagnostics))
+            object.__setattr__(self, "metadata", freeze_json_mapping(metadata))
         if native_preview:
             return
         if (type(self.parts) is NativeTerminalParts and self.role == MessageRole.ASSISTANT
@@ -934,6 +949,11 @@ NativeRangeInput: TypeAlias = NativeHistoryRange | NativeAuthoredHistoryRange
 class NativeRangeComposer(Protocol):
     @property
     def supports_pinned_messages(self) -> bool: ...
+    @property
+    def supports_warm_suffix(self) -> bool: ...
+    def plan_warm_suffix(self, batches: tuple[NativeHistoryBatch, ...], left: tuple[str, ...] | None,
+                         prefix: tuple[str, ...] | None, anchor: str,
+                         continuity_source: str) -> tuple[tuple[int, int, int], ...] | None: ...
     def __call__(self, ranges: tuple[NativeRangeInput, ...],
                  reader: Callable[[], tuple[LLMMessageIR, ...]]) -> NativeRightMessages: ...
 
@@ -1570,6 +1590,7 @@ class LLMResponseIR:
     # Ephemeral native logical generation authority; never serialized or
     # installed into the durable conversation message.
     native_recovery_binding: NativeRecoveryBindingPin | None = field(default=None, repr=False, compare=False)
+    native_generation_terminal: NativeRecoveryBindingPin | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(

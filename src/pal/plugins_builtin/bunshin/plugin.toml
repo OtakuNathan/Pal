@@ -6,4 +6,13 @@ lifecycle_protocol = "raii.v1"
 module_id = "bunshin"
 requires_plugins = []
 requires_ports = ["core:control"]
-reload_modules = ["pal.bunshin"]
+# The resident only reloads its generation-owned facade. The Manager
+# process is replaced separately; shared protocol/data modules remain
+# imported by their current owners for the resident lifetime.
+reload_modules = [
+    "pal.bunshin.capabilities",
+    "pal.bunshin.source",
+    "pal.bunshin.interactions",
+    "pal.bunshin.workflow_capabilities",
+    "pal.bunshin.service",
+]

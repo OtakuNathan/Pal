@@ -278,3 +278,48 @@ Protocol reference: https://modelcontextprotocol.io/specification/2025-06-18/sch
 The protocol schema is vendored from the `2025-06-18` tag of
 `modelcontextprotocol/modelcontextprotocol` (`schema/2025-06-18/schema.json`), with its
 MIT license in `src/pal/mcp/SCHEMA_LICENSE.txt`. Runtime validation requires no network.
+
+## Installed native resident
+
+The installed `mcp` service opts into `service.v1` through the provider
+`pal.plugins_builtin.mcp.native_tools` in the `modules` array of
+`config/native_tool_providers.json`. The service must be enabled.
+An attachment starts its own Manager and waits for initial discovery.
+An occupied endpoint prevents attachment. A lost Manager invalidates calls
+through that attachment. Reload the plugin to replace a lost Manager.
+
+The snapshot publishes discovered tool calls, prompt rendering and
+`inspect_mcp_state`, `list_mcp_servers` and `read_mcp_server`. The resident
+retains the fixed direct tool surface. The plugin validates external schemas
+locally. A successful call with invalid declared output reports an applied
+effect and prohibits retry. Only the projected output enters the validation
+diagnostic.
+
+Each configured artifact input binds to the Artifact service for that
+generation. Artifact derives the scope from the active turn. MCP converts
+the owned local representation, checks the original server schema and
+enforces the transport size limit. With no Artifact service, literal
+parameters still work. Artifact references fail before dispatch. Removing
+or replacing Artifact leaves outstanding calls on their original binding.
+
+Run `rescan_mcp_servers` or `manage_mcp_server` as a single tool call.
+The Manager updates its connections. The resident then stages the service's
+new discovery records and publishes the route and search tables together.
+A protocol failure that quarantines a server also requests a refresh.
+A successful refresh preserves the Manager PID. Snapshot publication can
+fail after a Manager change, for example when a new direct declaration
+would alter the frozen surface. In that case inspect the Manager state,
+correct the configuration and rescan. Existing unaffected routes stay live.
+
+Each connection receives a fresh attachment ID, including reconnects with
+identical discovery results. Native tool calls and prompt requests use
+bound RPCs. The Manager checks the ID under the server lock before stdio
+dispatch. A stale request is rejected with a not-started effect. Attachment
+IDs are internal to the Manager and its plugin.
+
+The MCP plugin publishes each prompt manual with the corresponding
+render tool. Skill observes the same generation for search, read and
+explicit injection. A prompt manual identifies the external source and
+the render action. Discovering or injecting the manual never calls the
+external prompt service. Detaching or quarantining a server withdraws
+both the render tool and its declaration.

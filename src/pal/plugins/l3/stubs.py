@@ -6,7 +6,7 @@ from pal.execution.tool_semantics import (
 )
 from pal.execution.tool_facade import ToolGuidance
 
-from pal.execution.generated_tool_models import (
+from pal.execution.memory_tool_models import (
     PluginsL3StubsL3ProviderCapabilityMixinRefreshIndexesInput,
 )
 
@@ -84,6 +84,7 @@ class _L3ProviderCapabilityMixin:
     provider_id: str
     mounted: bool
     generation_port = None
+    review_port = None
 
     @property
     def module_id(self) -> str:

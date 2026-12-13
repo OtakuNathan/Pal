@@ -4,8 +4,9 @@ from contextvars import ContextVar
 
 from pal.llm.compaction import is_native_window
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Mapping
+from collections.abc import MutableMapping
 from uuid import uuid4
 
 from pal.foundation import HeatLevel, HeatState
@@ -13,7 +14,13 @@ from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReasoningPartIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.history_contracts import CutPosition
+from pal.memory.history_root import HistoryRoot
+from pal.memory.native_checkpoint_metadata import MemoryCheckpointFacts, NativeMemoryCheckpointMetadata
+from pal.memory.metadata_state import MemoryMetadataState, NativeMemoryMetadataState
+from pal.memory.role_recall_ledger import RoleRecallLedger, PortableRoleRecallLedger
+from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataInput
+from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
@@ -84,6 +91,109 @@ def _receipt_from_payload(value: Mapping[str, Any]) -> CompactionReceipt:
     )
 
 
+def _portable_checkpoint_metadata(value: dict[str, Any]) -> tuple[int, dict[str, CompactionReceipt], frozenset[str]]:
+    allowed_fields = {
+        "l1_turns",
+        "l2_entries",
+        "l2_top_of_mind_refs",
+        "l2_heat",
+        "role_recall_refs",
+        "context_epoch",
+        "compaction_receipts",
+        "background_handoff_ids",
+        "history_root",
+    }
+    if extras := sorted(set(value) - allowed_fields):
+        raise ValueError(
+            f"memory runtime snapshot has unknown fields: {extras}"
+        )
+    # R04/R05: a present-but-invalid epoch/receipt fails closed; a
+    # genuinely old snapshot without these fields migrates explicitly.
+    raw_epoch = value.get("context_epoch")
+    if raw_epoch is None:
+        context_epoch = 0
+    elif isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch < 0:
+        raise ValueError("memory runtime snapshot context_epoch is invalid")
+    else:
+        context_epoch = raw_epoch
+    receipts: dict[str, CompactionReceipt] = {}
+    background_ids = value.get("background_handoff_ids", [])
+    if not isinstance(background_ids, list) or any(not isinstance(item, str) or not item for item in background_ids):
+        raise ValueError("memory runtime snapshot background_handoff_ids is invalid")
+    raw_receipts = value.get("compaction_receipts")
+    if raw_receipts is None:
+        raw_receipts = {}
+    if not isinstance(raw_receipts, Mapping):
+        raise ValueError(
+            "memory runtime snapshot compaction_receipts is invalid"
+        )
+    for key, raw in raw_receipts.items():
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                "memory runtime snapshot contains an invalid compaction receipt"
+            )
+        receipt = _receipt_from_payload(raw)
+        if receipt.op_id != str(key):
+            raise ValueError(
+                "memory runtime snapshot receipt identity mismatch"
+            )
+        receipts[receipt.op_id] = receipt
+    return context_epoch, receipts, frozenset(background_ids)
+
+
+def _portable_checkpoint_projection(value: dict[str, Any], *, role_owner: RoleRecallLedger | None) -> tuple[
+    dict[str, L2Entry], tuple[str, ...], dict[str, HeatState], MutableMapping[str, str],
+]:
+    entries: dict[str, L2Entry] = {}
+    for raw in list(value.get("l2_entries") or ()):
+        if not isinstance(raw, Mapping):
+            raise ValueError("memory runtime snapshot contains an invalid L2 entry")
+        entry = _entry_from_payload(dict(raw))
+        if not entry.entry_id or entry.entry_id in entries:
+            raise ValueError(
+                "memory runtime snapshot contains a duplicate/empty L2 entry"
+            )
+        entries[entry.entry_id] = entry
+    top_of_mind_refs = tuple(
+        str(item) for item in list(value.get("l2_top_of_mind_refs") or ())
+    )
+    if len(set(top_of_mind_refs)) != len(top_of_mind_refs) or any(
+        not item or item not in entries for item in top_of_mind_refs
+    ):
+        raise ValueError(
+            "memory runtime snapshot contains invalid top-of-mind references"
+        )
+    heat: dict[str, HeatState] = {}
+    for key, raw in dict(value.get("l2_heat") or {}).items():
+        if not isinstance(raw, Mapping) or str(key) not in entries:
+            raise ValueError(
+                "memory runtime snapshot contains invalid heat state"
+            )
+        item = dict(raw)
+        if str(item.get("key") or key) != str(key):
+            raise ValueError(
+                "memory runtime snapshot heat identity mismatch"
+            )
+        heat[str(key)] = HeatState(
+            key=str(item.get("key") or key),
+            heat_level=HeatLevel(str(item.get("heat_level") or "dormant")),
+            hot_ttl=max(0, int(item.get("hot_ttl") or 0)),
+            ghost_ttl=max(0, int(item.get("ghost_ttl") or 0)),
+            renewal_count=max(0, int(item.get("renewal_count") or 0)),
+        )
+    role_refs: MutableMapping[str, str] = {}
+    if "role_recall_refs" in value:
+        if role_owner is not None:
+            role_refs = role_owner.with_snapshot(value["role_recall_refs"])
+        else:
+            role_refs = PortableRoleRecallLedger().with_snapshot(value["role_recall_refs"]).snapshot()
+    elif role_owner is not None:
+        # Explicit legacy migration from the old projected-entry ledger.
+        role_refs = role_owner.with_snapshot({key: entry.source_ref for key, entry in entries.items()
+                                              if entry.source_ref.startswith(("fact:", "case:"))})
+    return entries, top_of_mind_refs, heat, role_refs
+
+
 @dataclass(frozen=True)
 class _PreparedMemoryState:
     turns: L1TurnStore
@@ -91,13 +201,22 @@ class _PreparedMemoryState:
     entries: dict[str, L2Entry]
     top_of_mind_refs: tuple[str, ...]
     heat: dict[str, HeatState]
-    role_refs: dict[str, str]
-    context_epoch: int = 0
-    compaction_receipts: dict[str, CompactionReceipt] = field(default_factory=dict)
-    background_handoff_ids: frozenset[str] = frozenset()
-    # H02: (incarnation, cut, left_generation) — None means the payload
-    # predates two-segment authority (explicit migration: fresh root).
-    history_root: tuple[str, Any, int] | None = None
+    role_refs: MutableMapping[str, str]
+    metadata_state: MemoryMetadataState
+    # Fully prepared detached cut owner bound to the candidate table.
+    history_root: HistoryRoot
+
+    @property
+    def context_epoch(self) -> int:
+        return self.metadata_state.epoch
+
+    @property
+    def compaction_receipts(self) -> dict[str, CompactionReceipt]:
+        return self.metadata_state.snapshot().compaction_receipts
+
+    @property
+    def background_handoff_ids(self) -> frozenset[str]:
+        return self.metadata_state.snapshot().background_handoff_ids
 
 
 @dataclass
@@ -107,11 +226,20 @@ class MemoryRuntimeStatePort:
     schema_version: str = MEMORY_RUNTIME_STATE_SCHEMA_VERSION
     readable_schema_versions = ("1", "2", "3", "4", "5", "6")
     state_order: int = 100
+    native_checkpoint_metadata: NativeMemoryCheckpointMetadata | None = None
+
+    def __post_init__(self) -> None:
+        if (self.native_checkpoint_metadata is not None and self.native_checkpoint_metadata.retires_legacy_projection
+                and (self.service.l2_store is not None or self.service.role_recall_refs is not None)):
+            raise ValueError("retired checkpoint projection requires a resident without L2 or a role ledger")
 
     def finish_restore_state(self, ports) -> None:
         """This owner has no deferred links after all prepared states install."""
 
     def snapshot_state(self) -> Mapping[str, Any]:
+        capture = self.service.l1_store.turns.capture_complete_native_history()
+        if capture is not None:
+            return self._snapshot_shell(unpack_complete_history(capture))
         return self._snapshot_shell([
             {
                 "turn_id": turn.turn_id,
@@ -123,11 +251,55 @@ class MemoryRuntimeStatePort:
             for turn in self.service.l1_store.turns.turns
         ])
 
+    def snapshot_archive_state(self) -> tuple[Mapping[str, Any], NativeArchiveRows | None]:
+        capture = self.service.l1_store.turns.capture_native_archive()
+        if capture is None:
+            return self.snapshot_state(), None
+        return self._snapshot_shell(unpack_complete_history(capture.history)), capture.archive
+
+    def snapshot_reset_archive_state(self, operation: str, timezone: str) -> tuple[Mapping[str, Any], NativeResetArchiveCapture | None]:
+        incarnation = self.service.history_root.owner_state()["incarnation"]
+        capture = self.service.l1_store.turns.capture_native_reset_archive((operation, incarnation, timezone))
+        if capture is None:
+            return self.snapshot_state(), None
+        # Keep the complete native recovery receipt detached. Normal reset
+        # never reconstructs the old L1; rollback alone may materialize it.
+        payload = self._snapshot_shell([])
+        if payload["history_root"]["incarnation"] != capture.incarnation or capture.incarnation != incarnation:
+            raise RuntimeError("native reset archive capture changed history incarnation")
+        return payload, capture
+
     def snapshot_native_history(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeHistoryCapture]:
         capture = self.service.l1_store.turns.checkpoint_native(prior)
-        return self._snapshot_shell([]), capture
+        metadata = self._native_metadata_query()
+        if metadata is not None:
+            capture = replace(capture, memory_metadata=metadata)
+        return self._snapshot_shell([], detached_metadata=metadata is not None), capture
 
-    def _snapshot_shell(self, turns: list[dict[str, Any]]) -> Mapping[str, Any]:
+    def snapshot_native_archive_state(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeArchiveCapture]:
+        capture = self.service.l1_store.turns.capture_native_archive(prior, identities_only=True)
+        if capture is None:
+            raise RuntimeError("native archive checkpoint requires the native L1 owner")
+        # The existing journal consumes its revision-bound history directly.
+        # Archive reconciliation uses detached rows/index from that capture.
+        metadata = self._native_metadata_query()
+        if metadata is not None:
+            capture = replace(capture, history=replace(capture.history, memory_metadata=metadata))
+        return self._snapshot_shell([], detached_metadata=metadata is not None), capture
+
+    def _native_metadata_query(self) -> MemoryMetadataInput | None:
+        if self.native_checkpoint_metadata is None:
+            return None
+        owner = self.service.metadata_state
+        root = self.service.history_checkpoint_facts_if_attached()
+        if isinstance(owner, NativeMemoryMetadataState):
+            return owner.capture_checkpoint(root)
+        facts = owner.snapshot()
+        return self.native_checkpoint_metadata.write_query(
+            facts.context_epoch, facts.background_handoff_ids,
+            facts.compaction_receipts.values(), root)
+
+    def _snapshot_shell(self, turns: list[dict[str, Any]], *, detached_metadata: bool = False) -> Mapping[str, Any]:
         store = self.service.l2_store
         projection = {} if store is None else {
             "l2_entries": [_entry_to_payload(entry) for entry in store.items.values()],
@@ -143,186 +315,141 @@ class MemoryRuntimeStatePort:
                 for key, state in store.heat_registry.items()
             },
         }
+        if detached_metadata:
+            metadata = {}
+        elif self.native_checkpoint_metadata is not None:
+            query = self._native_metadata_query()
+            assert query is not None
+            metadata = self.native_checkpoint_metadata.encode_payload(query)
+        else:
+            metadata = {
+                "context_epoch": int(self.service.context_epoch or 0),
+                "background_handoff_ids": sorted(self.service.background_handoff_ids),
+                "compaction_receipts": {
+                    receipt.op_id: _receipt_to_payload(receipt)
+                    for receipt in self.service.compaction_receipts.values()
+                },
+                "history_root": self.service.history_owner_state_if_attached(),
+            }
+        ledger = self.service.role_recall_ledger
         return {
             "l1_turns": turns,
             **projection,
-            **({"role_recall_refs": dict(self.service.role_recall_refs)} if self.service.role_recall_refs is not None else {}),
-            "context_epoch": int(self.service.context_epoch or 0),
-            "background_handoff_ids": sorted(self.service.background_handoff_ids),
-            "compaction_receipts": {
-                receipt.op_id: _receipt_to_payload(receipt)
-                for receipt in self.service.compaction_receipts.values()
-            },
-            # H02: the two-segment authority travels with the turns — without
-            # it a restored process would see every turn uncut and lose the
-            # incarnation/left-generation chain the projections rebase on.
-            # None only when this service never attached a root at all.
-            "history_root": self.service.history_owner_state_if_attached(),
+            **({"role_recall_refs": ledger.snapshot()} if ledger is not None else {}),
+            **metadata,
         }
 
     def prepare_restore_state(self, payload: Mapping[str, Any]) -> _PreparedMemoryState:
+        return self._prepare_restore_state(payload)
+
+    def prepare_restore_detached_history(self, payload: Mapping[str, Any], history: NativeRecoveryHistory) -> _PreparedMemoryState:
+        if "l1_turns" in payload or "history_root" in payload or _expected_pending.get() is not None:
+            raise ValueError("detached recovery history is not a parked or duplicate payload")
+        return self._prepare_restore_state(payload, history)
+
+    def _prepare_restore_state(self, payload: Mapping[str, Any], history: NativeRecoveryHistory | None = None) -> _PreparedMemoryState:
         value = dict(payload)
-        allowed_fields = {
-            "l1_turns",
-            "l2_entries",
-            "l2_top_of_mind_refs",
-            "l2_heat",
-            "role_recall_refs",
-            "context_epoch",
-            "compaction_receipts",
-            "background_handoff_ids",
-            "history_root",
-        }
-        if extras := sorted(set(value) - allowed_fields):
-            raise ValueError(
-                f"memory runtime snapshot has unknown fields: {extras}"
-            )
-        # R04/R05: a present-but-invalid epoch/receipt fails closed; a
-        # genuinely old snapshot without these fields migrates explicitly.
-        raw_epoch = value.get("context_epoch")
-        if raw_epoch is None:
-            context_epoch = 0
-        elif isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch < 0:
-            raise ValueError("memory runtime snapshot context_epoch is invalid")
+        owner = self.service.metadata_state
+        codec = self.native_checkpoint_metadata
+        if history is not None and history.memory_metadata is not None:
+            if (codec is None or not codec.retires_legacy_projection or not isinstance(owner, NativeMemoryMetadataState)
+                    or value):
+                raise ValueError("detached recovery requires the exact native memory metadata owner")
+            metadata_state = owner.prepare_detached_checkpoint(codec, history.memory_metadata)
+        elif codec is not None and isinstance(owner, NativeMemoryMetadataState):
+            metadata_state = owner.prepare_checkpoint(codec, value)
+        elif self.native_checkpoint_metadata is not None:
+            metadata_state = owner.with_snapshot(self.native_checkpoint_metadata.decode(value))
         else:
-            context_epoch = raw_epoch
-        receipts: dict[str, CompactionReceipt] = {}
-        background_ids = value.get("background_handoff_ids", [])
-        if not isinstance(background_ids, list) or any(not isinstance(item, str) or not item for item in background_ids):
-            raise ValueError("memory runtime snapshot background_handoff_ids is invalid")
-        raw_receipts = value.get("compaction_receipts")
-        if raw_receipts is None:
-            raw_receipts = {}
-        if not isinstance(raw_receipts, Mapping):
-            raise ValueError(
-                "memory runtime snapshot compaction_receipts is invalid"
-            )
-        for key, raw in raw_receipts.items():
-            if not isinstance(raw, Mapping):
-                raise ValueError(
-                    "memory runtime snapshot contains an invalid compaction receipt"
-                )
-            receipt = _receipt_from_payload(raw)
-            if receipt.op_id != str(key):
-                raise ValueError(
-                    "memory runtime snapshot receipt identity mismatch"
-                )
-            receipts[receipt.op_id] = receipt
+            context_epoch, receipts, background_ids = _portable_checkpoint_metadata(value)
+            metadata_state = owner.with_snapshot(MemoryCheckpointFacts(context_epoch, receipts, background_ids))
+        original_turns = value.get("l1_turns", [])
+        if not isinstance(original_turns, list):
+            raise ValueError("memory runtime snapshot l1_turns must be a list")
+        if any(not isinstance(raw, Mapping) for raw in original_turns):
+            raise ValueError("memory runtime snapshot contains an invalid L1 turn")
+        # Only the ordinary detached recovery record import uses the new
+        # native converter. The separately authenticated parked-cursor
+        # contract is unchanged; never infer that authorization from data.
         turns = self.service.l1_store.turns.new_like()
-        turn_ids: set[str] = set()
-        conversation_turns: set[str] = set()
-        original_turns = list(value.get("l1_turns") or ())
-        for raw in original_turns:
-            if not isinstance(raw, Mapping):
-                raise ValueError("memory runtime snapshot contains an invalid L1 turn")
-            turn = _turn_from_payload(dict(raw))
-            if not turn.turn_id or turn.turn_id in turn_ids:
-                raise ValueError(
-                    "memory runtime snapshot contains a duplicate/empty L1 turn"
-                )
-            turn_ids.add(turn.turn_id)
-            turns.append(turn)
-            if turn.metadata.get("conversation_tracking"):
-                conversation_turns.add(turn.turn_id)
-        entries: dict[str, L2Entry] = {}
-        for raw in list(value.get("l2_entries") or ()):
-            if not isinstance(raw, Mapping):
-                raise ValueError("memory runtime snapshot contains an invalid L2 entry")
-            entry = _entry_from_payload(dict(raw))
-            if not entry.entry_id or entry.entry_id in entries:
-                raise ValueError(
-                    "memory runtime snapshot contains a duplicate/empty L2 entry"
-                )
-            entries[entry.entry_id] = entry
-        top_of_mind_refs = tuple(
-            str(item) for item in list(value.get("l2_top_of_mind_refs") or ())
-        )
-        if len(set(top_of_mind_refs)) != len(top_of_mind_refs) or any(
-            not item or item not in entries for item in top_of_mind_refs
-        ):
-            raise ValueError(
-                "memory runtime snapshot contains invalid top-of-mind references"
-            )
-        heat: dict[str, HeatState] = {}
-        for key, raw in dict(value.get("l2_heat") or {}).items():
-            if not isinstance(raw, Mapping) or str(key) not in entries:
-                raise ValueError(
-                    "memory runtime snapshot contains invalid heat state"
-                )
-            item = dict(raw)
-            if str(item.get("key") or key) != str(key):
-                raise ValueError(
-                    "memory runtime snapshot heat identity mismatch"
-                )
-            heat[str(key)] = HeatState(
-                key=str(item.get("key") or key),
-                heat_level=HeatLevel(str(item.get("heat_level") or "dormant")),
-                hot_ttl=max(0, int(item.get("hot_ttl") or 0)),
-                ghost_ttl=max(0, int(item.get("ghost_ttl") or 0)),
-                renewal_count=max(0, int(item.get("renewal_count") or 0)),
-            )
-        role_refs: dict[str, str] = {}
-        if "role_recall_refs" in value:
-            raw_refs = value["role_recall_refs"]
-            if not isinstance(raw_refs, dict) or any(not isinstance(key, str) or not key or
-                    not isinstance(ref, str) or not ref.startswith(("fact:", "case:")) for key, ref in raw_refs.items()):
-                raise ValueError("invalid role recall references")
-            role_refs = dict(raw_refs)
-        elif self.service.role_recall_refs is not None:
-            role_refs = {key: entry.source_ref for key, entry in entries.items() if entry.source_ref.startswith(("fact:", "case:"))}
+        native_snapshot = (turns.restore_cold_recovery(history)
+                           if history is not None else
+                           turns.restore_cold_snapshot(original_turns, value.get("history_root"))
+                           if _expected_pending.get() is None else None)
+        if native_snapshot is not None:
+            native_conversation, _ = native_snapshot
+            conversation_turns = set() if turns.conversation_stamps_owned else set(native_conversation)
+        else:
+            restored_turns: list[L1TurnIR] = []
+            turn_ids: set[str] = set()
+            conversation_turns = set()
+            for raw in original_turns:
+                turn = _turn_from_payload(dict(raw))
+                if not turn.turn_id or turn.turn_id in turn_ids:
+                    raise ValueError("memory runtime snapshot contains a duplicate/empty L1 turn")
+                turn_ids.add(turn.turn_id)
+                restored_turns.append(turn)
+                if not turns.conversation_stamps_owned and turn.metadata.get("conversation_tracking"):
+                    conversation_turns.add(turn.turn_id)
+            turns.replace_all(restored_turns)
+        if self.native_checkpoint_metadata is not None and self.native_checkpoint_metadata.retires_legacy_projection:
+            # The native checkpoint codec already checked the retired
+            # projection. The resident has no L2 or role ledger to install.
+            entries, top_of_mind_refs, heat, role_refs = {}, (), {}, {}
+        else:
+            entries, top_of_mind_refs, heat, role_refs = _portable_checkpoint_projection(
+                value, role_owner=self.service.role_recall_ledger)
+        if native_snapshot is None:
+            stamp = _prepared_history_root(value.get("history_root"), turns, original_turns=original_turns)
+        else:
+            native_stamp = native_snapshot[1]
+            stamp = _detached_root_stamp(native_stamp) if native_stamp is not None else None
+        root = HistoryRoot(store=turns, owner_factory=self.service.history_owner_factory)
+        if stamp is not None:
+            incarnation, cut, left_generation = stamp
+            root.restore_owner_state(incarnation=incarnation, cut=CutPosition(**cut),
+                                     left_generation=left_generation)
+        else:
+            # Explicit migration of a payload without a saved cut: closed
+            # imported turns form the initial compressible history.
+            root.promote()
         return _PreparedMemoryState(
             turns=turns,
             conversation_turns=frozenset(conversation_turns),
             entries=entries,
             top_of_mind_refs=top_of_mind_refs,
             heat=heat, role_refs=role_refs,
-            context_epoch=context_epoch,
-            compaction_receipts=receipts,
-            background_handoff_ids=frozenset(background_ids),
-            history_root=_prepared_history_root(
-                value.get("history_root"), turns, original_turns=original_turns,
-            ),
+            metadata_state=metadata_state,
+            history_root=root,
         )
 
     def install_prepared_state(self, prepared: _PreparedMemoryState) -> None:
-        # All construction and validation happened in prepare_restore_state.
-        # These assignments are the only visible restore boundary.
-        self.service.l1_store.turns = prepared.turns
-        self.service._conversation_turns = set(prepared.conversation_turns)
-        self.service._conversation_times.clear()
+        # Prepare the facade containers before changing any live reference.
+        # The detached table, metadata and cut owner have already succeeded;
+        # no potentially refusing owner operation belongs in publication.
+        conversation_turns = set(prepared.conversation_turns)
+        top_of_mind_refs = list(prepared.top_of_mind_refs)
         store = self.service.l2_store
+        self.service.l1_store.turns = prepared.turns
+        self.service._history_root = prepared.history_root
+        self.service._conversation_turns = conversation_turns
+        self.service._conversation_times.clear()
         if store is not None:
             store.items = prepared.entries
-            store.top_of_mind_refs = list(prepared.top_of_mind_refs)
+            store.top_of_mind_refs = top_of_mind_refs
             store.heat_registry = prepared.heat
         if self.service.role_recall_refs is not None:
             self.service.role_recall_refs = prepared.role_refs
-        self.service.context_epoch = int(prepared.context_epoch)
-        self.service.compaction_receipts = dict(prepared.compaction_receipts)
-        self.service.background_handoff_ids = set(prepared.background_handoff_ids)
-        if prepared.history_root is not None:
-            from pal.memory.history_root import CutPosition
-
-            incarnation, cut, left_generation = prepared.history_root
-            # The store object was swapped above, so this access heals a
-            # fresh root over the restored turns first; the persisted owner
-            # state is then reinstated on top of it (H02).
-            root = self.service.history_root
-            root.restore_owner_state(
-                incarnation=incarnation,
-                cut=CutPosition(**cut),
-                left_generation=left_generation,
-            )
-        else:
-            # Explicit migration (v2-era payload / root never attached):
-            # closed imported turns form the initial compressible history;
-            # active work remains R and no transport receipt is invented.
-            self.service._history_root = None
-            self.service.history_root.promote()
+        self.service.metadata_state = prepared.metadata_state
 
     def reset_state(self, reason: str) -> None:
         _ = reason
         self.service.soft_reset()
+
+
+def _detached_root_stamp(native: tuple[str, str, int, int, int, int]) -> tuple[str, dict[str, int | str], int]:
+    identity, restored_cut, whole, intra, revision, generation = native
+    return identity, {"turn_count": whole, "intra_messages": intra, "revision": revision, "cut_id": restored_cut}, generation
 
 
 def _prepared_history_root(
@@ -338,6 +465,9 @@ def _prepared_history_root(
 
     if raw is None:
         return None
+    native = turns.prepare_restored_root(original_turns, raw)
+    if native is not None:
+        return _detached_root_stamp(native)
     if not isinstance(raw, Mapping):
         raise ValueError("memory runtime snapshot history_root is invalid")
     value = dict(raw)

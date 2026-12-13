@@ -52,6 +52,31 @@ def main() -> int:
             module = SPEC / f"{phase}.tla"
             support.append(module)
             check(module, phase)
+        custody = SPEC / "ResidentSnapshotCustodySafety.tla"
+        ledger_phase = SPEC / "SnapshotLedgerPhase.tla"
+        check(custody, custody.stem, support=(ledger_phase,))
+        source = custody.read_text()
+        for mutant, before, after, invariant in (
+            ("custody_unvalidated", r"/\ offered /\ valid /\ ~restored", r"/\ offered /\ ~restored", "ValidatedInventory"),
+            ("custody_finish_early", r'/\ restored /\ owners=Survivors /\ state="Conservative" /\ ~released',
+             r'/\ restored /\ owners=Survivors /\ ~released', "FinishProtected"),
+            ("custody_publish_early", r'/\ released /\ ~ready /\ owners=Survivors /\ state="Conservative"',
+             r'/\ restored /\ ~ready', "PublicationProtected"),
+            ("custody_wrong_history", r"/\ ready /\ historyExact /\ sourceExact /\ payloadExact", r"/\ ready /\ sourceExact /\ payloadExact", "ExactCheckpoint"),
+            ("custody_wrong_source", r"/\ ready /\ historyExact /\ sourceExact /\ payloadExact",
+             r"/\ ready /\ historyExact /\ payloadExact", "ExactCheckpoint"),
+            ("custody_wrong_payload", r"/\ ready /\ historyExact /\ sourceExact /\ payloadExact", r"/\ ready /\ historyExact /\ sourceExact", "ExactCheckpoint"),
+            ("custody_drops_unbound", "persisted'=nodes", "persisted'=Survivors", "PreserveInventory"),
+            ("custody_unowned_retirement", r"/\ ready /\ nodes={}", r"/\ ready", "NoUnownedRetirement"),
+        ):
+            if source.count(before) != 1:
+                raise ValueError(f"expected exact mutation target: {before!r}")
+            location = work / mutant
+            location.mkdir()
+            target = location / custody.name
+            target.write_text(source.replace(before, after, 1))
+            target.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(target, mutant, support=(ledger_phase,), invariant=invariant)
         name = "SnapshotOwnershipSafety"
         module = SPEC / f"{name}.tla"
         check(module, name, support=support)

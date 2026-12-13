@@ -21,7 +21,7 @@ inline Reply reply_error(ir::Error error) noexcept {
 // local metadata do not grant prefix equality.
 using Fingerprint = std::array<unsigned char, SHA256_DIGEST_LENGTH>;
 inline ir::Result<Fingerprint> fingerprint(ir::MessageView message) {
-    auto encoded = ir::encode_message(message);
+    auto encoded = ir::encode_semantic_message(message);
     if (auto* error = std::get_if<ir::Error>(&encoded))
         return *error;
     auto value = std::move(std::get<0>(encoded));
@@ -33,11 +33,7 @@ inline ir::Result<Fingerprint> fingerprint(ir::MessageView message) {
              std::move(replay.at("model_id")), std::move(replay.at("payload"))});
     } else
         content = std::move(value.at("parts"));
-    ir::Json effort = nullptr;
-    auto& metadata = value.at("metadata");
-    if (auto found = metadata.find("pal_effort_update");
-        !message.metadata.tool_context() && found != metadata.end())
-        effort = std::move(*found);
+    auto effort = message.effort_identity();
     ir::Json proof = ir::Json::array(
         {std::move(value.at("role")), message.prompt_region == ir::Region::active_dynamic,
          message.instruction_scope == ir::Scope::persistent ? "persistent" : "next_user_message",
@@ -135,6 +131,7 @@ inline ir::Result<Segment> aggregate_stable(std::vector<Segment> parts) {
             return *error;
         if (part->last_user)
             candidate.last_user = pos + *part->last_user;
+        candidate.replay.history.merge(part->replay.history);
         candidate.replay.efforts.insert(part->replay.efforts.begin(), part->replay.efforts.end());
         for (auto const& route : part->replay.routes)
             if (std::find(candidate.replay.routes.begin(), candidate.replay.routes.end(), route) ==
@@ -178,12 +175,21 @@ struct Sequence {
 };
 // Exact cached semantic measurement of one admitted request. Recovery
 // appends only new segment facts and recomputes scoped visibility.
+struct RetainedBudgetContext {
+    std::string scope;
+    BoundarySelection boundary;
+    replay::GuardUse guard;
+};
 struct RecoveryFacts {
     Sequence sequence;
     Size surface;
     std::size_t start;
     Tokens baseline;
     bool matched, surface_nonempty;
+    std::optional<HostRecoveryRules> rules{};
+    std::optional<RetainedBudgetContext> context{};
+    UsagePrefix usage{};
+    std::uint64_t generation_call = 0;
 };
 inline bool prefix_matches(Sequence const& current, Sequence const& prefix) noexcept {
     if (current.count < prefix.count)
@@ -254,8 +260,32 @@ inline bool native_window(Sequence const& value) noexcept {
     return std::any_of(value.segments.begin(), value.segments.end(),
                        [](auto const& part) { return part->all.native_window; });
 }
+inline Reply guard_semantic_request(ir::RequestRef request, replay::HistoryAdmission admission) {
+    if (!request)
+        return {Code::invalid, "missing native semantic request"};
+    auto const& policy = request->policy;
+    if (policy.thinking_selection != ir::ThinkingSelection::configured)
+        return {Code::request_feature, "configured thinking policy required"};
+    if (policy.thinking_budget_tokens && !admission.manual_budget)
+        return {Code::request_feature, "manual thinking budget not supported"};
+    if (policy.reasoning_context && !admission.reasoning_context)
+        return {Code::request_feature, "reasoning context not supported"};
+    if (!request->request_instructions.empty() && !admission.root_instructions)
+        return {Code::request_feature, "request-scoped instructions not supported"};
+    if (policy.tool_choice != "auto" && policy.tool_choice != "omit" &&
+        policy.tool_choice != "required" && policy.tool_choice != "none")
+        return {Code::request_feature, "unsupported tool choice"};
+    if (policy.tool_choice == "required" && ir::tool_definitions(request->tools).empty())
+        return {Code::request_feature, "required tool choice without definitions"};
+    return {};
+}
 inline Reply guard_replay(Sequence const& sequence, replay::Policy const& policy, bool check_route,
-                          bool check_payload) {
+                          bool check_payload,
+                          std::optional<replay::HistoryAdmission> history = {}) {
+    if (history)
+        for (auto const& segment : sequence.segments)
+            if (auto issue = segment->replay.history.issue(policy, *history); !issue.empty())
+                return {Code::history_feature, issue};
     if (check_route) {
         for (auto const& segment : sequence.segments)
             if (segment->replay.effort_issue(policy) != replay::Issue::none)
@@ -395,6 +425,7 @@ struct UsageFacts {
     std::optional<ir::ReasoningContext> reasoning;
     std::string instructions;
     PolicyPartition policy;
+    std::optional<replay::CatalogBinding> catalogue{};
 };
 class Book {
     struct Stable {
@@ -479,7 +510,7 @@ class Book {
         }
         return ir::NativeValues::seal_request(
             {std::move(messages), std::move(tools), std::move(surface.policy),
-             std::move(surface.model_hint), std::move(surface.logical_scope_id), ir::Json::object(),
+             std::move(surface.model_hint), std::move(surface.logical_scope_id),
              std::move(surface.request_instructions)});
     }
     ir::Result<Prepared> prepare(Input input, ir::RequestRef retained = {}) {
@@ -717,8 +748,10 @@ class Book {
         return measure_request(std::move(input)).reply;
     }
     MeasuredRequest measure_request(Input input, bool retain_usage = false,
-                                    ir::RequestRef retained = {}, bool retain_recovery = false) {
+                                    ir::RequestRef retained = {}, bool retain_recovery = false,
+                                    std::optional<HostRecoveryRules> rules = {}) {
         auto active = input.active_input;
+        auto generation_call = input.generation_call;
         if (ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2)
             return {Code::limit, "native budget ordinal exhausted"};
         auto key = input.key;
@@ -727,6 +760,7 @@ class Book {
         std::optional<replay::LegacyGuard> decoded_policy;
         replay::Policy const* policy = nullptr;
         bool check_route = false, check_payload = false;
+        std::optional<replay::HistoryAdmission> history;
         if (auto* encoded = std::get_if<std::string>(&guard_request)) {
             if (!encoded->empty()) {
                 auto decoded = replay::decode_policy(*encoded);
@@ -744,15 +778,27 @@ class Book {
             policy = &guard.pin.policy();
             check_route = guard.check_route;
             check_payload = guard.check_payload;
+            history = guard.history;
         }
         if (policy && policy->target.endpoint != key.endpoint)
             return {Code::invalid, "native replay policy endpoint mismatch"};
+        std::optional<RetainedBudgetContext> context;
+        if (retain_recovery) {
+            if (auto* guard = std::get_if<replay::GuardUse>(&guard_request);
+                guard && guard->pin.policy().catalog)
+                context.emplace(RetainedBudgetContext{key.scope, input.boundary, *guard});
+        }
         auto prepared = prepare(std::move(input), std::move(retained));
         if (auto* error = std::get_if<ir::Error>(&prepared))
             return reply_error(*error);
         auto value = std::move(std::get<0>(prepared));
+        if (history) {
+            auto guard = guard_semantic_request(value.request, *history);
+            if (!guard)
+                return guard;
+        }
         if (policy) {
-            auto guard = guard_replay(value.sequence, *policy, check_route, check_payload);
+            auto guard = guard_replay(value.sequence, *policy, check_route, check_payload, history);
             if (!guard)
                 return guard;
         }
@@ -798,18 +844,23 @@ class Book {
                             size.image,
                             native_window(value.sequence),
                             value.stable_prepared};
-        RecoveryFactsRef recovery;
-        if (retain_recovery)
-            recovery = std::make_shared<RecoveryFacts const>(
-                RecoveryFacts{value.sequence, std::get<Size>(extra), start, baseline, matched,
-                              (!matched && !ir::tool_definitions(value.request->tools).empty()) ||
-                                  !instructions.empty()});
         UsagePrefix prefix;
         if (retain_usage && !boundary_empty(bk.identity)) {
             prefix = std::make_shared<const UsageFacts>(
-                UsageFacts{key, std::move(value.sequence), value.request->tools,
-                           value.request->policy.reasoning_context,
-                           value.request->request_instructions, partition(value.request->policy)});
+                UsageFacts{key, retain_recovery ? value.sequence : std::move(value.sequence),
+                           value.request->tools, value.request->policy.reasoning_context,
+                           value.request->request_instructions, partition(value.request->policy),
+                           policy ? policy->catalog : std::nullopt});
+        }
+        RecoveryFactsRef recovery;
+        if (retain_recovery) {
+            const bool catalogue = context.has_value();
+            recovery = std::make_shared<RecoveryFacts const>(RecoveryFacts{
+                std::move(value.sequence), std::get<Size>(extra), start, baseline, matched,
+                (!matched && !ir::tool_definitions(value.request->tools).empty()) ||
+                    !instructions.empty(),
+                rules, std::move(context), catalogue ? std::move(prefix) : UsagePrefix{},
+                generation_call});
         }
         commit_recipe(std::move(key), std::move(value.recipe));
         return {result,

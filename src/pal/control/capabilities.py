@@ -77,16 +77,14 @@ def register_with_core(context: MainContext, control_plane: ControlPlane) -> Mod
 
     provider = ControlIntrospectionProvider(control_plane=control_plane)
     prompt_provider = ControlPromptFragmentProvider(provider=provider)
-    event_handler = ControlEventHandler(control_plane=control_plane)
+    event_handler = ControlEventHandler(control_plane=control_plane, scope_resolver=context.control_scope_resolver)
     source = ControlCatalogSource(control_plane)
     commands = ControlCommands(context, control_plane)
     async def inspect_configuration(params):
         if params:
             raise ValueError("inspect takes no arguments")
         registry = control_plane.registry
-        return {"status": "ok", "activation": "live", "state": {
-            "command_count": len(registry.commands), "alias_count": len(registry.aliases),
-            "commands": sorted(registry.commands), "source": "resident_control_registry"}}
+        return {"status": "ok", "activation": "live", "state": registry.configuration_status().as_configuration()}
 
     handle = ModuleHandle(
         module_id="control",

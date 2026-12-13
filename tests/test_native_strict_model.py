@@ -17,7 +17,7 @@ from tests.test_native_vision_projection import LocalImageProvider
 
 
 def test_complete_native_profile_is_required(tmp_path):
-    from pal.core.native_profile import select_native_profile
+    from tests.legacy_host.native_profile import select_native_profile
     from tests.test_native_profile import module
     base = module()
     assert not select_native_profile(base, tmp_path, {}).model_required
@@ -101,20 +101,47 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
         assert "background observation" in wire
         assert not any(key in wire for key in artifact.metadata)
         assert artifact.metadata["session_id"] == 42
-        for invalid in (replace(artifact, semantic_kind="user_request"),
-                        replace(artifact, role=MessageRole.ASSISTANT),
-                        replace(artifact, metadata={**artifact.metadata, "unreviewed_wire_field": True})):
+        for local in (replace(artifact, semantic_kind="user_request"),
+                      replace(artifact, metadata={**artifact.metadata, "new_owner_field": {"nested": True}})):
+            candidate = replace(request, messages=(local,))
+            before = len(fixture.requests)
+            asyncio.run(runtime.preflight(LLMPreflightRequest(candidate)))
+            assert len(fixture.requests) == before
+            assert asyncio.run(collect_generation(runtime.generate(candidate))).response.text == "ok"
+            assert not any(key in dumps(fixture.requests[-1]) for key in local.metadata)
+        for invalid in (replace(artifact, role=MessageRole.ASSISTANT),
+                        replace(artifact, metadata={"preserve_replay_for_output_recovery": True})):
             with pytest.raises(LLMRequestPreparationError, match="history_features"):
                 asyncio.run(runtime.preflight(LLMPreflightRequest(replace(request, messages=(invalid,)))))
         malformed = replace(authored, message_id="tool-context:other:0")
         mismatch = asyncio.run(collect_generation(runtime.generate(replace(request, messages=(malformed,)))))
         assert mismatch.response.finish_reason is LLMFinishReason.ERROR
-        bad = replace(request, metadata={"unported_provider_feature": True})
-        refused = asyncio.run(collect_generation(runtime.generate(bad)))
-        assert refused.response.finish_reason is LLMFinishReason.ERROR
-        assert len(fixture.requests) == 3
-        with pytest.raises(LLMRequestPreparationError, match="request_features"):
-            asyncio.run(runtime.preflight(LLMPreflightRequest(bad)))
+        # The request owner's local data is not a provider extension and
+        # cannot affect native route selection, budget, or outgoing bytes.
+        annotated = replace(request,
+            messages=(replace(request.messages[0], metadata={"future_message_owner_data": {"detail": "kept locally"}}),),
+            metadata={"future_owner_data": {"diagnostic": "not model input"}})
+        before = len(fixture.requests)
+        original_advice = asyncio.run(runtime.preflight(LLMPreflightRequest(request)))
+        annotated_advice = asyncio.run(runtime.preflight(LLMPreflightRequest(annotated)))
+        assert annotated_advice.breakdown == original_advice.breakdown
+        assert len(fixture.requests) == before
+        accepted = asyncio.run(collect_generation(runtime.generate(annotated)))
+        assert accepted.response.text == "ok"
+        assert len(fixture.requests) == before + 1
+        assert fixture.requests[-1] == fixture.requests[0]
+        assert annotated.metadata["future_owner_data"]["diagnostic"] == "not model input"
+        assert annotated.messages[0].metadata["future_message_owner_data"]["detail"] == "kept locally"
+        # A prior provider response can carry an opaque owner diagnostic
+        # without refusing the next real generation or leaking it to wire.
+        previous = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("prior answer"),),
+            metadata={"provider_response_metadata": {"container": {"id": "owner-only-diagnostic"}}})
+        follow = replace(request, messages=(*request.messages, previous,
+            LLMMessageIR(MessageRole.USER, (TextPartIR("next question"),))))
+        replied = asyncio.run(collect_generation(runtime.generate(follow)))
+        assert replied.response.text == "ok"
+        assert "prior answer" in dumps(fixture.requests[-1])
+        assert "owner-only-diagnostic" not in dumps(fixture.requests[-1])
         with pytest.raises(NativeModelError) as error:
             invoker.encode_request(spec, request)
         assert error.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
@@ -171,7 +198,8 @@ def test_native_model_image_replay_contract_fences_changes():
         compile_endpoint_codec(old)
 
 
-def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_module, monkeypatch, tmp_path):
+@pytest.mark.parametrize("native_settings", [False, True])
+def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_module, monkeypatch, tmp_path, native_settings):
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -231,14 +259,22 @@ def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("portable credential")),
         native_model_host=host, native_model_auto=True, native_model_required=True,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    if native_settings:
+        from pal.llm.native_settings import NativeRuntimeSettingsRepository
+        from tests.test_native_model_settings import prepare_database
+        settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "catalog.sqlite"))
+        settings.set_active_llm_endpoint_id("manifest")
+    else:
+        settings = Settings(active="manifest")
     runtime = LLMRuntime(endpoint_resolver=EndpointResolver(repository=repo),
-        settings_repository=Settings(active="manifest"), endpoint_invoker=invoker)
+        settings_repository=settings, endpoint_invoker=invoker)
     request = LLMRequestIR(marker_messages(), (), GenerationPolicyIR(128), logical_scope_id="manifest-scope")
     try:
         first = asyncio.run(collect_generation(runtime.generate(request)))
         assert first.response.text == "ok"
         repo.current = spec("fixture_strategy")
         runtime.refresh_llm_endpoints()
+        assert runtime.cache_profile_generation == 2
         second = asyncio.run(collect_generation(runtime.generate(request)))
         assert second.response.text == "ok"
         assert len(seen) == 2
@@ -257,12 +293,17 @@ def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_
 
 def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp_path):
     """A real staged plugin must launch the same semantic model service."""
-    from pal.bootstrap import compose_runtime
+    from tests.legacy_host.service import compose_runtime
     from pal.wizard import WizardService
     from tests.test_bootstrap_and_repositories import _local_sidecar_bind_available
 
     if not _local_sidecar_bind_available():
         pytest.skip("local sidecar socket unavailable")
+    import importlib
+    import sys
+    stable_names = ("pal.bunshin", "pal.bunshin.contracts", "pal.bunshin.role_root",
+                    "pal.bunshin.llm_output_budget", "pal.bunshin.native_role_attempt")
+    stable = {name: importlib.import_module(name) for name in stable_names}
     wizard = WizardService()
     provisioned = wizard.provision_stub_runtime(tmp_path)
 
@@ -271,12 +312,31 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
                                  database=provisioned.database, native_core=True)
         try:
             assert handle.core.context.native_model_service is True
+            from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
+            from pal.llm.endpoint_spec import LLMEndpointSpec
+            assert isinstance(handle.llm_runtime.endpoint_resolver.repository, NativeLLMEndpointRepository)
+            from pal.llm.native_usage import NativeUsageLedger
+            assert isinstance(handle.llm_runtime.usage_ledger, NativeUsageLedger)
+            assert all(isinstance(row, LLMEndpointSpec) for row in handle.llm_runtime.endpoint_resolver.endpoints)
             record = next(row for row in handle.plugin_host.list_plugins() if row["plugin_id"] == "bunshin")
             assert record["attached"], record.get("last_error")
             manager = handle.core.context.module_registry.require("bunshin").ports["bunshin"]
-            assert manager._require_manager()["llm_model_service"] == "native_semantic_v3"
+            health = manager._require_manager()
+            assert health["llm_model_service"] == "native_role_v1" and health["native_memory_checks"] is True
+            assert all(sys.modules.get(name) is module for name, module in stable.items())
+            facade = sys.modules["pal.bunshin.capabilities"]
+            outcome = handle.plugin_host.reattach("bunshin")
+            assert outcome["status"] == "ok", outcome
+            replacement = handle.core.context.module_registry.require("bunshin").ports["bunshin"]
+            assert replacement is not manager
+            replacement_health = replacement._require_manager()
+            assert replacement_health["llm_model_service"] == "native_role_v1" and replacement_health["native_memory_checks"] is True
+            assert replacement_health["manager_pid"] != health["manager_pid"]
+            assert sys.modules["pal.bunshin.capabilities"] is not facade
+            assert all(sys.modules.get(name) is module for name, module in stable.items())
         finally:
             await handle.stop_async()
+        assert all(sys.modules.get(name) is module for name, module in stable.items())
 
     try:
         asyncio.run(run())
@@ -335,9 +395,130 @@ def test_native_skill_and_compact_owner_metadata_do_not_refuse_history(native_mo
                       "memory_candidates", "conversation_history", "result_snapshots", "pal.compaction.continuity.v1"):
             assert f'"{field}"' not in body
         forged = replace(skill, message_id="not-a-tool-context")
-        wrong_summary = replace(summary, metadata={**summary.metadata, "unknown_provider_data": 1})
-        for bad in (forged, wrong_summary):
-            assert invoker.native_model_route(spec, replace(request, messages=(bad, user))) is NativeRouteReason.HISTORY
+        annotated_summary = replace(summary, metadata={**summary.metadata, "new_owner_data": 1})
+        assert invoker.native_model_route(spec, replace(request, messages=(forged, user))) is NativeRouteReason.HISTORY
+        assert invoker.native_model_route(spec, replace(request, messages=(annotated_summary, user))) is NativeRouteReason.DIRECT
+        assert asyncio.run(collect_generation(runtime.generate(replace(request, messages=(annotated_summary, user))))).response.text == "ok"
+        assert "new_owner_data" not in json.dumps(fixture.requests[-1])
     finally:
         runtime.close()
         fixture.close()
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_generated_closure_admits_next_turn_without_materializing_history(native_module, tmp_path, monkeypatch, shape):
+    from pal.llm.ir import NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR, ReplayEnvelope
+    from pal.llm.native_model_invocation import NativeRouteReason
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnIR, L1TurnStore
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    fixture = LocalImageProvider(shape)
+    host = NativeModelHost(native_module)
+    monkeypatch.setenv("PAL_STRICT_CLOSURE_FIXTURE", "synthetic-key")
+    host.configure_secrets(tmp_path)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "unused"),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    provider = {WireShape.ANTHROPIC_MESSAGES: "anthropic", WireShape.GEMINI_INTERACTIONS: "google"}.get(shape, "openai")
+    spec = endpoint("closure-history", "vision", provider=provider, wire_shape=shape.value, transport="http",
+                    base_url=fixture.url, credential_ref="PAL_STRICT_CLOSURE_FIXTURE",
+                    supports_streaming=False, capabilities_blob={"prompt_cache": {"enabled": False}})
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings(active=spec.endpoint_id),
+                         endpoint_invoker=invoker)
+    opening = LLMMessageIR(MessageRole.USER, (TextPartIR("inspect fixture"),), message_id="opening")
+    call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("closure-call", "inspect_fixture", {}),), message_id="call")
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("closure-call", "inspect_fixture", "fixture result"),), message_id="result")
+    settled = L1TurnIR("settled-tool", (opening, call, result)).settle()
+    closure = settled.messages[-1]
+    assert closure.semantic_kind == "runtime_generated_closure" and closure.metadata == {"pal_authored": True}
+    right = LLMMessageIR(MessageRole.USER, (TextPartIR("follow-up after interrupted tool round"),),
+                         message_id="next", prompt_region=PromptRegionIR.ACTIVE_INPUT)
+    request = LLMRequestIR((*settled.messages, right), (), GenerationPolicyIR(128))
+    try:
+        assert invoker.native_model_route(spec, request) is NativeRouteReason.DIRECT
+        store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+        store.append(settled)
+        batch = store.native_projection_batch(settled)
+        assert batch is not None and batch.facts is not None
+
+        def forbidden():
+            pytest.fail("retained closure history materialized in Python")
+
+        view = NativeProjectedMessages((), (batch,), (right,), forbidden)
+        retained = replace(request, messages=view,
+                           native_history_projection=NativeHistoryProjection(0, (batch,), view))
+        assert invoker.native_model_route(spec, retained) is NativeRouteReason.DIRECT
+        assert not fixture.requests
+        asyncio.run(runtime.preflight(LLMPreflightRequest(retained)))
+        assert not fixture.requests
+        outcome = asyncio.run(collect_generation(runtime.generate(retained)))
+        assert outcome.response.text == "ok"
+        import json
+        body = json.dumps(fixture.requests[-1])
+        assert "Tool interaction closed without a further assistant reply." in body
+        assert "pal_authored" not in body
+        assert not view.materialized
+
+        for invalid in (
+            replace(closure, role=MessageRole.USER),
+            replace(closure, metadata={"pal_authored": False}),
+            replace(closure, replay=ReplayEnvelope(shape, spec.endpoint_id, spec.model_id, {})),
+        ):
+            bad = replace(request, messages=(invalid, right))
+            assert invoker.native_model_route(spec, bad) is NativeRouteReason.HISTORY
+            bad_turn = L1TurnIR("bad-" + str(id(invalid)), (invalid,), settled.state)
+            store.append(bad_turn)
+            assert store.native_projection_batch(bad_turn) is None
+        for annotation in (replace(closure, semantic_kind="assistant_reply"),
+                           replace(closure, metadata={"pal_authored": True, "new_owner_field": 1})):
+            assert invoker.native_model_route(spec, replace(request, messages=(annotation, right))) is NativeRouteReason.DIRECT
+            annotated_turn = L1TurnIR("annotation-" + str(id(annotation)), (annotation,), settled.state)
+            store.append(annotated_turn)
+            assert store.native_projection_batch(annotated_turn) is not None
+            assert store.get(annotated_turn.turn_id).messages == annotated_turn.messages
+    finally:
+        runtime.close()
+        fixture.close()
+
+
+def test_strict_compact_checks_endpoint_before_touching_source_or_successor(native_module, tmp_path, monkeypatch):
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    try:
+        spec = endpoint("compact", "gpt-6.2-sol", provider="openai", wire_shape="openai_response",
+                        base_url="https://api.openai.com/v1", transport="http")
+        invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("unexpected credential lookup")), native_model_host=host, native_model_auto=True, native_model_required=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True))
+        runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings("compact"), endpoint_invoker=invoker)
+        source = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("source"),)),), (), GenerationPolicyIR(128))
+        successor = replace(source, messages=(LLMMessageIR(MessageRole.USER, (TextPartIR("pending"),)),))
+        checked = []
+
+        def refuse(endpoint, request=None, **kwargs):
+            checked.append((endpoint.endpoint_id, request))
+            return False
+
+        monkeypatch.setattr(runtime, "_native_direct_for", refuse)
+        with pytest.raises(LLMRequestPreparationError, match="native-only compact route is not admitted"):
+            asyncio.run(runtime.acompact_native(source, next_request=successor))
+        assert checked == [("compact", None)]
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("declared,allowed,persisted,default,expected", [
+    (("high", "low"), ("low", "high"), "low", "high", (0, "low", False)),
+    (("high", "low"), ("low", "high"), "old", "low", (0, "low", True)),
+    (("high", "low"), None, "", "obsolete", (0, "high", True)),
+    (("medium",), ("low", "high"), "", "medium", (1, None, False)),
+    (("unknown",), None, "", "", (1, None, False)),
+    ((), None, "", "", (0, None, False)),
+])
+def test_native_model_effort_setting_value_contract(native_module, declared, allowed, persisted, default, expected):
+    host = NativeModelHost(native_module)
+    try:
+        assert host.resolve_effort_setting is not None
+        assert host.resolve_effort_setting((declared, allowed, persisted, default)) == expected
+    finally:
+        host.close()

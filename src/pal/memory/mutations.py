@@ -153,14 +153,12 @@ def commit_batch(provider, request):
 
     try:
         with repo.write_transaction():
-            receipt = repo.database.execute_sql(
-                "SELECT request_hash,results_json FROM memory_batch_receipts WHERE batch_id=?", (request.batch_id,)
-            ).fetchone()
+            receipt = repo.read_batch_receipt(request.batch_id)
             if receipt is not None:
-                if receipt[0] != digest:
+                if receipt.request_hash != digest:
                     return L3BatchCommitResult("conflict", metadata={"reason": "batch content changed"})
                 # Receipts survive supersession and forgetting. A retry must never recreate their records.
-                results = tuple(L3MutationResult("ok", ref, metadata={"replayed": True}) for ref in json.loads(receipt[1]))
+                results = tuple(L3MutationResult("ok", ref, metadata={"replayed": True}) for ref in json.loads(receipt.results_json))
                 return L3BatchCommitResult("ok", results, {"replayed": True})
             results = []
             for item in request.items:

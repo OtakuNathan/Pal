@@ -3,6 +3,7 @@
 #include "pal_native/replay_policy_values.hpp"
 #include <algorithm>
 #include <set>
+#include <map>
 
 namespace pal::native_v1::model::replay {
 // Only detached route/validation evidence is cached. No payload or borrowed
@@ -108,11 +109,140 @@ inline bool window_output(ir::Json const& output) {
     }
     return encrypted;
 }
+// The explicit human dialogue composition has no tool or artifact
+// surface. It may retain opaque provider continuity and ordinary text,
+// never a provider-authored historical tool exchange.
+inline bool ordinary_window_output(ir::Json const& output) {
+    if (!window_output(output))
+        return false;
+    for (auto const& item : output) {
+        auto kind = text(item, "type");
+        if (kind == "compaction" || kind == "reasoning")
+            continue;
+        if (kind != "message")
+            return false;
+        auto role = text(item, "role");
+        if (role != "user" && role != "assistant")
+            return false;
+        auto content = item.find("content");
+        if (content == item.end())
+            return false;
+        if (content->is_string())
+            continue;
+        if (!content->is_array())
+            return false;
+        for (auto const& part : *content) {
+            auto type = text(part, "type");
+            if (type != "input_text" && type != "output_text" && type != "text" &&
+                type != "refusal")
+                return false;
+        }
+    }
+    return true;
+}
 inline bool window_schema(ir::Replay const& replay) {
     auto marker = replay.payload.find("_pal_compaction"), output = replay.payload.find("output");
     return replay.shape.value == "openai_response" && marker != replay.payload.end() &&
            marker->is_object() && marker->contains("version") && marker->at("version") == 1 &&
            has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
+}
+// The detached successor consists of a fixed preamble followed by an
+// optional ordinary human R. Return the exact continuity insertion point;
+// this is a wire-layout check, not authority over an active turn.
+inline std::optional<std::size_t> ordinary_successor_layout(ir::FrozenInput const& input) {
+    if (!input)
+        return {};
+    std::size_t fixed = 0;
+    bool right = false;
+    for (auto slice : input->slices())
+        for (auto message : slice.messages()) {
+            if (message.instruction_scope != ir::Scope::persistent ||
+                message.state != ir::State::complete || message.replay ||
+                !message.valid_model_controls() || message.continuity_start() ||
+                message.malformed_effort_update())
+                return {};
+            if (message.role == ir::Role::system || message.role == ir::Role::developer) {
+                if (right || message.prompt_region != ir::Region::stable_system ||
+                    message.has_effort_update())
+                    return {};
+                ++fixed;
+            } else {
+                if (message.role != ir::Role::user ||
+                    message.prompt_region == ir::Region::stable_system ||
+                    message.prompt_region == ir::Region::settled_history)
+                    return {};
+                right = true;
+            }
+            for (auto const& part : message.parts)
+                if (!std::holds_alternative<ir::Text>(part))
+                    return {};
+        }
+    return fixed;
+}
+inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
+    if (!prefix || !prefix->count)
+        return false;
+    for (auto slice : prefix->slices())
+        for (auto message : slice.messages()) {
+            if (message.role == ir::Role::tool || message.state != ir::State::complete)
+                return false;
+            for (auto const& part : message.parts)
+                if (!std::holds_alternative<ir::Text>(part) &&
+                    !std::holds_alternative<ir::Reasoning>(part))
+                    return false;
+            if (message.replay && !message.read_replay([](ir::Replay const& value) {
+                    if (!value.payload.contains("_pal_compaction"))
+                        return true;
+                    return window_schema(value) && ordinary_window_output(value.payload["output"]);
+                }))
+                return false;
+        }
+    return true;
+}
+// A detached Compact may summarize settled inline result history as data.
+// Local physical references are custody metadata, never content to read.
+// The resident separately verifies their retirement/retained owners.
+// There is no tool surface or invocation grant. The paid carrier retains its
+// narrower admission; the opaque output still has a separate text-only guard.
+inline bool closed_inline_compact_source(ir::FrozenInput const& prefix) {
+    if (!prefix || !prefix->count)
+        return false;
+    std::map<std::string, std::string, std::less<>> pending;
+    for (auto slice : prefix->slices())
+        for (auto message : slice.messages()) {
+            if (message.state != ir::State::complete)
+                return false;
+            bool tool_message = message.role == ir::Role::tool;
+            if (!tool_message && !pending.empty())
+                return false;
+            bool has_call = false, has_result = false;
+            for (auto const& part : message.parts) {
+                if (auto* call = std::get_if<ir::ToolCall>(&part)) {
+                    if (message.role != ir::Role::assistant || call->call_id.empty() ||
+                        call->name.empty() || !pending.emplace(call->call_id, call->name).second)
+                        return false;
+                    has_call = true;
+                } else if (auto* result = std::get_if<ir::ToolResult>(&part)) {
+                    auto found = pending.find(result->call_id);
+                    if (!tool_message || found == pending.end() || found->second != result->name ||
+                        !result->replay_result_ref.empty())
+                        return false;
+                    pending.erase(found);
+                    has_result = true;
+                } else if (tool_message || (!std::holds_alternative<ir::Text>(part) &&
+                                            !std::holds_alternative<ir::Reasoning>(part)))
+                    return false;
+            }
+            if ((tool_message && !has_result) || (!tool_message && !has_call && !pending.empty()))
+                return false;
+            if (message.replay && !message.read_replay([](ir::Replay const& value) {
+                    if (!value.payload.contains("_pal_compaction"))
+                        return true;
+                    return window_schema(value) && ordinary_window_output(value.payload["output"]);
+                }))
+                return false;
+        }
+    return pending.empty();
 }
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.
@@ -219,7 +349,90 @@ template <class Equal> bool payload_valid(ir::MessageView message, Equal equal) 
         return !next_call();
     });
 }
+struct HistoryFacts {
+    bool incomplete = false, invalid_context = false, scoped = false, invalid_part = false,
+         image = false, unbound_reasoning = false;
+    bool effort = false, invalid_private_recovery = false, private_recovery = false;
+    std::set<Binding> bindings, private_bindings;
+
+    void add(ir::MessageView message) {
+        incomplete |= message.state != ir::State::complete;
+        if (message.instruction_scope != ir::Scope::persistent) {
+            scoped = true;
+            invalid_part |= message.role != ir::Role::system && message.role != ir::Role::developer;
+        }
+        invalid_context |= message.has_invalid_context_identity();
+        effort |= message.has_effort_update();
+        bool recover = message.recovery_replay() != ir::RecoveryReplay::none;
+        if (recover) {
+            private_recovery = true;
+            invalid_private_recovery |= message.recovery_replay() != ir::RecoveryReplay::preserve ||
+                                        message.role != ir::Role::assistant || !message.replay ||
+                                        message.prompt_region == ir::Region::stable_system ||
+                                        message.prompt_region == ir::Region::settled_history;
+        }
+        if (message.replay) {
+            message.read_replay([&](ir::Replay const& replay) {
+                Binding binding{replay.shape.value, replay.endpoint_id, replay.model_id};
+                bindings.insert(binding);
+                if (recover)
+                    private_bindings.insert(std::move(binding));
+            });
+        }
+        for (auto const& part : message.parts) {
+            if (std::holds_alternative<ir::Image>(part)) {
+                image = true;
+                invalid_part |= message.role != ir::Role::user;
+            } else if (std::holds_alternative<ir::Reasoning>(part))
+                unbound_reasoning |= !message.replay;
+            else if (!std::holds_alternative<ir::Text>(part) &&
+                     !std::holds_alternative<ir::ToolCall>(part) &&
+                     !std::holds_alternative<ir::ToolResult>(part))
+                invalid_part = true;
+        }
+    }
+    void merge(HistoryFacts const& other) {
+        incomplete |= other.incomplete;
+        invalid_context |= other.invalid_context;
+        scoped |= other.scoped;
+        invalid_part |= other.invalid_part;
+        image |= other.image;
+        unbound_reasoning |= other.unbound_reasoning;
+        effort |= other.effort;
+        invalid_private_recovery |= other.invalid_private_recovery;
+        private_recovery |= other.private_recovery;
+        bindings.insert(other.bindings.begin(), other.bindings.end());
+        private_bindings.insert(other.private_bindings.begin(), other.private_bindings.end());
+    }
+    [[nodiscard]] std::string_view issue(Policy const& policy,
+                                         HistoryAdmission admission) const noexcept {
+        if (incomplete)
+            return "unclosed message";
+        if (invalid_context)
+            return "invalid authored context identity";
+        if (invalid_part)
+            return "unsupported semantic message part or scope";
+        if (scoped && !admission.scoped)
+            return "scoped instruction not supported";
+        if (image && !admission.vision)
+            return "image input not supported";
+        if (unbound_reasoning && !admission.unbound_reasoning)
+            return "unbound reasoning not supported";
+        if (effort && !admission.effort)
+            return "effort update not supported";
+        if (invalid_private_recovery || (private_recovery && !admission.private_recovery))
+            return "invalid private recovery replay";
+        for (auto const& binding : private_bindings)
+            if (binding != policy.target)
+                return "private recovery binding mismatch";
+        for (auto const& binding : bindings)
+            if (binding != policy.target && !policy.accepted.contains(binding))
+                return "history replay binding mismatch";
+        return {};
+    }
+};
 struct Summary {
+    HistoryFacts history;
     std::set<Effort> efforts;
     struct RouteFact {
         Binding binding;
@@ -230,19 +443,16 @@ struct Summary {
     // Preserve the first occurrence of each distinct route/marker fact,
     // not one copy of every opaque item in settled history.
     std::vector<RouteFact> routes;
-    bool valid_payload = true, invalid_payload_window = false;
+    bool valid_payload = true, invalid_payload_window = false, malformed_effort = false;
     template <class Equal> void add(ir::MessageView message, Equal equal) {
-        if (!message.metadata.tool_context())
-            (void)message.metadata.read_field(
-                "pal_effort_update", false, [&](ir::Json const& effort) {
-                    if (!effort.is_object())
-                        return false;
-                    efforts.insert({{text(effort, "wire_shape"), text(effort, "endpoint_id"),
-                                     text(effort, "model_id")},
-                                    text(effort, "route_origin"),
-                                    text(effort, "effort")});
-                    return true;
-                });
+        history.add(message);
+        malformed_effort |= message.malformed_effort_update();
+        (void)message.read_effort(false, [&](ir::EffortUpdate const& effort) {
+            efforts.insert({{effort.wire_shape, effort.endpoint_id, effort.model_id},
+                            effort.route_origin,
+                            effort.effort});
+            return true;
+        });
         if (!message.replay)
             return;
         message.read_replay([&](ir::Replay const& replay) {
@@ -268,6 +478,8 @@ struct Summary {
         });
     }
     Issue effort_issue(Policy const& policy) const {
+        if (malformed_effort)
+            return Issue::effort_binding;
         for (auto const& mark : efforts) {
             if (!policy.updates || !policy.levels.contains(mark.level) ||
                 mark.binding.shape != policy.target.shape ||

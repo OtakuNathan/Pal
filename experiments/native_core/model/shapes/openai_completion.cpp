@@ -212,8 +212,8 @@ struct CompletionConverter {
                     }))
                 return error;
             if (state.markers)
-                state.markers->index().observe(
-                    m, targets.last, m.metadata.continuity_start() ? targets.first : std::nullopt);
+                state.markers->index().observe(m, targets.last,
+                                               m.continuity_start() ? targets.first : std::nullopt);
         }
         return {};
     }

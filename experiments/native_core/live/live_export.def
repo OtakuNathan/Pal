@@ -9,6 +9,128 @@ BEGIN_CALLABLE_GROUP(lex_explicit_control)
     DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::ExplicitCommand)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(lex_human_event)
+    DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::HumanCommandInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(lex_interaction_key)
+    DECL_CALLABLE(::pal::native_v1::control::InteractionKey, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(decode_interaction_dispatch)
+    DECL_CALLABLE(::pal::native_v1::control::InteractionDispatch, ::pal::native_v1::control::InteractionDispatchInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(derive_human_scope)
+    DECL_CALLABLE(::pal::native_v1::control::ScopeResult, ::pal::native_v1::control::ScopeInput)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(reduce_channel_hub)
+    DECL_CALLABLE(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubReduce)
+END_CALLABLE_GROUP
+BEGIN_CLASS(pal_live, ChannelDeliveryBuffer)
+    DECL_CONSTRUCTOR(unsigned, ::pal::native_v1::channel::DeliveryLimits)
+    BEGIN_MEMBER_CALLABLE_GROUP(tail)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryTail)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(peek)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryView, ::pal::native_v1::channel::DeliveryIndex)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryView)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(append)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryAppend)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(claim)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryClaimReceipt, ::pal::native_v1::channel::DeliveryRevision)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retry)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryRetry)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe_failure)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryFailureReceipt, ::pal::native_v1::channel::DeliveryFailureObservation)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(forget_failure)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryFailureReceipt, ::pal::native_v1::channel::DeliveryFailureKey)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliverySettlement)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(drain)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryRevision)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(pop)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryPop)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(discard_streams)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryDiscard)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reset_pressure)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::DeliveryMutation, ::pal::native_v1::channel::DeliveryRevision)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ChannelUserRoute)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::UserRouteReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(save)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::UserRouteReceipt, ::pal::native_v1::channel::UserRoute)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ChannelHubLifecycle)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubPrepare)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(commit)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubSettle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubReceipt, ::pal::native_v1::channel::HubSettle)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ChannelHubDirectory)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(ensure)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubIdentity)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubPin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(list)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryView, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubDirectoryPrepare)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(commit)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubDirectorySettle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubDirectorySettle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(update)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubDirectoryIdentityUpdate)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(diagnostic)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubDiagnostic)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(recovery)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubPin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(erase)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::HubDirectoryReceipt, ::pal::native_v1::channel::HubPin)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CLASS(pal_live, HumanControlRoutes)
     DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(install)
@@ -22,6 +144,15 @@ BEGIN_CLASS(pal_live, HumanControlRoutes)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(matches)
         DECL_MEMBER_FUNCTION(bool, ::pal::native_v1::control::ExactRoute)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::RegistryStatus)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(command_catalogue)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::CommandCatalogue)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_panel)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::PanelProjection, ::pal::native_v1::control::PanelRows)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
@@ -233,6 +364,9 @@ BEGIN_CLASS(pal_live, HistoryCut)
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::ReadReceipt)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_facts)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::CheckpointFacts)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::PrepareReceipt, int, const ::pal::native_v1::history::OwnerStamp&, ::pal::native_v1::history::OwnerStamp)
     END_MEMBER_CALLABLE_GROUP
@@ -278,6 +412,15 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_frozen_archive)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_reset_recovery)
+    DECL_CALLABLE(::pal::native_v1::history::TableCheckpoint, ::pal::native_v1::history::ResetRecoveryRead)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(prepare_frozen_archive)
+    DECL_CALLABLE(::pal::native_v1::history::FrozenArchiveReference, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::persistence::archive_reference::Request)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_ids)
     DECL_CALLABLE(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::FrozenSpanPin)
 END_CALLABLE_GROUP
@@ -299,6 +442,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compose_history_ranges)
     DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::HistoryRanges)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(plan_warm_suffix)
+    DECL_CALLABLE(::pal::native_v1::history::warm_suffix::Receipt, ::pal::native_v1::history::warm_suffix::Input)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compact_conversation_ids)
     DECL_CALLABLE(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::CompactInputView)
 END_CALLABLE_GROUP
@@ -308,11 +454,17 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_tool_references)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::ToolReferencePin)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_cold_recovery_references)
+    DECL_CALLABLE(::pal::native_v1::history::cold_record::RecoveryReferences, ::pal::native_v1::persistence::PackedValue)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_metadata)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_control_seed)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::ir::MessageBatch)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_message)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin, ::pal::native_v1::history::TableNumber)
@@ -322,8 +474,26 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(checkpoint)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCheckpoint, ::pal::native_v1::history::CheckpointCursor)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_reset_archive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableResetArchiveCheckpoint, ::pal::native_v1::persistence::archive_reference::ResetRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_archive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableArchiveCheckpoint, ::pal::native_v1::history::CheckpointCursor, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restored_cut_extent)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCutExtent, ::pal::native_v1::history::TableNumber, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_restored_root)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRestoreStamp, ::pal::native_v1::history::TurnInputs, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(index_range)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::RecordRange)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(summary_identity)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSummaryIdentity)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_summary)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::SummaryPresentation, std::string, std::string, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(index)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableIndex)
@@ -384,6 +554,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_request_seed)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSeedProjection, const std::string&, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::ProjectionHead)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_selected_request_seed)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSeedProjection, ::pal::native_v1::history::SelectedSeedRequest)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(project_settled)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableProjectionBatch, const std::string&, ::pal::native_v1::history::TableNumber)
@@ -451,11 +624,17 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(control_selection)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableControlSelection, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(control_projection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableControlProjection, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(select_scoped_history)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSelection, const std::string&, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(select_history)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSelection, const std::string&, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select_history_identity)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::HistorySelectionIdentity, const std::string&, ::pal::native_v1::history::TableNumber, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRead, const std::string&, ::pal::native_v1::history::TableNumber)
@@ -493,6 +672,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_contexts)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableContextPrepared, const std::string&, ::pal::native_v1::history::ToolContexts, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_continuity_anchor)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableContinuityAnchor, ::pal::native_v1::history::ContinuityAnchorRequest)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_record_action)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRecordPrepared, const std::string&, ::pal::native_v1::history::RecordAction, bool)
     END_MEMBER_CALLABLE_GROUP
@@ -511,11 +693,32 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_tool_rollback)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableToolPrepared, const std::string&, const std::string&, ::pal::native_v1::history::ToolRollbackPin, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_delta_owned)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, std::string, std::string, ::pal::native_v1::history::TableNumber, ::pal::native_v1::ir::AssistantDeltaRef, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_response_owned)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, std::string, ::pal::native_v1::ir::ResponseRef, bool, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stream_assistant_owned)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(stream_assistant)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableLookup, const std::string&, const std::string&)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TablePrepared, int, ::pal::native_v1::history::TurnInputs)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_records)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdPrepared, ::pal::native_v1::history::TurnInputs, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdSnapshotPrepared, ::pal::native_v1::history::TurnInputs, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_snapshot_packed)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdSnapshotPrepared, ::pal::native_v1::persistence::PackedValue, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_recovery_packed)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdSnapshotPrepared, ::pal::native_v1::persistence::PackedValue, std::string, ::pal::native_v1::persistence::PackedValue)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(publish)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableOutcome, ::pal::native_v1::history::TableNumber)
@@ -683,7 +886,842 @@ BEGIN_CLASS(pal_live, CompactCheckpoint)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::checkpoint::Validated, std::string, std::string, std::string, bool, std::string)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+BEGIN_CLASS(pal_live, MemoryCandidateNormalizer)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(normalize)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::proposal::Receipt, std::string, bool, unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+#include "artifact_export.def"
+
+BEGIN_CLASS(pal_live, RoleRecallLedger)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(record)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::history::role_recall::Batch)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(assign)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(erase)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remove)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::history::role_recall::Identities)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restore)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(count)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_recall::CountReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_recall::RowsReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(sources)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_recall::SourcesReceipt, ::pal::native_v1::history::role_recall::Identities)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+#include "role_guards_export.def"
+
+BEGIN_CLASS(pal_live, RoleCheckpointReplay)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::role_checkpoint_replay::Receipt, ::pal::native_v1::history::role_checkpoint_replay::Query)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, MemoryRecall)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(recall)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::recall::Receipt, ::pal::native_v1::memory::recall::Input, CALLABLE(memory_recall_facet))
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, MemoryReviewStore)
+    DECL_CONSTRUCTOR(::pal::native_v1::memory::review::Open)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review::Status)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review::Reply, ::pal::native_v1::memory::review::Command)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(coordinate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_coordinator::Receipt, ::pal::native_v1::memory::review_coordinator::Command, CALLABLE(review_effect_facet))
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, MemoryReviewState)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(create)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string, std::string, std::string, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(check_owner)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, ::pal::native_v1::memory::review_state::OwnerCheck)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select_pending)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, ::pal::native_v1::memory::review_state::PendingQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(requests)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::BatchReply, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resume)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, ::pal::native_v1::memory::review_state::Action)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, ::pal::native_v1::memory::review_state::Action, unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(check_submission)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(should_reconcile)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(matches_provider)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reconcile)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_panel)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, ::pal::native_v1::memory::review_state::PanelFacts)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(fail)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::review_state::Reply, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 #endif
+
+// Cold resident identity projection publication and immutable prompt reads.
+BEGIN_CLASS(pal_live, IdentityProjection)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(publish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::PublishCode, ::pal::native_v1::identity::Snapshot)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ready)
+        DECL_MEMBER_FUNCTION(bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::Snapshot)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prompt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::PromptText, ::pal::native_v1::identity::PromptSelection)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Delivered-text archive accumulator: synchronous owner-local values.
+BEGIN_CLASS(pal_live, ReplyStream)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(append)
+        DECL_MEMBER_FUNCTION(void, ::pal::native_v1::persistence::reply_stream::Delta)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(take)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::reply_stream::Reply, ::pal::native_v1::persistence::reply_stream::Completion)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(pending)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::reply_stream::Pending)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(void)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Native configuration data; parsing is independent of Python.
+BEGIN_CLASS(pal_live, ResidentManifest)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(query)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::manifest::Receipt, ::pal::native_v1::persistence::manifest::Query)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(admit_recovery)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::manifest::RecoveryReceipt, ::pal::native_v1::persistence::manifest::RecoveryQuery)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ResidentSnapshotTransaction)
+    DECL_CONSTRUCTOR(::pal::native_v1::persistence::snapshot_transaction::Query)
+    BEGIN_MEMBER_CALLABLE_GROUP(next)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::snapshot_transaction::Step)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(acknowledge)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::snapshot_transaction::Ack, ::pal::native_v1::persistence::snapshot_transaction::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+
+BEGIN_CALLABLE_GROUP(plan_resident_manifest)
+    DECL_CALLABLE(::pal::native_v1::persistence::manifest::Receipt, ::pal::native_v1::persistence::manifest::Query)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(validate_resident_header)
+    DECL_CALLABLE(::pal::native_v1::persistence::manifest::HeaderCode, ::pal::native_v1::persistence::manifest::HeaderQuery)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, MemoryMetadataOwner)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(replace)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::WriteQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(capture)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::CaptureReceipt, ::pal::native_v1::persistence::memory_metadata::CaptureQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restore)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restore_retired)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restore_detached)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Mutation)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(decode_memory_checkpoint_metadata)
+    DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(decode_retired_memory_checkpoint_metadata)
+    DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(encode_memory_checkpoint_metadata)
+    DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Encoded, ::pal::native_v1::persistence::memory_metadata::StorageValue)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(plan_archive_reconciliation)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive::Receipt, ::pal::native_v1::persistence::archive::Query)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(admit_archive_batch)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive::AdmissionReceipt, ::pal::native_v1::persistence::archive::AdmissionQuery)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(plan_authenticated_archive_reconciliation)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive::Receipt, ::pal::native_v1::persistence::archive::AuthenticatedQuery)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, ArchiveOutbox)
+    DECL_CONSTRUCTOR(std::string, bool)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::ReadReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_all)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::ReadReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(write)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::Write)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::Stage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stage_prepared)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::PreparedStage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(set_reset_target)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::ResetTarget)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(classify)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::PlanReceipt, ::pal::native_v1::persistence::archive_outbox::Checkpoint)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reconcile_current)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::ReconcileReceipt, ::pal::native_v1::persistence::archive_outbox::ReconcileQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(promote)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::RevisionReceipt, ::pal::native_v1::persistence::archive_outbox::Promotion)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retire_expected)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::ExpectedRecord)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(complete_calendar)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::DailyReceipt, ::pal::native_v1::persistence::archive_outbox::CalendarTask)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(archive_outbox_inventory)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Inventory, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(archive_outbox_exists)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::NameQuery)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(archive_outbox_sync)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Receipt, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(archive_outbox_retire)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::NameQuery)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(verify_archive_membership)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::MembershipReceipt, ::pal::native_v1::persistence::archive_range::MembershipQuery)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(probe_archive_range)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::Receipt, ::pal::native_v1::persistence::archive_range::Probe)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(publish_archive_range)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::Receipt, ::pal::native_v1::persistence::archive_range::Publish)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(probe_archive_cursor)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::CursorProbe, ::pal::native_v1::persistence::archive_range::Probe)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(publish_archive_batch)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::BatchReceipt, ::pal::native_v1::persistence::archive_range::PublishBatch)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(redact_service_log)
+    DECL_CALLABLE(::pal::native_v1::security::ArchiveRedaction, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(load_runtime_config)
+    DECL_CALLABLE(::pal::native_v1::config::LoadReceipt, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, RuntimeConfiguration)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::LoadReceipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// One explicit attach continuation; detached facts/effect receipts only.
+BEGIN_CLASS(pal_live, PluginAttach)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Step, ::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_attach::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+BEGIN_CLASS(pal_live, PluginBatch)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_batch::Step, ::pal::native_v1::config::plugin_batch::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_batch::Step, ::pal::native_v1::config::plugin_batch::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_batch::Step, ::pal::native_v1::config::plugin_batch::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_batch::Step, ::pal::native_v1::config::plugin_batch::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_batch::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_batch::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+BEGIN_CLASS(pal_live, PluginManagement)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_management::Step, ::pal::native_v1::config::plugin_management::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_management::Step, ::pal::native_v1::config::plugin_management::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_management::Step, ::pal::native_v1::config::plugin_management::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_management::Step, ::pal::native_v1::config::plugin_management::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_management::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_management::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+BEGIN_CLASS(pal_live, PluginRetirement)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_retirement::Step, ::pal::native_v1::config::plugin_retirement::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_retirement::Step, ::pal::native_v1::config::plugin_retirement::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_retirement::Step, ::pal::native_v1::config::plugin_retirement::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_retirement::Step, ::pal::native_v1::config::plugin_retirement::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_retirement::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_retirement::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+BEGIN_CLASS(pal_live, PluginPublication)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_publication::Step, ::pal::native_v1::config::plugin_publication::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_publication::Step, ::pal::native_v1::config::plugin_publication::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_publication::Step, ::pal::native_v1::config::plugin_publication::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_publication::Step, ::pal::native_v1::config::plugin_publication::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_publication::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_publication::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, PluginScopeRollback)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Settle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Step, ::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(active)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_rollback::Number)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Exact per-generation logical cleanup phase and diagnostics.
+BEGIN_CLASS(pal_live, PluginScopeCleanup)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(head)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::View)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(push)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Number)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Claim)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Settlement)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settlement)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_scope_cleanup::Slot, ::pal::native_v1::config::plugin_scope_cleanup::Claim)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, PluginCleanup)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_cleanup::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_cleanup::Receipt, ::pal::native_v1::config::plugin_cleanup::Command)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Plugin generation and rollback membership; no callback invocation.
+BEGIN_CLASS(pal_live, PluginMembership)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_membership::Receipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_membership::View)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(claim)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_membership::Receipt, ::pal::native_v1::config::plugin_membership::Claim)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_membership::Receipt, ::pal::native_v1::config::plugin_membership::Release)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Exact per-scope registration phase, separate from plugin callbacks.
+BEGIN_CLASS(pal_live, PluginRegistration)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_registration::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(advance)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_registration::Receipt, ::pal::native_v1::config::plugin_registration::Advance)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_registration::Receipt, bool)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Fixed plugin data persistence; not module invocation.
+BEGIN_CLASS(pal_live, PluginData)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_data::Status)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_data::Reply, ::pal::native_v1::config::plugin_data::Command)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(graph)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::config::plugin_dependency::Reply, ::pal::native_v1::config::plugin_dependency::Query)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Fixed endpoint persistence; no provider delivery interface.
+BEGIN_CLASS(pal_live, ChannelData)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::endpoint_data::Status)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::channel::endpoint_data::Reply, ::pal::native_v1::channel::endpoint_data::Command)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Existing durable identity tables, owned by a cold FF storage lane.
+BEGIN_CLASS(pal_live, IdentityRepository)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::StorageReply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::StorageReply, ::pal::native_v1::identity::StorageCommand)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ResidentIdentity)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::StorageReply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::ServiceReply, ::pal::native_v1::identity::ServiceCommand)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Passive Checklist state; no execution or authorization interface.
+BEGIN_CLASS(pal_live, ResidentChecklist)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(replace)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<::pal::native_v1::checklist::Snapshot>, std::vector<::pal::native_v1::checklist::ProposedItem>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(mark)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<::pal::native_v1::checklist::Marked>, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(show)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<std::optional<::pal::native_v1::checklist::Snapshot>>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<bool>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<::pal::native_v1::checklist::Prepared>, ::pal::native_v1::persistence::ModuleContribution)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(install)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<bool>, ::pal::native_v1::checklist::Prepared)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+// Passive prompt contribution identity registry.
+BEGIN_CLASS(pal_live, ModuleRoster)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(claim)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, ::pal::native_v1::kernel::ModuleClaim)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, ::pal::native_v1::kernel::ModuleRelease)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(background)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleWorkReceipt, ::pal::native_v1::kernel::ModuleWorkCommand)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleView)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, L3Directory)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(claim)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, ::pal::native_v1::kernel::ModuleClaim)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, ::pal::native_v1::kernel::ModuleRelease)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(validate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(selection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::ProviderSelectionReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(adopt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::ProviderSelectionReceipt, ::pal::native_v1::memory::ProviderSelection)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(committed)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::GenerationDecision, ::pal::native_v1::memory::CommittedGenerationFacts)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(bound)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::GenerationDecision, ::pal::native_v1::memory::BoundGenerationFacts)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(binding)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::BindingReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin_binding)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::BindingReceipt, ::pal::native_v1::memory::BindingBegin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle_binding)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::BindingReceipt, ::pal::native_v1::memory::BindingSettlement)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::ModuleView)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, EmbeddingMigration)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(resume)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::embedding_resume::Receipt, unsigned, CALLABLE(embedding_index_facet))
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(migrate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::embedding_resume::Receipt, std::string, unsigned, CALLABLE(embedding_index_facet))
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(upgrade)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::embedding_resume::Receipt, std::string, bool, CALLABLE(embedding_index_facet))
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(embedding_journal)
+    DECL_CALLABLE(::pal::native_v1::memory::embedding_journal::Receipt, std::string, unsigned, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(embedding_configuration)
+    DECL_CALLABLE(::pal::native_v1::memory::embedding_configuration::Receipt, std::string, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(publish_reindexed_generation)
+    DECL_CALLABLE(::pal::native_v1::memory::reindex::Receipt, std::string, std::string, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(memory_revision_archive)
+    DECL_CALLABLE(::pal::native_v1::memory::revision_archive::Receipt, std::string, unsigned, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(memory_generation_pin)
+    DECL_CALLABLE(::pal::native_v1::memory::retention::PinReceipt, std::string, unsigned, std::string, bool, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(read_role_memory_binding)
+    DECL_CALLABLE(::pal::native_v1::memory::retention::RoleBindingReceipt, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(collect_memory_generations)
+    DECL_CALLABLE(::pal::native_v1::memory::retention::CollectReceipt, std::string, ::pal::native_v1::memory::retention::Cutoff)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, GenerationReadLease)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(acquire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::retention::PinReceipt, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::retention::PinReceipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(seal_memory_generation)
+    DECL_CALLABLE(::pal::native_v1::memory::generation::Receipt, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, GenerationFenceOwner)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(acquire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::active_fence::Receipt, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(verify_swap)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::precommit::Receipt, std::string, std::string, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(publish_swap)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::publication::Receipt, std::string, std::string, std::string, std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(release)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::active_fence::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(memory_generation_data)
+    DECL_CALLABLE(::pal::native_v1::memory::data::Receipt, std::string, unsigned, std::string, std::string, ::pal::native_v1::memory::data::Cursor, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(import_memory_generation)
+    DECL_CALLABLE(::pal::native_v1::memory::generation::Receipt, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(publish_memory_generation)
+    DECL_CALLABLE(::pal::native_v1::memory::generation::Receipt, std::string, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(query_memory_catalogue)
+    DECL_CALLABLE(::pal::native_v1::memory::metadata::Receipt, std::string, unsigned, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(claim_memory_generation_profile)
+    DECL_CALLABLE(::pal::native_v1::memory::metadata::Receipt, std::string, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(memory_swap_store)
+    DECL_CALLABLE(::pal::native_v1::memory::swap::Receipt, std::string, unsigned, std::string, std::string, unsigned, unsigned)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(memory_swap_precommit)
+    DECL_CALLABLE(::pal::native_v1::memory::precommit::Receipt, std::string, unsigned, std::string, std::string, std::string, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(memory_swap_policy)
+    DECL_CALLABLE(int, unsigned, unsigned, unsigned)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(initialize_memory_catalogue)
+    DECL_CALLABLE(::pal::native_v1::memory::catalogue::Receipt, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(recover_memory_fence)
+    DECL_CALLABLE(::pal::native_v1::memory::fence::Receipt, std::string)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, L3CatalogIdentity)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::CatalogReceipt, ::pal::native_v1::memory::CatalogPath)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, PortRoster)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(declare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::PortLookup, ::pal::native_v1::kernel::PortBinding)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(publish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::PortReceipt, ::pal::native_v1::kernel::PortBatch)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(withdraw)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::PortReceipt, ::pal::native_v1::kernel::PortBatch)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::PortLookup, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::PortView)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ModulePublication)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::publication::Plan, ::pal::native_v1::kernel::publication::Request)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::publication::Plan, ::pal::native_v1::kernel::publication::Settlement)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::publication::View)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ModuleLifecycleDirectory)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(register_owner)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::OwnerBinding)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(bind)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::ModuleBinding)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::Route, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::Route, ::pal::native_v1::kernel::lifecycle::Request)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::Call, ::pal::native_v1::kernel::lifecycle::Resolution)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abandon)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::kernel::lifecycle::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::kernel::lifecycle::View)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, PromptFragmentRegistry)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(insert)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::MutationReceipt, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remove)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::MutationReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remove_module)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::MutationReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::View)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
 
 // Stateless prompt fragment placement and ordering.
 BEGIN_CLASS(pal_live, PromptLayout)
@@ -697,11 +1735,23 @@ BEGIN_CLASS(pal_live, PromptLayout)
     BEGIN_MEMBER_CALLABLE_GROUP(compile_surface)
         DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::CompiledSurface, ::pal::native_v1::prompt::SurfaceCompileInput)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(compile_l1_surface)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::CompiledL1Surface, ::pal::native_v1::prompt::L1SurfaceCompileInput)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(group)
         DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::RenderGroups, ::pal::native_v1::prompt::RenderBlocks)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(render)
         DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::Rendered, ::pal::native_v1::prompt::RenderGroups)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(render_reminder)
+        DECL_MEMBER_FUNCTION(std::string, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(render_context_text)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::ContextTextResult, ::pal::native_v1::prompt::ContextText)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(normalize_user_text)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::UserTextResult, ::pal::native_v1::prompt::UserTextInput)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
@@ -725,75 +1775,9 @@ BEGIN_CLASS(pal_live, ExecutionGate)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(int)
     END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_create)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StoreNumber>)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_begin)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::Begin)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_context)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_begin_turn)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::BeginTurn)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_turn_context)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::TurnQuery)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_forget_turn)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_set_visible)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::VisibleResults)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_visible)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<std::vector<std::string>>>, ::pal::native_v1::execution::logical::StoreNumber, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_clear_visible)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_bundle)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StateBundle>, ::pal::native_v1::execution::logical::StoreNumber)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_record)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::DeliveryRequest)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_grant)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<::pal::native_v1::execution::logical::Grant>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::GrantQuery)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_snapshot)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<::pal::native_v1::execution::logical::Snapshot>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::FileQuery)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_set_snapshot)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::SnapshotRequest)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_invalidate)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::FileKey)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire_session)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire_results)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::vector<std::string>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::RetireResults)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_state)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StateData>, ::pal::native_v1::execution::logical::StoreNumber)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_prepare)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::CandidateNumber>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::StateBundle)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_install)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::CandidateNumber)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_discard)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::CandidateNumber)
-    END_MEMBER_CALLABLE_GROUP
-    BEGIN_MEMBER_CALLABLE_GROUP(logical_reset)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
-    END_MEMBER_CALLABLE_GROUP
+#define PAL_NATIVE_FILE_ASYNC_PORTAL 1
+#include "execution_logical.def"
+#undef PAL_NATIVE_FILE_ASYNC_PORTAL
     BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_create)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::Receipt<::pal::native_v1::execution::snapshots::LedgerNumber>, std::string)
     END_MEMBER_CALLABLE_GROUP
@@ -895,19 +1879,28 @@ BEGIN_CLASS(pal_live, ExecutionOutputRules)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(read_checkpoint_payload)
+    DECL_CALLABLE(::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::HistoryPackedValue)
+END_CALLABLE_GROUP
 BEGIN_CLASS(pal_live, ResidentJournal)
-    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue, bool)
+    DECL_CONSTRUCTOR(std::string, bool)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_recovery)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save_history)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(save_history_metadata)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::StorageValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, bool)
@@ -915,7 +1908,7 @@ BEGIN_CLASS(pal_live, ResidentJournal)
 END_CLASS
 
 BEGIN_CLASS(pal_live, AsyncResidentJournal)
-    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue, bool)
+    DECL_CONSTRUCTOR(std::string, bool)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP
@@ -925,11 +1918,17 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
     BEGIN_MEMBER_CALLABLE_GROUP(submit_read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_read_recovery)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_save)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_history)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_history_metadata)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::StorageValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue)
@@ -937,12 +1936,193 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
     BEGIN_MEMBER_CALLABLE_GROUP(take)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Taken, ::pal::native_v1::persistence::JournalNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(archive_wake_fd)
+        DECL_MEMBER_FUNCTION(int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::ReconcileQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_stage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::Stage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_prepared)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::PreparedStage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_target)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::ResetTarget)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_inventory)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(take_archive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::ArchiveTaken, ::pal::native_v1::persistence::JournalNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(close_async)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 #ifdef PAL_NATIVE_MODEL_SERVICE
+BEGIN_CLASS(pal_live, ManagerReplayLedger)
+    DECL_CONSTRUCTOR(unsigned, unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(stats)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::manager_replay::Stats)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(seeded)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::manager_replay::Seeded, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(seed)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, ::pal::native_v1::model::manager_replay::Strings)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remember)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(verify)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, ::pal::native_v1::model::manager_replay::Strings)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reserve)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(join)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retain)
+        DECL_MEMBER_FUNCTION(unsigned, ::pal::native_v1::model::manager_replay::Strings)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, RoleSemanticAuxiliary)
+    DECL_CONSTRUCTOR(unsigned, unsigned, std::string, std::string, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_semantic_aux::Receipt, ::pal::native_v1::model::role_semantic_aux::Frame)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_semantic_aux::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, RoleSemanticReceipt)
+    DECL_CONSTRUCTOR(unsigned, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_semantic::Receipt, ::pal::native_v1::model::role_semantic::Frame)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_semantic::Receipt, ::pal::native_v1::model::role_semantic::Identities)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, RoleSettings)
+    DECL_CONSTRUCTOR(unsigned, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_settings::Reply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_settings::Reply, ::pal::native_v1::model::role_settings::Command)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve_efforts)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_settings::EffortBatchReply, ::pal::native_v1::model::role_settings::EffortBatch)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(void)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply_usage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::usage::Reply, ::pal::native_v1::model::usage::Command)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, RoleEndpointView)
+    DECL_CONSTRUCTOR(unsigned, ::pal::native_v1::model::role_endpoint_view::Rows)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_endpoint_view::Route, std::string, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(output)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_endpoint_view::Budget, ::pal::native_v1::model::role_endpoint_view::Query)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(select_role_output_override)
+    DECL_CALLABLE(::pal::native_v1::model::role_endpoint_view::OverrideReceipt, ::pal::native_v1::model::role_endpoint_view::OverrideInput)
+END_CALLABLE_GROUP
+
+BEGIN_CLASS(pal_live, RoleModelRead)
+    DECL_CONSTRUCTOR(unsigned, std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(capture)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_read::Capture)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(catalog)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::endpoints::Inventory, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(setting)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe_endpoint)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::role_read::Capture, std::string, bool, bool)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(compile_role_metadata_bind)
+    DECL_CALLABLE(::pal::native_v1::model::role_metadata::Projection, ::pal::native_v1::model::role_metadata::Keys)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_metadata_prepare)
+    DECL_CALLABLE(::pal::native_v1::model::role_metadata::Projection, ::pal::native_v1::model::role_metadata::Prepare)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_envelope)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::Envelope)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_request_options)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Options, ::pal::native_v1::model::role_request_admission::OptionsInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_auxiliary)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::Auxiliary)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_body)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::Body)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_successor)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, unsigned)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_request_timeout)
+    DECL_CALLABLE(::pal::native_v1::model::role_request_admission::Code, ::pal::native_v1::model::role_request_admission::TimeoutInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(select_role_endpoint_assignment)
+    DECL_CALLABLE(::pal::native_v1::model::role_endpoint_admission::Verdict, ::pal::native_v1::model::role_endpoint_admission::Selection)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(verify_role_endpoint_assignment)
+    DECL_CALLABLE(::pal::native_v1::model::role_endpoint_admission::Verdict, ::pal::native_v1::model::role_endpoint_admission::Proof)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_model_replay_catalogue)
+    DECL_CALLABLE(::pal::native_v1::model::replay_catalogue::Receipt, ::pal::native_v1::model::replay_catalogue::Input)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_model_route_origin)
+    DECL_CALLABLE(::pal::native_v1::model::canonical_json_digest::Digest, ::pal::native_v1::model::route_origin::Input)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_model_mount_options)
+    DECL_CALLABLE(::pal::native_v1::model::mount_options::Receipt, ::pal::native_v1::model::mount_options::Input)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_model_catalogue_facts)
+    DECL_CALLABLE(::pal::native_v1::model::catalogue_facts::Receipt, ::pal::native_v1::model::catalogue_facts::Input)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_model_configuration_identity)
+    DECL_CALLABLE(::pal::native_v1::model::role_model_identity::Digest, ::pal::native_v1::model::role_model_identity::ConfigurationInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_endpoint_fingerprint)
+    DECL_CALLABLE(::pal::native_v1::model::role_model_identity::Digest, ::pal::native_v1::model::role_model_identity::FingerprintInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_session_scope)
+    DECL_CALLABLE(::pal::native_v1::model::role_model_identity::Digest, ::pal::native_v1::model::role_model_identity::ScopeInput)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_role_replay_proof)
+    DECL_CALLABLE(::pal::native_v1::model::role_replay_proof::Receipt, ::pal::native_v1::model::role_replay_proof::Input)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_model_retry_policy)
     DECL_CALLABLE(::pal::native_v1::model::retry::Decision, ::pal::native_v1::model::retry::Input)
 END_CALLABLE_GROUP
@@ -954,6 +2134,9 @@ BEGIN_CALLABLE_GROUP(model_recovery_committed_tools)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_retained_request_policy)
     DECL_CALLABLE(::pal::native_v1::model::policy::RetainedDecision, ::pal::native_v1::model::policy::Input)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(resolve_effort_setting)
+    DECL_CALLABLE(::pal::native_v1::model::policy::EffortSettingDecision, ::pal::native_v1::model::policy::EffortSettingInput)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_request_policy)
     DECL_CALLABLE(::pal::native_v1::model::policy::Decision, ::pal::native_v1::model::policy::Input)
@@ -983,7 +2166,7 @@ BEGIN_CALLABLE_GROUP(read_compact_output)
     DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
 END_CALLABLE_GROUP
 BEGIN_CLASS(pal_live, RecoveryTransaction)
-    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::model::recovery_policy::Input, ::pal::native_v1::model::RecoveryFragment, bool, ::pal::native_v1::model::RecoveryBindingRef)
+    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::model::recovery_policy::Selection, ::pal::native_v1::model::RecoveryFragment, bool, ::pal::native_v1::model::RecoveryBindingRef)
     BEGIN_MEMBER_CALLABLE_GROUP(step)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step)
     END_MEMBER_CALLABLE_GROUP
@@ -1050,6 +2233,84 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostInit)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply_usage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::usage::Reply, ::pal::native_v1::model::usage::Command)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_endpoint_catalog)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::endpoints::Inventory, ::pal::native_v1::model::endpoints::Query)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_endpoint_catalog_revision)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::endpoints::RevisionInventory, ::pal::native_v1::model::endpoints::RevisionQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve_configured_effort_batch)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::EffortBatchResolution, ::pal::native_v1::model::settings::EffortBatchQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve_configured_effort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::EffortResolution, ::pal::native_v1::model::settings::EffortQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(compile_catalog_policy)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerationPolicyReceipt, ::pal::native_v1::model::HostGenerationPolicyQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(generation_call)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::GenerationCallReceipt, ::pal::native_v1::model::GenerationCallCommand)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(capture_catalogue_settings)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueSettingsReceipt, ::pal::native_v1::model::HostCatalogueSettingsQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_output)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueOutputReceipt, ::pal::native_v1::model::HostCatalogueOutputQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_effort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueEffortReadReceipt, ::pal::native_v1::model::HostCatalogueEffortRead)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(write_catalogue_effort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueEffortReceipt, ::pal::native_v1::model::HostCatalogueEffortCommit)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(select_catalogue_route)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueRouteReceipt, ::pal::native_v1::model::HostCatalogueRouteQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_view)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueViewReceipt, ::pal::native_v1::model::HostCatalogueViewQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_reminder)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueReminderReceipt, ::pal::native_v1::model::HostCatalogueReminderQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_cache_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueCacheReceipt, ::pal::native_v1::model::HostCatalogueViewQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_metadata)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueMetadataReceipt, ::pal::native_v1::model::HostCatalogueRouteQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(catalog_replay_policy)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogReplayReceipt, ::pal::native_v1::model::HostCatalogReplayQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(configure_catalog)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogReceipt, ::pal::native_v1::model::HostCatalogUpdate)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_selection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostSelectionReceipt, ::pal::native_v1::model::HostSelectionPrepare)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(commit_selection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostSelectionReceipt, ::pal::native_v1::model::HostSelectionCommit)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish_selection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostSelectionReceipt, ::pal::native_v1::model::HostSelectionFinish)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(selection_settings)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::SelectionReceipt, ::pal::native_v1::model::settings::SelectionCommand)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply_settings)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply, ::pal::native_v1::model::settings::Command)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot_settings)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::SnapshotReceipt, ::pal::native_v1::model::settings::SnapshotCommand)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(cache_configuration)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::cache_configuration::Receipt, ::pal::native_v1::model::cache_configuration::Command)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(typed_binding_policy)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostTypedBindingPolicyReply, ::pal::native_v1::model::HostBindingPolicyQuery)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(binding_policy)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostBindingPolicyReply, ::pal::native_v1::model::HostBindingPolicyQuery)
     END_MEMBER_CALLABLE_GROUP
@@ -1098,6 +2359,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(measure_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::Input)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(measure_switch_advice)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::SwitchAssessmentReply, ::pal::native_v1::model::budget::SwitchAssessment)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(plan_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Planned, ::pal::native_v1::model::budget::PlanningInput)
     END_MEMBER_CALLABLE_GROUP
@@ -1109,6 +2373,12 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_compact_generation)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::PreparedCompact, ::pal::native_v1::model::PrepareCompactGeneration)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(assess_catalogue_switch)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueSwitchReceipt, ::pal::native_v1::model::HostCatalogueSwitchQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_catalogue_request)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCataloguePrepared, ::pal::native_v1::model::HostCataloguePreparation)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_generation)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::PreparedGeneration, ::pal::native_v1::model::budget::PrepareGeneration)
@@ -1128,8 +2398,17 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(begin_compact)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CompactStarted, ::pal::native_v1::model::CompactStart)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(advance_compact_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CompactProgramResult, ::pal::native_v1::model::CompactProgramAdvance)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(describe_owned_compact_pair)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::CompactEvidenceOpening, ::pal::native_v1::model::OwnedCompactPair)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(open_owned_compact)
         DECL_MEMBER_FUNCTION(::portal::pal_live::CompactEvidenceOpening, ::pal::native_v1::model::OwnedCompactOpening)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(open_catalogue_successor)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::OwnedSuccessorResult, ::pal::native_v1::model::CatalogueSuccessorOpening)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(open_owned_successor)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::OwnedSuccessorResult, ::pal::native_v1::model::OwnedSuccessorOpening)
@@ -1139,6 +2418,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(control_compact)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::Step, ::pal::native_v1::model::compact::Control)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finalize_catalogue_compact)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::CatalogueCompleted, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(complete_compact_replay)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::compact::ReplayCompleted, ::pal::native_v1::model::compact::CompleteReplay)
@@ -1160,6 +2442,18 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(recover_transform)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observed, ::pal::native_v1::model::HostRecoveryTransform)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish_catalogue_generation)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerationSettlement, ::pal::native_v1::model::HostRecoveryProgramStart)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(start_recovery_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryProgramStarted, ::pal::native_v1::model::HostRecoveryProgramStart)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(advance_recovery_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryProgramResult, ::pal::native_v1::model::HostRecoveryProgramAdvance)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abort_recovery_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryProgramStarted, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_recovery_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryBudgetOpening, ::pal::native_v1::model::HostRecoveryBudgetProbe)

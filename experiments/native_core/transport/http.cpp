@@ -6,6 +6,7 @@
 #include "upload_cursor.hpp"
 #include "curl_common.hpp"
 #include <curl/curl.h>
+#include <sys/un.h>
 #include <uv.h>
 #include <algorithm>
 #include <charconv>
@@ -95,6 +96,7 @@ struct Pool::State {
     const std::size_t capacity;
     const std::optional<std::string> ca_bundle;
     const ProxyPolicy proxy;
+    const std::optional<std::string> unix_socket;
     CURLM* multi = nullptr;
     uv_timer_t timer{}, idle_timer{};
     uv_async_t wake{};
@@ -107,8 +109,10 @@ struct Pool::State {
     std::size_t handles = 0;
     PoolMachine phase;
     bool timer_ready = false, idle_timer_ready = false, wake_ready = false;
-    explicit State(uv_loop_t& l, std::size_t c, std::optional<std::string> ca, ProxyPolicy p)
-        : loop(l), capacity(c), ca_bundle(std::move(ca)), proxy(p) {}
+    explicit State(uv_loop_t& l, std::size_t c, std::optional<std::string> ca, ProxyPolicy p,
+                   std::optional<std::string> socket)
+        : loop(l), capacity(c), ca_bundle(std::move(ca)), proxy(p), unix_socket(std::move(socket)) {
+    }
     ~State() {
         if (handles || retired_owner)
             phase_invariant();
@@ -416,6 +420,9 @@ struct Pool::State {
             !set(CURLOPT_WRITEFUNCTION, write_cb) || !set(CURLOPT_WRITEDATA, &t) ||
             !set(CURLOPT_PRIVATE, &t))
             return false;
+        // The file replaces every URL's host; the URL keeps its scheme, path and query.
+        if (unix_socket && !set(CURLOPT_UNIX_SOCKET_PATH, unix_socket->c_str()))
+            return false;
         if (t.request.timeout_mode == TimeoutMode::total) {
             if (!set(CURLOPT_TIMEOUT_MS, static_cast<long>(t.request.timeout_ms)))
                 return false;
@@ -458,6 +465,7 @@ struct Pool::State {
                                               return same(h.name, "Content-Length") ||
                                                      same(h.name, "Transfer-Encoding");
                                           }))) ||
+            (unix_socket && r.url.starts_with("https://")) ||
             !std::all_of(r.headers.begin(), r.headers.end(),
                          [](Header const& h) { return token(h.name) && clean(h.value); }))
             return Failure{FailureKind::invalid_request, SubmissionExtent::not_connected};
@@ -677,9 +685,14 @@ struct Pool::State {
 
 Pool::Pool(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
 PoolInit Pool::create(uv_loop_t& loop, std::size_t capacity, std::optional<std::string> ca,
-                      ProxyPolicy proxy) noexcept {
-    auto state =
-        std::unique_ptr<State>(new (std::nothrow) State(loop, capacity, std::move(ca), proxy));
+                      ProxyPolicy proxy, std::optional<std::string> socket) noexcept {
+    // A socket address holds a fixed-length C array: a relative or oversized path could not be dialed.
+    if (socket &&
+        (socket->empty() || socket->front() != '/' ||
+         socket->size() >= sizeof(sockaddr_un::sun_path) || socket->find('\0') != socket->npos))
+        return {{PoolInitCode::socket}};
+    auto state = std::unique_ptr<State>(
+        new (std::nothrow) State(loop, capacity, std::move(ca), proxy, std::move(socket)));
     if (!state)
         return {{PoolInitCode::allocation}};
     std::unique_ptr<Pool> pool(new (std::nothrow) Pool(std::move(state)));

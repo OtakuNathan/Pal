@@ -127,7 +127,7 @@ struct AnthropicConverter {
             if (auto error = audit->begin())
                 return error;
         for (auto const& m : batch) {
-            bool hidden_fragment = m.metadata.is_true("preserve_replay_for_output_recovery");
+            bool hidden_fragment = m.recovery_replay() == ir::RecoveryReplay::preserve;
             // Ordinary history never allocates or calls a replay-review object.
             // Only the first private R fragment opens the model-owned fold.
             if (hidden_fragment && config.response_hooks && !state.recovery.bound()) {
@@ -314,26 +314,23 @@ struct AnthropicConverter {
                         return unsupported_request("Messages user content part");
                 }
             }
-            auto effort_update = m.metadata.read_field(
-                "pal_effort_update", ShapeStatus{}, [&](ir::Json const& marker) -> ShapeStatus {
+            auto effort_update =
+                m.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) -> ShapeStatus {
                     auto levels = config.model_options.find("thinking_levels");
-                    if (!model_boolean(config, "effort_updates") || !marker.is_object() ||
-                        !marker.contains("effort") || !valid_effort(marker.at("effort")) ||
-                        !effort_binding(config, marker) ||
+                    if (!model_boolean(config, "effort_updates") ||
+                        !valid_effort(ir::Json(marker.effort)) || !effort_binding(config, marker) ||
                         (levels != config.model_options.end() &&
-                         std::find(levels->begin(), levels->end(), marker.at("effort")) ==
-                             levels->end()))
+                         std::find(levels->begin(), levels->end(), marker.effort) == levels->end()))
                         return unsupported_request("Messages effort update policy");
-                    if (auto origin = marker.find("route_origin");
-                        origin != marker.end() && !origin->is_null() && *origin != "") {
+                    if (!marker.route_origin.empty()) {
                         auto actual = config.model_options.find("native_origin");
-                        if (actual == config.model_options.end() || *actual != *origin)
+                        if (actual == config.model_options.end() || *actual != marker.route_origin)
                             return unsupported_request("Messages effort update lineage");
                     }
-                    if (!blocks.empty() && marker.at("effort") != "off") {
+                    if (!blocks.empty() && marker.effort != "off") {
                         messages.push_back({{"role", "system"},
                                             {"content", ir::Json::array()},
-                                            {"output_config", {{"effort", marker.at("effort")}}}});
+                                            {"output_config", {{"effort", marker.effort}}}});
                         if (diagnostics)
                             if (auto error = diagnostics->row(messages.back(), m.prompt_region))
                                 return error;

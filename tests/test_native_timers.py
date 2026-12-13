@@ -11,9 +11,9 @@ import pytest
 
 from pal.control.contracts import ControlDelivery, ControlRoute
 from pal.core.contracts import PendingControlRequest
-from pal.core.control_requests import ControlRequests
+from tests.legacy_host.control_requests import ControlRequests
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
-from pal.core.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_bridge import NativeResidentBridge
 from tests.core_factory import build_context
 from tests.test_native_live_bridge import AsyncOwner, native_module  # noqa: F401 - shared opt-in fixture
 
@@ -198,7 +198,7 @@ def test_native_timer_control_request_renewal_and_execution_suspend(native_modul
         async def blocker():
             blocker_started.set()
             await release_blocker.wait()
-        from pal.core.native_control_requests import NativeControlRequests
+        from tests.legacy_host.native_control_requests import NativeControlRequests
         requests = (NativeControlRequests(native_module, bridge.open_timer_scope(), deliver)
                     if native_owner else ControlRequests({}, bridge.open_timer_scope(), deliver))
         try:

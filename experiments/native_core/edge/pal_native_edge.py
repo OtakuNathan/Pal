@@ -173,7 +173,6 @@ class Ports(Protocol):
     def queue_reply(self, turn: str, text: str, kind: str) -> str: ...
     def dispatch_delivery(self, reply_id: str, response: Mapping[str, Any]) -> None: ...
     def close_turn(self, turn: str, exit_kind: str, reason: str) -> str: ...
-    def cancel_generation(self, generation: int) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -242,7 +241,7 @@ def _validate_schema() -> None:
 class _Handle:
     value: str
     generation: int
-    kind: str = "other"  # batch | mid_text | terminal
+    kind: str = "other"  # draft | batch | mid_text | terminal
 
 
 @dataclass
@@ -268,7 +267,7 @@ class Session:
     _gate_seen: dict[str, int] = field(default_factory=dict)
     _armed: list[_ArmedFault] = field(default_factory=list)
     _tool_transport_lost: bool = False
-    _causes: dict[str, Any] = field(default_factory=dict)
+    _causes: dict[str, tuple[str | None, int | None, Any]] = field(default_factory=dict)
     _evidence_ok: bool = True
     _evidence_error: str = ""
     _frame_cursor: Iterator[Mapping[str, Any]] | None = None
@@ -285,7 +284,7 @@ class Session:
 
     # ------------------------------------------------------------------ evidence
 
-    def _emit(self, lane: str, write) -> Any:
+    def _emit(self, lane: str, turn: str | None, generation: int | None, write) -> Any:
         """Write one observation; a writer error never changes an effect outcome."""
         if not self._evidence_ok:
             return None
@@ -295,24 +294,31 @@ class Session:
             self._evidence_ok = False
             self._evidence_error = f"{lane}: {error}"
             return None
-        self._causes[f"last_{lane}"] = record
+        # One bounded slot per lane. A later turn may skip a lane entirely.
+        self._causes[lane] = (turn, generation, record)
         return record
 
-    def _causes_for(self, *lanes: str) -> tuple:
-        found = {self._causes[f"last_{lane}"] for lane in lanes if f"last_{lane}" in self._causes}
-        return tuple(sorted(found))
+    def _causes_for(self, turn: str | None, generation: int | None, *lanes: str) -> tuple:
+        # A queued envelope or a restore has no lease. Two absent identities
+        # cannot establish a predecessor, even within the same lane.
+        if not turn or type(generation) is not int:
+            return ()
+        return tuple(sorted(
+            record for lane, (owner, epoch, record) in self._causes.items()
+            if lane in lanes and owner == turn and type(epoch) is int and epoch == generation
+        ))
 
     def _subject(self, turn: str, generation: int, round_number: int | None) -> tuple:
         return (turn, generation, round_number)
 
     def _history(self, turn: str | None, generation: int | None, boundary: str) -> None:
         self._emit(
-            "history",
+            "history", turn, generation,
             lambda: self.writer.history(
                 (turn, generation, None),
                 boundary,
                 self.ports.history_snapshot(),
-                (),
+                self._causes_for(turn, generation, "resident", "history"),
             ),
         )
 
@@ -328,7 +334,7 @@ class Session:
         fenced: bool,
     ) -> None:
         self._emit(
-            "closure",
+            "closure", turn, generation,
             lambda: self.writer.closure(
                 self._subject(turn, generation, None),
                 exit_kind,
@@ -337,7 +343,7 @@ class Session:
                 fault,
                 extent,
                 fenced,
-                self._causes_for("resident", "tool", "outbox", "delivery"),
+                self._causes_for(turn, generation, "resident", "tool", "outbox", "delivery"),
             ),
         )
 
@@ -533,11 +539,14 @@ class Session:
         if not self._evidence_ok:
             return
         fields = json.loads(fields_json)
-        if not isinstance(fields, list):
+        if not isinstance(fields, list) or len(fields) != 7:
             self._evidence_ok = False
-            self._evidence_error = "resident projection is not a JSON array"
+            self._evidence_error = "resident projection requires a seven-field JSON array"
             return
-        self._emit("resident", lambda: self.writer.resident(fields, ()))
+        turn, generation = fields[:2]
+        self._emit("resident", turn, generation, lambda: self.writer.resident(
+            fields, self._causes_for(turn, generation, "resident"),
+        ))
 
     def checkpoint_json(self, reason: str) -> str:
         """Observed clean-shutdown point; never a fabricated saved event."""
@@ -591,7 +600,7 @@ class Session:
     def _register(self, value: Any, generation: int, kind: str = "other") -> str:
         handle = str(value)
         if not handle.isdigit() or int(handle) <= 0:
-            raise SessionFault("schema", "not_applied", "session handle is not a positive id")
+            raise SessionFault("schema", "applied" if self._progress == "crossed" else "not_applied", "session handle is not a positive id")
         self._handles[handle] = _Handle(value=handle, generation=generation, kind=kind)
         return handle
 
@@ -611,10 +620,10 @@ class Session:
         for value, handle in list(self._handles.items()):
             if handle.generation == generation:
                 del self._handles[value]
-        try:
-            self.ports.cancel_generation(generation)
-        except Exception:  # noqa: BLE001 - abandonment is best effort
-            pass
+                if handle.kind == "batch":
+                    self._batches.pop(value, None)
+                elif handle.kind == "draft":
+                    self.ports.abandon(value)
 
     # -------------------------------------------------------------- operations
 
@@ -684,9 +693,11 @@ class Session:
         expected = ("body", "prefix", "tools", "replay", "route")
         missing = [key for key in expected if key not in draft]
         if missing:
-            raise SessionFault("schema", "not_applied", f"generation evidence is missing {missing}")
+            self.ports.abandon(str(draft["handle"]))
+            raise SessionFault("schema", "applied", f"generation evidence is missing {missing}")
+        handle = self._register(str(draft["handle"]), generation, "draft")
         self._emit(
-            "provider",
+            "provider", turn, generation,
             lambda: self.writer.provider(
                 self._subject(turn, generation, round_number),
                 draft["body"],
@@ -694,10 +705,9 @@ class Session:
                 draft["tools"],
                 draft["replay"],
                 draft["route"],
-                (),
+                self._causes_for(turn, generation, "resident", "provider"),
             ),
         )
-        handle = self._register(str(draft["handle"]), generation)
         return {"status": "ok", "draft": handle}
 
     def _op_accept(self, values: Mapping[str, Any]) -> dict[str, Any]:
@@ -705,6 +715,8 @@ class Session:
         generation = int(values["generation"])
         round_number = int(values["round"])
         draft = self._require(values["draft"], generation, "draft")
+        if draft.kind != "draft":
+            raise SessionFault("stale", "not_applied", "handle is not a generation draft")
         staged = self.ports.accept(draft.value, turn, round_number)
         # Accept's boundary is "staged assistant contribution published as canonical L1".
         self._progress = "crossed"
@@ -713,7 +725,7 @@ class Session:
         if kind == "batch":
             calls = staged.get("calls")
             if not isinstance(calls, list) or not calls or not all(isinstance(c, str) and c for c in calls):
-                raise SessionFault("schema", "not_applied", "accepted batch has no ordered calls")
+                raise SessionFault("schema", "applied", "accepted batch has no ordered calls")
             handle = self._register(str(staged["handle"]), generation, "batch")
             self._batches[handle] = [str(call) for call in calls]
             mid_text = staged.get("mid_text")
@@ -725,7 +737,7 @@ class Session:
         if kind == "answer":
             text_handle = self._register(str(staged["text"]), generation, "terminal")
             return {"status": "ok", "kind": "answer", "text": text_handle}
-        raise SessionFault("schema", "not_applied", f"unknown accepted contribution {kind!r}")
+        raise SessionFault("schema", "applied", f"unknown accepted contribution {kind!r}")
 
     def _op_invoke(self, values: Mapping[str, Any]) -> dict[str, Any]:
         turn = str(values["turn"])
@@ -750,10 +762,10 @@ class Session:
         # Invoke's boundary is "named call issued for execution".
         self._progress = "crossed"
         issued = self._emit(
-            "tool",
+            "tool", turn, generation,
             lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "issue", call_id, str(name), arguments,
-                self._causes_for("provider"),
+                self._causes_for(turn, generation, "provider"),
             ),
         )
         if revoked == "revoked":
@@ -765,7 +777,7 @@ class Session:
                 "message": f"tool {name} was refused at the authority check",
             }, False)
             ordered.pop(0)
-            self._emit("tool", lambda: self.writer.tool(
+            self._emit("tool", turn, generation, lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "fault", call_id,
                 str(name), {"stage": "authority_check", "fault": revoked},
                 (issued,) if issued else ()))
@@ -778,7 +790,7 @@ class Session:
             self._tool_transport_lost = True
             self.ports.record_result(turn, call_id, str(name), {"outcome": "uncertain"}, False)
             ordered.pop(0)
-            self._emit("tool", lambda: self.writer.tool(
+            self._emit("tool", turn, generation, lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "fault", call_id,
                 str(name), {"stage": "tool_after_issue", "fault": "transport"},
                 (issued,) if issued else ()))
@@ -790,7 +802,7 @@ class Session:
         self.ports.record_result(turn, call_id, str(name), value, ok)
         ordered.pop(0)
         self._emit(
-            "tool",
+            "tool", turn, generation,
             lambda: self.writer.tool(
                 self._subject(turn, generation, round_number), "result" if ok else "fault",
                 call_id, str(name), value, (issued,) if issued else (),
@@ -863,11 +875,11 @@ class Session:
         if rejection in ("outbox_rejected", "revoked"):
             # This is the local decision, before creating a receipt or a delivery slot.
             self._emit(
-                "outbox",
+                "outbox", turn, generation,
                 lambda: self.writer.outbox(
                     self._subject(turn, generation, round_number),
                     "rejected", None, {"binding": opening_binding, "reason": rejection}, body,
-                    self._causes_for("provider", "tool"),
+                    self._causes_for(turn, generation, "provider", "tool"),
                 ),
             )
             return {"status": "ok", "delivery_rejected": "local outbox rejected the reply"}
@@ -879,14 +891,14 @@ class Session:
         fixture_reply_id = f"reply:{self._reply_seq + 1}"
         self._bind_delivery(reply_id, fixture_reply_id)
         accepted = self._emit(
-            "outbox",
+            "outbox", turn, generation,
             lambda: self.writer.outbox(
                 self._subject(turn, generation, round_number),
                 "accepted",
                 reply_id,
                 {"binding": opening_binding},
                 body,
-                self._causes_for("provider", "tool"),
+                self._causes_for(turn, generation, "provider", "tool"),
             ),
         )
         response = self._transport_response(fixture_reply_id)
@@ -909,7 +921,7 @@ class Session:
         # failed local settlement: the outbox receipt above stays as observed.
         self.ports.dispatch_delivery(reply_id, {"stage": stage, "detail": detail})
         self._emit(
-            "delivery",
+            "delivery", turn, generation,
             lambda: self.writer.delivery(
                 self._subject(turn, generation, round_number), stage, reply_id, detail,
                 (accepted,) if accepted else (),

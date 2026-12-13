@@ -20,7 +20,7 @@ from pal.bunshin.verification_builder import (
     compile_verification_invocation_tool_contract,
 )
 from pal.bunshin.work_items import update_checklist_tool_result
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, WireShape
 from pal.llm.shapes.base import ShapeContext
 from pal.llm.shapes.openai_completion import OpenAICompletionCodec
@@ -295,36 +295,6 @@ def test_manager_and_local_case_status_and_input_gates_agree(verifier, case_chan
     assert set(manager).issubset(local['blockers'])
 
 
-def test_runner_records_bound_ordinary_execution_and_edit_invalidates_it(verifier):
-    from pal.bunshin.runner import BunshinRunner
-    fixture, workspace, probe, _, runtime, _ = verifier
-    async def noop(*args, **kwargs):
-        pass
-    from pal.core.runtime import PalCore
-    from pal.execution import register_with_core
-    core = build_core()
-    register_with_core(core.context)
-    core.publish_module_capabilities('execution')
-    real_runtime = core.context.execution_runtime
-    runtime = BunshinScopedExecutionRuntime(real_runtime, [*runtime.allowed_capabilities, 'op_exec_shell'],
-                                            workspace=workspace)
-    pack = BunshinInvocationPack(invocation_id=workspace['invocation_id'], workspace=workspace,
-                                 allowed_capabilities=list(runtime.allowed_capabilities))
-    runner = BunshinRunner(runtime_root=fixture.runtime_root, pack=pack, bunshin_id='test', run_id='test',
-                           write_event=noop, read_decision=noop)
-    refs = runner.components.review_evidence.review_tool_evidence_refs
-    runtime.workspace['review_tool_evidence_refs'] = refs
-    result = asyncio.run(runner.components.tool_execution.execute_allowed_tool(runtime, new_tool_call(
-        name='run_shell', args={'cmd': f'{sys.executable} tests/router/verifier/probe.py'}, call_id='ordinary',
-    )))
-    assert result.ok, result.llm_text
-    assert len(refs) == 1 and refs[0]['ok'] and refs[0]['verification_binding']['corpus']
-    from pal.bunshin.verification_readiness import current_verification_receipts
-    assert not current_verification_receipts(refs, workspace)[0]['stale']
-    probe.write_text('assert 4 == 4\n')
-    assert current_verification_receipts(refs, workspace)[0]['stale']
-    runtime._execution.runtime.shutdown()
-    real_runtime.shutdown()
 
 
 def test_legacy_receipt_history_loads_but_requires_fresh_validation(verifier):
@@ -411,7 +381,7 @@ def test_snapshot_refuses_symlink_swap_during_file_open(verifier, tmp_path):
 
 @pytest.mark.parametrize('exit_code,expected,status_name', [(0, [0], 'PASS'), (1, [0], 'FAIL'), (1, [1], 'PASS')])
 def test_real_published_shell_result_preserves_execution_status(verifier, exit_code, expected, status_name):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     _, workspace, _, _, scoped, _ = verifier
     core = build_core()

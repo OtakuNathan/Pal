@@ -127,6 +127,37 @@ def test_native_portable_cross_write_random_order_and_deltas(native_module, tmp_
         assert stores[1].read() == value
 
 
+def test_native_and_portable_preserve_history_owner_records_across_reopen(native_module, tmp_path):
+    if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+    value = snapshot("Unicode history 中文🙂")
+    message = value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][0]
+    message["metadata"] = {
+        "conversation_origin": "local synthetic fixture",
+        "continuity_part_index": 0,
+        "provider_diagnostics": {"detail": "opaque diagnostic"},
+        "pal_effort_update": {"endpoint_id": "fixture", "model_id": "model"},
+    }
+    assert MappedJournalStore(tmp_path).save(value)
+    assert NativeMappedJournalStore(tmp_path, native_module).read() == value
+
+    # Change only owner data, retaining the exact message body and legacy
+    # noncanonical marker. Reopen from disk for every read and write.
+    message["metadata"]["provider_diagnostics"]["detail"] = "changed diagnostic"
+    for writer, reader in (
+        (lambda: NativeMappedJournalStore(tmp_path, native_module), lambda: MappedJournalStore(tmp_path)),
+        (lambda: MappedJournalStore(tmp_path), lambda: NativeMappedJournalStore(tmp_path, native_module)),
+    ):
+        store = writer()
+        assert store.read() is not None
+        value["stage_key"] += "-next"
+        assert store.save(value)
+        value["sequence"] += 1
+        assert reader().read() == value
+        assert reader().read() == value
+    assert "Unicode history 中文🙂" == message["text"]
+
+
 def test_native_writer_refuses_read_fence_and_legacy_bypass(native_module, tmp_path):
     if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
         pytest.skip("native journal extension required")
@@ -266,6 +297,63 @@ def test_missing_v2_head_never_selects_stale_legacy_after_import(tmp_path):
     assert recovered.read() == value
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_native_journal_sole_snapshot_validation_authority(native_module, tmp_path, monkeypatch, async_mode):
+    import asyncio
+    import pal.memory.persistence.journal_wire as wire
+
+    if not getattr(native_module, "PERSISTENCE_ASYNC_ENABLED" if async_mode else "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native journal receipt underwent a second recursive validation")
+
+    value = snapshot("opaque Unicode 中文🙂")
+    value["stage_key"] = "  nonblank \u3000"
+    store = NativeMappedJournalStore(tmp_path, native_module, async_mode=async_mode)
+
+    async def invoke(op, *args):
+        method = getattr(store, op + ("_async" if async_mode else ""))
+        return await method(*args) if async_mode else method(*args)
+
+    async def run():
+        assert await invoke("save", value)
+        assert await invoke("read") == value
+        head = disk_head(tmp_path)
+        # No Python coercion or schema gate may replace the typed native
+        # refusal on either write entry point. The durable head stays put.
+        for patch in (
+            {"schema_version": "unsupported"},
+            {"unknown_field": "not in the snapshot envelope"},
+            {"modules": []},
+            {"sequence": -1},
+            {"producer_fencing_token": 0},
+            {"workflow_id": ""},
+            {"stage_key": "\x1c\x1d\x1e\x1f\v\f\t\r\n "},
+            {"stage_key": "\u0085\u00a0\u1680" + "".join(chr(i) for i in range(0x2000, 0x200b))
+                          + "\u2028\u2029\u202f\u205f\u3000"},
+            {"runtime_spec_hash": " 　"},
+        ):
+            bad = {**value, **patch}
+            for op in ("save", "reset"):
+                with pytest.raises(MappedJournalError) as error:
+                    await invoke(op, bad)
+                assert error.value.code is JournalCode.INVALID
+                assert error.value.extent is WriteExtent.NOT_APPLIED
+                assert disk_head(tmp_path) == head
+        # The successful native-produced value is merely converted, with
+        # constant-time receipt binding; portable reads retain full checks.
+        with monkeypatch.context() as scoped:
+            scoped.setattr(wire, "_plain", forbidden)
+            assert await invoke("read") == value
+        assert MappedJournalStore(tmp_path, read_only=True).read() == value
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
 def test_native_missing_head_with_generation_evidence_is_not_empty(native_module, tmp_path):
     if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
         pytest.skip("native journal extension required")
@@ -329,7 +417,7 @@ def test_native_history_delta_direct_owner_portable_parity(native_module, tmp_pa
                 raise AssertionError("checkpoint read the compatibility turn")
             patches.setattr(NativeTurnTable, "get", forbidden)
             capture = history.checkpoint_native(store.history_cursor)
-        assert len(msgpack.unpackb(capture.payload, raw=False)["changed"]) == changed_count
+        assert len(msgpack.unpackb(capture.read_payload(), raw=False)["changed"]) == changed_count
         assert store.save_history(shell, capture, rebase=rebase) is changed
         assert MappedJournalStore(tmp_path, read_only=True).read() == expected()
         return capture
@@ -388,7 +476,7 @@ def test_native_history_delta_rejects_stale_or_incomplete_capture(native_module,
     assert exc.value.code is JournalCode.STALE
     assert store.history_cursor == (0, ())
     complete = history.checkpoint_native(store.history_cursor)
-    broken = msgpack.unpackb(complete.payload, raw=False)
+    broken = msgpack.unpackb(complete.read_payload(), raw=False)
     broken["changed"].pop()
     with pytest.raises(MappedJournalError) as exc:
         store.save_history(shell, replace(complete, payload=msgpack.packb(broken, use_bin_type=True)))
@@ -453,13 +541,20 @@ def test_native_async_storage_exact_join_and_cancel(native_module, tmp_path, mon
     asyncio.run(run())
 
 
-def test_native_async_history_delta_portable_rollback(native_module, tmp_path):
+def test_native_async_history_delta_portable_rollback(native_module, tmp_path, monkeypatch):
     import asyncio
     from pal.memory.native_turn_storage import native_turn_table_factory
     from pal.memory.turn_ir import L1TurnStore
 
     if not getattr(native_module, "HISTORY_CHECKPOINT_DELTA_ENABLED", False):
         pytest.skip("native history delta extension required")
+
+    from pal.memory.persistence.contracts import NativeHistoryCapture
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native journal materialized history payload bytes in Python")
+
+    monkeypatch.setattr(NativeHistoryCapture, "read_payload", forbidden)
 
     async def run():
         history = L1TurnStore(table_factory=native_turn_table_factory(native_module))
@@ -500,3 +595,285 @@ def test_authored_semantic_kind_is_canonical_at_portable_write_boundary(backend,
         assert store.read()["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][-1] == payload
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_native_recovery_view_matches_portable_without_modifying_durable_snapshot(native_module, tmp_path, async_mode):
+    import asyncio
+    from pal.memory.persistence.journal_wire import interrupt_active_resident_turns
+
+    value = snapshot("opaque history 中文")
+    rows = value["modules"]["memory"]["payload"]["l1_turns"]
+    rows[0].update(state="active", metadata={"nested": {"text": "opaque"}, "interrupt_reason": "old"})
+    for i, metadata in enumerate((None, [], "historical", {"x": 1}), 1):
+        rows.append({"turn_id": f"t{i}", "state": "active", "metadata": metadata, "messages": []})
+    rows.extend([{"turn_id": "without-meta", "state": "active", "messages": []},
+                 {"turn_id": "settled", "state": "settled", "metadata": {"state": "original"}, "messages": []},
+                 {"turn_id": "interrupted", "state": "interrupted", "metadata": {"interrupt_reason": "old"}, "messages": []},
+                 {"turn_id": "other", "state": None, "messages": []}])
+    value["modules"]["custom"] = {"payload": {"l1_turns": [{"state": "active"}]}}
+    expected = interrupt_active_resident_turns(value)
+    store = NativeMappedJournalStore(tmp_path, native_module, async_mode=async_mode)
+
+    async def invoke(name, *args):
+        method = getattr(store, name + ("_async" if async_mode else ""))
+        return await method(*args) if async_mode else method(*args)
+
+    async def run():
+        assert await invoke("read_recovery") is None
+        assert await invoke("save", value)
+        before = disk_head(tmp_path)
+        assert await invoke("read_recovery") == expected
+        assert await invoke("read_recovery") == expected
+        assert await invoke("read") == value
+        assert MappedJournalStore(tmp_path, read_only=True).read() == value
+        assert disk_head(tmp_path) == before
+        assert store.sequence == 1
+        assert not await invoke("save", value)
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_resident_startup_consumes_native_recovery_view(native_module, tmp_path, monkeypatch, upgrade):
+    import asyncio
+    from pal.core.native_resident_manifest import NativeResidentManifest
+    from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
+    from tests.test_resident_history import app, begin
+
+    source = app(tmp_path)
+    if upgrade:
+        source.handle.core.context.module_registry.modules["memory"].runtime_state_port.schema_version = "5"
+    memory = begin(source, "preserved unfinished user message")
+    assert memory.l1_store.turns.get("t").state.value == "active"
+    store = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+    source.history.store = source.history.native_async_store = store
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native resident recovery called the portable snapshot transformation")
+
+    monkeypatch.setattr("pal.memory.persistence.owner.interrupt_active_resident_turns", forbidden)
+    monkeypatch.setattr("tests.legacy_runtime_app.deepcopy", forbidden)
+
+    async def run():
+        assert await source.history.checkpoint_async("submission")
+        original = await store.read_async()
+        assert original["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "active"
+        store.close()
+        target = app(tmp_path)
+        selected = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+        target.history.store = target.history.native_async_store = selected
+        target._native_manifest = NativeResidentManifest(native_module, host=RESIDENT_LOGICAL_COROUTINE_ID)
+        try:
+            with monkeypatch.context() as restore:
+                restore.setattr(target.history, "read_recovery_async", forbidden)
+                restore.setattr(target, "_upgrade_compatible_snapshot", forbidden)
+                restore.setattr(selected, "_restore_payload", forbidden)
+                await target._restore_checkpoint_async()
+            assert target.last_checkpoint_status == "restored", target.last_checkpoint_error
+            turn = target.handle.memory_service.l1_store.turns.get("t")
+            assert turn.state.value == "interrupted"
+            assert turn.metadata["interrupt_reason"] == "resident process restart"
+            assert turn.messages[0].text == "preserved unfinished user message"
+            durable = await selected.read_async()
+            assert durable["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted"
+        finally:
+            selected.close()
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_typed_checkpoint_shell_admits_one_exact_snapshot(native_module, tmp_path, async_mode):
+    import asyncio
+    from dataclasses import replace
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.persistence.contracts import (
+        NativeCheckpointShell, RuntimeSnapshotIdentity, SnapshotModuleContribution,
+    )
+    from pal.memory.persistence.journal_wire import unpack_complete_history
+    from pal.memory.turn_ir import L1TurnStore
+
+    history = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    history.begin("record", user_text="checkpoint")
+    shell = NativeCheckpointShell(
+        RuntimeSnapshotIdentity("pal:resident", "pal:resident", "typed", 1, 1, "spec"),
+        (SnapshotModuleContribution("memory", "6", {"l1_turns": [], "opaque": {"text": "中文\0"}}),
+         SnapshotModuleContribution("custom", "1", {"numbers": [-(2**63), 2**64-1, 1.5], "nested": [None, True]})),
+    )
+    store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=async_mode)
+    capture = history.capture_complete_native_history()
+    expected = deepcopy(shell.portable_snapshot())
+    expected["modules"]["memory"]["payload"]["l1_turns"] = unpack_complete_history(capture)
+
+    async def save(value, captured):
+        if async_mode:
+            return await store.save_history_async(value, captured)
+        return store.save_history(value, captured)
+
+    async def run():
+        assert await save(shell, capture)
+        point = MappedJournalStore(tmp_path, read_only=True).read()
+        assert point == expected
+        before = disk_head(tmp_path)
+        for invalid in (
+            replace(shell, modules=shell.modules + (shell.modules[0],)),
+            replace(shell, modules=(replace(shell.modules[0], schema_version=""), shell.modules[1])),
+            replace(shell, modules=(shell.modules[0], replace(shell.modules[1], payload=[]))),
+            replace(shell, identity=replace(shell.identity, logical_coroutine_id="foreign")),
+        ):
+            with pytest.raises(MappedJournalError, match="invalid"):
+                await save(invalid, history.capture_complete_native_history())
+            assert store.sequence == 1 and disk_head(tmp_path) == before
+            assert MappedJournalStore(tmp_path, read_only=True).read() == expected
+        assert not await save(shell, history.capture_complete_native_history())
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
+def test_native_recovery_refuses_foreign_envelope_before_reference_protection(native_module, tmp_path, monkeypatch):
+    import asyncio
+    from pal.core.native_resident_manifest import NativeResidentManifest
+    from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
+    from tests.test_resident_history import app, begin
+
+    source = app(tmp_path)
+    begin(source, "private fixture")
+    writer = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+    source.history.store = source.history.native_async_store = writer
+
+    async def run():
+        assert await source.history.checkpoint_async("submission")
+        snapshot = await writer.read_async()
+        snapshot["modules"]["foreign"] = {"schema_version": "1", "payload": {}}
+        assert await writer.save_async(snapshot, rebase=True)
+        writer.close()
+        before = disk_head(tmp_path)
+        target = app(tmp_path)
+        reader = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+        target.history.store = target.history.native_async_store = reader
+        target._native_manifest = NativeResidentManifest(native_module, host=RESIDENT_LOGICAL_COROUTINE_ID)
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("invalid module envelope reached reference protection")
+
+        monkeypatch.setattr(target.history, "protect", forbidden)
+        try:
+            await target._restore_checkpoint_async()
+            assert target.last_checkpoint_status == "restore_failed"
+            assert "module set mismatch" in target.last_checkpoint_error
+            assert disk_head(tmp_path) == before
+        finally:
+            reader.close()
+
+    try:
+        asyncio.run(run())
+    finally:
+        writer.close()
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_real_native_history_startup_never_materializes_l1_module_dto(native_module, tmp_path, monkeypatch, upgrade):
+    import asyncio
+    from pal.core.native_resident_manifest import NativeResidentManifest
+    from pal.memory.history_owner import native_history_owner_factory
+    from pal.memory.metadata_state import NativeMemoryMetadataState
+    from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
+    from pal.memory.native_turn_storage import NativeTurnTable, native_turn_table_factory
+    from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
+    from pal.memory.service import InMemoryL1Store
+    from pal.memory.turn_ir import L1TurnStore
+    from tests.test_resident_history import app, begin
+
+    source = app(tmp_path)
+    if upgrade:
+        source.handle.core.context.module_registry.modules["memory"].runtime_state_port.schema_version = "5"
+    source_memory = begin(source, "preserved interrupted history")
+    from pal.memory.contracts import CompactionReceipt
+    source_memory.context_epoch = 17
+    receipt = CompactionReceipt("fixture", "installed", 16, 17, "summary", "stamp", "successor",
+                                3, (), (), "ok", "time")
+    source_memory.compaction_receipts["fixture"] = receipt
+    writer = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+    source.history.store = source.history.native_async_store = writer
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("detached native startup materialized a legacy history DTO")
+
+    async def run():
+        assert await source.history.checkpoint_async("submission")
+        original = await writer.read_async()
+        writer.close()
+        target = app(tmp_path)
+        memory = target.handle.memory_service
+        memory.l1_store = InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native_module)))
+        memory.l2_store = None
+        memory.metadata_state = NativeMemoryMetadataState(native_module)
+        memory.history_owner_factory = native_history_owner_factory(native_module)
+        memory._history_root = None
+        port = target.handle.core.context.module_registry.modules["memory"].runtime_state_port
+        port.native_checkpoint_metadata = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=True)
+        selected = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=True)
+        target.history.store = target.history.native_async_store = target.history.native_history_store = selected
+        target._native_manifest = NativeResidentManifest(native_module, host=RESIDENT_LOGICAL_COROUTINE_ID)
+        target.history.coordinator.native_manifest = target._native_manifest
+        from pal.core import native_resident_manifest
+        original_unpack = native_resident_manifest._unpack_native
+        original_protect = target.history._protect_references
+        original_prepare = NativeTurnTable.prepare_cold_recovery
+        events = []
+
+        def protect(refs, **kwargs):
+            events.append(("protect", kwargs.get("restoring", False)))
+            return original_protect(refs, **kwargs)
+
+        def prepare(owner, *args):
+            assert events == [("protect", True)]
+            events.append(("prepare", True))
+            return original_prepare(owner, *args)
+
+        def shell_only(payload):
+            value = original_unpack(payload)
+            assert set(value["modules"]["memory"]["payload"]) <= {"history_root"}
+            return value
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(target.history, "protect", forbidden)
+                patch.setattr("pal.memory.persistence.owner.snapshot_references", forbidden)
+                patch.setattr("pal.memory.runtime_state._turn_from_payload", forbidden)
+                patch.setattr(NativeTurnTable, "prepare_cold_records", forbidden)
+                patch.setattr(port.native_checkpoint_metadata, "decode", forbidden)
+                patch.setattr(port.native_checkpoint_metadata, "encode_header", forbidden)
+                patch.setattr(NativeMemoryMetadataState, "with_snapshot", forbidden)
+                patch.setattr(NativeMemoryMetadataState, "_replace", forbidden)
+                patch.setattr(NativeTurnTable, "prepare_cold_recovery", prepare)
+                patch.setattr(target.history, "_protect_references", protect)
+                patch.setattr(target._native_manifest, "admit_recovery", forbidden)
+                patch.setattr(native_resident_manifest, "_unpack_native", shell_only)
+                await target._restore_checkpoint_async()
+            assert target.last_checkpoint_status == "restored", target.last_checkpoint_error
+            assert memory.context_epoch == 17 and memory.compaction_receipts["fixture"] == receipt
+            assert not memory.l1_store.turns._records._views
+            restored = memory.l1_store.turns.get("t")
+            assert restored.state.value == "interrupted"
+            assert restored.messages[0].text == "preserved interrupted history"
+            durable = await selected.read_async()
+            assert durable["sequence"] == original["sequence"] + 1
+            assert durable["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted"
+        finally:
+            selected.close()
+
+    try:
+        asyncio.run(run())
+    finally:
+        writer.close()

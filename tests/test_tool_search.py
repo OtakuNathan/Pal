@@ -7,7 +7,7 @@ from pal.shared.tool_protocol import ToolCallIR, new_tool_call
 
 import unittest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.capabilities import register_with_core as register_execution_with_core
 from pal.execution.tool_facade import (
     EffectKind,

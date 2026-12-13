@@ -395,10 +395,38 @@ class LLMMetadata:
     supports_interaction_instructions: bool = False
 
     def to_payload(self) -> dict[str, Any]:
-        from dataclasses import asdict
-        result = asdict(self)
-        if self.effort_append_from is None:
-            result.pop("effort_append_from")
+        from pal.shared.json_values import thaw_json
+
+        # A sealed endpoint may have nested immutable JSON mappings. The
+        # compatibility DTO must convert those explicitly, not deepcopy
+        # arbitrary runtime objects through dataclasses.asdict.
+        result = {
+            "endpoint_id": self.endpoint_id,
+            "model_id": self.model_id,
+            "wire_shape": self.wire_shape,
+            "context_window": self.context_window,
+            "max_output_tokens": self.max_output_tokens,
+            "max_output_tokens_upper_limit": self.max_output_tokens_upper_limit,
+            "supports_streaming": self.supports_streaming,
+            "supports_tools": self.supports_tools,
+            "supports_vision": self.supports_vision,
+            "input_modalities": list(self.input_modalities),
+            "output_modalities": list(self.output_modalities),
+            "capabilities": thaw_json(self.capabilities),
+            "thinking_levels": list(self.thinking_levels),
+            "default_thinking_level": self.default_thinking_level,
+            "route_origin": self.route_origin,
+            "replay_compatible_bindings": (None if self.replay_compatible_bindings is None else
+                                           [list(binding) for binding in self.replay_compatible_bindings]),
+            "supports_effort_updates": self.supports_effort_updates,
+            **({"effort_append_from": {key: tuple(levels) for key, levels in self.effort_append_from.items()}}
+               if self.effort_append_from is not None else {}),
+            "supports_suffix_instructions": self.supports_suffix_instructions,
+            "supports_response_instructions": self.supports_response_instructions,
+            "supports_request_instructions": self.supports_request_instructions,
+            "supports_turn_scoped_instructions": self.supports_turn_scoped_instructions,
+            "supports_interaction_instructions": self.supports_interaction_instructions,
+        }
         return result
 
 

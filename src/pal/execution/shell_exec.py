@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pal.execution.generated_tool_models import (
+from pal.execution.io_tool_models import (
     ExecutionShellExecShellExecCapabilityMixinShellInput,
     ExecutionShellExecShellExecCapabilityMixinShellOutput,
 )

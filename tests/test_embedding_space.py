@@ -8,6 +8,7 @@ from pal.memory.embedding_space import read_space
 from pal.plugins.l3.capabilities import register_with_core
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
 from tests.test_memory_swap import fact, settled, swap_runtime
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 @pytest.mark.parametrize("change", ["dimension", "model", "revision", "unknown_provenance"])

@@ -2,6 +2,7 @@
 #error "Native IR must compile with exceptions disabled"
 #endif
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/legacy_request_record.hpp"
 #include "pal_native/wire_diagnostics.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include "pal_native/json_tokens.hpp"
@@ -464,6 +465,7 @@ Json encode_part(Part const& p) {
 Status validate_message(MessageView m) {
     IR_STATUS(identifier(m.message_id));
     IR_REQUIRE(m.metadata.is_object(), "expected IR object");
+    IR_REQUIRE(m.valid_model_controls(), "invalid typed model controls");
     IR_STATUS(valid_enum(m.role, Role_names));
     IR_STATUS(valid_enum(m.state, State_names));
     IR_STATUS(valid_enum(m.instruction_scope, Scope_names));
@@ -520,6 +522,27 @@ Status validate_message(MessageView m) {
         IR_STATUS(status);
     }
     return {};
+}
+std::optional<EffortUpdate> parse_effort_record(Json const& raw);
+std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw);
+Status validate_message_record(MessageView m) {
+    IR_REQUIRE(m.valid_owner_context(), "invalid owner context record");
+    IR_REQUIRE(m.valid_owner_replay_controls(), "invalid owner replay control record");
+    IR_REQUIRE(m.valid_owner_commitments(), "invalid owner commitment record");
+    IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");
+    IR_REQUIRE(m.valid_owner_summary(), "invalid owner text summary record");
+    IR_REQUIRE(m.valid_owner_prompt_provenance(), "invalid owner prompt provenance record");
+    IR_REQUIRE(m.valid_legacy_effort_spelling([](EffortEvent const& event, Json const& raw) {
+        auto decoded = parse_effort_record(raw);
+        if (auto* typed = std::get_if<EffortUpdate>(&event))
+            return decoded && *decoded == *typed;
+        auto* malformed = std::get_if<MalformedEffortUpdate>(&event);
+        return malformed && !decoded && malformed->historical_binding == legacy_effort_binding(raw);
+    }),
+               "legacy effort spelling differs from its semantic event");
+    IR_REQUIRE(m.valid_legacy_continuity_spelling(),
+               "legacy continuity spelling differs from its cache boundary");
+    return validate_message(std::move(m));
 }
 Status decode_temperature(Json& v, Policy& p) {
     auto& temp = field(v, "temperature");
@@ -745,6 +768,155 @@ Result<ToolResult> decode_authored_tool_result(AuthoredToolResult input) {
     IR_STATUS(open(input.context_delivery_json, result.context_delivery));
     return std::move(result);
 }
+namespace {
+std::optional<EffortUpdate> parse_effort_record(Json const& raw) {
+    if (!raw.is_object())
+        return {};
+    auto string = [&](char const* key) -> std::string const* {
+        auto it = raw.find(key);
+        return it == raw.end() ? nullptr : it->get_ptr<std::string const*>();
+    };
+    auto endpoint = string("endpoint_id"), model = string("model_id"), shape = string("wire_shape"),
+         effort = string("effort");
+    auto origin = raw.find("route_origin");
+    if (!endpoint || !model || !shape || !effort || endpoint->empty() || model->empty() ||
+        shape->empty() || effort->empty() ||
+        (origin != raw.end() && !origin->is_null() && !origin->is_string()))
+        return {};
+    return EffortUpdate{*endpoint, *model, *shape, *effort,
+                        origin != raw.end() && origin->is_string() ? origin->get<std::string>()
+                                                                   : std::string{}};
+}
+std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw) {
+    if (!raw.is_object())
+        return {};
+    auto string = [&](char const* key) -> std::string const* {
+        auto it = raw.find(key);
+        return it == raw.end() ? nullptr : it->get_ptr<std::string const*>();
+    };
+    auto endpoint = string("endpoint_id"), model = string("model_id"), shape = string("wire_shape");
+    if (!endpoint || !model || !shape)
+        return {};
+    std::string route_origin;
+    if (auto origin = raw.find("route_origin"); origin != raw.end() && !origin->is_null()) {
+        if (origin->is_string())
+            route_origin = origin->get<std::string>();
+        else if (origin->is_boolean()  ? origin->get<bool>()
+                 : origin->is_number() ? origin->get<double>() != 0
+                                       : !origin->empty())
+            return {};
+    }
+    return EffortBindingIdentity{*endpoint, *model, *shape, std::move(route_origin)};
+}
+Status import_provider_commitments(Message& message) {
+    if (message.role != Role::assistant || authored_tool_context(message))
+        return {};
+    auto item = message.metadata.find("committed_items");
+    if (item == message.metadata.end())
+        return {};
+    IR_REQUIRE(std::holds_alternative<std::monostate>(message.owner.committed_items),
+               "duplicate commitment record");
+    Json raw = std::move(*item);
+    message.metadata.erase(item);
+    auto parse = [&]() -> std::optional<ProviderItemReceipts> {
+        if (!raw.is_array())
+            return {};
+        ProviderItemReceipts out;
+        std::set<std::string_view> ids;
+        out.reserve(raw.size());
+        for (auto const& row : raw) {
+            if (!row.is_object() || row.size() != 2 || !row.contains("item_id") ||
+                !row.contains("item_kind") || !row["item_id"].is_string() ||
+                !row["item_kind"].is_string())
+                return {};
+            auto const& id = row["item_id"].get_ref<std::string const&>();
+            if (id.empty() || !ids.insert(id).second)
+                return {};
+            auto kind = row["item_kind"].get<std::string>();
+            std::optional<AssistantItemKind> typed;
+            for (auto choice : {AssistantItemKind::message, AssistantItemKind::reasoning,
+                                AssistantItemKind::tool_call, AssistantItemKind::unknown})
+                if (kind == receipt_kind(choice))
+                    typed = choice;
+            if (!typed)
+                return {};
+            out.push_back({id, *typed});
+        }
+        return out;
+    };
+    if (auto typed = parse())
+        message.owner.committed_items = std::move(*typed);
+    else
+        message.owner.committed_items = std::move(raw);
+    return {};
+}
+Status import_replay_controls(Message& message) {
+    if (authored_tool_context(message))
+        return {};
+    if (auto found = message.metadata.find("preserve_replay_for_output_recovery");
+        found != message.metadata.end()) {
+        IR_REQUIRE(message.controls.recovery_replay == RecoveryReplay::none &&
+                       !message.owner.legacy_recovery_replay,
+                   "duplicate recovery replay control");
+        auto raw = std::move(*found);
+        message.metadata.erase(found);
+        if (raw.is_boolean() && raw.get<bool>())
+            message.controls.recovery_replay = RecoveryReplay::preserve;
+        else {
+            message.controls.recovery_replay = RecoveryReplay::malformed;
+            message.owner.legacy_recovery_replay = std::move(raw);
+        }
+    }
+    if (message.role == Role::assistant) {
+        if (auto found = message.metadata.find("protocol_tool_inventory_adapted");
+            found != message.metadata.end()) {
+            IR_REQUIRE(std::holds_alternative<std::monostate>(message.owner.protocol_adaptation),
+                       "duplicate protocol adaptation record");
+            auto raw = std::move(*found);
+            message.metadata.erase(found);
+            if (raw.is_boolean())
+                message.owner.protocol_adaptation = raw.get<bool>();
+            else
+                message.owner.protocol_adaptation = std::move(raw);
+        }
+    }
+    return {};
+}
+Status import_legacy_model_controls(Message& message) {
+    if (authored_tool_context(message))
+        return {};
+    if (auto boundary = message.metadata.find("continuity_part_index");
+        boundary != message.metadata.end()) {
+        IR_REQUIRE(message.controls.cache_boundary == CacheBoundary::none &&
+                       !message.owner.legacy_continuity_record,
+                   "duplicate cache boundary record");
+        auto raw = std::move(*boundary);
+        message.metadata.erase(boundary);
+        auto starts = legacy_continuity_starts(raw);
+        if (starts)
+            message.controls.cache_boundary = CacheBoundary::continuity_start;
+        if (!starts || !raw.is_number_integer())
+            message.owner.legacy_continuity_record.emplace(std::move(raw));
+    }
+    auto marker = message.metadata.find("pal_effort_update");
+    if (marker == message.metadata.end())
+        return {};
+    IR_REQUIRE(!message.controls.has_effort(), "duplicate effort control record");
+    auto raw = std::move(*marker);
+    message.metadata.erase(marker);
+    if (auto typed = parse_effort_record(raw)) {
+        if (raw != effort_record(*typed))
+            message.owner.legacy_effort_record.emplace(std::move(raw));
+        message.controls.effort = std::move(*typed);
+    } else {
+        // Preserve old data for inspection/compaction; the model receives a
+        // typed malformed state, never an invented or silently absent update.
+        message.controls.effort = MalformedEffortUpdate{legacy_effort_binding(raw)};
+        message.owner.legacy_effort_record.emplace(std::move(raw));
+    }
+    return {};
+}
+}
 Result<Message> decode_message(Json v) {
     IR_STATUS(fields(v,
                      {"role", "parts", "message_id", "state", "semantic_kind", "prompt_region",
@@ -776,9 +948,23 @@ Result<Message> decode_message(Json v) {
         m.replay = std::move(replay);
     }
     IR_ASSIGN(m.metadata, take_object(v, "metadata"));
+    // Explicit import of the old response diagnostic satellite. It is
+    // never interpreted as provider request information.
+    if (m.role == Role::assistant) {
+        auto diagnostics = m.metadata.find("provider_response_metadata");
+        if (diagnostics != m.metadata.end()) {
+            IR_STATUS(object(*diagnostics));
+            m.owner.provider_diagnostics.emplace(std::move(*diagnostics));
+            m.metadata.erase(diagnostics);
+        }
+    }
     if (auto it = v.find("instruction_scope"); it != v.end())
         IR_ASSIGN(m.instruction_scope, parse_enum(*it, Scope_names));
-    IR_STATUS(validate_message(m));
+    IR_STATUS(import_conversation_record(m));
+    IR_STATUS(import_legacy_model_controls(m));
+    IR_STATUS(import_provider_commitments(m));
+    IR_STATUS(import_replay_controls(m));
+    IR_STATUS(validate_message_record(m));
     return m;
 }
 namespace {
@@ -786,8 +972,10 @@ enum class ReplayEncoding { full, omitted };
 enum class PartsEncoding { full, omitted };
 // Private encoder for a value that was just checked, or belongs to an
 // immutable native seal. Public authored encoders still validate first.
+enum class OwnerEncoding { record, semantic };
 Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding,
-                              PartsEncoding parts_encoding = PartsEncoding::full) {
+                              PartsEncoding parts_encoding = PartsEncoding::full,
+                              OwnerEncoding owner_encoding = OwnerEncoding::record) {
     Json parts = Json::array();
     if (parts_encoding == PartsEncoding::full)
         for (auto const& p : m.parts)
@@ -809,7 +997,8 @@ Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding,
               {"prompt_region", *name(m.prompt_region, Region_names)},
               {"replay", std::move(replay)},
               {"metadata", nullptr}};
-    v["metadata"] = m.metadata.materialize();
+    v["metadata"] =
+        owner_encoding == OwnerEncoding::record ? m.legacy_owner_fields() : m.semantic_fields();
     if (m.instruction_scope != Scope::persistent)
         v["instruction_scope"] = *name(m.instruction_scope, Scope_names);
     return v;
@@ -819,8 +1008,13 @@ Result<Json> encode_message(Message const& m) {
     return encode_message(MessageView(m));
 }
 Result<Json> encode_message(MessageView m) {
-    IR_STATUS(validate_message(m));
+    IR_STATUS(validate_message_record(m));
     return encode_validated_message(m, ReplayEncoding::full);
+}
+Result<Json> encode_semantic_message(MessageView m) {
+    IR_STATUS(validate_message(m));
+    return encode_validated_message(m, ReplayEncoding::full, PartsEncoding::full,
+                                    OwnerEncoding::semantic);
 }
 Result<AssistantDeltaRef> NativeValues::seal_assistant_delta(AssistantDelta delta) {
     auto checked = std::visit(
@@ -996,8 +1190,13 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
     return items;
 }
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
-    for (auto const& m : values)
-        IR_STATUS(validate_message(m));
+    for (auto& m : values) {
+        IR_STATUS(import_conversation_record(m));
+        IR_STATUS(import_legacy_model_controls(m));
+        IR_STATUS(import_provider_commitments(m));
+        IR_STATUS(import_replay_controls(m));
+        IR_STATUS(validate_message_record(m));
+    }
     return MessageBatch(std::move(values));
 }
 Result<MessageBatch> decode_messages(Json v, std::size_t hint) {
@@ -1232,7 +1431,6 @@ namespace {
 Status validate_request(Request const& request) {
     IR_REQUIRE(bool(request.messages), "missing message batch");
     IR_REQUIRE(!(request.left && request.frozen_input), "conflicting frozen prefixes");
-    IR_STATUS(object(request.metadata));
     for (auto const& m : *request.messages)
         for (auto const& p : m.parts)
             IR_REQUIRE(!std::holds_alternative<ArtifactRef>(p),
@@ -1337,11 +1535,18 @@ Result<RequestRef> decode_request_with_policy(Json v, MessageBatch prefix, ToolB
     IR_ASSIGN(request.policy, decode_policy(std::move(field(v, "policy")), policy));
     IR_ASSIGN(request.model_hint, optional_text(v, "model_hint"));
     IR_ASSIGN(request.logical_scope_id, text(v, "logical_scope_id"));
-    IR_ASSIGN(request.metadata, take_object(v, "metadata"));
+    // The legacy record's local data cannot become semantic request input.
+    // Validate its container at the old format boundary, not in a shape.
+    IR_STATUS(object(field(v, "metadata")));
     IR_ASSIGN(request.request_instructions, text(v, "request_instructions"));
     return NativeValues::seal_request(std::move(request));
 }
-Result<Json> encode_request(Request const& request) {
+namespace {
+Result<Json> encode_request_impl(Request const& request, OwnerEncoding owner_encoding) {
+    auto encode = [owner_encoding](MessageView message) {
+        return owner_encoding == OwnerEncoding::record ? encode_message(message)
+                                                       : encode_semantic_message(message);
+    };
     IR_STATUS(validate_request(request));
     Json tools = Json::array();
     for (auto const& t : tool_definitions(request.tools))
@@ -1372,7 +1577,7 @@ Result<Json> encode_request(Request const& request) {
     if (request.frozen_input)
         for (auto const& slice : request.frozen_input->slices())
             for (auto const& m : slice.messages()) {
-                IR_TRY(value, encode_message(m));
+                IR_TRY(value, encode(m));
                 messages.push_back(std::move(value));
             }
     if (request.left) {
@@ -1385,7 +1590,7 @@ Result<Json> encode_request(Request const& request) {
             // scoped read; no borrowed error/view escapes the lease.
             auto segment = (*it)->read([](FrozenLeftData const& data) { return data.segment; });
             for (auto const& m : *segment) {
-                IR_TRY(value, encode_message(m));
+                IR_TRY(value, encode(m));
                 messages.push_back(std::move(value));
             }
         }
@@ -1393,11 +1598,11 @@ Result<Json> encode_request(Request const& request) {
     if (request.active_input)
         for (auto const& slice : request.active_input->slices())
             for (auto const& m : slice.messages()) {
-                IR_TRY(value, encode_message(m));
+                IR_TRY(value, encode(m));
                 messages.push_back(std::move(value));
             }
     for (auto const& m : *request.messages) {
-        IR_TRY(value, encode_message(m));
+        IR_TRY(value, encode(m));
         messages.push_back(std::move(value));
     }
     return Json{{"messages", std::move(messages)},
@@ -1405,8 +1610,25 @@ Result<Json> encode_request(Request const& request) {
                 {"policy", encode_policy(request.policy)},
                 {"model_hint", nullable(request.model_hint)},
                 {"logical_scope_id", request.logical_scope_id},
-                {"metadata", request.metadata},
+                {"metadata", Json::object()},
                 {"request_instructions", request.request_instructions}};
+}
+}
+Result<Json> encode_request(Request const& request) {
+    return encode_request_impl(request, OwnerEncoding::semantic);
+}
+Result<LegacyRequestRecord> decode_request_record(Json v, std::size_t hint) {
+    IR_REQUIRE(v.is_object() && v.contains("metadata"), "missing legacy request metadata");
+    IR_TRY(owner, take_object(v, "metadata"));
+    v["metadata"] = Json::object();
+    IR_TRY(semantic, decode_request(std::move(v), hint));
+    return LegacyRequestRecord{std::move(semantic), std::move(owner)};
+}
+Result<Json> encode_request_record(Request const& request, Json owner_metadata) {
+    IR_STATUS(object(owner_metadata));
+    IR_TRY(value, encode_request_impl(request, OwnerEncoding::record));
+    value["metadata"] = std::move(owner_metadata);
+    return value;
 }
 namespace {
 Result<std::int64_t> integer(Json& j) {
@@ -1493,7 +1715,7 @@ Json encode_usage_facts(Usage const& usage) {
 }
 namespace {
 Status validate_response(Response const& response) {
-    IR_STATUS(validate_message(response.message));
+    IR_STATUS(validate_message_record(response.message));
     IR_REQUIRE(response.message.role == Role::assistant, "non-assistant response");
     IR_STATUS(valid_enum(response.finish_reason, Finish_names));
     IR_REQUIRE(std::isfinite(response.usage.cost), "nonfinite cost");
@@ -1529,6 +1751,9 @@ Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionDa
     return WireDescriptionRef(std::make_shared<const WireDescription>(std::move(data)));
 }
 Result<ResponseRef> NativeValues::seal_response(Response response) {
+    IR_STATUS(import_conversation_record(response.message));
+    IR_STATUS(import_provider_commitments(response.message));
+    IR_STATUS(import_replay_controls(response.message));
     IR_STATUS(validate_response(response));
     return ResponseRef(std::make_shared<const Response>(std::move(response)));
 }

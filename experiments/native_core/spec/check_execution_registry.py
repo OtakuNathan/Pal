@@ -65,6 +65,49 @@ def main() -> int:
         (human_mutant / human.with_suffix(".cfg").name).write_text(human.with_suffix(".cfg").read_text())
         check(human_mutant / human.name, "human_stale_dispatch", SPEC / f"{phase}.tla", "NoStaleDispatch")
 
+        source = human.read_text()
+        for name, before, after, invariant in (
+            ("human_replace_gap", r"""otherEvent'="Publish"
+        /\ routes'=Rows(2)
+     \/""", r"""otherEvent'="Publish"
+        /\ routes'=Empty
+     \/""", "ExactReplacement"),
+            ("human_replace_two_revisions", r"""revision'=revision+1 /\ last'="replace" """.strip(),
+             r"""revision'=revision+2 /\ last'="replace" """.strip(), "RevisionCAS"),
+        ):
+            if source.count(before) != 1:
+                raise ValueError(f"expected exact mutation target: {before!r}")
+            directory = work / name
+            directory.mkdir()
+            (directory / human.name).write_text(source.replace(before, after, 1))
+            (directory / human.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(directory / human.name, name, SPEC / f"{phase}.tla", invariant)
+
+        batch = SPEC / "HumanControlBatchSafety.tla"
+        check(batch, "human_control_batch_safety", SPEC / f"{phase}.tla")
+        source = batch.read_text()
+        for name, before, after, invariant in (
+            ("human_batch_partial_install", r"members'=members \cup Batch", r"""members'=members \cup {"memory"}""", "AtomicBatch"),
+            ("human_batch_partial_withdraw", r"members'=members \ Batch", r"""members'=members \ {"memory"}""", "AtomicBatch"),
+            ("human_batch_alien_withdraw", r"members'=members \ Batch", "members'={}", "PreserveResident"),
+            ("human_batch_wrong_revision", r"members'=members \cup Batch /\ generation'=generation+1",
+             r"members'=members \cup Batch /\ generation'=generation+2", "RevisionStep"),
+            ("human_batch_partial_refusal", r"/\ UNCHANGED <<state,event,memoryState,memoryEvent,modelState,modelEvent,members,generation,held>>"
+             + "\n  " + r'''/\ last'="collision"''',
+             r"/\ UNCHANGED <<state,event,memoryState,memoryEvent,modelState,modelEvent,generation,held>>"
+             + "\n  " + r'''/\ members'=members \cup {"memory"} /\ last'="collision"''', "RefusalUntouched"),
+            ("human_batch_stale_admission", r"""allowed'=("memory" \in members)""", "allowed'=TRUE", "ExactAdmission"),
+        ):
+            if source.count(before) != 1:
+                raise ValueError(f"expected exact mutation target: {before!r}")
+            directory = work / name
+            directory.mkdir()
+            (directory / batch.name).write_text(source.replace(before, after, 1))
+            (directory / batch.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(directory / batch.name, name, SPEC / f"{phase}.tla", invariant)
+
         pending_phase = "PendingControlPhase"
         pending_emitter = work / pending_phase
         emit(SPEC.parent / "control", "pending_control_phase.inc", pending_emitter)
@@ -85,6 +128,28 @@ def main() -> int:
             (directory / pending.name).write_text(source.replace(before, "", 1))
             (directory / pending.with_suffix(".cfg").name).write_text(pending.with_suffix(".cfg").read_text())
             check(directory / pending.name, name, SPEC / f"{pending_phase}.tla", invariant)
+
+        panel = SPEC / "HumanControlPanelSafety.tla"
+        check(panel, "human_control_panel", SPEC / f"{pending_phase}.tla")
+        for name, before, after, invariant in (
+            ("panel_nonhuman", r'/\ input.source="human"', "", "ExactHuman"),
+            ("panel_family", r'/\ input.kind=family', "", "ExactFamily"),
+            ("panel_scope", r'/\ input.scope=scope', "", "ExactScope"),
+            ("panel_revision", r'/\ input.revision=revision', "", "ExactRevision"),
+            ("panel_choice", r'/\ input.choice=choice', "", "ExactRevision"),
+            ("panel_generation", r'/\ issuedGeneration=generation', "", "ExactGeneration"),
+            ("panel_expiry", r'/\ ~expired', "", "NotExpired"),
+            ("panel_unmounted", r'IF mounted /\ action \in PanelActions THEN action', r'IF action \in PanelActions THEN action', "ExactPublishedRoute"),
+        ):
+            source = panel.read_text()
+            assert source.count(before) == 1
+            directory = work / name
+            directory.mkdir()
+            module = directory / panel.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION PanelSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, SPEC / f"{pending_phase}.tla", invariant)
 
         selection_phase = "ModelSelectionCommitPhase"
         selection_emitter = work / selection_phase

@@ -49,7 +49,7 @@ def _e2e_executor(memory, runtime):
     budget (the trace fixture's 2s deadline only fits faked frames)."""
     from pal.llm.compaction_engine import CompactionEngine
     from pal.llm.resident_compaction import PalCompactionPolicy
-    from pal.core.turn_executor import TurnExecutor
+    from tests.legacy_host.turn_executor import TurnExecutor
 
     async def call_port(port, async_name, _sync_name, *args):
         return await getattr(port, async_name)(*args)

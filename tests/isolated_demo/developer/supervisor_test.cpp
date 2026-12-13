@@ -34,6 +34,40 @@ void a_finished_child_reports_its_exit_code() {
     demo_test::require(child->reaped(), "the child is reaped exactly once");
 }
 
+void long_argument_lists_arrive_intact() {
+    std::string diagnostic;
+    LaunchSpec spec{"/bin/sh",
+                    {"-c", "test \"$#\" = 64 && test \"$1\" = first && test \"${64}\" = last",
+                     "fixture", "first"},
+                    {},
+                    {}};
+    spec.arguments.insert(spec.arguments.end(), 62, "middle");
+    spec.arguments.push_back("last");
+    auto child = ChildProcess::spawn(std::move(spec), diagnostic);
+    demo_test::require(child.has_value(), "long argv spawns: " + diagnostic);
+    if (!child)
+        return;
+    auto status = child->wait(10s);
+    demo_test::require(status && status->exited && status->code == 0,
+                       "long argv reaches child without truncation");
+}
+
+void invalid_launch_is_not_silently_accepted() {
+    std::string diagnostic;
+    auto invalid =
+        ChildProcess::spawn(LaunchSpec{"/bin/true", {std::string("x\0y", 3)}, {}, {}}, diagnostic);
+    demo_test::require(!invalid && !diagnostic.empty(),
+                       "an embedded NUL cannot truncate an argument");
+    auto child =
+        ChildProcess::spawn(LaunchSpec{"/bin/true", {}, "/dev/null/invalid", {}}, diagnostic);
+    demo_test::require(child.has_value(), "the redirect failure is observable");
+    if (!child)
+        return;
+    auto status = child->wait(10s);
+    demo_test::require(status && status->exited && status->code == 126,
+                       "failed redirection stops the child before exec");
+}
+
 void a_nonzero_exit_is_visible() {
     std::string diagnostic;
     auto child = ChildProcess::spawn(LaunchSpec{"/bin/sh", {"-c", "exit 1"}, {}, {}}, diagnostic);
@@ -46,10 +80,13 @@ void a_nonzero_exit_is_visible() {
                        "a nonzero exit code is preserved");
 }
 
-void an_unexecutable_path_fails_visibly() {
+void an_unexecutable_path_fails_visibly(std::size_t arguments) {
     std::string diagnostic;
-    auto child =
-        ChildProcess::spawn(LaunchSpec{"/nonexistent/pal-native-binary", {}, {}, {}}, diagnostic);
+    auto child = ChildProcess::spawn(LaunchSpec{"/nonexistent/pal-native-binary",
+                                                std::vector<std::string>(arguments, "fixture"),
+                                                {},
+                                                {}},
+                                     diagnostic);
     demo_test::require(child.has_value(), "the fork succeeds so the failure is observable");
     if (!child) {
         return;
@@ -109,7 +146,10 @@ void markers_are_polled_by_exact_content() {
 int main() {
     a_finished_child_reports_its_exit_code();
     a_nonzero_exit_is_visible();
-    an_unexecutable_path_fails_visibly();
+    invalid_launch_is_not_silently_accepted();
+    long_argument_lists_arrive_intact();
+    an_unexecutable_path_fails_visibly(0);
+    an_unexecutable_path_fails_visibly(64);
     termination_stops_a_running_writer_without_waiting_for_it();
     markers_are_polled_by_exact_content();
     return demo_test::finish();

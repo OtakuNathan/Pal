@@ -35,7 +35,7 @@ class InteractionFactory final : public ContinuationFactory {
 class GeminiAssembler final : public ModelAssembler {
   public:
     BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
-        return assembly::binding::compile(std::move(query));
+        return assembly::binding::compile(std::move(query), false, true);
     }
     CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override {
         return assembly::builtin_cache_lifetime(std::move(query));

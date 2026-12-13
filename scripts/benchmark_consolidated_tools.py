@@ -18,7 +18,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.benchmark_discovery_flow import make_fixture, run_case
 from pal.emotion import build_emotion_handle
-from pal.tool_efficiency_benchmark import endpoint_snapshot, build_llm
+from scripts.tool_efficiency_benchmark import endpoint_snapshot, build_llm
 
 # Fixed before the first model run. A merged tool name does not establish the
 # intended action; check these parameters independently of schema validation.

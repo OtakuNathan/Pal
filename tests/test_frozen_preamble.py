@@ -57,12 +57,18 @@ def test_frozen_epoch_reads_no_history_and_refuses_conflicting_publication(make_
     assert memory.frozen_preamble() == frozen
 
 
-def test_persona_activates_only_after_committed_compact_and_restores(make_memory, monkeypatch):
+def test_persona_activates_only_after_committed_compact_and_restores(make_memory, monkeypatch, request):
     memory = make_memory()
     core = build_core()
     register_memory(core.context, memory)
-    current = SimpleNamespace(display_name="Original Name", core_policy=["Original Policy"], language="Original Language", vibe="", tone="")
-    identity = SimpleNamespace(get_persona=lambda: current, get_preferences=lambda: None)
+    from pal.identity.service import IdentityService
+    from pal.identity.native_projection import NativeIdentityProjection
+
+    current = SimpleNamespace(persona_id="default", display_name="Original Name", core_policy=["Original Policy"],
+                              language="Original Language", vibe="", tone="")
+    repository = SimpleNamespace(get_persona=lambda: current, get_user_preferences=lambda: None)
+    owner = None if make_memory is MemoryService else NativeIdentityProjection(request.getfixturevalue("native_module"))
+    identity = IdentityService(repository, native_projection=owner)
     core.context.prompt_fragment_registry.register(IdentityPromptFragmentProvider(identity))
     core.context.port_registry["llm:llm"] = scripted_llm(metadata=lambda **_: LLMMetadata(endpoint_id="e", model_id="m"))
 
@@ -81,6 +87,7 @@ def test_persona_activates_only_after_committed_compact_and_restores(make_memory
         current.display_name = "Pending Name"
         current.core_policy = ["Pending Policy"]
         current.language = "Pending Language"
+        identity.refresh_projection()
         with monkeypatch.context() as patch:
             patch.setattr(core.prompt_compiler, "_render_system_blocks", lambda *a: pytest.fail("warm epoch re-rendered stable system"))
             changed = build("old")
@@ -140,7 +147,8 @@ def test_dynamic_instruction_change_is_not_mistaken_for_frozen_prefix(make_memor
     ({}, True, True),
     ({"conversation_origin": "system", "conversation_timestamp": "recorded"}, True, True),
     ({"pal_effort_update": {"previous": "low"}}, False, True),
-    ({"extension_owned": "semantic"}, False, False),
+    # Trusted owner-only annotations survive history but are not wire features.
+    ({"extension_owned": "semantic"}, True, True),
 ])
 def test_native_preamble_pin_survives_epoch_replacement(native_module, metadata, plain, wire):
     from pal.llm.ir import GenerationPolicyIR, LLMRequestIR, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR
@@ -156,6 +164,7 @@ def test_native_preamble_pin_survives_epoch_replacement(native_module, metadata,
     stable, _ = memory.prepare_l1_prompt_context_record("t", [message], [], boundary="b", freeze_preamble=True)
     pin = memory.frozen_preamble_value().native
     assert pin.messages is stable and pin.plain_instruction is plain
+    assert pin.messages[0].metadata == message.metadata
     assert (pin.wire_handle is not None) is wire
     r = (LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q", prompt_region=PromptRegionIR.ACTIVE_INPUT),)
     host = NativeModelHost(native_module)

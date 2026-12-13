@@ -12,19 +12,24 @@ from types import MappingProxyType
 from uuid import uuid4
 from enum import IntEnum
 from functools import partial
-from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast
+from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast, TYPE_CHECKING
 from weakref import WeakValueDictionary, ref
 
-from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries, NativeHistoryRange, NativeRangeInput, NativeRangeComposer
+if TYPE_CHECKING:
+    from pal.memory.history_owner import StampTuple
+
+from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries, NativeHistoryRange, NativeRangeInput, NativeRangeComposer, NativeControlHistory
 from pal.llm.native_message_envelope import MessageBodyPins, NativeMessageEnvelopeError, native_message_shell
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, left_message_digest
-from pal.memory.turn_storage import apply_tool_success_hint, ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.continuity import Continuity
+from pal.memory.turn_storage import apply_tool_success_hint, ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeColdRestore, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, NativeContinuityAnchor, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReplacementFacts, NativeHistoryReferenceFacts, ResultSnapshotRef, turn_snapshot_refs
 from pal.shared.tool_protocol import EffectOutcome, ToolContextMessageIR, ToolResultIR, ToolSuccessHint
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.foundation.native_contracts import bind_native_factory, require_native_version
+from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeArchiveRows, NativeResetArchive, NativeResetArchiveCapture, NativeResetRecovery, NativeCheckpointPayload
 from pal.memory.native_selection import NativeActiveMetadata, NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_ingress import InterjectionMemberWire, _interjection_member, _metadata_payload, _plain_user_text
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
@@ -145,6 +150,9 @@ PinnedHistoryWire = tuple[str, str, MessageBodyPins]
 HistoryRangeWire = tuple[object, object, int, int, str | None] | tuple[str, str] | PinnedHistoryWire
 HistoryRangesWire = tuple[HistoryRangeWire, ...]
 ComposeHistoryRanges = Callable[[HistoryRangesWire], CompactInputWire]
+WarmSuffixCommand = tuple[tuple[object, ...], tuple[str, ...] | None, tuple[str, ...] | None, str, str]
+WarmSuffixReceipt = tuple[int, tuple[tuple[int, int, int], ...]]
+WarmSuffixPlanner = Callable[[WarmSuffixCommand], WarmSuffixReceipt]
 
 
 SelectionFacts = ProjectionFactsWire
@@ -153,6 +161,15 @@ SelectionRows = tuple[tuple[str, tuple[int, str, int, int, tuple[str, ...], obje
     tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], ...]
 SelectionWire = (tuple[int, str, int, bool, SelectionRows]
                  | tuple[int, str, int, bool, SelectionRows, tuple[object, SelectionFacts, int] | None])
+ControlBatchWire = tuple[int, str, int, int, tuple[str, ...], object | None, SelectionFacts]
+ControlSeedWire = tuple[ControlBatchWire, object]
+ControlAdjustmentWire = tuple[int, int, bool, ControlBatchWire, object, object, SelectionFacts, int]
+ControlProjectionWire = (tuple[int, str, bool, bool, ControlSeedWire | None]
+                         | tuple[int, str, bool, bool, ControlSeedWire | None, ControlAdjustmentWire | None])
+
+
+SummaryPresentationRow = tuple[int, str, str, str, str, str, str, str]
+ColdRecordReply = tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, SummaryPresentationRow | None]
 
 
 class NativeTableBinding(Protocol):
@@ -182,6 +199,8 @@ class NativeTableBinding(Protocol):
         ProjectionFactsWire]: ...
     def project_request_seed(self, turn_id: str, token: int, head: object) -> tuple[
         tuple[int, str, int, int, tuple[str, ...], object | None, ProjectionFactsWire], object | None]: ...
+    def project_selected_request_seed(self, query: tuple[object, str, int, int, object | None, bool]) -> tuple[
+        tuple[int, str, int, int, tuple[str, ...], object | None, ProjectionFactsWire], object | None]: ...
     def project_settled_with_facts(self, turn_id: str, token: int) -> tuple[int, str, int, int, tuple[str, ...], object | None,
         ProjectionFactsWire]: ...
     def promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, str, int, int]: ...
@@ -189,15 +208,25 @@ class NativeTableBinding(Protocol):
     def prepare_submission(self, fence: SubmissionFence, ids: tuple[str, ...], expected: int) -> tuple[int, str, int, int, int, tuple[str, ...], object | None]: ...
     def validate_submission(self, pin: object, fence: SubmissionFence, whole: int, intra: int, ids: tuple[str, ...]) -> tuple[int, str, bool]: ...
     def select_history(self, input_id: str, known: int) -> SelectionWire: ...
+    def select_history_identity(self, input_id: str, known: int, preserve: bool) -> (
+        tuple[SelectionWire, tuple[int, str, str, str, int]] |
+        tuple[SelectionWire, tuple[int, str, str, str, int], object | None]): ...
     def select_scoped_history(self, input_id: str, known: int) -> SelectionWire: ...
     def control_selection(self, token: int) -> tuple[int, str, bool, bool]: ...
-    def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
+    def control_projection(self, token: int, whole: int, intra: int) -> ControlProjectionWire: ...
+    def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, str, int, int]: ...
+    def prepare_restored_root(self, original: tuple[str, ...], payload: str) -> tuple[int, str, StampTuple | None]: ...
+    def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], object, str]: ...
+    def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> tuple[tuple[int, str, str, object | None], tuple[int, str, str, object | None]]: ...
+    def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> tuple[tuple[int, str, int, tuple[tuple[str, int], ...], object, str], tuple[int, str, str, tuple[str, ...], str, int, int, bool]]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
     def contains_message(self, turn_id: str, identity: str) -> tuple[int, str, bool]: ...
     def prefix_contains_turn(self, turn_id: str, whole: int, intra: int) -> tuple[int, str, bool]: ...
     def identity_at(self, position: int) -> tuple[int, str, str]: ...
     def restrict_compact_cut(self, pin: object, whole: int, intra: int) -> tuple[int, str, int, int]: ...
+    def summary_identity(self) -> tuple[int, str, str, str, int]: ...
+    def read_summary(self, turn: str, source: str, token: int) -> SummaryPresentationRow: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
     def read(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
@@ -223,6 +252,8 @@ class NativeTableBinding(Protocol):
                         references: bool) -> tuple[int, str, int, int, bool, object | None, bool, int]: ...
     def prepare_prompt_plan(self, turn_id: str, request: PromptPlanWire, references: bool) -> tuple[int, str,
         tuple[int, str, int, int, bool, object | None, bool, int], str]: ...
+    def prepare_continuity_anchor(self, query: tuple[str, str, int, tuple[str, ...], bool]) -> tuple[
+        tuple[int, str, int, int, object | None, object | None, bool, int], str]: ...
     def prepare_record_action(self, turn_id: str, action: RecordActionWire, references: bool) -> RecordReceiptWire: ...
     def prepare_record_rollback(self, turn_id: str, pin: object, references: bool) -> RecordReceiptWire: ...
     def prepare_tool_result(self, turn_id: str, message_id: str, payload: str, timestamp: str, rollback: bool,
@@ -235,12 +266,26 @@ class NativeTableBinding(Protocol):
     def stream_delta(self, turn_id: str, message_id: str, sequence: int, pin: object, timestamp: str) -> tuple[int, str, int]: ...
     def stream_response(self, turn_id: str, pin: object, provisional: bool, timestamp: str) -> tuple[int, str, int]: ...
     def stream_assistant(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
+    def stream_delta_owned(self, turn_id: str, message_id: str, sequence: int, pin: object, timestamp: str) -> tuple[int, str, int]: ...
+    def stream_response_owned(self, turn_id: str, pin: object, provisional: bool, timestamp: str) -> tuple[int, str, int]: ...
+    def stream_assistant_owned(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
     def prepare(self, kind: int, payloads: tuple[str, ...]) -> tuple[int, str, int, tuple[int, ...]]: ...
+    def prepare_cold_records(self, payloads: tuple[str, ...], repair_root: str) -> ColdRecordReply: ...
+    def prepare_cold_snapshot(self, payloads: tuple[str, ...], repair_root: str, root: str) -> tuple[
+        ColdRecordReply, StampTuple | None]: ...
+    def prepare_cold_snapshot_packed(self, payload: bytes, repair_root: str) -> tuple[
+        ColdRecordReply, StampTuple | None]: ...
+    def prepare_cold_recovery_packed(self, records: bytes, repair_root: str, root: bytes) -> tuple[
+        ColdRecordReply, StampTuple | None]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
     def abort(self, ticket: int) -> tuple[int, str]: ...
 
 
 class NativeTableModule(Protocol):
+    HISTORY_COLD_RECORD_ENABLED: int
+    HISTORY_CONVERSATION_STAMPS_ENABLED: int
+    HISTORY_CONTROL_PROJECTION_ENABLED: int
+    read_control_seed: Callable[[object], tuple[int, str, str]]
     HISTORY_PAYLOAD_ENABLED: int
     HISTORY_ROUND_ENABLED: int
     HISTORY_PROJECTION_FACTS_ENABLED: int
@@ -261,6 +306,8 @@ class NativeTableModule(Protocol):
     HISTORY_SUBMISSION_ENABLED: int
     compact_conversation_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: int
+    HISTORY_WARM_SUFFIX_ENABLED: int
+    plan_warm_suffix: WarmSuffixPlanner
     HISTORY_RANGE_COMPOSITION_ENABLED: int
     HISTORY_PINNED_RANGE_ENABLED: int
     compose_history_ranges: ComposeHistoryRanges
@@ -275,6 +322,15 @@ class NativeTableModule(Protocol):
     read_frozen_compact_refs: Callable[[object, bool], tuple[int, str, str]]
     complete_frozen_source: CompleteFrozenSource
     HISTORY_FROZEN_SOURCE_ENABLED: int
+    HISTORY_ARCHIVE_CHECKPOINT_ENABLED: int
+    HISTORY_FROZEN_ARCHIVE_ENABLED: int
+    HISTORY_ARCHIVE_REFERENCE_ENABLED: int
+    HISTORY_RESET_ARCHIVE_ENABLED: int
+    HISTORY_CHECKPOINT_PIN_ENABLED: int
+    read_checkpoint_payload: Callable[[object], bytes]
+    read_reset_recovery: Callable[[object], tuple[int, str, int, tuple[tuple[str, int], ...], object, str]]
+    read_frozen_archive: Callable[[object], tuple[int, str, str]]
+    prepare_frozen_archive: Callable[[object, tuple[str, str, str, str, str]], tuple[int, str, bool, str, object | None]]
     read_frozen_turn: Callable[[object, int], tuple[int, str, str]]
     read_frozen_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_FROZEN_SPAN_ENABLED: int
@@ -304,6 +360,9 @@ class NativeTableModule(Protocol):
     HISTORY_ACTIVE_PROJECTION_ENABLED: int
     HISTORY_SCOPED_PROJECTION_ENABLED: int
     HISTORY_SELECTION_ENABLED: int
+    HISTORY_SELECTION_IDENTITY_ENABLED: int
+    HISTORY_SELECTED_SEED_ENABLED: int
+    HISTORY_CONTINUITY_ANCHOR_ENABLED: int
     HISTORY_CONTROL_SELECTION_ENABLED: int
     read_selected_turn: Callable[[object], tuple[int, str, str]]
     read_selected_message: Callable[[object, int], tuple[int, str, str]]
@@ -436,6 +495,8 @@ class FrozenSourceReaders(NamedTuple):
     insert_seed: InsertCompactSeed | None = None
     insert_pinned: InsertPinnedCompactSeed | None = None
     prefix_pins: bool = False
+    archive: Callable[[object], tuple[int, str, str]] | None = None
+    archive_reference: Callable[[object, tuple[str, str, str, str, str]], tuple[int, str, bool, str, object | None]] | None = None
 
 
 def _project_compact_input(readers: tuple[ProjectCompactInput, ReadCompactInput],
@@ -485,11 +546,45 @@ def _pinned_history_wire(raw: LLMMessageIR, wire: LLMMessageIR) -> PinnedHistory
 
 class _NativeRangeComposer:
     def __init__(self, compose: ComposeHistoryRanges, read: ReadCompactInput,
-                 conversation_ids: Callable[[object], tuple[str, ...]] | None, *, pinned_messages: bool) -> None:
+                 conversation_ids: Callable[[object], tuple[str, ...]] | None, *, pinned_messages: bool,
+                 warm_suffix: WarmSuffixPlanner | None = None) -> None:
         self.compose = compose
         self.read = read
         self.conversation_ids = conversation_ids
         self.supports_pinned_messages = pinned_messages
+        self._warm_suffix = warm_suffix
+
+    @property
+    def supports_warm_suffix(self) -> bool:
+        return callable(self._warm_suffix)
+
+    def plan_warm_suffix(self, batches: tuple[NativeHistoryBatch, ...], left: tuple[str, ...] | None,
+                         prefix: tuple[str, ...] | None, anchor: str,
+                         continuity_source: str) -> tuple[tuple[int, int, int], ...] | None:
+        if self._warm_suffix is None:
+            raise L1TurnProtocolError("native warm suffix planner unavailable")
+        receipt = self._warm_suffix((tuple(batch.handle for batch in batches), left, prefix, anchor, continuity_source))
+        if not isinstance(receipt, tuple) or len(receipt) != 2:
+            raise L1TurnProtocolError("invalid native warm suffix receipt")
+        code, ranges = receipt
+        if type(code) is not int or not isinstance(ranges, tuple):
+            raise L1TurnProtocolError("invalid native warm suffix receipt")
+        if code == 1 and not ranges:
+            return None
+        if code != 0:
+            raise L1TurnProtocolError("invalid native warm suffix input or receipt")
+        previous_batch, previous_end = -1, 0
+        for row in ranges:
+            if not isinstance(row, tuple) or len(row) != 3:
+                raise L1TurnProtocolError("invalid native warm suffix range")
+            ordinal, first, count = row
+            if (any(type(value) is not int for value in row)
+                    or not 0 <= ordinal < len(batches)
+                    or first < 0 or count <= 0 or first + count > len(batches[ordinal].message_ids)
+                    or ordinal < previous_batch or (ordinal == previous_batch and first < previous_end)):
+                raise L1TurnProtocolError("invalid native warm suffix range")
+            previous_batch, previous_end = ordinal, first + count
+        return ranges
 
     def __call__(self, ranges: tuple[NativeRangeInput, ...],
                  reader: Callable[[], tuple[LLMMessageIR, ...]]) -> NativeRightMessages:
@@ -552,6 +647,42 @@ def _read_diagnostic_right(read: Callable[[object], tuple[int, str, str]], pin: 
     return value
 
 
+def _archive_row(value: object) -> bool:
+    return (isinstance(value, dict) and isinstance(value.get("message_id"), str)
+            and isinstance(value.get("text"), str) and type(value.get("redacted")) is bool
+            and "timestamp" in value and "_preview_refs" not in value)
+
+
+def _read_frozen_archive(read: Callable[[object], tuple[int, str, str]], pin: object) -> list[dict[str, Any]]:
+    code, detail, payload = read(pin)
+    _check("read frozen dialogue archive", code, detail)
+    rows = json.loads(payload)
+    if not isinstance(rows, list) or not all(_archive_row(row) for row in rows):
+        raise L1TurnProtocolError("invalid native frozen dialogue archive")
+    return rows
+
+
+def _prepare_frozen_archive(
+    prepare: Callable[[object, tuple[str, str, str, str, str]], tuple[int, str, bool, str, object | None]],
+    pin: object, request: tuple[str, str, str, str, str],
+) -> tuple[dict[str, Any], object] | None:
+    code, diagnostic, legacy, encoded, prepared = prepare(pin, request)
+    _check("prepare frozen dialogue archive", code, diagnostic)
+    if type(legacy) is not bool:
+        raise L1TurnProtocolError("invalid native archive reference receipt")
+    if legacy:
+        if encoded or prepared is not None:
+            raise L1TurnProtocolError("legacy archive reference received conflicting native preparation")
+        return None
+    header = json.loads(encoded)
+    if (prepared is None or not isinstance(header, dict)
+            or (header.get("compact_op_id"), header.get("conversation_id"), header.get("source_stamp"), header.get("timezone")) != request[:4]
+            or not isinstance(header.get("ranges"), list)
+            or not all(isinstance(item, dict) and isinstance(item.get("path"), str) for item in header["ranges"])):
+        raise L1TurnProtocolError("invalid native archive reference receipt")
+    return header, prepared
+
+
 def _read_frozen_turn(read: Callable[[object, int], tuple[int, str, str]], pin: object, position: int) -> L1TurnIR:
     code, diagnostic, payload = read(pin, position)
     _check("read frozen turn", code, diagnostic)
@@ -571,14 +702,23 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False, diagnostic_right_reader: Callable[[object], tuple[int, str, str]] | None = None) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, conversation_stamps: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False, diagnostic_right_reader: Callable[[object], tuple[int, str, str]] | None = None, archive_checkpoint: bool = False, reset_recovery_reader: Callable[[object], tuple[int, str, int, tuple[tuple[str, int], ...], object, str]] | None = None, checkpoint_payload_reader: Callable[[object], bytes] | None = None, control_seed_reader: Callable[[object], tuple[int, str, str]] | None = None, control_projection_enabled: bool = False, require_passive_contract: bool = False, selection_identity_enabled: bool = False, selected_seed_enabled: bool = False, continuity_anchor_enabled: bool = False) -> None:
         self._native = constructor(0)
+        self._archive_checkpoint = archive_checkpoint
+        self._reset_recovery_reader = reset_recovery_reader
+        self._checkpoint_payload_reader = checkpoint_payload_reader
         self._diagnostic_right_reader = diagnostic_right_reader
         if initial_snapshot_references:
             self.capture_snapshot_references = self._capture_snapshot_references
         if compact_references:
             self.compact_references = _NativeCompactReferences(self._native)
         self._conversation_membership = conversation_membership
+        self.conversation_stamps_owned = conversation_stamps
+        if conversation_stamps:
+            failure = "native conversation stamp contract unavailable"
+            bind_native_factory(lambda: ((), self._native.stream_delta_owned), (), failure)
+            bind_native_factory(lambda: ((), self._native.stream_response_owned), (), failure)
+            bind_native_factory(lambda: ((), self._native.stream_assistant_owned), (), failure)
         if legacy_preamble:
             self.read_legacy_prefix = partial(_read_legacy_prefix, self._native)
         self._scoped_prompt = scoped_prompt
@@ -614,9 +754,30 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         self._compact_restriction = compact_restriction
         self._compact_install = compact_install
         self._selection = selection
+        self._continuity_anchor = (bind_native_factory(lambda: ((), self._native.prepare_continuity_anchor), (),
+                                                        "native continuity anchor operation unavailable")
+                                   if continuity_anchor_enabled else None)
+        self._selected_seed = (bind_native_factory(lambda: ((), self._native.project_selected_request_seed), (),
+                                                   "native selected seed operation unavailable")
+                               if selected_seed_enabled else None)
+        self._selection_identity = (bind_native_factory(lambda: ((), self._native.select_history_identity), (),
+                                                       "native history selection identity method unavailable")
+                                    if selection_identity_enabled else None)
         self._control_selection = control_selection
+        self._control_projection: Callable[[int, int, int], ControlProjectionWire] | None
+        try:
+            self._control_projection = self._native.control_projection
+        except AttributeError:
+            self._control_projection = None
+        self._control_seed_reader = control_seed_reader
+        self._control_projection_cache: tuple[int, CutPosition, NativeControlHistory] | None = None
         self._active_projection = active_projection
         self._scoped_projection = scoped_projection
+        if control_projection_enabled and not self.supports_native_control_projection:
+            raise L1TurnProtocolError("advertised native control projection contract is incomplete")
+        if require_passive_contract and not all(callable(method) for method in (
+                self._prepare_pinned_install, self._prefix_contains, self._project_request_seed, self._control_projection)):
+            raise RuntimeError("native passive history table methods unavailable")
         self._response_pin = response_pin
         self._delta_pin = delta_pin
         self._tool_reference_reader = tool_reference_reader
@@ -856,6 +1017,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             self._active_record_cache = None
             self._selected_cache = None
             self._selected_scoped_cache = None
+            self._control_projection_cache = None
             self._cached_preamble = None
 
         return NativeCompactMutation(TurnReservation(publish, abort), facts)
@@ -946,10 +1108,14 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         proof = NativeFrozenSpan(whole, intra, stamp, pin)
         read_refs = self._frozen_readers.refs
         compact_input = self._frozen_readers.compact_input
+        archive = self._frozen_readers.archive
+        archive_reference = self._frozen_readers.archive_reference
         return NativeFrozenSource(proof, summary, partial(_read_frozen_turn, self._frozen_readers.turn),
                                   partial(_read_compact_ids, self._frozen_readers.ids, "read frozen message identities"), replay, MappingProxyType(aliases),
                                   partial(_read_frozen_compact_refs, read_refs, pin) if read_refs is not None else None,
-                                  partial(_project_compact_input, compact_input, self._compact_id_reader, self._range_composer, pin) if compact_input else None)
+                                  partial(_project_compact_input, compact_input, self._compact_id_reader, self._range_composer, pin) if compact_input else None,
+                                  partial(_read_frozen_archive, archive, pin) if archive else None,
+                                  partial(_prepare_frozen_archive, archive_reference, pin) if archive_reference else None)
 
     def capture_diagnostic_right(self, whole: int, intra: int) -> NativeDiagnosticRight | None:
         if self._diagnostic_right_reader is None:
@@ -1020,12 +1186,83 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         return NativeHistoryBatch(table, token, ids, wire, NativeHistoryFacts(*facts,
             compact_scope_clean=self._compact_id_reader is not None), self._compact_id_reader, raw, self._range_composer)
 
+    @property
+    def supports_selected_seed(self) -> bool:
+        return self._selected_seed is not None and self._control_seed_reader is not None
+
+    def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
+                                      active: NativeHistoryBatch | None, tail_header: bool
+                                      ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
+        from pal.memory.continuity import standalone_continuity_id
+
+        project, read = self._selected_seed, self._control_seed_reader
+        if project is None or read is None:
+            return None
+        identity = settled.continuity_identity
+        if identity is None or identity[1] != source_id or settled.selected_seed_facts is None:
+            raise L1TurnProtocolError("selected continuity identity unavailable")
+        if active is not None and settled.batches and active.table_id != settled.batches[0].table_id:
+            raise L1TurnProtocolError("continuity projections belong to different tables")
+        receipt, raw = project((settled.selected_seed_facts, source_id, cut.turn_count,
+                                cut.intra_messages, active.handle if active is not None else None, tail_header))
+        code, detail, table, token, ids, wire, facts = receipt
+        if code == TableCode.UNSUPPORTED:
+            return None
+        _check("project selected request seed", code, detail)
+        if (not settled.batches or table != settled.batches[0].table_id or token != identity[2]
+                or wire is None or raw is None or ids != (standalone_continuity_id(source_id),)):
+            raise L1TurnProtocolError("invalid selected continuity projection receipt")
+        batch = NativeHistoryBatch(table, token, ids, wire, NativeHistoryFacts(*facts,
+            compact_scope_clean=self._compact_id_reader is not None), self._compact_id_reader, raw, self._range_composer)
+
+        def read_seed() -> LLMMessageIR:
+            status, detail, payload = read(raw)
+            _check("read detached request continuity", status, detail)
+            message = message_from_payload(json.loads(payload))
+            if message.message_id != batch.message_ids[0]:
+                raise L1TurnProtocolError("detached request seed identity changed")
+            return message
+
+        return batch, read_seed
+
+    def prepare_continuity_anchor(self, identity: tuple[str, str, int], visible: tuple[str, ...], *,
+                                  references: bool) -> NativeContinuityAnchor | None:
+        prepare = self._continuity_anchor
+        if prepare is None:
+            return None
+        value, anchor = prepare((*identity, visible, references))
+        code, detail, ticket, token, rollback, refs, canonical, count = value
+        _check("prepare continuity anchor", code, detail)
+        if not isinstance(anchor, str) or not anchor or type(token) is not int or token <= 0:
+            if ticket:
+                _check("abort invalid continuity anchor", *self._native.abort(ticket))
+            raise L1TurnProtocolError("invalid native continuity anchor receipt")
+        if not ticket:
+            if token != identity[2] or rollback is not None or refs is not None or canonical or count:
+                raise L1TurnProtocolError("invalid unchanged continuity anchor receipt")
+            return NativeContinuityAnchor(anchor, token, None)
+        if token == identity[2]:
+            _check("abort invalid continuity anchor", *self._native.abort(ticket))
+            raise L1TurnProtocolError("continuity anchor did not advance record token")
+        mutation = self._tool_mutation_receipt("publish continuity anchor", value, rollback=False, references=references)
+        return NativeContinuityAnchor(anchor, token, mutation)
+
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> NativeSettledHistory | None:
         if self._selection is None or (preserve_scoped and not self._scoped_projection):
             return None
         cached = self._selected_scoped_cache if preserve_scoped else self._selected_cache
         known = cached[1] if cached is not None and cached[0] == input_id else 0
-        receipt = (self._native.select_scoped_history(input_id, known) if preserve_scoped else self._native.select_history(input_id, known))
+        continuity_identity = None
+        identity = None
+        seed_facts = None
+        if self._selection_identity is not None:
+            observation = self._selection_identity(input_id, known, preserve_scoped)
+            if len(observation) == 3:
+                receipt, identity, seed_facts = observation
+            else:
+                receipt, identity = observation
+        else:
+            receipt = (self._native.select_scoped_history(input_id, known) if preserve_scoped else self._native.select_history(input_id, known))
         if len(receipt) not in (5, 6):
             raise L1TurnProtocolError("invalid native history selection receipt")
         code, diagnostic, token, unchanged, rows = receipt[:5]
@@ -1033,14 +1270,34 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         if code == TableCode.UNSUPPORTED:
             if preserve_scoped:
                 self._selected_scoped_cache = None
+                self._control_projection_cache = None
             else:
                 self._selected_cache = None
             return None  # explicit compatibility projection selected before request construction
         _check("select history", code, diagnostic)
+        if identity is not None:
+            continuity_identity = self._checked_summary_identity(identity)
+        elif self._selection_identity is not None:
+            raise L1TurnProtocolError("native history selection omitted summary identity")
+        if self.supports_selected_seed and not unchanged and seed_facts is None:
+            raise L1TurnProtocolError("native selection omitted detached seed facts")
         if unchanged:
             if cached is None or not known or token != known or rows or series_wire is not None:
                 raise L1TurnProtocolError("invalid warm native selection receipt")
-            return cached[2]
+            value = cached[2]
+            if self.supports_selected_seed and (value.selected_seed_facts is None or seed_facts is not None):
+                raise L1TurnProtocolError("invalid warm detached seed receipt")
+            if value.continuity_identity == continuity_identity:
+                return value
+            # Active record updates may change the seed without changing
+            # the frozen settled series. Preserve its pins, replace only
+            # the detached coherent observation.
+            value = replace(value, continuity_identity=continuity_identity)
+            if preserve_scoped:
+                self._selected_scoped_cache = (input_id, token, value)
+            else:
+                self._selected_cache = (input_id, token, value)
+            return value
         if not token:
             raise L1TurnProtocolError("native selection has no receipt identity")
         records = []
@@ -1065,7 +1322,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             handle, flags, count = series_wire
             series = NativeHistorySeries(tuple(record.batch for record in records), handle,
                 NativeHistoryFacts(*flags, compact_scope_clean=self._compact_id_reader is not None), count)
-        value = NativeSettledHistory(tuple(records), series, preserve_scoped)
+        value = NativeSettledHistory(tuple(records), series, preserve_scoped, continuity_identity, seed_facts)
         if preserve_scoped:
             self._selected_scoped_cache = (input_id, token, value)
         else:
@@ -1089,16 +1346,237 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             raise L1TurnProtocolError("invalid control selection facts")
         return selected, handoff, unbound_opaque
 
-    def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
-        code, diagnostic, table, keys, payload, raw_refs = self._native.checkpoint(prior)
-        _check("checkpoint", code, diagnostic)
-        # Only detached reference metadata crosses to the existing result
-        # snapshot owner. The changed turn bytes are opaque to Python.
+    @property
+    def supports_native_control_projection(self) -> bool:
+        return (self._control_selection and self._scoped_projection
+                and self._control_projection is not None and self._control_seed_reader is not None)
+
+    def select_native_control_projection(self, cut: CutPosition) -> NativeControlHistory | None:
+        if not self.supports_native_control_projection:
+            return None
+        selected = self.select_native_history("", preserve_scoped=True)
+        if selected is None:
+            self._control_projection_cache = None
+            return None
+        cached = self._selected_scoped_cache
+        if cached is None or cached[0] or cached[2] is not selected:
+            raise L1TurnProtocolError("native preserved control selection identity lost")
+        project = self._control_projection
+        reader = self._control_seed_reader
+        assert project is not None and reader is not None
+        response = project(cached[1], cut.turn_count, cut.intra_messages)
+        if len(response) not in (5, 6):
+            raise L1TurnProtocolError("invalid native control projection receipt")
+        code, diagnostic, handoff, unbound_opaque, seed = response[:5]
+        adjustment = response[5] if len(response) == 6 else None
+        if code == TableCode.UNSUPPORTED:
+            self._control_projection_cache = None
+            return None
+        _check("preserved control projection", code, diagnostic)
+        if type(handoff) is not bool or type(unbound_opaque) is not bool or (seed is not None and adjustment is not None):
+            raise L1TurnProtocolError("invalid preserved control evidence")
+        previous = self._control_projection_cache
+        if previous is not None and previous[:2] == (cached[1], cut):
+            return previous[2]
+
+        def remember(history: NativeControlHistory) -> NativeControlHistory:
+            self._control_projection_cache = (cached[1], cut, history)
+            return history
+
+        def read_detached(raw) -> LLMMessageIR:
+            status, detail, payload = reader(raw)
+            _check("read detached control continuity", status, detail)
+            return message_from_payload(json.loads(payload))
+
+        if adjustment is not None:
+            batch_index, offset, inserted, receipt, raw, series, summary, count = adjustment
+            code, detail, table, token, ids, wire, facts = receipt
+            _check("adjusted control batch", code, detail)
+            if (type(batch_index) is not int or not 0 <= batch_index < len(selected.batches)
+                    or type(offset) is not int or type(inserted) is not bool or selected.series is None
+                    or wire is None or raw is None or series is None):
+                raise L1TurnProtocolError("invalid native control adjustment")
+            old = selected.batches[batch_index]
+            within = offset - sum(len(item.message_ids) for item in selected.batches[:batch_index])
+            ids = tuple(ids)
+            if (table != old.table_id or token != old.record_token
+                    or not 0 <= within < len(ids) or count != selected.series.message_count + int(inserted)
+                    or (ids[:within] + ids[within + 1:] != old.message_ids if inserted else ids != old.message_ids)):
+                raise L1TurnProtocolError("native control adjustment extent changed")
+            identity = ids[within]
+            batch = NativeHistoryBatch(table, token, ids, wire, NativeHistoryFacts(*facts,
+                compact_scope_clean=self._compact_id_reader is not None),
+                self._compact_id_reader, compose_ranges=self._range_composer)
+            batches = (*selected.batches[:batch_index], batch, *selected.batches[batch_index + 1:])
+            sealed = NativeHistorySeries(batches, series, NativeHistoryFacts(*summary,
+                compact_scope_clean=self._compact_id_reader is not None), count)
+
+            def read_adjusted() -> tuple[LLMMessageIR, ...]:
+                message = read_detached(raw)
+                original = selected.projected_left()
+                if message.message_id != identity or not 0 <= offset <= len(original):
+                    raise L1TurnProtocolError("detached control adjustment identity changed")
+                if inserted:
+                    return (*original[:offset], message, *original[offset:])
+                if offset >= len(original) or original[offset].message_id != identity:
+                    raise L1TurnProtocolError("detached control anchor changed")
+                return (*original[:offset], message, *original[offset + 1:])
+
+            return remember(NativeControlHistory(batches, sealed, read_adjusted, handoff, unbound_opaque))
+
+        if seed is None:
+            return remember(NativeControlHistory(selected.batches, selected.series, selected.projected_left,
+                                                 handoff, unbound_opaque))
+        receipt, raw = seed
+        code, detail, table, token, ids, wire, facts = receipt
+        _check("control continuity projection", code, detail)
+        if (not selected.batches or table != selected.batches[0].table_id or not token
+                or wire is None or raw is None or len(ids) != 1):
+            raise L1TurnProtocolError("invalid native control seed receipt")
+        batch = NativeHistoryBatch(table, token, ids, wire, NativeHistoryFacts(*facts,
+            compact_scope_clean=self._compact_id_reader is not None),
+            self._compact_id_reader, raw, self._range_composer)
+
+        def read_left() -> tuple[LLMMessageIR, ...]:
+            message = read_detached(raw)
+            if message.message_id != batch.message_ids[0]:
+                raise L1TurnProtocolError("detached control seed identity changed")
+            return selected.projected_left(message)
+
+        return remember(NativeControlHistory((batch, *selected.batches), selected.series, read_left,
+                                             handoff, unbound_opaque))
+
+    def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]:
+        code, diagnostic, total, count = self._native.restored_cut_extent(position, include_boundary)
+        _check("restored cut extent", code, diagnostic)
+        return total, count
+
+    @staticmethod
+    def _cold_root_value(raw: Any) -> Any:
+        # Legacy identity coercion is value conversion only. The native
+        # candidate owner decides whether the root and saved extent are valid.
+        payload = thaw_json(raw)
+        if isinstance(payload, dict):
+            if "incarnation" in payload:
+                payload["incarnation"] = str(payload["incarnation"] or "").strip()
+            cut = payload.get("cut")
+            if isinstance(cut, dict) and "cut_id" in cut:
+                cut["cut_id"] = str(cut["cut_id"] or "").strip()
+            abandoned = payload.get("abandoned_run")
+            if isinstance(abandoned, dict) and "run_id" in abandoned:
+                abandoned["run_id"] = str(abandoned["run_id"] or "").strip()
+        return payload
+
+    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple:
+        # The explicitly separate cold compatibility reader still supplies
+        # just the requested saved prefix.
+        payload = self._cold_root_value(raw)
+        frozen = 0
+        if isinstance(payload, dict):
+            cut = payload.get("cut")
+            if isinstance(cut, dict):
+                whole, intra = cut.get("turn_count"), cut.get("intra_messages")
+                if type(whole) is int and type(intra) is int and whole >= 0 and intra >= 0:
+                    frozen = whole + bool(intra)
+        payloads = tuple(json.dumps(thaw_json(record), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                         for record in original[:frozen])
+        code, diagnostic, restored = self._native.prepare_restored_root(
+            payloads, json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+        if code in (TableCode.SCHEMA, TableCode.INVALID, TableCode.SYNTAX):
+            raise ValueError(diagnostic)
+        _check("prepare restored root", code, diagnostic)
+        if restored is None:
+            raise L1TurnProtocolError("native restore omitted its prepared owner stamp")
+        return restored
+
+    @staticmethod
+    def _checkpoint_refs(raw_refs: str) -> tuple[ResultSnapshotRef, ...]:
         references: dict[str, ResultSnapshotRef] = {}
         for item in json.loads(raw_refs):
             ref = ResultSnapshotRef.from_dict(item)
             references[ref.snapshot_id] = ref
-        return NativeHistoryCapture((table, keys), payload, tuple(references.values()))
+        return tuple(references.values())
+
+    @staticmethod
+    def _checkpoint_receipt(receipt: tuple[int, str, int, tuple[tuple[str, int], ...], object, str],
+                            reader: Callable[[object], bytes] | None) -> NativeHistoryCapture:
+        code, diagnostic, table, keys, payload, raw_refs = receipt
+        _check("checkpoint", code, diagnostic)
+        # Only detached reference metadata crosses to the existing result
+        # snapshot owner. The changed turn bytes are opaque to Python.
+        if payload is None or reader is None or isinstance(payload, bytes):
+            raise L1TurnProtocolError("native checkpoint omitted its payload pin")
+        return NativeHistoryCapture((table, keys), NativeCheckpointPayload(payload, reader), NativeTurnTable._checkpoint_refs(raw_refs))
+
+    def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
+        return self._checkpoint_receipt(self._native.checkpoint(prior), self._checkpoint_payload_reader)
+
+    @staticmethod
+    def _read_reset_recovery(reader: Callable[[object], tuple[int, str, int, tuple[tuple[str, int], ...], object, str]],
+                             payload_reader: Callable[[object], bytes] | None, pin: object) -> NativeHistoryCapture:
+        return NativeTurnTable._checkpoint_receipt(reader(pin), payload_reader)
+
+    def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture:
+        (status, detail, raw_refs, pin), (code, diagnostic, raw_legacy, prepared) = self._native.checkpoint_reset_archive(request)
+        _check("reset recovery capture", status, detail)
+        if pin is None or self._reset_recovery_reader is None:
+            raise L1TurnProtocolError("native reset recovery capture omitted its pin")
+        capture = NativeResetRecovery(self._checkpoint_refs(raw_refs),
+                                      partial(self._read_reset_recovery, self._reset_recovery_reader, self._checkpoint_payload_reader, pin))
+        legacy = None
+        if code == TableCode.OK:
+            if raw_legacy:
+                try:
+                    decoded = json.loads(raw_legacy)
+                except (ValueError, TypeError):
+                    decoded = None
+                if prepared is not None or not isinstance(decoded, list) or not all(_archive_row(row) for row in decoded):
+                    code, diagnostic = TableCode.INVALID, "invalid native reset archive legacy receipt"
+                else:
+                    legacy = decoded
+            elif prepared is None:
+                code, diagnostic = TableCode.INVALID, "native reset archive omitted preparation"
+        if code != TableCode.OK:
+            prepared, legacy = None, None
+        return NativeResetArchiveCapture(capture, NativeResetArchive(code, diagnostic, prepared, legacy), request[1])
+
+    def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> NativeArchiveCapture | None:
+        if not self._archive_checkpoint:
+            return None
+        receipt, (code, diagnostic, raw_rows, raw_ids, raw_index, projected, reused, cache_hit) = self._native.checkpoint_archive(prior, identities_only)
+        capture = self._checkpoint_receipt(receipt, self._checkpoint_payload_reader)
+        rows = None
+        compact_ids = None
+        identity_rows = None
+        if code == TableCode.OK:
+            try:
+                decoded = json.loads(raw_index if identities_only else raw_rows)
+            except (ValueError, TypeError):
+                decoded = None
+            valid = (isinstance(raw_ids, tuple) and all(isinstance(item, str) for item in raw_ids)
+                     and len(set(raw_ids)) == len(raw_ids) and isinstance(decoded, list)
+                     and type(projected) is int and type(reused) is int and projected >= 0 and reused >= 0
+                     and type(cache_hit) is bool and (not cache_hit or projected == 0))
+            if valid and identities_only:
+                valid = (raw_rows == "" and all(isinstance(row, list) and len(row) == 2
+                           and isinstance(row[0], str) for row in decoded)
+                         and len({row[0] for row in decoded}) == len(decoded)
+                         and projected + reused == len(capture.cursor[1]))
+            elif valid:
+                valid = raw_index == "" and projected == reused == 0 and not cache_hit and all(_archive_row(row) for row in decoded)
+            if not valid:
+                code, diagnostic = TableCode.INVALID, "invalid native archive checkpoint receipt"
+            else:
+                compact_ids = frozenset(raw_ids)
+                if identities_only:
+                    identity_rows = tuple((row[0], row[1]) for row in decoded)
+                else:
+                    rows = decoded
+        return NativeArchiveCapture(capture, NativeArchiveRows(code, diagnostic, rows, compact_ids,
+                                                               identity_rows, identities_only,
+                                                               projected if code == TableCode.OK else 0,
+                                                               reused if code == TableCode.OK else 0,
+                                                               cache_hit if code == TableCode.OK else False))
 
     def prefix_contains_turn(self, turn_id: str, cut: CutPosition) -> bool:
         if self._prefix_contains is None:
@@ -1200,6 +1678,56 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         code, diagnostic, payload = self._native.read_boundary(turn_id, token, count, prefix)
         _check("read boundary", code, diagnostic)
         return _decode(payload) if payload is not None else None
+
+    def summary_identity(self) -> tuple[str, str, int]:
+        return self._checked_summary_identity(self._native.summary_identity())
+
+    @staticmethod
+    def _checked_summary_identity(receipt: tuple[int, str, str, str, int]) -> tuple[str, str, int]:
+        code, diagnostic, turn, source, token = receipt
+        _check("summary identity", code, diagnostic)
+        if (bool(turn) != bool(token) or source and not turn):
+            raise L1TurnProtocolError("invalid native summary identity receipt")
+        return turn, source, token
+
+    @staticmethod
+    def _summary_view(row: SummaryPresentationRow) -> Continuity:
+        from pal.llm.ir import ReplayEnvelope, WireShape
+
+        code, diagnostic, source, rendered, standalone, metadata, anchor, replay = row
+        _check("summary presentation", code, diagnostic)
+        if not source.strip():
+            raise ValueError("message_id must be non-empty")
+        if not metadata or not anchor or (not replay and not standalone):
+            raise L1TurnProtocolError("incomplete native summary presentation")
+        payload = json.loads(metadata)
+        if not isinstance(payload, dict):
+            raise L1TurnProtocolError("invalid native summary metadata")
+        window = None
+        if replay:
+            raw = json.loads(replay)
+            if not isinstance(raw, dict):
+                raise L1TurnProtocolError("invalid native summary replay presentation")
+            replay_value = ReplayEnvelope(
+                wire_shape=WireShape(str(raw.get("wire_shape") or "")),
+                endpoint_id=str(raw.get("endpoint_id") or ""),
+                model_id=str(raw.get("model_id") or ""),
+                payload=dict(raw.get("payload") or {}),
+                source_payload=raw.get("source_payload"),
+            )
+            if "_pal_compaction" in replay_value.payload:
+                if rendered or standalone:
+                    raise L1TurnProtocolError("invalid native summary replay presentation")
+                window = replay_value
+        if window is None and not standalone:
+            raise L1TurnProtocolError("missing native text continuity presentation")
+        return Continuity.from_rendered(source, rendered, standalone, payload, json.loads(anchor), window)
+
+    def summary_presentation(self, identity: tuple[str, str, int]) -> Continuity:
+        view = self._summary_view(self._native.read_summary(*identity))
+        if view.source_id != identity[1]:
+            raise L1TurnProtocolError("native summary presentation reused a foreign identity")
+        return view
 
     def get(self, turn_id: str) -> L1TurnIR | None:
         code, diagnostic, token = self._native.lookup(turn_id)
@@ -1518,37 +2046,47 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         value = self._native.prepare_tool_rollback(publication.turn_id, publication.call_id, publication.rollback, references)
         return self._tool_mutation_receipt("prepare_tool_rollback", value, rollback=False, references=references)
 
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp and not self.conversation_stamps_owned:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         if not self._delta_pin:
             return False
-        code, diagnostic, token = self._native.stream_delta(turn_id, delta.source.message_id, delta.sequence, delta.pin.handle, timestamp)
+        stream = self._native.stream_delta_owned if owned_stamp else self._native.stream_delta
+        code, diagnostic, token = stream(turn_id, delta.source.message_id, delta.sequence, delta.pin.handle, timestamp)
         _check("stream_delta", code, diagnostic)
         self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native delta stream token")
         return True
 
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool:
+        if owned_stamp and not self.conversation_stamps_owned:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         pin = message.native_response_pin
         if not self._response_pin or pin is None:
             return False
-        code, diagnostic, token = self._native.stream_response(turn_id, pin.handle, provisional, timestamp)
+        stream = self._native.stream_response_owned if owned_stamp else self._native.stream_response
+        code, diagnostic, token = stream(turn_id, pin.handle, provisional, timestamp)
         _check("stream_response", code, diagnostic)
         self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native response stream token")
         return True
 
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None:
+        if owned_stamp and not self.conversation_stamps_owned:
+            raise L1TurnProtocolError("native conversation stamp owner not selected")
         payload = json.dumps(message_to_payload(message), separators=(",", ":"), allow_nan=False)
         if message_from_payload(json.loads(payload)) != message:
             raise L1TurnProtocolError("stream message is not a lossless canonical IR value")
-        code, diagnostic, token = self._native.stream_assistant(turn_id, payload)
+        stream = self._native.stream_assistant_owned if owned_stamp else self._native.stream_assistant
+        code, diagnostic, token = stream(turn_id, payload)
         _check("stream_assistant", code, diagnostic)
         self._active_record_cache = None
         if token <= 0:
             raise L1TurnProtocolError("invalid native stream token")
-        self._message_views[token] = message
+        if not owned_stamp:
+            self._message_views[token] = message
 
     def has_open_round(self, turn_id: str) -> bool:
         code, diagnostic, token = self._native.open_round(turn_id)
@@ -1571,6 +2109,52 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
                 return self._draft_message(token, draft[4])
         turn = self.get(turn_id)
         return next((m for m in turn.messages if m.message_id == message_id), None) if turn else None
+
+    def prepare_cold_records(self, original: list[Mapping[str, Any]], raw_root: Any = None) -> NativeColdRestore:
+        from pal.memory.persistence.journal_wire import _pack_native
+        # Durable values use the same bounded MessagePack representation as
+        # the journal. This facade no longer emits one JSON string per record.
+        def detached_container(value: Any) -> Any:
+            # Explicit compatibility values from in-memory snapshots may be
+            # frozen. Ordinary decoded checkpoint dictionaries never call
+            # this converter; do not walk or duplicate their contents.
+            if isinstance(value, (Mapping, set, frozenset)):
+                return thaw_json(value)
+            raise TypeError("invalid detached history value")
+
+        reply, stamp = self._native.prepare_cold_snapshot_packed(
+            _pack_native((original, self._cold_root_value(raw_root)), default=detached_container),
+            self._replay_repair_root)
+        return self._cold_receipt(reply, stamp, len(original), raw_root is not None)
+
+    def prepare_cold_recovery(self, history: NativeRecoveryHistory) -> NativeColdRestore:
+        reply, stamp = self._native.prepare_cold_recovery_packed(
+            history.records, self._replay_repair_root, history.history_root)
+        return self._cold_receipt(reply, stamp, history.count, bool(history.history_root))
+
+    def _cold_receipt(self, reply: ColdRecordReply,
+                      stamp: StampTuple | None, count: int, has_root: bool) -> NativeColdRestore:
+        code, diagnostic, ticket, tokens, conversation, summary_turn, summary_row = reply
+        if code in (TableCode.SCHEMA, TableCode.INVALID, TableCode.SYNTAX, TableCode.DUPLICATE):
+            raise ValueError(diagnostic)
+        _check("prepare cold history", code, diagnostic)
+        try:
+            if ticket <= 0 or len(tokens) != count or any(token <= 0 for token in tokens):
+                raise L1TurnProtocolError("invalid native cold history receipt")
+            if (stamp is not None) != has_root:
+                raise L1TurnProtocolError("native cold history stamp receipt is incomplete")
+            if len(set(conversation)) != len(conversation):
+                raise L1TurnProtocolError("invalid native conversation identity receipt")
+            if bool(summary_turn) != (summary_row is not None):
+                raise L1TurnProtocolError("incomplete native cold summary receipt")
+            summary = self._summary_view(summary_row) if summary_row is not None else None
+            return NativeColdRestore(TurnReservation(
+                lambda: _check("publish cold history", *self._native.publish(ticket)),
+                lambda: _check("abort cold history", *self._native.abort(ticket))),
+                frozenset(conversation), summary_turn, summary, stamp)
+        except BaseException:
+            _check("abort cold history", *self._native.abort(ticket))
+            raise
 
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation:
         code, diagnostic, ticket, tokens = self._native.prepare(
@@ -1599,6 +2183,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         def publish() -> None:
             _check("publish", *self._native.publish(ticket))
             self._active_record_cache = None
+            self._control_projection_cache = None
             if kind is TurnChange.REPLACE_ALL:
                 self._selected_cache = None
                 self._selected_scoped_cache = None
@@ -1606,15 +2191,17 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         return TurnReservation(publish, abort)
 
 
-def native_turn_table_factory(module: object) -> TurnTableFactory:
+def native_turn_table_factory(module: object, *, require_passive_contract: bool = False) -> TurnTableFactory:
     binding = cast(NativeTableModule, module)
-    try:
-        enabled = binding.HISTORY_PAYLOAD_ENABLED == 1 and binding.HISTORY_ROUND_ENABLED == 1
-        constructor = binding.HistoryTable
-    except AttributeError as exc:
-        raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
-    if enabled != 1 or not callable(constructor):
-        raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
+    constructor = bind_native_factory(
+        lambda: ((binding.HISTORY_PAYLOAD_ENABLED, binding.HISTORY_ROUND_ENABLED), binding.HistoryTable),
+        (1, 1), "native L1 pilot requires a payload-enabled native extension with round ownership")
+    require_native_version(lambda: binding.HISTORY_COLD_RECORD_ENABLED, 7, "native cold history record contract unavailable")
+    require_native_version(lambda: binding.HISTORY_ARCHIVE_CHECKPOINT_ENABLED, 7, "unsupported native archive checkpoint receipt version")
+    require_native_version(lambda: binding.HISTORY_FROZEN_ARCHIVE_ENABLED, 2, "unsupported native frozen archive receipt version")
+    require_native_version(lambda: binding.HISTORY_ARCHIVE_REFERENCE_ENABLED, 1, "native frozen archive preparation unavailable")
+    require_native_version(lambda: binding.HISTORY_RESET_ARCHIVE_ENABLED, 3, "native reset archive preparation unavailable")
+    require_native_version(lambda: binding.HISTORY_CHECKPOINT_PIN_ENABLED, 1, "native checkpoint payload pin unavailable")
     try:
         projection_facts = binding.HISTORY_PROJECTION_FACTS_ENABLED == 1
     except AttributeError:
@@ -1665,6 +2252,18 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         selection_enabled = False
     selection = (binding.read_selected_turn, binding.read_selected_message) if selection_enabled else None
+    try:
+        selection_identity_enabled = binding.HISTORY_SELECTION_IDENTITY_ENABLED in (1, 2)
+    except AttributeError:
+        selection_identity_enabled = False
+    try:
+        selected_seed_enabled = binding.HISTORY_SELECTED_SEED_ENABLED == 1 and binding.HISTORY_SELECTION_IDENTITY_ENABLED == 2
+    except AttributeError:
+        selected_seed_enabled = False
+    try:
+        continuity_anchor_enabled = binding.HISTORY_CONTINUITY_ANCHOR_ENABLED == 1
+    except AttributeError:
+        continuity_anchor_enabled = False
     try:
         control_selection = binding.HISTORY_CONTROL_SELECTION_ENABLED == 1
     except AttributeError:
@@ -1757,8 +2356,12 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         pinned_ranges = False
     try:
+        warm_suffix = binding.plan_warm_suffix if binding.HISTORY_WARM_SUFFIX_ENABLED == 2 else None
+    except AttributeError:
+        warm_suffix = None
+    try:
         range_composer = (_NativeRangeComposer(binding.compose_history_ranges, binding.read_compact_input, compact_id_reader,
-                                               pinned_messages=pinned_ranges)
+                                               pinned_messages=pinned_ranges, warm_suffix=warm_suffix)
                           if binding.HISTORY_RANGE_COMPOSITION_ENABLED == 1 else None)
     except AttributeError:
         range_composer = None
@@ -1783,9 +2386,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         prefix_pins = binding.HISTORY_COMPACT_PREFIX_ENABLED == 1
     except AttributeError:
         prefix_pins = False
+    archive_reader = binding.read_frozen_archive
     frozen_readers = FrozenSourceReaders(binding.read_frozen_turn, binding.read_frozen_ids,
                       binding.read_frozen_compact_refs if has_compact_refs else None, compact_input,
-                      binding.insert_compact_seed if has_successor else None, insert_pinned, prefix_pins) if has_frozen_source else None
+                      binding.insert_compact_seed if has_successor else None, insert_pinned, prefix_pins, archive_reader, binding.prepare_frozen_archive) if has_frozen_source else None
     try:
         diagnostic_reader = binding.read_diagnostic_right if binding.HISTORY_DIAGNOSTIC_RIGHT_ENABLED == 1 else None
     except AttributeError:
@@ -1814,5 +2418,51 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         preamble_batch = binding.HISTORY_PREAMBLE_BATCH_ENABLED == 1
     except AttributeError:
         preamble_batch = False
-    return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader)
+    # Freeze free readers and optional declarations now, not when a later
+    # detached restore or borrowed history creates another table.
+    try:
+        conversation_stamps = binding.HISTORY_CONVERSATION_STAMPS_ENABLED == 1
+    except AttributeError:
+        conversation_stamps = False
+    try:
+        control_projection_enabled = binding.HISTORY_CONTROL_PROJECTION_ENABLED == 1
+    except AttributeError:
+        control_projection_enabled = False
+    try:
+        control_seed_reader = binding.read_control_seed
+    except AttributeError:
+        control_seed_reader = None
+    tool_reference_reader = binding.read_tool_references if tool_mutation else None
+    reset_recovery_reader = bind_native_factory(lambda: ((), binding.read_reset_recovery), (),
+                                                "native reset recovery reader unavailable")
+    checkpoint_payload_reader = bind_native_factory(lambda: ((), binding.read_checkpoint_payload), (),
+                                                     "native checkpoint payload reader unavailable")
+    if require_passive_contract:
+        # These are actual ordinary-history, retained projection and
+        # persistence capabilities, not a provider request whitelist.
+        facts = (("conversation_stamps", conversation_stamps),
+                 ("preamble", preamble and preamble_batch),
+                 ("projection_facts", projection_facts and callable(metadata_reader)),
+                 ("context_facts", context_facts),
+                 ("selection", selection is not None and all(callable(read) for read in selection)),
+                 ("selection_identity", selection_identity_enabled),
+                 ("selected_seed", selected_seed_enabled and selection_identity_enabled and callable(control_seed_reader)),
+                 ("continuity_anchor", continuity_anchor_enabled),
+                 ("control_projection", control_projection_enabled and control_selection and scoped_projection
+                  and callable(control_seed_reader)),
+                 ("active_projection", active_projection and active_record),
+                 ("checkpoint_archive", frozen_readers is not None and all(callable(reader) for reader in (
+                     frozen_readers.turn, frozen_readers.ids, frozen_readers.archive, frozen_readers.archive_reference))),
+                 ("range_composition", range_composer is not None and pinned_ranges and
+                  callable(range_composer.compose) and callable(range_composer.read)),
+                 ("warm_suffix", range_composer is not None and range_composer.supports_warm_suffix),
+                 ("compact_input", compact_input is not None and all(callable(reader) for reader in compact_input)
+                  and callable(compact_id_reader)),
+                 ("compact_source", callable(complete_source) and has_frozen_source),
+                 ("compact_install", compact_install and compact_restriction and prefix_pins and callable(insert_pinned)),
+                 ("diagnostic_right", callable(diagnostic_reader)))
+        missing = tuple(name for name, available in facts if not available)
+        if missing:
+            raise RuntimeError("native passive history contract unavailable: " + ", ".join(missing))
+    return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, conversation_stamps=conversation_stamps, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
+                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=tool_reference_reader, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=True, reset_recovery_reader=reset_recovery_reader, checkpoint_payload_reader=checkpoint_payload_reader, control_seed_reader=control_seed_reader, control_projection_enabled=control_projection_enabled, require_passive_contract=require_passive_contract, selection_identity_enabled=selection_identity_enabled, selected_seed_enabled=selected_seed_enabled, continuity_anchor_enabled=continuity_anchor_enabled)

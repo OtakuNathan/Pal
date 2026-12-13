@@ -8,6 +8,57 @@ from pal.execution.file_registry import FileRegistry, FileRegistryError
 from pal.execution.session_state import FileDeliveryManifest
 
 
+def test_backend_factory_retires_replaced_and_rejected_candidates(tmp_path):
+    from pal.execution.session_state import InMemoryLogicalExecutionState
+    created = []
+    class Backend(InMemoryLogicalExecutionState):
+        closed = False
+        def __init__(self):
+            super().__init__()
+            created.append(self)
+        def close(self):
+            self.closed = True
+            super().close()
+    registry = FileRegistry(backend_factory=Backend)
+    registry.sync('scope', 0, {})
+    assert len(created) == 2 and created[0].closed and not created[1].closed
+    path = tmp_path / 'source.txt'
+    path.write_text('visible\n')
+    result = registry.execute('scope', 0, 'read', 'read', {'file_path': str(path)})
+    with pytest.raises(FileRegistryError):
+        registry.sync('scope', 1, {'forged': {'operation_id': 'missing', 'manifest': result['context_delivery']}})
+    assert created[-1].closed and not created[1].closed
+    assert registry.scopes['scope'].revision == 0
+    registry.sync('scope', 1, {'result': {'operation_id': 'read', 'manifest': result['context_delivery']}})
+    assert created[1].closed and not created[-1].closed
+    registry.close()
+    assert not registry.scopes and all(value.closed for value in created)
+    with pytest.raises(FileRegistryError):
+        registry.sync('new-scope', 0, {})
+
+
+def test_close_retains_failed_backend_for_explicit_cleanup():
+    from pal.execution.session_state import InMemoryLogicalExecutionState
+    class Backend(InMemoryLogicalExecutionState):
+        refuse = False
+        def close(self):
+            if self.refuse:
+                raise RuntimeError('retirement unconfirmed')
+            super().close()
+    registry = FileRegistry(backend_factory=Backend)
+    registry.sync('scope', 0, {})
+    backend = registry.scopes['scope'].backend
+    backend.refuse = True
+    with pytest.raises(RuntimeError, match='retirement unconfirmed'):
+        registry.close()
+    assert registry.scopes['scope'].backend is backend
+    with pytest.raises(FileRegistryError):
+        registry.sync('scope', 1, {})
+    backend.refuse = False
+    registry.close()
+    assert not registry.scopes
+
+
 @pytest.mark.skipif(os.name == 'nt', reason='Directory fsync is not available on Windows')
 def test_post_commit_failure_delivers_applied_and_failed_edit_receipts(tmp_path, monkeypatch):
     import stat
@@ -25,10 +76,18 @@ def test_post_commit_failure_delivers_applied_and_failed_edit_receipts(tmp_path,
             raise OSError('directory durability failed')
         return fsync(fd)
     monkeypatch.setattr(file_state.os, 'fsync', fail_directory_sync)
-    result = registry.execute('scope', 1, 'edit', 'edit', {'file_path': str(path), 'edits': [
-        {'old_string': 'first', 'new_string': 'changed'},
-        {'old_string': 'missing', 'new_string': 'unused'},
-    ]})
+    # Exercise the protected host commit-port contract. Native backends must
+    # preserve that port; their actual fsync failures have standalone native
+    # fault injection instead of relying on this Python syscall patch.
+    token = file_state.file_commit_port.set(lambda target, **values:
+        file_state._atomic_compare_and_swap_locked(target, **values, create_parents=False))
+    try:
+        result = registry.execute('scope', 1, 'edit', 'edit', {'file_path': str(path), 'edits': [
+            {'old_string': 'first', 'new_string': 'changed'},
+            {'old_string': 'missing', 'new_string': 'unused'},
+        ]})
+    finally:
+        file_state.file_commit_port.reset(token)
     assert result['status'] == 'error'
     assert path.read_text() == 'changed\nsecond\n'
     assert result['effect_receipt']['outcome'] == 'applied'
@@ -79,7 +138,8 @@ def test_pending_ack_partial_visibility_and_terminal_retirement(tmp_path):
     with pytest.raises(FileRegistryError):
         registry.sync('scope', 3, live)
     assert registry.execute('scope', 2, 'retired', 'edit', edit)['status'] != 'ok'
-    assert not registry.scopes['scope'].staged
+    with pytest.raises(FileRegistryError):
+        registry.sync('scope', 3, {}, pending=['read'])
     assert path.read_text() == 'first\nsecond\nthird\n'
 
 
@@ -156,7 +216,7 @@ def test_request_projection_suspends_grants_without_retiring_results(tmp_path):
 
 def test_local_file_tools_use_the_current_request_projection(tmp_path):
     from types import SimpleNamespace
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     from pal.shared.tool_protocol import new_tool_call
     path = tmp_path / 'source.txt'

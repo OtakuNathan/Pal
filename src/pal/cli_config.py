@@ -8,24 +8,10 @@ from pathlib import Path
 import sys
 from typing import Iterator
 
-from pal.cli_paths import default_runtime_root, RUNTIME_ROOT_HELP
+from pal.cli_arguments import add_config_options as add_config_options, positive_timeout as positive_timeout
 from pal.foundation.persistence import PalV2Database, database_proxy
 from pal.foundation.sidecar import SidecarRpcError
 from pal.packages.process import PackageError, runtime_lease
-
-
-def add_config_options(parser: argparse.ArgumentParser, *, online: bool = False) -> None:
-    parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
-    parser.add_argument("--json", action="store_true", help="Emit a machine-readable result")
-    if online:
-        parser.add_argument("--timeout-seconds", type=positive_timeout, default=30.0)
-
-
-def positive_timeout(value: str) -> float:
-    parsed = float(value)
-    if not 0 < parsed < float("inf"):
-        raise argparse.ArgumentTypeError("timeout must be positive and finite")
-    return parsed
 
 
 def read_object(*, path: Path | None = None, stdin: bool = False) -> dict:

@@ -187,9 +187,6 @@ class FakePorts:
             raise RuntimeError("settlement failed")
         return self.memory
 
-    def cancel_generation(self, generation):
-        pass
-
 
 class FakeGates:
     def __init__(self, allow=True):
@@ -302,6 +299,36 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(empty["kind"], "schema")
         self.assertIn("history", writer.lanes())
 
+    def test_observations_only_link_predecessors_with_the_same_lease(self):
+        for owner, epoch in (("turn:1", 1), ("turn:2", 1), ("turn:1", 2), (None, None)):
+            with self.subTest(owner=owner, epoch=epoch):
+                session, _, writer, _ = make_session({"provider_frames": [
+                    {"incarnation": 1, "request": i, "frame": 1, "payload": {}, "last": True}
+                    for i in (1, 2)
+                ]})
+                session.observe_resident(json.dumps(["turn:1", 1, None, "reserved", None, None, "chat"]))
+                call(session, "open", "turn:1", 1, 1, "msg:1", "hello", "binding:1")
+                call(session, "generate", "turn:1", 1, 2, 1)
+                first = (1, "resident", 1)
+                self.assertEqual(writer.records[1][1][-1], (first,))
+                self.assertEqual(writer.records[2][1][-1], (first,))
+                if owner is None:
+                    for i in (1, 2):
+                        session.observe_resident(json.dumps([None, None, None, "queued_user", None, None, str(i)]))
+                        self.assertEqual(writer.records[-1][1][-1], ())
+                    continue
+                session.observe_resident(json.dumps([owner, epoch, 1, "point_saved", None, None, "saved"]))
+                same = (owner, epoch) == ("turn:1", 1)
+                self.assertEqual(writer.records[-1][1][-1], (first,) if same else ())
+                session._history(owner, epoch, "round")
+                call(session, "generate", owner, epoch, 3, 2)
+                for n, lane, ordinal in ((4, "history", 2), (5, "provider", 3)):
+                    self.assertEqual(writer.records[n][0], lane)
+                    expected = [(1, "resident", 4)]
+                    if same:
+                        expected.append((1, lane, ordinal))
+                    self.assertCountEqual(writer.records[n][1][-1], expected)
+
     def test_generate_requires_fixture_frames_and_records_provider_evidence(self):
         streams = {
             "provider_frames": [
@@ -316,6 +343,50 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(len(provider), 1)
         payload = provider[0][1]
         self.assertEqual(len(payload), 7)  # subject, body, prefix, tools, replay, route, causes
+
+    def test_cancel_only_discards_the_matching_unaccepted_draft(self):
+        session, ports, _, _ = make_session({"provider_frames": [
+            {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+        ]})
+        with patch.object(ports, "abandon") as abandon:
+            draft = call(session, "generate", "turn:1", 1, 1, 1)["draft"]
+            session.cancel_generation(2)
+            abandon.assert_not_called()
+            session.cancel_generation(1)
+            session.cancel_generation(1)
+            abandon.assert_called_once_with(draft)
+            self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, draft)["kind"], "cancelled")
+
+    def test_missing_evidence_after_generate_preserves_submission(self):
+        session, ports, _, _ = make_session({"provider_frames": [
+            {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+        ]})
+        with patch.object(ports, "generate", return_value={"handle": "2"}), patch.object(ports, "abandon") as abandon:
+            fault = call(session, "generate", "turn:1", 1, 1, 1)
+            abandon.assert_called_once_with("2")
+        self.assertEqual((fault["kind"], fault["extent"]), ("schema", "applied"))
+        self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, "2")["kind"], "stale")
+
+    def test_failed_draft_disposal_is_visible_and_fences_accept(self):
+        session, ports, _, _ = make_session({"provider_frames": [
+            {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+        ]})
+        draft = call(session, "generate", "turn:1", 1, 1, 1)["draft"]
+        with patch.object(ports, "abandon", side_effect=RuntimeError("cleanup failed")):
+            with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+                session.cancel_generation(1)
+        self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, draft)["kind"], "cancelled")
+
+    def test_accept_requires_draft_and_preserves_crossed_boundary(self):
+        session, ports, _, _ = make_session()
+        session._register("3", 1, "terminal")
+        with patch.object(ports, "accept") as accept:
+            self.assertEqual(call(session, "accept", "turn:1", 1, 2, 1, "3")["kind"], "stale")
+            accept.assert_not_called()
+        session._register("4", 1, "draft")
+        ports.accepted = {"kind": "batch", "calls": []}
+        fault = call(session, "accept", "turn:1", 1, 2, 1, "4")
+        self.assertEqual((fault["kind"], fault["extent"]), ("schema", "applied"))
 
     def test_provider_frame_ordinal_must_match_the_actual_send(self):
         streams = {
@@ -370,6 +441,35 @@ class FlowTest(unittest.TestCase):
         self.assertFalse(result["tool_ok"])
         self.assertEqual(ports.results, [("call:1", False)])
         self.assertIn("tool", writer.lanes())
+
+    def test_reply_and_close_causes_span_rounds_only_within_the_same_turn_and_generation(self):
+        for turn, generation in (("turn:1", 1), ("turn:2", 1), ("turn:1", 2), ("turn:2", 2)):
+            with self.subTest(turn=turn, generation=generation):
+                session, ports, writer, _ = make_session({
+                    "provider_frames": [
+                        {"incarnation": 1, "request": 1, "frame": 1, "payload": {}, "last": True}
+                    ],
+                    "tool_responses": [
+                        {"incarnation": 1, "call_id": "call:1", "outcome": "return", "value": {}}
+                    ],
+                })
+                ports.accepted = {"kind": "batch", "handle": "100", "calls": ["call:1"], "mid_text": None}
+                drafted = call(session, "generate", "turn:1", 1, 1, 1)
+                call(session, "accept", "turn:1", 1, 2, 1, drafted["draft"])
+                issued = call(session, "invoke", "turn:1", 1, 3, 1, "100", "call:1")
+                self.assertTrue(issued["tool_ok"])
+                session.observe_resident(json.dumps(["turn:1", 1, 1, "result_recorded", "invoke", 3, ["call:1", True]]))
+                session._register("300", generation)
+                self.assertEqual(call(session, "reply", turn, generation, 4, 2, "300", "terminal")["status"], "ok")
+                call(session, "close_turn", turn, generation, 5, "completed", "done")
+                causes = {lane: payload[-1] for lane, payload in writer.records}
+                same = (turn, generation) == ("turn:1", 1)
+                self.assertEqual(causes["outbox"], ((1, "provider", 1), (1, "tool", 3)) if same else ())
+                self.assertEqual(causes["delivery"], ((1, "outbox", 5),))
+                expected = {(1, "outbox", 5), (1, "delivery", 6)}
+                if same:
+                    expected.update({(1, "resident", 4), (1, "tool", 3)})
+                self.assertCountEqual(causes["closure"], expected)
 
     def test_revoked_capability_never_runs_the_body(self):
         streams = {

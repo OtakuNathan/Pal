@@ -4,7 +4,8 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 
-from pal.cli_config import add_config_options, configuration_target, emit_error, emit_result, open_config_database, require_runtime, request_owner
+from pal.cli_arguments import configure_native_configuration_arguments
+from pal.cli_config import configuration_target, emit_error, emit_result, open_config_database, require_runtime, request_owner
 from pal.control.configuration import configuration_endpoint
 from pal.foundation.sidecar import SidecarRpcClient
 from pal.identity.models import PalPersonaModel, UserPreferencesModel
@@ -15,7 +16,7 @@ from pal.identity.service import IdentityService
 def configure_identity_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="identity_command", required=True)
     for name in ("show", "refresh"):
-        add_config_options(commands.add_parser(name), online=True)
+        configure_native_configuration_arguments(commands.add_parser(name), ("identity", name))
 
 
 async def run_identity_cli_async(args: argparse.Namespace) -> int:

@@ -114,7 +114,7 @@ def test_builtin_and_provider_cannot_be_uninstalled(tmp_path):
 
 def test_live_uninstall_suspends_dependents_and_restores_preferences(tmp_path):
     import sys
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.foundation.persistence import PalV2Database
     from pal.plugins.host import PluginHost
     from pal.plugins.models import PluginBundleModel
@@ -161,7 +161,7 @@ def test_live_uninstall_suspends_dependents_and_restores_preferences(tmp_path):
 
 
 def test_builtin_disable_survives_host_restart(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.plugins.host import PluginHost
     from tests.test_plugin_raii import _write_plugin
     builtin = tmp_path / 'builtin'
@@ -176,7 +176,7 @@ def test_builtin_disable_survives_host_restart(tmp_path):
 
 def test_task_cleanup_is_not_complete_until_cancelled_task_exits():
     import asyncio
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.plugins.lifecycle import PluginScope
     async def check():
         scope = PluginScope(build_core().context, 'demo')
@@ -193,7 +193,7 @@ def test_task_cleanup_is_not_complete_until_cancelled_task_exits():
 
 def test_package_worker_joins_task_finally_before_removing_resources():
     import asyncio
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.plugins.lifecycle import PluginScope
     async def check():
         finished = []
@@ -248,7 +248,7 @@ def test_purge_only_removes_unreferenced_private_environment(tmp_path, reference
 
 
 def test_bad_removal_record_does_not_abort_unrelated_plugin_discovery(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.foundation.persistence import PalV2Database
     from pal.plugins.host import PluginHost
     from pal.plugins.models import PluginBundleModel

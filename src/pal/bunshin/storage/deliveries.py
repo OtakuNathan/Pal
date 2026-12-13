@@ -133,6 +133,25 @@ class DeliveriesStore:
             ).fetchall()
         return tuple(_delivery_outbox_row(row) for row in rows)
 
+    def delivered_card(self, delivery_id: str, binding_version: int) -> dict[str, Any] | None:
+        """Only a confirmed delivery on the same binding may receive a response."""
+        self.database.ensure_schema()
+        with self.database.read_connection() as connection:
+            row = connection.execute(
+                f"""
+                SELECT d.*, b.current_binding_json, b.binding_version
+                FROM bunshin_delivery_outbox AS d
+                JOIN bunshin_task_delivery_bindings AS b ON b.task_id = d.task_id
+                JOIN bunshin_aggregate_snapshots AS workflow
+                  ON workflow.aggregate_type = 'workflow' AND workflow.aggregate_id = d.workflow_id
+                WHERE d.delivery_id = ? AND b.binding_version = ? AND d.status = 'delivered'
+                  AND workflow.state NOT IN ('CANCEL_REQUESTED','CANCELLED','RESTARTING','COMPLETED','REJECTED')
+                  AND {_ACTIONABLE_DELIVERY}
+                """,
+                (delivery_id, binding_version),
+            ).fetchone()
+        return _delivery_outbox_row(row) if row else None
+
     def may_send_interaction_delivery(self, event: Mapping[str, Any]) -> bool:
         delivery_id = str(event.get("delivery_id") or "")
         if not delivery_id or event.get("event_kind") not in {"approval_requested", "clarification_requested"}:
@@ -156,7 +175,14 @@ class DeliveriesStore:
                 """,
                 (utc_now(), str(delivery_id or "").strip()),
             )
-        return cursor.rowcount == 1
+            if cursor.rowcount == 1:
+                return True
+            # A lost reply may be retried. Only the same durable outcome
+            # confirms the receipt. A missing or conflicting row cannot.
+            return connection.execute(
+                "SELECT 1 FROM bunshin_delivery_outbox WHERE delivery_id=? AND status='delivered'",
+                (str(delivery_id or "").strip(),),
+            ).fetchone() is not None
 
     def suppress_task_delivery(self, delivery_id: str) -> bool:
         """Retire a legacy control-free terminal notice without claiming a send."""
@@ -233,7 +259,14 @@ class DeliveriesStore:
                 "UPDATE bunshin_delivery_outbox SET status='uncertain', last_error=?, updated_at=? WHERE delivery_id=? AND status='pending'",
                 ("external channel acceptance is unknown", utc_now(), delivery_id),
             )
-        return cursor.rowcount == 1
+            if cursor.rowcount == 1:
+                return True
+            # A lost reply may be retried. Only the same durable outcome
+            # confirms the receipt. A missing or conflicting row cannot.
+            return connection.execute(
+                "SELECT 1 FROM bunshin_delivery_outbox WHERE delivery_id=? AND status='uncertain'",
+                (str(delivery_id or "").strip(),),
+            ).fetchone() is not None
 
     def defer_task_delivery(self, delivery_id: str, *, error: str = "") -> bool:
         self.database.ensure_schema()

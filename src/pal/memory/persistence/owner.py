@@ -10,12 +10,17 @@ import traceback
 from typing import Any, Callable
 from uuid import uuid4
 
-from pal.memory.persistence.conversation import ConversationHistoryReference, ConversationTextJournal, records_from_memory_payload
+from pal.memory.persistence.conversation import ConversationHistoryReference, NativeConversationHistoryReference, ConversationTextJournal, records_from_memory_payload, finalize_native_archive_rows
 from pal.memory.persistence.archive import HistoryArchiveStore
+from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
+from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
+from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStreamPort
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
-from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent
-from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort
+from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent, materialize_reset_recovery, interrupt_active_resident_turns
+from pal.memory.persistence.contracts import NativeRecoveryWire, NativeRecoveryHistory
+from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort, NativeArchiveRows, NativeCheckpointShell
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.contracts import MEMORY
@@ -41,7 +46,11 @@ class ResidentHistory:
                  coordinator: RuntimeSnapshotCoordinatorPort, spec_hash: Callable[[], str],
                  timezone_name: str = "UTC", journal_store: ResidentJournalPort | None = None,
                  native_history_store: NativeResidentJournalPort | None = None,
-                 native_async_store: AsyncResidentJournalPort | None = None):
+                 native_async_store: AsyncResidentJournalPort | None = None,
+                 reply_stream: ReplyStreamPort | None = None,
+                 archive_planner: NativeArchivePlanner | None = None,
+                 archive_range_writer: NativeArchiveBatchWriter | None = None,
+                 archive_outbox: NativeArchiveOutbox | None = None):
         self.root = root
         self.context = context
         self.diagnostics = diagnostics
@@ -54,8 +63,11 @@ class ResidentHistory:
         if native_async_store is not None and self.store is not native_async_store:
             raise ValueError("native async transport must share the selected journal owner")
         self.native_async_store = native_async_store
+        if native_async_store is not None and archive_outbox is not None and not native_async_store.archive_lane_enabled:
+            raise RuntimeError("native persistence requires the archive storage lane contract")
+        self._archive_lane = native_async_store if archive_outbox is not None else None
         self.text_store = ConversationTextJournal(root, timezone_name)
-        self.archives = HistoryArchiveStore(root, self.text_store)
+        self.archives = HistoryArchiveStore(root, self.text_store, planner=archive_planner, range_writer=archive_range_writer, outbox=archive_outbox)
         self.archive_error = ""
         self.lock = asyncio.Lock()
         self._writer_loop: asyncio.AbstractEventLoop | None = None
@@ -67,7 +79,7 @@ class ResidentHistory:
         self.last_save_ms = 0.0
         self.total_write_bytes = 0
         self._durable_owner = self.context.execution_runtime.result_snapshots.new_owner()
-        self._streams: dict[str, dict] = {}
+        self._streams: ReplyStreamPort = reply_stream if reply_stream is not None else PortableReplyStream()
         self._notice_sent = False
 
     def restore_failure(self, error: Exception) -> None:
@@ -87,28 +99,27 @@ class ResidentHistory:
 
     def record_stream(self, turn_id: str, kind: str, text: str) -> None:
         if kind == "text_delta" and text:
-            stream = self._streams.setdefault(turn_id, {"text": "", "timestamp": datetime.now(timezone.utc).isoformat()})
-            stream["text"] += text
+            self._streams.append((turn_id, text, datetime.now(timezone.utc).isoformat()))
         elif kind == "done":
-            stream = self._streams.pop(turn_id, None)
-            body = text or (stream["text"] if stream else "")
+            body, timestamp = self._streams.take((turn_id, text, datetime.now(timezone.utc).isoformat()))
             if body:
                 self.context.require_port(MEMORY).record_conversation_reply(
-                    turn_id, body, timestamp=stream["timestamp"] if stream else datetime.now(timezone.utc).isoformat())
+                    turn_id, body, timestamp=timestamp)
 
     def finish_partial_stream(self, turn_id: str) -> None:
-        stream = self._streams.pop(turn_id, None)
-        if stream and stream["text"]:
+        body, timestamp = self._streams.take((turn_id, "", ""))
+        if body:
             self.context.require_port(MEMORY).record_conversation_reply(
-                turn_id, stream["text"], timestamp=stream["timestamp"], partial=True)
+                turn_id, body, timestamp=timestamp, partial=True)
 
     def _spec(self) -> str:
         return self.spec_hash()
 
     def _capture_identity(self, reason: str) -> RuntimeSnapshotIdentity:
         # Assign the resident incarnation before serializing even when no
-        # provider request has attached the lazy history owner yet.
-        self.context.require_port(MEMORY).history_root.owner_state()
+        # provider request has attached the lazy history owner yet. The
+        # snapshot capture itself reads and validates the owner stamp.
+        _ = self.context.require_port(MEMORY).history_root
         return RuntimeSnapshotIdentity(
             logical_coroutine_id=RESIDENT_LOGICAL_COROUTINE_ID,
             workflow_id=RESIDENT_LOGICAL_COROUTINE_ID, stage_key=f"resident_{reason}",
@@ -119,8 +130,16 @@ class ResidentHistory:
     async def _capture(self, reason: str) -> dict:
         return await self.coordinator.snapshot(self._capture_identity(reason))
 
+    async def _capture_archive(self, reason: str) -> tuple[dict, NativeArchiveRows | None]:
+        return await self.coordinator.snapshot_archive(self._capture_identity(reason))
+
     def protect(self, snapshot: dict, *, conservative: bool = False, restoring: bool = False) -> None:
         self._protect_references(snapshot_references(snapshot), conservative=conservative, restoring=restoring)
+
+    def protect_detached_recovery(self, history: NativeRecoveryHistory) -> None:
+        # Keep the existing store's recovery/validation authority. These
+        # facts describe retention of explicit persisted references only.
+        self._protect_references(history.references, restoring=True)
 
     def _protect_references(self, refs: tuple[ResultSnapshotRef, ...], *, conservative: bool = False, restoring: bool = False) -> None:
         references = {reference.snapshot_id: reference for reference in refs}
@@ -167,6 +186,21 @@ class ResidentHistory:
             return await self.native_async_store.read_async()
         return await asyncio.to_thread(self.store.read)
 
+    async def read_native_recovery_wire_async(self) -> NativeRecoveryWire | None:
+        if self.native_async_store is None:
+            raise RuntimeError("native recovery journal owner unavailable")
+        return await self.native_async_store.read_recovery_wire_async()
+
+    async def read_recovery_async(self) -> dict | None:
+        # The journal is fixed at composition. Native owns this detached
+        # recovery view; only the portable owner calls its legacy oracle.
+        if self.native_async_store is not None:
+            return await self.native_async_store.read_recovery_async()
+        if self.native_history_store is not None:
+            return await asyncio.to_thread(self.native_history_store.read_recovery)
+        snapshot = await self.read_async()
+        return None if snapshot is None else interrupt_active_resident_turns(snapshot)
+
     async def _save_async(self, snapshot: dict, *, rebase: bool = False) -> bool:
         if self.native_async_store is not None:
             return await self.native_async_store.save_async(snapshot, rebase=rebase)
@@ -184,31 +218,50 @@ class ResidentHistory:
         started = time.monotonic()
         snapshots = self.context.execution_runtime.result_snapshots
         prepared_owner = snapshots.new_owner()
-        snapshot = None
+        snapshot: dict[str, Any] | NativeCheckpointShell | None = None
         references = None
         try:
-            native = self.native_history_store if reason not in {"compact", "archive_reconcile"} else None
+            native = self.native_history_store
+            archive_boundary = reason in {"compact", "archive_reconcile"}
             capture = None
+            archive_rows = None
             if native is not None:
-                snapshot, capture = await self.coordinator.snapshot_native_history(self._capture_identity(reason), native.history_cursor)
+                if archive_boundary:
+                    snapshot, archive_capture = await self.coordinator.snapshot_native_archive(self._capture_identity(reason), native.history_cursor)
+                    capture, archive_rows = archive_capture.history, archive_capture.archive
+                else:
+                    snapshot, capture = await self.coordinator.snapshot_native_history(self._capture_identity(reason), native.history_cursor)
                 references = capture.references
             else:
-                snapshot = await self._capture(reason)
+                if archive_boundary:
+                    snapshot, archive_rows = await self._capture_archive(reason)
+                else:
+                    snapshot = await self._capture(reason)
                 references = snapshot_references(snapshot)
             snapshots.own(prepared_owner, references)
             # Only L1 references belong to a persisted recovery point.
             # Transient inventory may also contain the previous point's
             # leases or a not-yet-delivered output; it is not durable L1.
-            execution = snapshot["modules"].get("execution")
-            if execution is not None:
-                execution["payload"]["result_snapshots"] = {"refs": [ref.to_dict() for ref in references]}
-            changed_spec = bool(self.store.runtime_spec_hash) and self.store.runtime_spec_hash != snapshot["runtime_spec_hash"]
+            if isinstance(snapshot, NativeCheckpointShell):
+                execution_payload = snapshot.module_payload("execution")
+                spec = snapshot.identity.runtime_spec_hash
+            else:
+                execution = snapshot["modules"].get("execution")
+                execution_payload = execution["payload"] if execution is not None else None
+                spec = snapshot["runtime_spec_hash"]
+            if execution_payload is not None:
+                execution_payload["result_snapshots"] = {"refs": [ref.to_dict() for ref in references]}
+            changed_spec = bool(self.store.runtime_spec_hash) and self.store.runtime_spec_hash != spec
             if native is not None and capture is not None:
+                if not isinstance(snapshot, NativeCheckpointShell):
+                    raise RuntimeError("native coordinator omitted its typed snapshot shell")
                 if self.native_async_store is not None:
                     await self.native_async_store.save_history_async(snapshot, capture, rebase=rebase or changed_spec)
                 else:
                     await asyncio.to_thread(native.save_history, snapshot, capture, rebase=rebase or changed_spec)
             else:
+                if isinstance(snapshot, NativeCheckpointShell):
+                    raise RuntimeError("native checkpoint is missing its selected journal capture")
                 await self._save_async(snapshot, rebase=rebase or changed_spec)
             self._protect_references(references)
             self.status = "degraded" if self.archive_error else "saved"
@@ -217,8 +270,9 @@ class ResidentHistory:
             self.total_write_bytes += self.store.last_bytes
             # Only archive boundaries inspect or publish the outbox.
             # Ordinary rounds, restore and shutdown save work only.
-            if reason in {"compact", "archive_reconcile"}:
-                await self._publish_pending(snapshot)
+            if archive_boundary:
+                await self._publish_pending(snapshot, archive=archive_rows,
+                                            native_incarnation=capture.history_incarnation if capture is not None else None)
             if self.status == "saved":
                 self._notice_sent = False
             return True
@@ -234,9 +288,33 @@ class ResidentHistory:
             self.last_save_ms = (time.monotonic() - started) * 1000
             snapshots.release(prepared_owner)
 
-    async def _publish_pending(self, snapshot: dict) -> bool:
+    async def _publish_pending(self, snapshot: dict | NativeCheckpointShell, *, archive: NativeArchiveRows | None = None,
+                               native_incarnation: str | None = None) -> bool:
         try:
-            await asyncio.to_thread(self.archives.reconcile, snapshot)
+            native_lane = self._archive_lane
+            if native_lane is not None:
+                if archive is None:
+                    await self.archives.reconcile_async(snapshot, send=native_lane.reconcile_archive_async)
+                elif archive.index_mode:
+                    await self.archives.reconcile_async(snapshot, send=native_lane.reconcile_archive_async,
+                        live_ids=archive.require_live_ids(), compact_ids=archive.require_compact_ids(),
+                        native_incarnation=native_incarnation)
+                else:
+                    await self.archives.reconcile_async(snapshot, send=native_lane.reconcile_archive_async,
+                        live_rows=finalize_native_archive_rows(archive.require_rows()),
+                        compact_ids=archive.require_compact_ids(), native_incarnation=native_incarnation)
+            elif archive is None:
+                await asyncio.to_thread(self.archives.reconcile, snapshot)
+            else:
+                def reconcile_native() -> None:
+                    if archive.index_mode:
+                        self.archives.reconcile(snapshot, live_ids=archive.require_live_ids(),
+                                                compact_ids=archive.require_compact_ids(), native_incarnation=native_incarnation)
+                    else:
+                        live_rows = finalize_native_archive_rows(archive.require_rows())
+                        self.archives.reconcile(snapshot, live_rows=live_rows,
+                                                compact_ids=archive.require_compact_ids(), native_incarnation=native_incarnation)
+                await asyncio.to_thread(reconcile_native)
             self.archive_error = ""
             self.status, self.last_error = "saved", ""
             return True
@@ -253,11 +331,49 @@ class ResidentHistory:
             await task
             raise
 
+    # These four adapters run inside the resident writer's existing
+    # serialized transaction. The chosen storage owner is frozen at
+    # composition; no native failure falls back to a Python worker.
+    async def _pending_archive_count(self) -> int:
+        if self._archive_lane is not None:
+            return await self.archives.pending_count_async(self._archive_lane)
+        return self.archives.pending_count()
+
+    async def _stage_archive_batch(self, batch: dict) -> None:
+        if self._archive_lane is not None:
+            await self.archives.stage_async(self._archive_lane, batch)
+        else:
+            await asyncio.to_thread(self.archives.stage, batch)
+
+    async def _stage_archive_prepared(self, prepared: object) -> None:
+        if self._archive_lane is not None:
+            await self.archives.stage_prepared_async(self._archive_lane, prepared)
+        else:
+            await asyncio.to_thread(self.archives.stage_prepared, prepared)
+
+    async def _archive_target(self, operation: str, incarnation: str) -> None:
+        if self._archive_lane is not None:
+            await self.archives.set_reset_target_async(self._archive_lane, operation, incarnation)
+        else:
+            await asyncio.to_thread(self.archives.set_reset_target, operation, incarnation)
+
+    # Compact staging enters from the memory owner, not the checkpoint
+    # transaction; join any prior storage task before admitting its stage.
+    async def _stage_compact_batch(self, batch: dict) -> None:
+        self._bind_writer_loop()
+        async with self.lock:
+            await self._stage_archive_batch(batch)
+
+    async def _stage_compact_prepared(self, prepared: object) -> None:
+        self._bind_writer_loop()
+        async with self.lock:
+            await self._stage_archive_prepared(prepared)
+
     async def _reconcile(self) -> bool:
         async with self.lock:
             if self.context.require_port(MEMORY).history_root.active_run is not None:
                 return False  # A live producer still owns its prepared batch.
-            if not self.archives.pending_count():
+            if not await self._pending_archive_count():
                 return not self.restore_failed
             saved = await self._checkpoint_locked("archive_reconcile", rebase=False)
             return saved and not self.archive_error
@@ -273,34 +389,49 @@ class ResidentHistory:
 
     async def _reset(self) -> None:
         async with self.lock:
-            if self.archives.pending_count():
+            if await self._pending_archive_count():
                 saved = await self._checkpoint_locked("archive_reconcile", rebase=False)
                 if not saved or self.archive_error:
                     raise OSError("pending dialogue archive could not be reconciled before reset")
-            for turn_id in tuple(self._streams):
+            for turn_id in self._streams.pending():
                 self.finish_partial_stream(turn_id)
             coordinator = self.coordinator
-            before = await self._capture("before_reset")
+            operation_id = "reset-" + uuid4().hex
+            prepared_reset = None
+            archive_rows = None
+            if self.archives.native_preparation:
+                before, prepared_reset = await coordinator.snapshot_reset_archive(
+                    self._capture_identity("before_reset"), operation_id, str(self.text_store.timezone))
+            else:
+                before, archive_rows = await self._capture_archive("before_reset")
             snapshots = self.context.execution_runtime.result_snapshots
             owner = snapshots.new_owner()
-            snapshots.own(owner, snapshot_references(before))
+            before_references = prepared_reset.history.references if prepared_reset is not None else snapshot_references(before)
+            snapshots.own(owner, before_references)
             previous_sequence = self.store.sequence
-            operation_id = "reset-" + uuid4().hex
             reset_started = False
             try:
                 payload = before["modules"]["memory"]["payload"]
                 incarnation = payload["history_root"]["incarnation"]
-                await asyncio.to_thread(self.archives.stage, {
-                    "operation_id": operation_id, "kind": "reset", "source_incarnation": incarnation,
-                    "timezone": str(self.text_store.timezone),
-                    "records": [{**row, "conversation_id": incarnation, "archive_op_id": operation_id}
-                                for row in records_from_memory_payload(payload)],
-                })
+                prepared = prepared_reset.archive.require_stage() if prepared_reset is not None else None
+                if prepared is not None:
+                    await self._stage_archive_prepared(prepared)
+                else:
+                    if prepared_reset is not None:
+                        assert prepared_reset.archive.legacy_rows is not None
+                        rows = finalize_native_archive_rows(prepared_reset.archive.legacy_rows)
+                    else:
+                        rows = records_from_memory_payload(payload) if archive_rows is None else finalize_native_archive_rows(archive_rows.require_rows())
+                    await self._stage_archive_batch({
+                        "operation_id": operation_id, "kind": "reset", "source_incarnation": incarnation,
+                        "timezone": str(self.text_store.timezone),
+                        "records": [{**row, "conversation_id": incarnation, "archive_op_id": operation_id} for row in rows],
+                    })
                 reset_started = True
                 await coordinator.reset("soft_reset")
                 empty = await self._capture("reset")
-                await asyncio.to_thread(self.archives.set_reset_target, operation_id,
-                                       empty["modules"]["memory"]["payload"]["history_root"]["incarnation"])
+                await self._archive_target(operation_id,
+                                           empty["modules"]["memory"]["payload"]["history_root"]["incarnation"])
                 # Reset is an explicit new recovery generation and may retire
                 # a corrupt old journal. Ordinary saves never overwrite it.
                 if not self.restore_failed:
@@ -321,7 +452,7 @@ class ResidentHistory:
                     try:
                         actual = await self.read_async()
                     except Exception:
-                        self.protect(before, conservative=True)
+                        self._protect_references(before_references, conservative=True)
                         if reset_started:
                             self.protect(empty, conservative=True)
                         self.restore_failed = True
@@ -340,17 +471,25 @@ class ResidentHistory:
                     self._failed("reset_cleanup", exc)
                 else:
                     if reset_started:
-                        await coordinator.restore(before)
+                        recovery = (materialize_reset_recovery(before, prepared_reset)
+                                    if prepared_reset is not None else before)
+                        await coordinator.restore(recovery)
                     self._failed("reset", exc)
                     raise
             finally:
                 self._streams.clear()
                 snapshots.release(owner)
 
-    def prepare_history_reference(self, snapshot: LeftSnapshot) -> ConversationHistoryReference:
+    def prepare_history_reference(self, snapshot: LeftSnapshot) -> ConversationHistoryReference | NativeConversationHistoryReference:
         memory = self.context.require_port(MEMORY)
-        return ConversationHistoryReference.prepare(self.text_store, snapshot,
-            memory.history_root.owner_state()["incarnation"], self.archives.stage)
+        incarnation = memory.history_root.owner_state()["incarnation"]
+        if self.archives.native_preparation and snapshot.native_source is not None:
+            return ConversationHistoryReference.prepare_native(
+                self.text_store, snapshot, incarnation, self.archives.stage, self.archives.stage_prepared,
+                self._stage_compact_batch if self._archive_lane is not None else None,
+                self._stage_compact_prepared if self._archive_lane is not None else None)
+        return ConversationHistoryReference.prepare(self.text_store, snapshot, incarnation, self.archives.stage,
+                self._stage_compact_batch if self._archive_lane is not None else None)
 
     def _failed(self, operation: str, error: Exception) -> None:
         self.status = "degraded"

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from pal.bunshin.prompt_adapter import BunshinPromptFragmentProvider
-from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
 from pal.execution.contracts import CapabilityResult, ToolCallBudget
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolRejectedError
 from pal.foundation.sidecar import (

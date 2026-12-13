@@ -31,7 +31,7 @@ def image_request():
 
 
 class LocalImageProvider:
-    def __init__(self, shape):
+    def __init__(self, shape, *, omit_usage=False):
         self.requests = []
         self.headers = []
         fixture = self
@@ -51,6 +51,8 @@ class LocalImageProvider:
             response = {"id": "fixture", "model": "vision", "status": "completed",
                         "steps": [{"type": "model_output", "content": [{"type": "text", "text": "ok"}]}],
                         "usage": {"total_input_tokens": 12, "total_output_tokens": 1}}
+        if omit_usage:
+            response.pop("usage", None)
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):

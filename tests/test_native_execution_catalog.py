@@ -316,8 +316,8 @@ def test_incomplete_provider_batch_never_publishes_cache(factory, native_module)
 
 
 def test_native_catalog_compiles_domain_prompt_and_lookup_once(factory, native_module, monkeypatch):
-    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
-    from pal.core.prompt_compiler import PromptCompiler
+    from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from tests.legacy_host.prompt_compiler import PromptCompiler
     from pal.shared import PromptAssemblyContext
     from pal.core.prompt_fragment_registry import PromptFragmentRegistry
     from pal.execution import tool_registry

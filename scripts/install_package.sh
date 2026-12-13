@@ -213,6 +213,17 @@ case "$platform" in
     ;;
 esac
 
+# Verify a paired native release before stopping a service or clearing its venv.
+native_bundle=0
+install_wheels=("$wheel_path")
+if [[ "$native_bundle" -eq 1 || -e "$script_dir/native.json" || -e "$script_dir/native" || -e "$script_dir/native_bundle.py" ]]; then
+  "$python_bin" -I "$script_dir/native_bundle.py" "$script_dir" "$wheel_path"
+  native_bundle=1
+  if [[ -d "$script_dir/dependencies" ]]; then
+    install_wheels+=("$script_dir"/dependencies/*.whl)
+  fi
+fi
+
 service_was_active=0
 service_stopped=0
 restore_service_after_failure() {
@@ -258,8 +269,11 @@ echo "Creating Pal virtual environment at $venv_dir..."
 "$python_bin" -m venv --clear "$venv_dir"
 
 echo "Installing $(basename "$wheel_path")..."
-"$venv_python" -m pip install --upgrade "$wheel_path"
+"$venv_python" -m pip install --upgrade "${install_wheels[@]}"
 
+if [[ "$native_bundle" -eq 1 ]]; then
+  "$venv_python" -I "$script_dir/native_bundle.py" "$script_dir" "$wheel_path" --install "$venv_dir"
+fi
 "$pal_bin" --help >/dev/null
 
 mkdir -p "$runtime_root"

@@ -40,6 +40,7 @@ struct View {
     std::uint64_t admission_revision = 0;
     bool serving = true;
     bool compaction_active = false;
+    bool quiescing = false;
 };
 // Same priority of reasons as scheduling.admission_reason; a decision is not a
 // reservation. Only the native reducer accepts a background offer.
@@ -322,10 +323,38 @@ struct Drain {
 // Optional native I/O owner on the SAME resident loop. Borrowed through
 // stop_and_join. attach() and shutdown() run only on the FF owner. A failed
 // attach must still drain any initialized uv handles after shutdown().
+// A human channel can enter only normalized semantic bodies and explicit interruption
+// through this owner-loop capability. It is not a general Event or tool
+// dispatch port. Each closure is valid only until the service joins.
+struct CacheTimerAdmission {
+    Enqueue outcome;
+    std::uint64_t identity = 0;
+};
+struct HumanLoopIngress {
+    std::function<Enqueue(UserInput)> offer;
+    std::function<std::optional<Lease>()> current;
+    std::function<Enqueue(Lease)> interrupt;
+    std::function<View()> view;
+    std::function<void()> stop;
+    // Narrow loop-owner capability for the actual memory maintenance job.
+    std::function<Enqueue(ReceiptSink<ControlClaimReceipt>)> claim_memory;
+    std::function<Enqueue(ControlLease, ReceiptSink<ControlReleaseDisposition>)> release_memory;
+    // Scoped local deadline offers; the resident allocates the identity.
+    std::function<CacheTimerAdmission(std::uint64_t, ReceiptSink<TimerReceipt>)> cache_timer;
+    std::function<bool(std::uint64_t)> cancel_cache_timer;
+};
+// This capability belongs to the loop service, never to a human envelope.
+using BackgroundIngress = std::function<Enqueue(BackgroundOffer)>;
 class LoopService {
   public:
     virtual bool attach(uv_loop_s&) noexcept = 0;
+    virtual bool attach(uv_loop_s& loop, HumanLoopIngress) noexcept {
+        return attach(loop);
+    }
     virtual void shutdown() noexcept = 0;
+    virtual bool attach(uv_loop_s& loop, HumanLoopIngress human, BackgroundIngress) noexcept {
+        return attach(loop, std::move(human));
+    }
     virtual ~LoopService() = default;
 };
 

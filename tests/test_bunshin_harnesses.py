@@ -9,10 +9,10 @@ from pathlib import Path
 from pal.bunshin.harnesses import (
     HARNESS_LAUNCH_HOST,
     HARNESS_PROTOCOL_VERSION,
+    NATIVE_ROLE_HARNESS_ID,
     builtin_harness_generation,
     single_harness_generation,
     BunshinHarnessSpec,
-    PAL_HARNESS_ID,
 )
 from pal.bunshin.manager import BunshinManager
 
@@ -40,14 +40,14 @@ class BunshinHarnessTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
-    def test_builtin_generation_runs_every_role_with_pal(self) -> None:
+    def test_builtin_generation_runs_every_role_with_native_pal(self) -> None:
         generation = builtin_harness_generation()
-        self.assertEqual([spec.harness_id for spec in generation.specs], [PAL_HARNESS_ID])
+        self.assertEqual([spec.harness_id for spec in generation.specs], [NATIVE_ROLE_HARNESS_ID])
         for role in ("architect", "reviewer", "implementation", "verifier"):
             with self.subTest(role=role):
                 spec = generation.select(role)
-                self.assertEqual(spec.harness_id, PAL_HARNESS_ID)
-                self.assertEqual(spec.worker_argv[1:], ("-m", "pal.bunshin.worker_main"))
+                self.assertEqual(spec.harness_id, NATIVE_ROLE_HARNESS_ID)
+                self.assertEqual(spec.worker_argv[1:], ("dialogue-configured-socket",))
 
     def test_legacy_registry_sync_reports_only_effective_builtin_harness(self) -> None:
         manager = BunshinManager(self.root / "runtime")
@@ -56,4 +56,4 @@ class BunshinHarnessTests(unittest.TestCase):
             "replace_harness_registry", {"generation": external.to_dict()},
         ))
         self.assertEqual(result["mode"], "builtin_only")
-        self.assertEqual([item["harness_id"] for item in result["generation"]["specs"]], [PAL_HARNESS_ID])
+        self.assertEqual([item["harness_id"] for item in result["generation"]["specs"]], [NATIVE_ROLE_HARNESS_ID])

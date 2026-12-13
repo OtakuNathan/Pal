@@ -17,11 +17,11 @@ _REMOVAL_STATES = {"uninstalling", "cleanup_failed", "uninstalled"}
 _PROTECTED_DATA = {"core", "channel", "security", "bunshin", "bunshin-role", "mcp", "lsp", "web_fetch"}
 
 
-def removal_record(runtime_root, name):
+def removal_record(runtime_root: str | Path, name: str) -> dict[str, object] | None:
     path = Path(runtime_root) / "packages/records" / f"plugin-{valid_id(name)}.json"
     if not path.exists():
         return None
-    record = json.loads(path.read_text())
+    record: dict[str, object] = json.loads(path.read_text())
     return record if record.get("status") in _REMOVAL_STATES else None
 
 

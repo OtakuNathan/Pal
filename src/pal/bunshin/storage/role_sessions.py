@@ -1,10 +1,10 @@
 from __future__ import annotations
 from pal.bunshin.storage.serialization import _decode_role_session
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 from pal.foundation import utc_now
-from pal.bunshin.checkpoint import AgentSessionCheckpointError, LogicalCoroutineCheckpointStore, normalize_agent_session_checkpoint, open_agent_session_checkpoint
+from pal.bunshin.checkpoint import AgentSessionCheckpointError, LogicalCoroutineCheckpointStore, RoleCheckpointOpener, PortableRoleCheckpointOpener
 from pal.bunshin.contracts import AggregateType
 from pal.bunshin.paths import cleanup_role_runtime
 from pal.bunshin.role_protocol import RoleAssignmentState, RoleSessionAction, RoleSessionState, canonical_role_profile_parts, role_session_target
@@ -21,6 +21,7 @@ class RoleSessionsStore:
     projections: ProjectionsStore
     role_session_checks: RoleSessionChecksStore
     snapshots: SnapshotsStore
+    checkpoint_opener: RoleCheckpointOpener = field(default_factory=PortableRoleCheckpointOpener)
 
     def ensure_role_session(
         self,
@@ -172,7 +173,7 @@ class RoleSessionsStore:
             raise AgentSessionCheckpointError("worker checkpoint has no durable session")
         # Check lifecycle before touching the durable file.
         role_session_target(str(session["status"]), RoleSessionAction.INITIALIZE)
-        payload = normalize_agent_session_checkpoint(checkpoint)
+        payload = self.checkpoint_opener.normalize(checkpoint)
         expected = {
             "logical_coroutine_id": str(session_id),
             "workflow_id": str(session["workflow_id"]),
@@ -184,7 +185,7 @@ class RoleSessionsStore:
         for key, value in expected.items():
             if payload[key] != value:
                 raise AgentSessionCheckpointError(f"worker checkpoint has the wrong {key}")
-        store = LogicalCoroutineCheckpointStore(self.database.runtime_root)
+        store = LogicalCoroutineCheckpointStore(self.database.runtime_root, self.checkpoint_opener)
         # The first safe point is acknowledged while the worker is alive and
         # can be observed again at process retirement or after a lost ACK.
         # Only an exact replay is idempotent; equal-sequence mutations fail.
@@ -192,7 +193,7 @@ class RoleSessionsStore:
         if current != payload:
             store.validate_advance(payload, current)
         if interaction:
-            private = open_agent_session_checkpoint(self.database.runtime_root, payload)
+            private = self.checkpoint_opener.open(self.database.runtime_root, payload)
             cursor = private["coroutine_state"].get("parked_batch")
             if (cursor is not None and not isinstance(cursor, Mapping)
                     or (cursor or {}).get("wait_id") != parked_wait_id):
@@ -202,7 +203,7 @@ class RoleSessionsStore:
                 "SELECT 1 FROM bunshin_role_checkpoint_heads WHERE session_id=?", (session_id,)
             ).fetchone()
             if not interaction:
-                private = open_agent_session_checkpoint(self.database.runtime_root, payload)
+                private = self.checkpoint_opener.open(self.database.runtime_root, payload)
                 unfinished = connection.execute(
                     "SELECT 1 FROM bunshin_interaction_waits w JOIN bunshin_role_assignments a "
                     "ON a.assignment_id=w.assignment_id WHERE a.session_id=? "
@@ -309,7 +310,7 @@ class RoleSessionsStore:
         # encrypted worker payload only after COMMIT succeeds, so a failed
         # transition cannot strand an otherwise resumable coroutine.
         if completed:
-            LogicalCoroutineCheckpointStore(self.database.runtime_root).delete(
+            LogicalCoroutineCheckpointStore(self.database.runtime_root, self.checkpoint_opener).delete(
                 str(session_id)
             )
             cleanup_role_runtime(

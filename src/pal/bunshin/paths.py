@@ -61,6 +61,11 @@ def invocation_root(runtime_root: Path) -> Path:
     return runtime_spool_root(runtime_root) / "invocations"
 
 
+def role_session_attempt_directory(runtime_root: Path, session_id: str, attempt_id: str) -> Path:
+    attempt = "".join(character if character.isalnum() or character in {"-", "_"} else "_" for character in attempt_id)
+    return invocation_root(runtime_root) / session_id / "session-attempts" / attempt
+
+
 def role_workspace_root(runtime_root: Path) -> Path:
     return runtime_spool_root(runtime_root) / "role-workspaces"
 
@@ -72,6 +77,33 @@ def role_run_id(invocation_id: str) -> str:
     return f"run_{normalized.removeprefix('inv_')[:16]}"
 
 
+# A socket address holds 107 bytes, and the resident binds
+# ``<root>/data/control/config.sock`` when it starts: a role's root has to be short.
+RESIDENT_CONTROL_SOCKET = "data/control/config.sock"
+SOCKET_ADDRESS_LIMIT = 107
+
+
+def role_roots_root(runtime_root: Path) -> Path:
+    return runtime_spool_root(runtime_root) / "role-roots"
+
+
+def role_runtime_root(runtime_root: Path, invocation_id: str) -> Path:
+    """The private root of the resident that runs one role session.
+
+    Per session, like the role workspace: a later attempt of the session starts
+    on the same root, where the resident restores its own checkpoint. What the
+    root holds is written each time it is built for an attempt (`role_root`).
+
+    A root that cannot hold the resident's sockets is refused here, by name:
+    it is never placed somewhere else, and no later step discovers it.
+    """
+
+    root = role_roots_root(runtime_root) / role_run_id(invocation_id)
+    if len(str(root).encode("utf-8")) + 1 + len(RESIDENT_CONTROL_SOCKET) > SOCKET_ADDRESS_LIMIT:
+        raise ValueError(f"role runtime root cannot hold the resident's sockets: {root}")
+    return root
+
+
 def cleanup_role_runtime(
     runtime_root: Path,
     *,
@@ -81,7 +113,8 @@ def cleanup_role_runtime(
 
     Invocation/session rows and durable artifacts remain the audit authority.
     These directories only contain attempt-local logs, staging areas, build
-    scratch, and disposable role-workspace clones.
+    scratch, disposable role-workspace clones, and the private root a role's
+    resident ran on.
     """
 
     normalized = str(invocation_id).strip()
@@ -90,6 +123,9 @@ def cleanup_role_runtime(
     candidates = (
         invocation_root(runtime_root) / normalized,
         role_workspace_root(runtime_root) / role_run_id(normalized),
+        # Spelled out rather than through role_runtime_root: a root too long to
+        # hold a resident was never built, and must not fail this cleanup.
+        role_roots_root(runtime_root) / role_run_id(normalized),
     )
     removed: list[str] = []
     for candidate in candidates:
@@ -116,6 +152,7 @@ def reconcile_role_runtime_spool(
     for root, retained, prefix in (
         (invocation_root(runtime_root), resumable, "inv_"),
         (role_workspace_root(runtime_root), resumable_runs, "run_"),
+        (role_roots_root(runtime_root), resumable_runs, "run_"),
     ):
         if not root.is_dir():
             continue

@@ -4,20 +4,33 @@ from pathlib import Path
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.contracts import ToolCallBudget
 from pal.memory import MemoryService, register_with_core as register_memory
 from pal.memory.repository import L3ProviderSelector
 from pal.plugins.l3 import MockL3Plugin, register_with_core as register_l3
 from pal.shared.tool_protocol import new_tool_call
+from pal.memory.native_recall import NativeRecallPolicy
+from pal.memory.recall import PortableRecallPolicy
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+@pytest.fixture(params=["portable", "native"])
+def recall_policy(request):
+    if request.param == "native":
+        module = request.getfixturevalue("native_module")
+        if getattr(module, "MEMORY_RECALL_ENABLED", 0) != 1:
+            pytest.skip("native recall requires the full history image")
+        return NativeRecallPolicy(module)
+    return PortableRecallPolicy()
 
 
 @pytest.mark.parametrize("view", ["summary", "origin"])
 @pytest.mark.parametrize("explicit_provider", [False, True])
-def test_long_memory_can_be_read_completely_from_snapshot(view, explicit_provider):
+def test_long_memory_can_be_read_completely_from_snapshot(view, explicit_provider, recall_policy):
     core = build_core()
     runtime = core.context.execution_runtime
-    memory = MemoryService()
+    memory = MemoryService(recall_policy=recall_policy)
     body = "  pagination 原始记忆\n" + "    保留缩进与内容。\n" * 500 + "完整结尾\n  "
     record = {
         "document_id": "fact:paging", "scope": "system", "title": "pagination",
@@ -60,10 +73,10 @@ def test_long_memory_can_be_read_completely_from_snapshot(view, explicit_provide
 
 
 @pytest.mark.parametrize("explicit_provider", [False, True])
-def test_all_selected_hits_remain_available_in_snapshot(explicit_provider):
+def test_all_selected_hits_remain_available_in_snapshot(explicit_provider, recall_policy):
     core = build_core()
     runtime = core.context.execution_runtime
-    memory = MemoryService()
+    memory = MemoryService(recall_policy=recall_policy)
     records = [{"document_id": f"fact:item-{index}", "scope": "system", "title": "many hits",
                 "summary": f"record-{index}: " + "complete body " * 40} for index in range(6)]
     try:

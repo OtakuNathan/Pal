@@ -1,8 +1,23 @@
 from __future__ import annotations
 
+from typing import Any
+
 from pal.foundation.diagnostics import diagnostic_reason, public_diagnostics
 from pal.memory.contracts import L3MutationResult, L3RecallResult, L3RecallView, MemoryQuery
 from pal.shared.result_rendering import render_titled_structured_for_llm
+
+
+def batch_failure_notice(result: dict[str, Any]) -> str:
+    reasons = []
+    for receipt in (result, *result.get("results", ())):
+        metadata = receipt.get("metadata") or {}
+        reason = metadata.get("error") or metadata.get("backend_error") or metadata.get("reason")
+        if reason:
+            reasons.append(diagnostic_reason(reason))
+    cause = diagnostic_reason("; ".join(dict.fromkeys(reasons)))
+    return (f"Batch returned {result.get('status', 'error')}. " + (cause + "\n" if cause else "")
+            + "Review decisions are saved. Inspect the provider result before retrying.")
+
 
 def normalize_recall_view(raw: object) -> L3RecallView:
     if isinstance(raw, L3RecallView):

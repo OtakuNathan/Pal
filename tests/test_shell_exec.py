@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core as register_execution_with_core
 from pal.execution.shell_exec import (
     MAX_SHELL_TIMEOUT_MS,

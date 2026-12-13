@@ -234,7 +234,7 @@ def test_external_plan_waits_without_worker(tmp_path):
 
 def test_background_handoff_checkpoint_ack_loss_does_not_duplicate(tmp_path):
     from types import SimpleNamespace
-    from pal.core.turn_executor import TurnExecutor
+    from tests.legacy_host.turn_executor import TurnExecutor
     from pal.memory.service import MemoryService
     from pal.memory.runtime_state import MemoryRuntimeStatePort
 
@@ -552,21 +552,12 @@ def test_general_direct_result_audience_frozen_per_workflow(tmp_path, recipient,
     assert binding["current"]["channel_id"] == "telegram"
 
 
-@pytest.mark.parametrize("primary_sent", [False, True])
-def test_legacy_scheduled_outbox_recovers_text_only_without_replaying_parts(tmp_path, monkeypatch, primary_sent):
+def _seed_scheduled_packet(root, route, *, primary_sent):
     from copy import deepcopy
-    from types import SimpleNamespace
-    from pal.bunshin.manager import BunshinManager, _delivery_event_from_row
-    from pal.bunshin.capabilities import BunshinManagerProvider
-    from pal.bunshin.workflow_publication import WorkflowPublication
-    from pal.bunshin.source import BunshinControlEventHandler, _event_payload
-    from pal.foundation import EventEnvelope
-    from pal.shared import EventKind, SourceKind
-    from pal.shared.ports import PortRegistry
+    from pal.bunshin.manager import BunshinManager
 
-    manager = BunshinManager(tmp_path / "runtime")
+    manager = BunshinManager(root)
     service = manager.workflow_service
-    route = {"channel_id": "telegram", "channel_kind": "telegram", "reply_target": {"chat_id": "1"}}
     service.create_task({"task_id": "__PROACTIVE__", "title": "__PROACTIVE__", "objective": "Quiz",
                          "profile": "general.proactive_worker", "workspace": {"kind": "managed_git"},
                          "actor": "pal", "delivery_binding": route})
@@ -589,8 +580,8 @@ def test_legacy_scheduled_outbox_recovers_text_only_without_replaying_parts(tmp_
     asyncio.run(drain())
     node = next(n for n in service.repository.queries.list_workflow_snapshots(wid)
                 if n.aggregate_type == AggregateType.DAG_NODE_RUN)
-    clone = tmp_path / "external"
-    _git(tmp_path, "clone", str(service.runtime_root / "proactive"), str(clone))
+    clone = root / "external"
+    _git(root, "clone", str(service.runtime_root / "proactive"), str(clone))
     candidate = commit(clone, "answer-key.md", "private fixture answer")
     submit_external_product(service.repository, service.artifacts, {
         "workflow_id": wid, "node_run_id": node.aggregate_id, "generation": node.payload["graph_generation"],
@@ -618,6 +609,28 @@ def test_legacy_scheduled_outbox_recovers_text_only_without_replaying_parts(tmp_
         assert deliveries.acknowledge_task_delivery_part(did, "primary")
         BackgroundInbox(service.runtime_root).update_delivery(wid, "delivered")
 
+    return manager, wid, old_row, canonical
+
+
+@pytest.mark.parametrize("primary_sent", [False, True])
+@pytest.mark.parametrize("native", [False, True])
+def test_legacy_scheduled_outbox_recovers_text_only_without_replaying_parts(tmp_path, monkeypatch, primary_sent, native):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from pal.bunshin.capabilities import BunshinManagerProvider
+    from pal.bunshin.workflow_publication import WorkflowPublication
+    from pal.bunshin.source import BunshinControlEventHandler, _event_payload
+    from pal.foundation import EventEnvelope
+    from pal.shared import EventKind, SourceKind
+    from pal.shared.ports import PortRegistry
+
+    route = {"channel_id": "telegram", "channel_kind": "telegram", "reply_target": {"chat_id": "1"}}
+    if native:
+        route.update(control_scope_key="telegram:1:root:2", reply_target={"chat_id": "1", "user_id": "2"})
+    manager, wid, old_row, canonical = _seed_scheduled_packet(tmp_path / "runtime", route, primary_sent=primary_sent)
+    service = manager.workflow_service
+    deliveries = service.repository.deliveries
+    did = old_row["delivery_id"]
     queued = []
     manager.events.queue_event = queued.append
     WorkflowPublication(service, publish_workflow_event=manager._publish_workflow_event).publish_terminal(wid)
@@ -630,7 +643,7 @@ def test_legacy_scheduled_outbox_recovers_text_only_without_replaying_parts(tmp_
     with pytest.raises(ValueError, match="dedup key collision"):
         manager._publish_workflow_event(changed)
 
-    provider = BunshinManagerProvider(service.runtime_root)
+    provider = BunshinManagerProvider(service.runtime_root, native_model_service=native, exclusive_attachment=native)
     monkeypatch.setattr(provider, "_live_route_for_binding", lambda _: {
         "endpoint_id": "telegram", "channel_kind": "telegram", "reply_target": {"chat_id": "1"}})
 
@@ -646,15 +659,34 @@ def test_legacy_scheduled_outbox_recovers_text_only_without_replaying_parts(tmp_
     prepared = provider._prepare_delivery_event(replay)
     assert prepared["payload"]["summary"] == "Question text only"
     assert "attachments" not in prepared["payload"]
-    sent = []
-    async def deliver(delivery, *, require_provider):
-        sent.append(delivery.delivery_kind)
-        return True
-    handler = BunshinControlEventHandler(provider, SimpleNamespace(deliver=deliver))
-    event = EventEnvelope(event_kind=EventKind.BUNSHIN_TERMINAL, source_kind=SourceKind.BUNSHIN,
-                          payload=_event_payload(prepared))
-    asyncio.run(handler.handle(event, SimpleNamespace(port_registry=PortRegistry())))
-    assert sent == ([] if primary_sent else ["reply"])
+    if native:
+        import json
+        from pal.plugins_builtin.bunshin.native_events import ACCEPTED, ADVANCED, EMPTY, NativeTaskEvents
+
+        events = NativeTaskEvents(provider)
+        try:
+            provider._buffer_event(replay)
+            packet = events.take()
+            if primary_sent:
+                assert packet == ADVANCED
+            else:
+                token, identity, text, endpoint, kind, target, scope = packet
+                assert (identity, text, endpoint, kind) == (did, "Question text only", "telegram", "telegram")
+                assert json.loads(target) == route["reply_target"] and scope == route["control_scope_key"]
+                assert events.settle(token, ACCEPTED) == ADVANCED
+            assert events.take() == EMPTY
+        finally:
+            events.close()
+    else:
+        sent = []
+        async def deliver(delivery, *, require_provider):
+            sent.append(delivery.delivery_kind)
+            return True
+        handler = BunshinControlEventHandler(provider, SimpleNamespace(deliver=deliver))
+        event = EventEnvelope(event_kind=EventKind.BUNSHIN_TERMINAL, source_kind=SourceKind.BUNSHIN,
+                              payload=_event_payload(prepared))
+        asyncio.run(handler.handle(event, SimpleNamespace(port_registry=PortRegistry())))
+        assert sent == ([] if primary_sent else ["reply"])
     assert not deliveries.list_pending_task_deliveries()
     final = deliveries.latest_task_delivery(task_id="__PROACTIVE__", workflow_id=wid, event_kind="workflow_terminal")
     assert final["delivery_id"] == did and final["status"] == "delivered"

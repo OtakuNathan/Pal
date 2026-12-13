@@ -37,6 +37,13 @@ struct GenerationMachine final : jacquard::ModelGenerationPhase::Machine<Generat
     using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
 };
 static_assert(RegistryMachine::validate_rulebook() && GenerationMachine::validate_rulebook());
+struct CacheLifetimeKey {
+    std::array<std::string, 6> identity;
+    std::vector<std::string> ttls;
+    std::optional<std::uint64_t> override_ttl;
+    bool general;
+    auto operator<=>(CacheLifetimeKey const&) const = default;
+};
 struct GenerationState {
     GenerationMachine phase;
     std::size_t on_stack = 0;
@@ -60,6 +67,9 @@ class Generation final {
     ServiceDestroy destroy_service{};
     Service* service = nullptr;
     bool access_only = false;
+    // Data-only descriptor memoization on the exact dynamic-image generation.
+    // No additional image pin or resource is retained after reclamation.
+    std::map<CacheLifetimeKey, CacheLifetime> cache_lifetimes;
     bool on_owner() const noexcept {
         return owner_ == std::this_thread::get_id();
     }
@@ -398,9 +408,54 @@ RegistryStatus Registry::publish_impl(std::filesystem::path assembly, std::files
     });
 }
 namespace {
+template <class Descriptor, class Entry, class Check>
+RegistryStatus validate_descriptor(std::filesystem::path image, char const* symbol,
+                                   Check check) noexcept {
+    std::error_code error;
+    if (!image.is_absolute() || !std::filesystem::is_regular_file(image, error))
+        return {RegistryCode::invalid_path, error};
+    struct Image {
+        void* library;
+        ~Image() {
+            if (library && ::dlclose(library) != 0)
+                std::fputs("Pal model descriptor loader close failed\n", stderr);
+        }
+    } handle{::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL)};
+    if (!handle.library)
+        return {RegistryCode::open_failed};
+    ::dlerror();
+    auto entry = reinterpret_cast<Entry>(::dlsym(handle.library, symbol));
+    if (::dlerror() || !entry)
+        return {RegistryCode::entry_missing};
+    auto* descriptor = entry();
+    if (!descriptor || descriptor->version != module_abi || descriptor->size != sizeof(Descriptor))
+        return {RegistryCode::abi_mismatch};
+    return check(*descriptor);
+}
 template <class Result, class Query, class Describe>
-RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query,
-                                        Describe describe) noexcept {
+RegistryValue<Result> describe_loaded_assembly(void* library, Query query, Describe describe,
+                                               std::string expected_identity = {}) noexcept {
+    if (!library)
+        return {{RegistryCode::missing}};
+    ::dlerror();
+    auto entry = reinterpret_cast<AssemblyEntry>(::dlsym(library, "pal_model_assembly_v1"));
+    if (::dlerror() || !entry)
+        return {{RegistryCode::entry_missing}};
+    auto* model = entry();
+    if (!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) ||
+        !model->identity || !*model->identity || !model->create || !model->destroy)
+        return {{RegistryCode::abi_mismatch}};
+    if (!expected_identity.empty() && expected_identity != model->identity)
+        return {{RegistryCode::invalid_identity}};
+    auto owner = std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept>(
+        model->create(), model->destroy);
+    if (!owner)
+        return {{RegistryCode::bind_refused}};
+    return {{}, describe(*owner, std::move(query))};
+}
+template <class Result, class Query, class Describe>
+RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query, Describe describe,
+                                        std::string expected_identity = {}) noexcept {
     std::error_code error;
     if (!image.is_absolute() || !std::filesystem::is_regular_file(image, error))
         return {{RegistryCode::invalid_path, error}};
@@ -413,19 +468,8 @@ RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query
     } handle{::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL)};
     if (!handle.library)
         return {{RegistryCode::open_failed}};
-    ::dlerror();
-    auto entry = reinterpret_cast<AssemblyEntry>(::dlsym(handle.library, "pal_model_assembly_v1"));
-    if (::dlerror() || !entry)
-        return {{RegistryCode::entry_missing}};
-    auto* model = entry();
-    if (!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) ||
-        !model->identity || !*model->identity || !model->create || !model->destroy)
-        return {{RegistryCode::abi_mismatch}};
-    auto owner = std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept>(
-        model->create(), model->destroy);
-    if (!owner)
-        return {{RegistryCode::bind_refused}};
-    return {{}, describe(*owner, std::move(query))};
+    return describe_loaded_assembly<Result>(handle.library, std::move(query), std::move(describe),
+                                            std::move(expected_identity));
 }
 }
 Registry::AccessSelection Registry::on_user_selected(std::filesystem::path image,
@@ -483,18 +527,9 @@ Registry::AccessSelection Registry::on_user_selected(std::filesystem::path image
         std::move(generation),
         std::move(std::get<portal::invocation<AccessSelectionResult>>(prepared)), false);
 }
-RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path image,
-                                                      CacheLifetimeQuery query) const noexcept {
-    if (!state_->on_owner())
-        return {{RegistryCode::wrong_owner}};
-    if (!state_->data.read(
-            [](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; }))
-        return {{RegistryCode::closed}};
-    auto result =
-        describe_assembly<CacheLifetime>(std::move(image), std::move(query),
-                                         [](ModelAssembler const& model, CacheLifetimeQuery value) {
-                                             return model.describe_cache(std::move(value));
-                                         });
+namespace {
+RegistryValue<CacheLifetime>
+validate_cache_descriptor(RegistryValue<CacheLifetime> result) noexcept {
     if (!result)
         return result;
     auto value = std::move(result.value);
@@ -510,19 +545,97 @@ RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path imag
     }
     return {{}, std::move(value)};
 }
-
-RegistryValue<BindingPolicy> Registry::describe_binding(std::filesystem::path image,
-                                                        BindingPolicyQuery query) const noexcept {
+}
+RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path image,
+                                                      CacheLifetimeQuery query) const noexcept {
     if (!state_->on_owner())
         return {{RegistryCode::wrong_owner}};
     if (!state_->data.read(
             [](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; }))
         return {{RegistryCode::closed}};
-    auto result =
-        describe_assembly<BindingPolicy>(std::move(image), std::move(query),
-                                         [](ModelAssembler const& model, BindingPolicyQuery value) {
-                                             return model.describe_binding(std::move(value));
-                                         });
+    return validate_cache_descriptor(
+        describe_assembly<CacheLifetime>(std::move(image), std::move(query),
+                                         [](ModelAssembler const& model, CacheLifetimeQuery value) {
+                                             return model.describe_cache(std::move(value));
+                                         }));
+}
+RegistryValue<CacheLifetime>
+BoundService::describe_cache_descriptor(CacheLifetimeQuery value) const noexcept {
+    if (!generation_)
+        return {status()};
+    if (!generation_->on_owner())
+        return {{RegistryCode::wrong_owner}};
+    if (generation_->admission(false))
+        return {{RegistryCode::closed}};
+    auto key = CacheLifetimeKey{
+        {value.provider, value.model, value.shape, value.url, value.auth, value.transport},
+        value.requested_ttls,
+        value.reminder_ttl,
+        value.general};
+    auto& cached = generation_->cache_lifetimes;
+    if (auto found = cached.find(key); found != cached.end())
+        return {{}, found->second};
+    detail::CallGuard guard(*generation_);
+    auto result = validate_cache_descriptor(describe_loaded_assembly<CacheLifetime>(
+        generation_->assembly_library, std::move(value),
+        [](ModelAssembler const& model, CacheLifetimeQuery query) {
+            return model.describe_cache(std::move(query));
+        }));
+    if (result) {
+        if (cached.size() >= 256)
+            cached.clear();
+        cached.emplace(std::move(key), result.value);
+    }
+    return result;
+}
+
+RegistryValue<CacheLifetime> BoundService::describe_cache(CacheLifetimeQuery value) const noexcept {
+    auto result = describe_cache_descriptor(std::move(value));
+    if (result)
+        result.value.paid.reset(); // observer-only projection
+    return result;
+}
+
+RegistryStatus Registry::validate_shape_strategy(std::filesystem::path shape, std::string shape_id,
+                                                 std::filesystem::path strategy,
+                                                 std::string strategy_id) const noexcept {
+    if (!state_->on_owner())
+        return {RegistryCode::wrong_owner};
+    if (!state_->data.read(
+            [](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; }))
+        return {RegistryCode::closed};
+    auto shape_status = validate_descriptor<ModuleV1, ModuleEntry>(
+        std::move(shape), "pal_model_module_v1", [&](ModuleV1 const& value) -> RegistryStatus {
+            if (!value.shape_id || !value.create || !value.destroy)
+                return {RegistryCode::abi_mismatch};
+            return shape_id == value.shape_id ? RegistryStatus{}
+                                              : RegistryStatus{RegistryCode::invalid_identity};
+        });
+    if (!shape_status)
+        return shape_status;
+    return validate_descriptor<StrategyModuleV1, StrategyEntry>(
+        std::move(strategy), "pal_model_strategy_v1",
+        [&](StrategyModuleV1 const& value) -> RegistryStatus {
+            if (!value.identity || !value.policy)
+                return {RegistryCode::abi_mismatch};
+            return strategy_id == value.identity ? RegistryStatus{}
+                                                 : RegistryStatus{RegistryCode::invalid_identity};
+        });
+}
+RegistryValue<BindingPolicy>
+Registry::describe_binding(std::filesystem::path image, BindingPolicyQuery query,
+                           std::string expected_identity) const noexcept {
+    if (!state_->on_owner())
+        return {{RegistryCode::wrong_owner}};
+    if (!state_->data.read(
+            [](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; }))
+        return {{RegistryCode::closed}};
+    auto result = describe_assembly<BindingPolicy>(
+        std::move(image), std::move(query),
+        [](ModelAssembler const& model, BindingPolicyQuery value) {
+            return model.describe_binding(std::move(value));
+        },
+        std::move(expected_identity));
     if (result && result.value.valid &&
         (!result.value.wire_options.is_object() || result.value.mode.empty() ||
          result.value.dialect.empty()))

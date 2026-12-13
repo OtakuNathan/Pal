@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock
 from telegramify_markdown import convert
 
 from pal.control import ControlAction, ControlRoute
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 
 
 class RuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.core = build_core()
-        from pal.core.capabilities import register_with_core
+        from tests.legacy_host.capabilities import register_with_core
         register_with_core(self.core)
         self.core._deliver_control_delivery_async = AsyncMock()
         self.route = ControlRoute(endpoint_id="test", channel_kind="test")

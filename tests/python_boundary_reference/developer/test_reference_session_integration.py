@@ -174,6 +174,20 @@ def _lanes(recorder: _Recorder) -> list[str]:
     return [lane for lane, _payload in recorder.calls]
 
 
+def test_import_does_not_select_a_reference_from_the_environment(tmp_path):
+    import os
+    import subprocess
+
+    code = """
+from reference_resident import LEGACY_REVISION, PalCore
+assert LEGACY_REVISION is None
+assert PalCore.__module__ == "tests.legacy_host.runtime"
+"""
+    env = dict(os.environ, PAL_NATIVE_SINK_REFERENCE_ROOT=str(tmp_path / "not-a-checkout"),
+               PYTHONPATH=os.pathsep.join((str(REFERENCE_DIR), str(REFERENCE_DIR.parents[2] / "src"))))
+    subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, check=True, timeout=30)
+
+
 def test_ordinary_replay_records_real_boundaries_in_order(tmp_path: Path) -> None:
     session, recorder = _session(tmp_path, _records())
     assert session.run() == 0

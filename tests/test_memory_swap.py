@@ -21,11 +21,27 @@ from pal.memory.capabilities import register_with_core as register_memory
 from pal.plugins.l3.capabilities import register_with_core as register_l3
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
 from tests.core_factory import build_core
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
-@pytest.fixture
-def swap_runtime(tmp_path):
-    storage = MemoryStorage(tmp_path)
+@pytest.fixture(params=["portable", "native"])
+def swap_runtime(tmp_path, request, monkeypatch):
+    if request.param == "native":
+        from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+        from pal.memory.native_generation import NativeMemoryGeneration
+        module = request.getfixturevalue("native_module")
+        storage = MemoryStorage(tmp_path, catalogue_initializer=NativeMemoryCatalogueInitialization(module),
+                                generation_owner=NativeMemoryGeneration(module))
+        from pal.memory import change_capture
+        def unexpected(*args, **kwargs):
+            pytest.fail("native generation data returned to portable row copy/digest")
+        for operation in ("snapshot", "replay", "cursor", "content_digest"):
+            monkeypatch.setattr(change_capture, operation, unexpected)
+        import pal.memory.storage as storage_module
+        monkeypatch.setattr(MemoryStorage, "set_frozen", unexpected)
+        monkeypatch.setattr(storage_module, "verify_space", unexpected)
+    else:
+        storage = MemoryStorage(tmp_path)
     storage.create_initial()
     core = build_core()
     memory = MemoryService()
@@ -526,4 +542,106 @@ def test_dreaming_rebinds_ready_vectors_after_a_failed_swap_index(swap_runtime, 
         assert (await settled(command, job))["state"]["phase"] == "superseded"
         assert storage.current() == current
         assert "vector" in source.recall(MemoryQuery(queries=[request.summary])).metadata["retrieval_mode"]
+    asyncio.run(scenario())
+
+
+def test_index_worker_batches_preserve_provider_and_native_transition_authority(swap_runtime, monkeypatch):
+    _, _, storage, source, target, command = swap_runtime
+    for index in range(3):
+        assert source.commit(fact(f"index batch document number {index}")).status == "ok"
+    calls = []
+    original = target.index_generation
+    def one_at_a_time(generation, *, limit):
+        assert limit == 32
+        receipt = original(generation, limit=1)
+        calls.append((generation, receipt["pending"], receipt["refreshed"]))
+        return receipt
+    monkeypatch.setattr(target, "index_generation", one_at_a_time)
+    advance = SwapStore.advance
+    def checked_advance(store, job, event, *args, **kwargs):
+        if store.native is not None:
+            assert event not in (SwapEvent.RETRY, SwapEvent.SNAPSHOT, SwapEvent.COPIED, SwapEvent.VERIFIED, SwapEvent.INDEX, SwapEvent.INDEXED), "native swap returned to portable continuation"
+        return advance(store, job, event, *args, **kwargs)
+    monkeypatch.setattr(SwapStore, "advance", checked_advance)
+    async def scenario():
+        job_id = (await command("swap", name="replacement"))["state"]["job_id"]
+        completed = await settled(command, job_id)
+        assert completed["state"]["phase"] == "complete", completed
+        assert completed["state"]["indexes_ready"]
+        assert len(calls) >= 3 and calls[-1][1] == 0
+        assert all(generation == storage.current() for generation, _, _ in calls)
+        assert all(refreshed == 1 for _, _, refreshed in calls)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("swap_runtime", ["native"], indirect=True)
+def test_native_publication_uses_exact_fence_owner(swap_runtime, monkeypatch):
+    from pal.memory.native_swap_store import NativeMemorySwapStore, SwapOperation
+    from pal.memory.native_generation_lifecycle import NativeGenerationFenceToken
+    _, _, storage, source, target, command = swap_runtime
+    saved = source.commit(fact("native publication owns archive and readiness"))
+    assert saved.status == "ok"
+    assert source.correct(L3CorrectRequest(saved.document_id, summary="native publication revision")).status == "ok"
+    old_perform = NativeMemorySwapStore.perform
+    def checked_perform(owner, root, operation, *args, **kwargs):
+        assert operation is not SwapOperation.PUBLISH, "ordinary publication returned to caller-supplied facts"
+        return old_perform(owner, root, operation, *args, **kwargs)
+    monkeypatch.setattr(NativeMemorySwapStore, "perform", checked_perform)
+    def unexpected(*args, **kwargs):
+        pytest.fail("native publication returned to portable proof/seal construction")
+    monkeypatch.setattr(SwapStore, "_digest", unexpected)
+    monkeypatch.setattr(SwapStore, "_verify_space", unexpected)
+    monkeypatch.setattr(MemoryStorage, "seal", unexpected)
+    calls = []
+    publish = NativeGenerationFenceToken.publish_swap
+    def publish_checked(token, job_id, candidate, rows):
+        receipt = publish(token, job_id, candidate, rows)
+        calls.append(receipt)
+        return receipt
+    monkeypatch.setattr(NativeGenerationFenceToken, "publish_swap", publish_checked)
+    async def scenario():
+        job_id = (await command("swap", name="replacement"))["state"]["job_id"]
+        completed = await settled(command, job_id)
+        assert completed["state"]["phase"] == "complete", completed
+        assert len(calls) == 1
+        assert calls[0].seal is not None and calls[0].seal.generation == storage.current()
+        assert target.repository.get_document(saved.document_id) is None
+        with storage.connection() as db:
+            assert db.execute("SELECT count(*) FROM archive_records").fetchone()[0] == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("swap_runtime", ["native"], indirect=True)
+def test_native_index_commit_and_provider_finish_join_before_cancel(swap_runtime, monkeypatch):
+    from pal.memory.native_swap_store import IndexAction, NativeMemorySwapStore
+    _, _, storage, source, target, command = swap_runtime
+    assert source.commit(fact("index finish cancellation custody")).status == "ok"
+    committed, release = threading.Event(), threading.Event()
+    original = NativeMemorySwapStore.index_step
+    def hold_after_commit(owner, *args, **kwargs):
+        result = original(owner, *args, **kwargs)
+        if result.action is IndexAction.FINISH:
+            committed.set()
+            assert release.wait(5)
+        return result
+    monkeypatch.setattr(NativeMemorySwapStore, "index_step", hold_after_commit)
+    finished = []
+    finish = target.finish_indexing
+    def finish_record(generation):
+        finish(generation)
+        finished.append(generation)
+    monkeypatch.setattr(target, "finish_indexing", finish_record)
+    async def scenario():
+        job_id = (await command("swap", name="replacement"))["state"]["job_id"]
+        try:
+            assert await asyncio.to_thread(committed.wait, 5)
+            cancel = asyncio.create_task(command("swap-cancel", job_id=job_id))
+            await asyncio.sleep(0.05)
+            assert not cancel.done() and not finished
+        finally:
+            release.set()
+        cancelled = await cancel
+        assert cancelled["state"]["phase"] == "complete"
+        assert not cancelled["state"]["paused"]
+        assert finished == [storage.current()]
     asyncio.run(scenario())

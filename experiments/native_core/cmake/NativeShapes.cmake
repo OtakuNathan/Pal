@@ -3,7 +3,7 @@
 function(pal_native_add_ir)
     get_filename_component(native_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
     add_library(pal_native_ir SHARED ${native_root}/ir/prompt_ir.cpp ${native_root}/ir/json_scanner.cpp)
-    set_target_properties(pal_native_ir PROPERTIES SOVERSION 21)
+    set_target_properties(pal_native_ir PROPERTIES SOVERSION 36)
     set_target_properties(pal_native_ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_ir PUBLIC ${native_root}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_link_libraries(pal_native_ir PUBLIC nlohmann_json::nlohmann_json)
@@ -97,5 +97,14 @@ function(pal_native_add_shape_tests)
                 "${test_dir}/test_native_sdk_protocol.py"
                 "${test_dir}/test_native_independent_shape_protocol.py")
         set_tests_properties(native_shape_sdk_corpus PROPERTIES LABELS native-shape TIMEOUT 120 WORKING_DIRECTORY "${repo_root}")
+        if(PAL_NATIVE_MODEL_NOEXCEPT)
+            add_test(NAME native_shape_image_corpus
+                COMMAND ${CMAKE_COMMAND} -E env "PAL_NATIVE_MODEL_BUILD=$<TARGET_FILE_DIR:native_shape_image_offline_driver>"
+                    "PYTHONPATH=${repo_root}" "PYTHONNOUSERSITE=1" "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1"
+                    "${PAL_NATIVE_SHAPE_PYTEST_EXECUTABLE}" -m pytest -q
+                    --confcutdir "${test_dir}"
+                    "${test_dir}/test_native_shape_image_corpus.py")
+            set_tests_properties(native_shape_image_corpus PROPERTIES LABELS native-shape TIMEOUT 120 WORKING_DIRECTORY "${repo_root}")
+        endif()
     endif()
 endfunction()

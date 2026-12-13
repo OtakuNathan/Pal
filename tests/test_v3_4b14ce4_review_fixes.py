@@ -41,7 +41,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pal.core.turns import LLMRequestEffect
-from pal.llm.capabilities import register_with_core as register_llm_with_core
+from tests.legacy_host.llm_registration import register_with_core as register_llm_with_core
 from pal.llm.ir import LLMMessageIR, MessageRole
 from pal.llm.models import LLMEndpointModel
 from pal.llm.runtime import EndpointResolver, LLMRuntime

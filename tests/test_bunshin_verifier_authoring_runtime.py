@@ -10,8 +10,6 @@ import pytest
 # Keep the patch target in the same imported generation as the class below;
 # earlier lifecycle tests may evict this module and import a new generation.
 from pal.bunshin import scoped_execution
-from pal.bunshin.runner_components.agent_session import _build_scoped_execution_runtime
-from pal.bunshin.runner_components.tool_session import ToolSession
 from pal.bunshin.scoped_execution import BunshinScopedExecutionRuntime, BunshinScopedExecutionShellInput
 from pal.bunshin.submission_drafts import SubmissionDraftContext, SubmissionDraftStore
 from pal.bunshin.work_items import ADD_FINDING_CAPABILITY, REMOVE_FINDING_CAPABILITY, UPDATE_FINDING_CAPABILITY
@@ -53,51 +51,6 @@ def _completed(output=None):
     )
 
 
-@pytest.mark.parametrize('persisted', [False, True])
-def test_consumed_finding_edit_contracts_hydrate_fresh_and_resumed_pack(verifier, persisted):
-    _, workspace, _, _, current, _ = verifier
-    allowed = [name for name in current.allowed_capabilities if name not in (*EDIT_CAPABILITIES, ADD_FINDING_CAPABILITY)]
-    if not persisted:
-        allowed.extend(EDIT_CAPABILITIES)
-    else:
-        allowed.append(ADD_FINDING_CAPABILITY)
-        workspace['bunshin']['verification_tool_contract']['contract_version'] = '1'
-        workspace['bunshin']['verification_tool_contract']['allowed_capabilities'] = [
-            *[name for name in workspace['bunshin']['verification_tool_contract']['allowed_capabilities']
-              if name not in EDIT_CAPABILITIES], ADD_FINDING_CAPABILITY,
-        ]
-    profile = {'profile_id': 'pinned-verifier', 'effective_capability_policy': {'mode': 'profile_only'}}
-    pack = BunshinInvocationPack(
-        invocation_id=workspace['invocation_id'], workspace=deepcopy(workspace),
-        allowed_capabilities=allowed, resolved_profile=profile,
-        metadata={'agent_session': {'session_id': 'unchanged-session', 'prompt_pack_hash': 'unchanged-prompt'}},
-    )
-    before = deepcopy(pack.to_dict())
-    sessions = ToolSession()
-    session = SimpleNamespace(pack=pack, artifacts=SimpleNamespace(produced_artifacts=[]),
-                              tool_session=sessions,
-                              control=SimpleNamespace(request_architecture_clarification=None, raise_if_cancel_requested=_check_cancel))
-    base = ExecutionRuntime()
-    runtime = _build_scoped_execution_runtime(session, SimpleNamespace(execution_runtime=base), workspace, None)
-    try:
-        contracts = _contracts(runtime)
-        assert {'update_finding', 'remove_finding'}.issubset(contracts)
-        assert {'update_finding', 'remove_finding'}.issubset(sessions.visible_capability_aliases)
-        assert 'add_finding' not in contracts and 'add_finding' not in sessions.visible_capability_aliases
-        assert 'add_finding' not in runtime.registry_generation.search_records
-        assert runtime.get_capability_spec('add_finding') is None
-        assert all(spec['canonical_path'] != ADD_FINDING_CAPABILITY for spec in runtime.list_capability_specs())
-        assert all(spec['name'] != 'add_finding' for spec in runtime._execution.runtime.list_tool_specs())
-        for alias in ('update_finding', 'remove_finding'):
-            assert 'before submission' in contracts[alias]['description']
-            assert 'Role Working State' in contracts[alias]['description']
-            assert 'finding_id' in contracts[alias]['input_schema']['properties']
-        assert contracts['update_finding']['input_schema']['properties']['expected_revision']['minimum'] == 0
-        assert pack.to_dict() == before
-        assert base.role_capabilities(allowed) == allowed
-    finally:
-        runtime._execution.runtime.shutdown()
-        base.shutdown()
 
 
 def test_consumed_finding_aliases_edit_then_delete_current_completed_finding(verifier):
@@ -156,31 +109,6 @@ def test_legacy_add_replays_only_persisted_permission_without_live_exposure(veri
         base.shutdown()
 
 
-@pytest.mark.parametrize('policy,missing', [
-    ({'deny_capabilities': [UPDATE_FINDING_CAPABILITY]}, {'update_finding'}),
-    ({'deny_capabilities': [REMOVE_FINDING_CAPABILITY]}, {'remove_finding'}),
-    ({'deny_prefixes': ['op_bunshin_update_finding']}, {'update_finding'}),
-    ({'deny_fragments': ['remove_finding']}, {'remove_finding'}),
-])
-def test_persisted_profile_denials_survive_consumed_contract_hydration(verifier, policy, missing):
-    _, workspace, _, _, current, _ = verifier
-    pack = BunshinInvocationPack(invocation_id=workspace['invocation_id'],
-        allowed_capabilities=[*current.allowed_capabilities, *EDIT_CAPABILITIES],
-        resolved_profile={'effective_capability_policy': policy})
-    before = deepcopy(pack.to_dict())
-    session = SimpleNamespace(pack=pack, artifacts=SimpleNamespace(produced_artifacts=[]),
-        tool_session=ToolSession(), control=SimpleNamespace(request_architecture_clarification=None, raise_if_cancel_requested=_check_cancel))
-    base = ExecutionRuntime()
-    runtime = _build_scoped_execution_runtime(session, SimpleNamespace(execution_runtime=base), workspace, None)
-    try:
-        assert missing.isdisjoint(_contracts(runtime))
-        for alias in missing:
-            result = asyncio.run(runtime.execute_tool_async(new_tool_call(name=alias, args={})))
-            assert not result.ok
-        assert pack.to_dict() == before
-    finally:
-        runtime._execution.runtime.shutdown()
-        base.shutdown()
 
 
 @pytest.mark.parametrize('role,remove_binding', [
@@ -417,126 +345,8 @@ def test_nested_semantic_execution_uses_outer_lock_without_deadlock(verifier, mo
     assert len(workspace['review_tool_evidence_refs']) == 1
 
 
-@pytest.mark.parametrize('semantic', [False, True])
-def test_native_session_completion_and_receipt_stay_inside_authoring_lock(verifier, semantic):
-    from pal.bunshin.runner import BunshinRunner
-
-    fixture, workspace, _, _, current, _ = verifier
-    if not semantic:
-        payload(run_delta(verifier))
-
-    async def scenario():
-        started, release = asyncio.Event(), asyncio.Event()
-        cancellation_checks = []
-
-        async def check_cancel():
-            cancellation_checks.append('checked')
-
-        class Sessions:
-            has_work = False
-            delegations = 0
-
-            def handles_capability(self, name):
-                return name == 'op_exec_shell'
-
-            def execution_delegate(self, inner, cancel):
-                self.delegations += 1
-                owner = self
-
-                class Delegate:
-                    async def execute_tool_async(self, call, **kwargs):
-                        assert call.name == 'run_shell'
-                        launched = await inner.execute_tool_async(call, **kwargs)
-                        assert launched.ok and launched.structured['status'] == 'running'
-                        owner.has_work = True
-                        started.set()
-                        await release.wait()
-                        await cancel()
-                        owner.has_work = False
-                        return ToolExecutionResult(name=call.name, call_id=call.call_id, ok=True,
-                            text='native execution finished', llm_text='native execution finished',
-                            structured={'returncode': 0, 'stdout': '', 'stderr': ''})
-
-                return Delegate()
-
-        base = ExecutionRuntime()
-        _mount(base, 'op_exec_shell', 'run_shell', lambda _args: _completed({'status': 'running'}),
-               execution=DIRECT_CONTROL, input_model=BunshinScopedExecutionShellInput, examples=({'cmd': 'true'},))
-        sessions = Sessions()
-        runtime = BunshinScopedExecutionRuntime(base, [*current.allowed_capabilities, 'op_exec_shell'], workspace,
-            role_execution_sessions=sessions, check_cancel=check_cancel)
-        pack = BunshinInvocationPack(invocation_id=workspace['invocation_id'], workspace=workspace,
-                                    allowed_capabilities=list(runtime.allowed_capabilities))
-        async def noop(*_args, **_kwargs):
-            pass
-        runner = BunshinRunner(runtime_root=fixture.runtime_root, pack=pack, bunshin_id='native', run_id='native',
-                               write_event=noop, read_decision=noop)
-        runner.components.tool_session.bind_execution(sessions)
-        refs = runner.components.review_evidence.review_tool_evidence_refs
-        refs.extend(workspace['review_tool_evidence_refs'])
-        runtime.workspace['review_tool_evidence_refs'] = refs
-        before_count = len(refs)
-        try:
-            execution_call = new_tool_call(
-                name='run_verification_diff_risk' if semantic else 'run_shell',
-                args={'name': 'current delta', 'command': 'true'} if semantic else {'cmd': 'true'}, call_id='native-run')
-            execution = asyncio.create_task(runner.components.tool_execution.execute_allowed_tool(runtime, execution_call))
-            await started.wait()
-            assert runtime._authoring_lock.locked()
-            submitted = asyncio.create_task(runtime.execute_tool_async(new_tool_call(name='submit_verification_pass', args={})))
-            await asyncio.sleep(0)
-            assert not submitted.done() and len(refs) == before_count
-            release.set()
-            completed, receipt = await asyncio.wait_for(asyncio.gather(execution, submitted), 5)
-            assert completed.ok and receipt.ok, (completed.llm_text, receipt.llm_text)
-            assert len(refs) == before_count + 1 and refs[-1]['ok']
-            assert sessions.delegations == 1 and cancellation_checks == ['checked']
-        finally:
-            runtime._execution.runtime.shutdown()
-            base.shutdown()
-
-    asyncio.run(asyncio.wait_for(scenario(), 10))
 
 
-def test_nonverifier_keeps_outer_native_delegation_and_review_receipts(verifier):
-    from pal.bunshin.runner import BunshinRunner
-
-    fixture, source, _, _, _, _ = verifier
-    workspace = deepcopy(source)
-    workspace['bunshin'].update(role='reviewer', mode='standalone')
-    delegated = []
-
-    class Sessions:
-        has_work = False
-
-        def handles_capability(self, name):
-            return name == 'op_exec_shell'
-
-        def execution_delegate(self, inner, _cancel):
-            delegated.append(inner)
-            return inner
-
-    base = ExecutionRuntime()
-    _mount(base, 'op_exec_shell', 'run_shell', lambda _args: _completed({'returncode': 0}),
-           execution=DIRECT_CONTROL, input_model=BunshinScopedExecutionShellInput, examples=({'cmd': 'true'},))
-    sessions = Sessions()
-    runtime = BunshinScopedExecutionRuntime(base, ['op_exec_shell'], workspace, role_execution_sessions=sessions)
-    pack = BunshinInvocationPack(invocation_id=workspace['invocation_id'], workspace=workspace,
-                                allowed_capabilities=['op_exec_shell'])
-    async def noop(*_args, **_kwargs):
-        pass
-    runner = BunshinRunner(runtime_root=fixture.runtime_root, pack=pack, bunshin_id='reviewer', run_id='reviewer',
-                           write_event=noop, read_decision=noop)
-    runner.components.tool_session.bind_execution(sessions)
-    try:
-        result = asyncio.run(runner.components.tool_execution.execute_allowed_tool(runtime, new_tool_call(
-            name='run_shell', args={'cmd': 'true'}, call_id='reviewer-run')))
-        assert result.ok and delegated == [runtime]
-        refs = runner.components.review_evidence.review_tool_evidence_refs
-        assert len(refs) == 1 and 'verification_binding' not in refs[0]
-    finally:
-        runtime._execution.runtime.shutdown()
-        base.shutdown()
 
 
 def test_lost_ack_freezes_execution_and_authoring_even_with_stale_displayed_status(verifier, monkeypatch):

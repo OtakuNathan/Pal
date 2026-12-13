@@ -15,6 +15,9 @@ class HistoryCut {
     ::pal::native_v1::history::ReadReceipt read() {
         return owner_.read();
     }
+    ::pal::native_v1::history::CheckpointFacts checkpoint_facts() {
+        return owner_.checkpoint_facts();
+    }
     ::pal::native_v1::history::PrepareReceipt prepare(int kind, OwnerStamp const& expected,
                                                       OwnerStamp next) {
         return owner_.prepare(static_cast<::pal::native_v1::history::Change>(kind), expected,

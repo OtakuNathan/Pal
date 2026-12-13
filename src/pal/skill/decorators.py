@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
-from pal.skill.contracts import SKILL_SOURCE_DECLARED
+from pal.foundation.persistence import utc_now
+from pal.skill.contracts import SKILL_SOURCE_DECLARED, SKILL_STATUS_ACTIVE, SkillDescriptor
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,27 @@ class SkillBlueprint:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def descriptor_from_skill_blueprint(blueprint: SkillBlueprint, *, module_id: str) -> SkillDescriptor:
+    now = utc_now()
+    return SkillDescriptor(
+        skill_id=blueprint.skill_id,
+        module_id=module_id,
+        title=blueprint.title,
+        summary=blueprint.summary,
+        manual_text=blueprint.manual_text,
+        source_kind=SKILL_SOURCE_DECLARED,
+        activation_terms=blueprint.activation_terms,
+        capability_refs=blueprint.capability_refs,
+        enabled=blueprint.enabled,
+        status=SKILL_STATUS_ACTIVE if blueprint.enabled else "disabled",
+        use_when=blueprint.summary,
+        source_format="decorator",
+        metadata=blueprint.metadata,
+        created_at=now,
+        updated_at=now,
+    )
+
+
 def skill(
     *,
     skill_id: str,
@@ -30,8 +52,8 @@ def skill(
     capability_refs: tuple[str, ...] = (),
     enabled: bool = True,
     metadata: dict[str, Any] | None = None,
-):
-    def decorator(obj):
+) -> Callable[[Any], Any]:
+    def decorator(obj: Any) -> Any:
         existing = list(getattr(obj, "__skill_blueprints__", ()))
         existing.append(
             SkillBlueprint(

@@ -1,5 +1,9 @@
 #include "supervisor.hpp"
 
+#include <algorithm>
+#include <array>
+#include <memory>
+#include <new>
 #include <cerrno>
 #include <cstring>
 #include <fstream>
@@ -23,16 +27,16 @@ constexpr auto kReapTimeout = std::chrono::milliseconds{5000};
 
 // Between fork and exec the child may only use async-signal-safe calls: every path
 // and argument is already materialised by the parent.
-void redirect(std::string const& path, int target) {
-    if (path.empty()) {
-        return;
-    }
-    int const descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (descriptor < 0) {
-        return;
-    }
-    ::dup2(descriptor, target);
-    ::close(descriptor);
+bool redirect(char const* path, int target) noexcept {
+    if (!*path)
+        return true;
+    int const descriptor = ::open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor < 0)
+        return false;
+    if (descriptor == target)
+        return true;
+    bool const installed = ::dup2(descriptor, target) >= 0;
+    return ::close(descriptor) == 0 && installed;
 }
 
 ExitStatus decode(int status) {
@@ -55,27 +59,40 @@ std::string read_file(std::filesystem::path const& path) {
 
 } // namespace
 
-std::optional<ChildProcess> ChildProcess::spawn(LaunchSpec const& spec, std::string& diagnostic) {
+std::optional<ChildProcess> ChildProcess::spawn(LaunchSpec spec, std::string& diagnostic) {
     if (spec.executable.empty()) {
         diagnostic = "launch description has no executable";
         return std::nullopt;
     }
-    std::string const executable = spec.executable.native();
-    std::string const stdout_path = spec.stdout_path.native();
-    std::string const stderr_path = spec.stderr_path.native();
-
-    std::vector<std::string> owned;
-    owned.reserve(spec.arguments.size() + 1);
-    owned.push_back(executable);
-    for (std::string const& argument : spec.arguments) {
-        owned.push_back(argument);
+    // Point directly into the launch value. Keep the common argv on the stack:
+    // a failed exec must call _exit without running allocator code in the child.
+    std::string executable = spec.executable.native();
+    auto const contains_nul = [](std::string_view value) {
+        return value.find('\0') != std::string_view::npos;
+    };
+    if (contains_nul(executable) || contains_nul(spec.stdout_path.native()) ||
+        contains_nul(spec.stderr_path.native()) ||
+        std::any_of(spec.arguments.begin(), spec.arguments.end(), contains_nul)) {
+        diagnostic = "embedded NUL in launch description";
+        return std::nullopt;
     }
-    std::vector<char*> argv;
-    argv.reserve(owned.size() + 1);
-    for (std::string& argument : owned) {
-        argv.push_back(argument.data());
+    auto const stdout_path = spec.stdout_path.c_str();
+    auto const stderr_path = spec.stderr_path.c_str();
+    auto const count = spec.arguments.size() + 2;
+    std::array<char*, 32> local{};
+    std::unique_ptr<char*[]> extended;
+    if (count > local.size()) {
+        extended.reset(new (std::nothrow) char*[count]);
+        if (!extended) {
+            diagnostic = "cannot allocate child argument table";
+            return std::nullopt;
+        }
     }
-    argv.push_back(nullptr);
+    auto argv = extended ? extended.get() : local.data();
+    argv[0] = executable.data();
+    for (std::size_t index = 0; index < spec.arguments.size(); ++index)
+        argv[index + 1] = spec.arguments[index].data();
+    argv[count - 1] = nullptr;
 
     pid_t const pid = ::fork();
     if (pid < 0) {
@@ -89,9 +106,9 @@ std::optional<ChildProcess> ChildProcess::spawn(LaunchSpec const& spec, std::str
         // stop/reap remains identical on other POSIX hosts.
         ::prctl(PR_SET_PDEATHSIG, SIGKILL);
 #endif
-        redirect(stdout_path, STDOUT_FILENO);
-        redirect(stderr_path, STDERR_FILENO);
-        ::execv(executable.c_str(), argv.data());
+        if (!redirect(stdout_path, STDOUT_FILENO) || !redirect(stderr_path, STDERR_FILENO))
+            ::_exit(126);
+        ::execv(argv[0], argv);
         ::_exit(127);
     }
     // Also set from the parent so group termination cannot race the child's exec.

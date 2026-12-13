@@ -363,6 +363,11 @@ class NativeCacheKeepalive(CacheKeepalive):
             self.anchor = anchor
             return True
 
+    def discard_native_observation(self) -> None:
+        """The model lane has already retired the actual account/carrier."""
+        with self.lock:
+            self.anchor = None
+
     def clear(self) -> KeepaliveAnchor | None:
         with self.lock:
             previous = self.anchor

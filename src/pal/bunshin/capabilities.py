@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import signal
 import subprocess
@@ -25,15 +26,14 @@ from pal.bunshin.ipc import (
     bunshin_port_path,
     open_manager_connection,
     python_subprocess_env,
-    BUNSHIN_NATIVE_MODEL_RPC_ENV,
+    NATIVE_ROLE_MODEL_SERVICE,
+    WORKFLOW_QUERY_PROTOCOL,
 )
 from pal.bunshin.paths import BunshinRuntimeBusy, bunshin_runtime_ownership
 from pal.bunshin.repository import BunshinRepository
 
-from pal.bunshin.source import BunshinControlEventHandler, BunshinEventSource
 from pal.bunshin.event_contracts import channel_result_requested, scheduled_terminal_presentation, terminal_has_user_actions, terminal_is_control_only
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
-from pal.bunshin.service import BunshinWorkflowService
 from pal.shared import EventKind
 
 if TYPE_CHECKING:
@@ -77,6 +77,7 @@ class BunshinManagerProvider:
     _lifecycle_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     _attached: bool = field(default=False, init=False, repr=False)
     prompt_log_enabled: bool = field(default=False, init=False)
+    exclusive_attachment: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         self.runtime_root = Path(self.runtime_root)
@@ -148,7 +149,7 @@ class BunshinManagerProvider:
             try:
                 self._stop_manager_locked()
             except Exception:
-                self._attached = self._manager_is_responding()
+                self._attached = (self.process is not None if self.exclusive_attachment else self._manager_is_responding())
                 raise
 
     def wake_workflows(self) -> None:
@@ -185,7 +186,7 @@ class BunshinManagerProvider:
             for item in events
         )
 
-    def drain_events_sync(self, *, limit: int = 20) -> dict[str, Any]:
+    def drain_events_sync(self, *, limit: int = 20, eligible: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any]:
         with self._buffer_lock:
             candidates = list(self._buffered_events)
             inflight = set(self._inflight_event_keys)
@@ -197,9 +198,13 @@ class BunshinManagerProvider:
             prepared = self._prepare_delivery_event(item)
             if prepared is None:
                 continue
-            events.append(prepared)
+            if eligible is not None and not eligible(prepared):
+                continue
             with self._buffer_lock:
+                if key in self._inflight_event_keys or key not in self._seen_event_keys:
+                    continue
                 self._inflight_event_keys.add(key)
+            events.append(prepared)
             if len(events) >= max(1, int(limit)):
                 break
         with self._buffer_lock:
@@ -214,10 +219,33 @@ class BunshinManagerProvider:
         return False
 
     def mark_background_delivery_uncertain(self, event: dict[str, Any]) -> None:
-        from pal.foundation.background_inbox import BackgroundInbox
-        BackgroundInbox(self.runtime_root).update_delivery(str(event["workflow_id"]), "unknown")
-        self.client.request_sync("mark_task_delivery_uncertain", {"delivery_id": event["delivery_id"]})
+        self.mark_delivery_uncertain(event, background=True)
+
+    def mark_delivery_uncertain(self, event: dict[str, Any], *, background: bool) -> None:
+        try:
+            if background:
+                from pal.foundation.background_inbox import BackgroundInbox
+                BackgroundInbox(self.runtime_root).update_delivery(str(event["workflow_id"]), "unknown")
+            result = self.client.request_sync("mark_task_delivery_uncertain", {"delivery_id": event["delivery_id"]})
+            if result.get("settled") is not True:
+                raise RuntimeError("Manager did not confirm uncertain delivery")
+        except Exception:
+            self.release_event_claim(event)
+            raise
         self._discard_buffered_event(event)
+
+    def release_event_claim(self, event: dict[str, Any]) -> None:
+        with self._buffer_lock:
+            key = self._buffered_event_key(event)
+            self._inflight_event_keys.discard(key)
+            # One unavailable route cannot starve later independent tasks.
+            if self.exclusive_attachment and event.get("task_id"):
+                self._buffered_events.sort(key=lambda row: row.get("task_id") == event["task_id"])
+        if self.event_notify is not None:
+            try:
+                self.event_notify()
+            except Exception as exc:
+                self.last_error = f"Manager event notification failed: {type(exc).__name__}"
 
     def settle_event(
         self,
@@ -232,58 +260,42 @@ class BunshinManagerProvider:
         endpoint accepted the delivery.  A failed attempt releases the local
         in-flight reservation and leaves the durable outbox pending.
         """
-        key = self._buffered_event_key(event)
         delivery_id = str(event.get("delivery_id") or "")
         if not accepted:
-            if event.get("background_handoff") and event.get("event_kind") == "workflow_terminal" and channel_result_requested(event):
-                from pal.foundation.background_inbox import BackgroundInbox
-                BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "failed")
-            if delivery_id:
-                with contextlib.suppress(Exception):
-                    self.client.request_sync(
+            try:
+                if event.get("background_handoff") and event.get("event_kind") == "workflow_terminal" and channel_result_requested(event):
+                    from pal.foundation.background_inbox import BackgroundInbox
+                    BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "failed")
+                if delivery_id:
+                    result = self.client.request_sync(
                         "defer_task_delivery",
                         {"delivery_id": delivery_id, "error": str(error or "delivery failed")},
                     )
-            with self._buffer_lock:
-                if not delivery_id:
-                    self._buffered_events = [
-                        item
-                        for item in self._buffered_events
-                        if self._buffered_event_key(item) != key
-                    ]
-                self._inflight_event_keys.discard(key)
-                if not delivery_id:
-                    self._seen_event_keys.discard(key)
-            if self.event_notify is not None:
-                with contextlib.suppress(Exception):
-                    self.event_notify()
+                    if result.get("deferred") is not True:
+                        raise RuntimeError("Manager did not confirm deferral")
+            except Exception as exc:
+                self.last_error = f"Manager delivery deferral failed: {type(exc).__name__}"
+            if not delivery_id:
+                self._discard_buffered_event(event)
+            else:
+                self.release_event_claim(event)
             return False
-        if (event.get("event_kind") == "workflow_terminal" or event.get("role") == "workflow") and channel_result_requested(event):
-            from pal.foundation.background_inbox import BackgroundInbox
-            BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "delivered")
         try:
+            if (event.get("event_kind") == "workflow_terminal" or event.get("role") == "workflow") and channel_result_requested(event):
+                from pal.foundation.background_inbox import BackgroundInbox
+                BackgroundInbox(self.runtime_root).update_delivery(str(event.get("workflow_id") or ""), "delivered")
             if delivery_id:
                 suppress = terminal_is_control_only(event.get("event_kind"), event) and not terminal_has_user_actions(event)
                 result = self.client.request_sync(
                     "suppress_task_delivery" if suppress else "ack_task_delivery",
                     {"delivery_id": delivery_id},
                 )
-                # An already acknowledged row is still settled locally; the
-                # manager is the source of truth for duplicate acknowledgements.
-                if result.get("acknowledged") is False:
-                    pass
-        except Exception:
-            # The provider accepted the message, but the durable ACK itself
-            # was not confirmed.  Keep the payload for an at-least-once retry;
-            # leaving it reserved here would strand it until the whole plugin
-            # was restarted.  A duplicate is preferable to silent loss when
-            # the manager may have committed the ACK just before the reply
-            # failed.
-            with self._buffer_lock:
-                self._inflight_event_keys.discard(key)
-            if self.event_notify is not None:
-                with contextlib.suppress(Exception):
-                    self.event_notify()
+                if result.get("acknowledged") is not True:
+                    raise RuntimeError("Manager did not acknowledge delivery")
+        except Exception as exc:
+            # Retain accepted part keys so retrying the ACK cannot resend them.
+            self.last_error = f"Manager delivery acknowledgement failed: {type(exc).__name__}"
+            self.release_event_claim(event)
             return False
         self._discard_buffered_event(event)
         return True
@@ -312,6 +324,21 @@ class BunshinManagerProvider:
         result = self.client.request_sync("validate_memory_proposal_source", {"source": source})
         return bool(result.get("valid"))
 
+    def verified_delivery_digest(self, path: str, *, review: bool = False) -> str:
+        """Only a published, content-addressed product can be sent as a task file."""
+        source = Path(path)
+        digest = source.name
+        expected = self._event_artifacts.root / digest[:2] / digest
+        if (len(digest) != 64 or not source.is_absolute() or source != expected
+                or source.is_symlink() or source.parent.is_symlink()):
+            raise ValueError("invalid task attachment location")
+        record = self._event_repository.artifacts.read_artifact_record(digest)
+        allowed = ({"ArchitectureHumanReviewMarkdownArtifact", "TaskLedgerYamlArtifact"} if review else
+                   {"TaskDeliverableArtifact", "VerifiedReportArtifact", "GitFormatPatchArtifact", "VerificationReportArtifact"})
+        if not record or record.get("storage_path") != str(expected) or record.get("artifact_type") not in allowed:
+            raise ValueError("unavailable task attachment")
+        return hashlib.sha256(self._event_artifacts.read_bytes(digest)).hexdigest()
+
     def delivered_event_parts(self, event: dict[str, Any]) -> set[str]:
         delivery_id = str(event.get("delivery_id") or "").strip()
         if not delivery_id:
@@ -322,11 +349,15 @@ class BunshinManagerProvider:
             "list_task_delivery_parts",
             {"delivery_id": delivery_id},
         )
-        return local | {
-            str(item)
-            for item in list(result.get("parts") or ())
-            if str(item).strip()
-        }
+        parts = result.get("parts")
+        if not isinstance(parts, (list, tuple)) or any(not isinstance(item, str) or not item.strip() for item in parts):
+            raise RuntimeError("Manager returned invalid delivery parts")
+        # Repeat the receipt, never the channel send, if an earlier part ACK
+        # did not reach the durable store.
+        for key in sorted(local.difference(parts)):
+            if not self.settle_event_part(event, key):
+                raise RuntimeError("Manager did not confirm accepted delivery part")
+        return local.union(parts)
 
     def settle_event_part(self, event: dict[str, Any], part_key: str) -> bool:
         delivery_id = str(event.get("delivery_id") or "").strip()
@@ -344,7 +375,7 @@ class BunshinManagerProvider:
             "ack_task_delivery_part",
             {"delivery_id": delivery_id, "part_key": normalized_part_key},
         )
-        return bool(result.get("acknowledged"))
+        return result.get("acknowledged") is True
 
     def _prepare_delivery_event(self, event: dict[str, Any]) -> dict[str, Any] | None:
         item = dict(event)
@@ -368,6 +399,20 @@ class BunshinManagerProvider:
         task_id = str(item.get("task_id") or "")
         binding_row = self._event_repository.delivery_bindings.read_task_delivery(task_id)
         binding = dict(item.get("frozen_delivery_binding") or (binding_row or {}).get("current") or {})
+        if self.exclusive_attachment and self.native_model_service:
+            # The native Hub checks current endpoint membership and the live
+            # session. Never resolve the task against the latest active user.
+            if not binding:
+                return None
+            item["payload"] = {**dict(item.get("payload") or {}), "route": {
+                "endpoint_id": binding.get("channel_id"), "channel_kind": binding.get("channel_kind"),
+                "reply_target": binding.get("reply_target"), "control_scope_key": binding.get("control_scope_key"),
+            }}
+            if item.get("event_kind") in {"approval_requested", "clarification_requested", "architecture_review_pending"}:
+                if not binding_row or item.get("frozen_delivery_binding"):
+                    return None
+                item["payload"]["binding_version"] = binding_row["binding_version"]
+            return item
         route = self._live_route_for_binding(binding)
         if route is None and not item.get("frozen_delivery_binding"):
             route = self._recovery_socket_route(delivery_id)
@@ -503,6 +548,7 @@ class BunshinManagerProvider:
             ).strip():
                 return "Reply with the exact architecture edit instruction, then submit it with submit_bunshin_human_decision."
             try:
+                from pal.bunshin.service import BunshinWorkflowService
                 result = await asyncio.to_thread(
                     BunshinWorkflowService(self.runtime_root).submit_human_decision,
                     {
@@ -556,14 +602,14 @@ class BunshinManagerProvider:
                 self._stop_process_only(kill_process_group=True)
             else:
                 try:
-                    health = self._validate_health(owned_health)
-                    if self.native_model_service and health.get("llm_model_service") != "native_semantic_v3":
-                        raise RuntimeError("owned bunshin manager model service is incompatible")
+                    health = self._validate_service(owned_health)
                     if self._pid_from_health(health) != status[0]:
                         raise RuntimeError("bunshin manager endpoint is not owned by this plugin attachment")
                     return health
                 except Exception:
                     self._stop_process_only(kill_process_group=True)
+                    if self.exclusive_attachment:
+                        raise
                     self._retire_existing_manager(owned_health)
         elif status is not None:
             self._stop_process_only()
@@ -572,6 +618,8 @@ class BunshinManagerProvider:
         except Exception:
             existing_health = None
         if existing_health is not None:
+            if self.exclusive_attachment:
+                raise RuntimeError("bunshin manager already owned by another attachment")
             # A manager not represented by the local process reference is not owned by
             # this plugin attachment. Retire it instead of silently adopting it.
             self._retire_existing_manager(existing_health)
@@ -579,6 +627,7 @@ class BunshinManagerProvider:
         self.runtime_root.mkdir(parents=True, exist_ok=True)
         argv = [
             sys.executable,
+            *(["-I"] if self.exclusive_attachment else []),
             "-m",
             "pal.bunshin.manager_main",
             "--runtime-root",
@@ -587,9 +636,7 @@ class BunshinManagerProvider:
         child_env = python_subprocess_env()
         if self.native_model_service:
             argv.append("--native-model-service")
-            child_env[BUNSHIN_NATIVE_MODEL_RPC_ENV] = "1"
-        else:
-            child_env.pop(BUNSHIN_NATIVE_MODEL_RPC_ENV, None)
+        child_env.pop("PAL_BUNSHIN_NATIVE_MODEL_RPC", None)
         if self.runtime_db_path is not None:
             argv.extend(("--runtime-db-path", str(self.runtime_db_path)))
             child_env[BUNSHIN_RUNTIME_DB_PATH_ENV] = str(self.runtime_db_path)
@@ -605,9 +652,7 @@ class BunshinManagerProvider:
                 self._stop_process_only()
                 raise RuntimeError("bunshin manager exited during startup")
             try:
-                health = self._validate_health(self._lifecycle_client.health_sync())
-                if self.native_model_service and health.get("llm_model_service") != "native_semantic_v3":
-                    raise RuntimeError("bunshin manager did not publish the required semantic model service")
+                health = self._validate_service(self._lifecycle_client.health_sync())
                 if self._pid_from_health(health) != current[0]:
                     raise RuntimeError("bunshin manager endpoint is not owned by this plugin attachment")
                 return health
@@ -622,21 +667,39 @@ class BunshinManagerProvider:
 
     def _stop_manager_locked(self) -> None:
         self._event_stop.set()
-        graceful_requested = self._request_graceful_shutdown()
-        process_status = self._process_status()
-        if process_status is not None and process_status[1] is None and graceful_requested:
-            with contextlib.suppress(Exception):
-                self._wait_local_process(
-                    timeout=_MANAGER_GRACEFUL_DRAIN_TIMEOUT_SECONDS + 1.0
-                )
+        process = self.process
+        if self.exclusive_attachment:
+            # The Manager's SIGTERM handler requests its normal graceful drain.
+            # Address only the child handle, never the well-known RPC socket:
+            # a failed attachment or a replacement may have a different owner.
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=_MANAGER_GRACEFUL_DRAIN_TIMEOUT_SECONDS + 1.0)
+                except subprocess.TimeoutExpired:
+                    self._stop_process_only(kill_process_group=True)
+        else:
+            graceful_requested = self._request_graceful_shutdown()
+            process_status = self._process_status()
+            if process_status is not None and process_status[1] is None and graceful_requested:
+                with contextlib.suppress(Exception):
+                    self._wait_local_process(
+                        timeout=_MANAGER_GRACEFUL_DRAIN_TIMEOUT_SECONDS + 1.0
+                    )
         self._stop_process_only(kill_process_group=True)
         thread = self._event_thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
+            if thread.is_alive() and self.exclusive_attachment:
+                raise RuntimeError("bunshin event subscription did not stop")
         self._event_thread = None
-        if self._manager_is_responding():
-            raise RuntimeError("bunshin manager did not stop during detach")
-        self._cleanup_stale_endpoint()
+        if self.exclusive_attachment:
+            if process is not None and process.returncode != 0:
+                raise RuntimeError(f"bunshin manager exited with status {process.returncode}")
+        else:
+            if self._manager_is_responding():
+                raise RuntimeError("bunshin manager did not stop during detach")
+            self._cleanup_stale_endpoint()
         self.last_health = {}
         # A manager/process boundary ends the local delivery attempt, not the
         # durable event.  Let a reattached provider retry buffered events.
@@ -671,9 +734,25 @@ class BunshinManagerProvider:
         with self._lifecycle_lock:
             if not self._attached:
                 raise RuntimeError("bunshin sidecar is detached")
-            health = self._validate_health(self.client.health_sync())
+            health = self._validate_service(self.client.health_sync())
             self.last_health = health
             return health
+
+    def _validate_service(self, health: dict[str, Any]) -> dict[str, Any]:
+        return self.validate_manager_health(health, native=self.native_model_service)
+
+    @classmethod
+    def validate_manager_health(cls, health: dict[str, Any], *, native: bool) -> dict[str, Any]:
+        """Check a Manager receipt independently of process ownership."""
+        checked = cls._validate_health(health)
+        if native and (
+            checked.get("llm_model_service") != NATIVE_ROLE_MODEL_SERVICE
+            or checked.get("native_memory_checks") is not True
+        ):
+            raise RuntimeError("bunshin manager did not publish the required native role service")
+        if native and checked.get("workflow_query_protocol") != WORKFLOW_QUERY_PROTOCOL:
+            raise RuntimeError("bunshin manager workflow query protocol is incompatible")
+        return checked
 
     @staticmethod
     def _validate_health(health: dict[str, Any]) -> dict[str, Any]:
@@ -798,6 +877,7 @@ def register_with_core(
     runtime_root: Path | None = None,
     runtime_db_path: Path | None = None,
 ) -> ModuleHandle:
+    from pal.bunshin.source import BunshinControlEventHandler, BunshinEventSource
     from pal.control.runtime_contracts import CORE_CONTROL
     from pal.core.control_action_registry import ControlActionSpec
     _ = service

@@ -29,15 +29,15 @@ from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
-from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
-    NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
+    CompactDescriptionInput, NativeCompactProgramResult, NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
-from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
+from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest, ShapeContext
-from pal.llm.serde import message_to_payload
+from pal.llm.serde import semantic_message_to_payload
 from pal.llm.transport_contracts import (
     LLMHTTPTransportError, LLMProviderStartedError, LLMStreamCancelledError, LLMTransportError,
     LLMStreamControl,
@@ -46,21 +46,9 @@ from pal.shared import LLMFinishReason
 from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
-_LOCAL_REQUEST = NATIVE_LOCAL_REQUEST_FIELDS
-_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources",
-                            "from_user_id", "source_metadata", "control_payload"})
+# Only these legacy aliases contribute to the model protocol. The metadata
+# dictionary itself belongs to the trusted IR/history owner, not the shape.
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update", "preserve_replay_for_output_recovery"})
-_AUTHORED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_key", "context_kind",
-    "context_title", "context_action", "source_revision", "withdrawn", "event_id", "replaces_revision", "history_fact",
-    "checklist_active", "remaining", "remaining_count"})
-# Background observations have ordinary user text plus owner-only delivery
-# evidence. Keep these fields scoped to artifact messages; unknown provider
-# metadata and replay-bearing messages must still fail admission.
-_ARTIFACT_LOCAL_MESSAGE = frozenset({"delivery_failed", "event_id", "event_kind", "origin_turn",
-    "session_id", "source", "observation_id", "source_revision", "opening_turn_id"})
-_TEXT_SUMMARY_LOCAL_MESSAGE = frozenset({"schema", "kind", "summary", "continuity",
-    "memory_candidates", "compaction_diagnostics", "conversation_history"})
-_NATIVE_SUMMARY_LOCAL_MESSAGE = frozenset({"compact_source_ids", "retained_result_refs", "conversation_history"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
     WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
@@ -77,29 +65,25 @@ def _unsupported(reason: str) -> NativeModelError:
     return NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED, reason))
 
 
-def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
-    if message.role is MessageRole.ASSISTANT and message.semantic_kind == "runtime_context_summary":
-        if (message.replay is None and message.metadata.get("schema") == "pal.compaction.continuity.v1"
-                and message.metadata.get("kind") in ("pal", "bunshin")):
-            return _LOCAL_MESSAGE | _TEXT_SUMMARY_LOCAL_MESSAGE
-        if message.replay is not None and "_pal_compaction" in message.replay.payload:
-            return _LOCAL_MESSAGE | _NATIVE_SUMMARY_LOCAL_MESSAGE
-    if (message.role is MessageRole.USER and message.semantic_kind == "runtime_context_artifact"
-            and message.replay is None):
-        return _LOCAL_MESSAGE | _ARTIFACT_LOCAL_MESSAGE
-    if message.role is MessageRole.ASSISTANT and message.metadata.get("protocol_tool_inventory_adapted") is True:
-        return _LOCAL_MESSAGE | {"protocol_tool_inventory_adapted"}
-    if (message.role in {MessageRole.USER, MessageRole.DEVELOPER}
-            and message.semantic_kind == "pal_prompt_context" and message.metadata.get("pal_authored") is True):
-        return _LOCAL_MESSAGE | _AUTHORED_LOCAL_MESSAGE
-    return _LOCAL_MESSAGE
+def _invalid_model_context(message: LLMMessageIR) -> bool:
+    # A claimed tool-context identity still requires its exact provenance.
+    # Arbitrary owner annotations never create protocol authority.
+    if message.semantic_kind in {"reference", "runtime_context_skill"} and (
+            "source_tool_call_id" in message.metadata or "source_tool_name" in message.metadata):
+        return not authored_tool_context(message)
+    if message.semantic_kind == "runtime_generated_closure":
+        return (message.role is not MessageRole.ASSISTANT or message.replay is not None
+                or len(message.parts) != 1 or not isinstance(message.parts[0], TextPartIR)
+                or message.metadata.get("pal_authored", True) is not True)
+    return (message.semantic_kind == "runtime_context_artifact"
+            and (message.role is not MessageRole.USER or message.replay is not None))
 
 
 def _sanitize_message(message: LLMMessageIR, *, marker_evidence: bool = False) -> LLMMessageIR:
     if authored_tool_context(message):
         return replace(message, metadata={})
-    if set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE:
-        raise _unsupported("message metadata")
+    if _invalid_model_context(message):
+        raise _unsupported("invalid authored context identity")
     metadata = {key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE}
     if marker_evidence and message.metadata.get("continuity_part_index") == 0:
         metadata["continuity_part_index"] = 0
@@ -138,7 +122,7 @@ class _LeftFingerprint:
                 return tuple(item for child in value for item in identity(child))
             return (id(value) if value is not None else None,)
         owners = identity(selected.pins) if selected is not None else ()
-        canonical = json.dumps(message_to_payload(authored), ensure_ascii=False, allow_nan=False,
+        canonical = json.dumps(semantic_message_to_payload(authored), ensure_ascii=False, allow_nan=False,
                                sort_keys=True, separators=(",", ":")).encode()
         return cls(weakref.ref(message), hashlib.sha256(canonical).digest(), owners)
 
@@ -398,14 +382,35 @@ class NativeRouteReason(StrEnum):
     HISTORY = "history_features"
 
 
+def native_history_admission(host: NativeModelHost, binding: EndpointCodec, policy: NativeBindingPolicy) -> NativeHistoryAdmission:
+    if policy.cold is not None:
+        return policy.cold.history
+    if isinstance(binding.codec, NativeCodecFence) and not (binding.spec.capabilities_blob.get("stub") or binding.spec.base_url.startswith("stub://")):
+        raise LLMTransportError("native endpoint omitted its cold history policy")
+    shape = binding.context.wire_shape
+    image = _native_model_assembly(binding)
+    return NativeHistoryAdmission(
+        host.supports_vision_projection and binding.spec.supports_vision,
+        host.supports_anthropic_scope and bool(policy.wire_options.get("turn_scoped_instructions")),
+        bool(policy.wire_options.get("effort_updates")) and (
+            shape is WireShape.OPENAI_RESPONSE or (shape is WireShape.ANTHROPIC_MESSAGES and host.supports_anthropic_scope)),
+        bool(image and binding.response_hooks.native_omits_unsigned_reasoning),
+        bool(image and binding.response_hooks.native_private_recovery_replay),
+        bool(policy.wire_options.get("instructions")),
+        host.supports_shape_policy and shape is WireShape.ANTHROPIC_MESSAGES,
+        shape is WireShape.OPENAI_RESPONSE,
+    )
+
+
 class NativeRouteAdmission:
     """Pre-submission capability selection, not recovery from a failed send.
 
     Known unported shape/extension policy is routed to the compatibility
-    encoder *before* a native model operation is prepared. The direct pilot
-    deliberately does not use this negotiation. Once selected, native errors
-    remain native errors. Immutable table batches retain only detached
-    admission facts, never Python payload ownership.
+    encoder *before* a native model operation is prepared. Strict native
+    preparation delegates request/history semantics to the native budget
+    owner; its route selection checks only the endpoint/profile compatibility
+    boundary. The explicit legacy inspection keeps the Python semantic
+    checks for comparison and direct compatibility calls.
     """
 
     @staticmethod
@@ -414,7 +419,7 @@ class NativeRouteAdmission:
                response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False,
                gemini_evidence: bool = False, generation_context: bool = False,
                subscription_access: bool = False, vision_projection: bool = False,
-               native_binding: NativeBindingPolicy | None = None) -> NativeRouteReason:
+               native_binding: NativeBindingPolicy | None = None, check_semantics: bool = True) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -470,8 +475,10 @@ class NativeRouteAdmission:
                 return NativeRouteReason.WIRE_POLICY
             if not generation_context and (request.metadata.get("purpose") == "memory_compaction_engine" or legacy_scope):
                 return NativeRouteReason.WIRE_POLICY
+        if not check_semantics:
+            return NativeRouteReason.DIRECT
         policy = request.policy
-        if (set(request.metadata) - _LOCAL_REQUEST or policy.thinking_selection != "configured"
+        if (policy.thinking_selection != "configured"
                 or (policy.thinking_budget_tokens is not None and not (shape_policy and context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
                 or policy.tool_choice not in {"auto", "omit", "required", "none"}
                 or (request.request_instructions and not (bool(native_binding.wire_options.get("instructions")) if native_binding is not None else
@@ -495,7 +502,7 @@ class NativeRouteAdmission:
             if authored_tool_context(message):
                 message = replace(message, metadata={})
             if (message.state != MessageState.COMPLETE or (message.instruction_scope != InstructionScopeIR.PERSISTENT and not scoped)
-                    or set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE):
+                    or _invalid_model_context(message)):
                 return False
             if "pal_effort_update" in message.metadata and not effort:
                 return False
@@ -561,6 +568,12 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
+    if isinstance(binding.codec, NativeCodecFence):
+        if native_binding is None or chain or encoded is not None or not split:
+            raise _unsupported("strict native invocation requires its bound semantic surface")
+        # The image owns access/shape validation. Preserve the exact input
+        # pin and do not run a second compatibility compiler here.
+        return binding, request, None
     subscription = (subscription_access and shape_policy and native_subscription_account(binding) is not None
                     and _native_access_image(binding))
     if chain or (subscription and (encoded is not None or not stream or not split)) or (
@@ -586,10 +599,9 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
                     or request.policy.reasoning_context is not None
                     or (effort_route and not anthropic_scope)))):
             raise _unsupported("native direct model policies")
-    if ((request.request_instructions and not (bool(native_binding.wire_options.get("instructions")) if native_binding is not None else
-                                               _native_request_instructions(binding,root_instructions)))
-            or set(request.metadata) - _LOCAL_REQUEST):
-        raise _unsupported("request instruction or metadata")
+    if request.request_instructions and not (bool(native_binding.wire_options.get("instructions")) if native_binding is not None else
+                                             _native_request_instructions(binding,root_instructions)):
+        raise _unsupported("request instructions")
     if retained and split and encoded is None:
         return binding, request, None
     messages = request.messages if split else tuple(_sanitize_message(message) for message in request.messages)
@@ -966,28 +978,42 @@ def _sampling_option(value: object) -> str:
     return value
 
 
-def native_policy_capabilities(binding: EndpointCodec, metadata: Mapping[str, Any]) -> Mapping[str, Any]:
+def _native_policy_selection(binding: EndpointCodec, metadata: Mapping[str, Any]) -> Mapping[str, Any] | None:
     from pal.llm.cache_policy import CacheProfileError
-    caps = dict(binding.spec.request_capabilities)
     selection = metadata.get("cache_policy_selection")
     if selection is None:
         snapshot = metadata.get("cache_policy_snapshot")
         if isinstance(snapshot, Mapping) and isinstance(entry := snapshot.get(binding.spec.endpoint_id), Mapping):
             selection = entry.get("policy")
-    if selection is not None:
-        if not isinstance(selection, Mapping):
-            raise CacheProfileError("cache policy selection must be an object")
-        caps["prompt_cache"] = selection
-    return caps
+    if selection is not None and not isinstance(selection, Mapping):
+        raise CacheProfileError("cache policy selection must be an object")
+    return selection
+
+
+def native_policy_capabilities(binding: EndpointCodec, metadata: Mapping[str, Any]) -> Mapping[str, Any]:
+    caps = binding.spec.request_capabilities
+    selection = _native_policy_selection(binding, metadata)
+    return caps if selection is None else {**caps, "prompt_cache": selection}
 
 
 def native_binding_policy(host: NativeModelHost, binding: EndpointCodec, metadata: Mapping[str, Any], *,
-                          minimum: int = 1024, threshold: int = 1024) -> NativeBindingPolicy:
-    spec = binding.spec
-    return host.binding_policy(_native_model_assembly(binding) or "default_assembly",
-        provider=spec.provider, model=spec.model_id, shape=spec.wire_shape, url=spec.base_url,
-        capabilities=native_policy_capabilities(binding, metadata), minimum=minimum, threshold=threshold,
-        auth=spec.auth_kind, transport=spec.transport, context_window=spec.context_window or 0)
+                          minimum: int = 1024, threshold: int = 1024,
+                          require_hook: bool = True, observe_cold: bool = False,
+                          default_recovery_attempts: int = 3) -> NativeBindingPolicy:
+    from pal.llm.cache_policy import CacheProfileError
+    assembly = _native_model_assembly(binding)
+    strict = isinstance(binding.codec, NativeCodecFence)
+    hooks = binding.response_hooks
+    # Metadata/selection queries do not execute a response hook. Generation
+    # must have its exact declared image, never silently use the default.
+    if strict and require_hook and (hooks.provider or hooks.endpoint or hooks.native_assembly) and assembly is None:
+        raise CacheProfileError("native provider hook has no image for this endpoint shape")
+    # Stub endpoints are explicit local test fixtures, never provider routes.
+    stub = bool(binding.spec.capabilities_blob.get("stub")) or binding.spec.base_url.startswith("stub://")
+    return host.bound_binding_policy(binding.spec, assembly or "default_assembly",
+        selection=_native_policy_selection(binding, metadata), minimum=minimum, threshold=threshold,
+        strict_endpoint=strict and not stub, observe_cold=observe_cold,
+        default_recovery_attempts=default_recovery_attempts)
 
 
 def native_observer_context(binding: EndpointCodec, metadata: Mapping[str, Any], policy: NativeBindingPolicy) -> ShapeContext:
@@ -1090,83 +1116,50 @@ def invoke_native_anthropic_keepalive(
 
 
 def _bound_native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *,
-                         key: str, key_access: dict[str,str] | None, account: str | None,
-                         anthropic_policy: NativeAnthropicPolicy | None) -> EndpointConfiguration:
-    """Cold data-only mount; provider wire flags are declared by the model image."""
-    from pal.llm.cache_policy import binding_affinity,binding_marker,binding_economic
-    from pal.llm.compaction import native_origin
+                         key: str, anthropic_policy: NativeAnthropicPolicy | None) -> EndpointConfiguration:
+    """A selected image owns its static mount; only detached replay/scope facts vary."""
+    from pal.llm.cache_policy import binding_economic
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
-    spec=bound.spec
-    policy=native_binding_policy(host,bound,request.metadata,
+    spec = bound.spec
+    policy = native_binding_policy(host, bound, request.metadata,
         minimum=anthropic_policy.minimum if anthropic_policy else 1024,
-        threshold=anthropic_policy.threshold if anthropic_policy else 1024)
-    economic=binding_economic(policy)
-    marker=binding_marker(policy,bound.context.wire_shape)
-    if anthropic_policy is not None and economic != anthropic_policy:
+        threshold=anthropic_policy.threshold if anthropic_policy else 1024, observe_cold=True)
+    if policy.cold is None or policy.replay_assembly is None:
+        raise _unsupported("native endpoint omitted its cold mount plan")
+    if anthropic_policy is not None and binding_economic(policy) != anthropic_policy:
         raise _unsupported("native endpoint policy changed before mount")
-    affinity=binding_affinity(policy)
-    options=thaw_json(policy.wire_options)
-    if key_access is not None:
-        options["api_key_access"]=key_access
-    options["vision"]=bool(spec.supports_vision)
-    if account is not None:
-        options.update(access_account=account,generation_transport="websocket",
-            continuation_mode=spec.capabilities_blob.get("continuation_mode","auto"))
-    if bound.context.wire_shape is not WireShape.GEMINI_INTERACTIONS:
-        options["cache_affinity"]={"kind":affinity.kind.value,"profile":affinity.profile}
-    if economic is not None:
-        options["anthropic_cache_policy"]=economic.wire()
-        options["anthropic_cache_binding"]=economic.generation
-        if anthropic_keepalive_supported(host,bound):
-            options["anthropic_keepalive"]=True
-    if marker is not None:
-        options["cache_marker_policy"]={"mode":marker.mode,"gateway":marker.gateway,"lookup_limit":marker.lookup_limit}
-        if marker.mode=="explicit" and marker_keepalive_supported(host,bound):
-            options["response_keepalive"]=True
-        if marker.mode=="explicit" and not marker.gateway and policy.route.compact == "openai_responses":
-            compact_scope=str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident"
-            options["compact_cache_marker_policy"]={"lookup_limit":marker.lookup_limit,"profile":marker.affinity.profile,"empty_scope":compact_scope}
-    if "effort_updates" in options:
-        options.update(native_origin=native_origin(spec),thinking_levels=spec.thinking_levels_blob)
-    bindings=request.metadata.get(REPLAY_BINDINGS_KEY,())
-    if not isinstance(bindings,(list,tuple)):
+    bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
+    if not isinstance(bindings, (list, tuple)):
         raise _unsupported("replay binding policy")
-    exact=[]
+    exact = []
     for item in bindings:
-        if not isinstance(item,(list,tuple)) or len(item)!=3 or not all(isinstance(field,str) and field.strip() for field in item):
+        if not isinstance(item, (list, tuple)) or len(item) != 3 or not all(isinstance(field, str) and field.strip() for field in item):
             raise _unsupported("replay binding policy")
-        exact.append(tuple(item))
-    target=(spec.wire_shape,spec.endpoint_id,spec.model_id)
-    compatible=sorted({identity for identity in exact if identity[0]==spec.wire_shape and identity!=target})
-    if compatible:
-        options["replay_bindings"]=compatible
-        aliases=spec.capabilities_blob.get("replay_endpoint_aliases",{})
-        origin=native_origin(spec)
-        accepted=sorted({identity[1] for identity in compatible if identity[2]==spec.model_id and aliases.get(identity[1])==origin})
-        if accepted:
-            options["replay_aliases"]=accepted
-    if policy.route.counter is not None:
-        options["count_input"] = True
-    if policy.route.compact == "openai_responses":
-        options["compact"] = True
-    image=spec.native_model
-    if image is not None and image.options:
-        options["assembly_options"]=thaw_json(image.options)
-    identity=("native-model-binding",json.dumps(options,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(",",":")))
-    cached=host.cached_endpoint_plan(spec.endpoint_id,bound.lineage_generation,key,tuple(exact),identity)
+        exact.append(tuple(str(field) for field in item))
+    aliases = tuple(spec.capabilities_blob.get("replay_endpoint_aliases", {}).items())
+    compact_scope = (str(request.metadata.get("prompt_cache_scope_id") or "pal:resident")
+                     if policy.cold.compact_scope and not request.logical_scope_id else "pal:resident")
+    allow_anthropic = host.supports_anthropic_keepalive_host and host.supports_anthropic_compact_claim
+    allow_response = host.supports_retained_marker_keepalive and host.secret_store_configured
+    identity = ("native-model-binding", policy.replay_assembly.base_url, policy.cold.mount_options, compact_scope, str(allow_anthropic), str(allow_response))
+    cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, tuple(exact), identity)
     if cached is not None:
         return cached
-    scope=hashlib.sha256(b"\0".join(value.encode() for value in (spec.endpoint_id,spec.base_url,key))).hexdigest()
-    config=NativeEndpointConfig(spec.endpoint_id,spec.model_id,spec.base_url.rstrip("/") if account is not None else spec.base_url,
-        spec.wire_shape,scope,(),options=options,model_assembly=_native_model_assembly(bound) or "default_assembly",
-        common_strategy=image.common_strategy if image is not None else "common_strategies")
-    return host.remember_endpoint_plan(config,bound.lineage_generation,key,tuple(exact),identity)
+    wire = host.compile_mount_options((policy.cold.mount_options, (spec.wire_shape, spec.endpoint_id, spec.model_id),
+        host.route_identity(spec), tuple(exact), aliases, compact_scope, allow_anthropic, allow_response))
+    scope = hashlib.sha256(b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))).hexdigest()
+    image = spec.native_model
+    config = NativeEndpointConfig(spec.endpoint_id, spec.model_id, policy.replay_assembly.base_url,
+        spec.wire_shape, scope, (), model_assembly=_native_model_assembly(bound) or "default_assembly",
+        common_strategy=image.common_strategy if image is not None else "common_strategies", options_wire=wire)
+    return host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact), identity)
 
 
 def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *, auxiliary: bool = False,
                    anthropic_policy: NativeAnthropicPolicy | None = None) -> EndpointConfiguration:
     spec = bound.spec
     account = native_subscription_account(bound)
+    strict = isinstance(bound.codec, NativeCodecFence)
     native_key = account is None and spec.auth_kind == "api_key_ref" and host.supports_api_key_access and host.secret_store_configured
     key_access: dict[str, str] | None = None
     if account is not None:
@@ -1182,18 +1175,21 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         reference = str(spec.credential_ref or "").strip()
         if not reference:
             raise LLMCredentialUnavailableError("native endpoint has no credential reference")
-        service, separator, account_name = reference.partition(":")
-        service = service.strip()
-        if not separator or not service:
-            service, account_name = reference, "api-key"
-        header, prefix = _AUTH[bound.context.wire_shape]
-        key_access = {"environment": reference, "service": service, "account": account_name.strip() or "api-key",
-                      "header": header, "prefix": prefix}
+        if not strict:
+            service, separator, account_name = reference.partition(":")
+            service = service.strip()
+            if not separator or not service:
+                service, account_name = reference, "api-key"
+            header, prefix = _AUTH[bound.context.wire_shape]
+            key_access = {"environment": reference, "service": service, "account": account_name.strip() or "api-key",
+                          "header": header, "prefix": prefix}
         key = f"api-key-ref:{host.credential_generation}:{reference}"
+    elif strict:
+        raise _unsupported("native endpoint access binding")
     else:
         key = bound.auth.resolve()
-    if isinstance(bound.codec,NativeCodecFence):
-        return _bound_native_config(host,bound,request,key=key,key_access=key_access,account=account,anthropic_policy=anthropic_policy)
+    if strict:
+        return _bound_native_config(host, bound, request, key=key, anthropic_policy=anthropic_policy)
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
     from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, request_cache_context
@@ -1263,7 +1259,6 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     if compact_policy is not None:
         options["compact_cache_marker_policy"] = {"lookup_limit": compact_policy.lookup_limit,
             "profile": compact_policy.affinity.profile, "empty_scope": compact_scope}
-    from pal.llm.compaction import native_origin
     target = (spec.wire_shape, spec.endpoint_id, spec.model_id)
     # This metadata is supplied by the runtime compiler from the loaded
     # registry. Canonicalize its order and drop the implicit exact identity
@@ -1284,7 +1279,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     if compatible:
         options["replay_bindings"] = compatible
         aliases = spec.capabilities_blob.get("replay_endpoint_aliases", {})
-        origin = native_origin(spec)
+        origin = host.route_identity(spec)
         accepted_aliases = sorted({
             identity[1] for identity in compatible
             if identity[2] == spec.model_id and aliases.get(identity[1]) == origin
@@ -1301,7 +1296,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         from pal.llm.shapes.base import request_parameter_declared, request_parameter_supported
         context = bound.context
         options.update(
-            native_origin=native_origin(spec),
+            native_origin=host.route_identity(spec),
             effort_updates=supports_effort_updates(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
             thinking_levels=spec.thinking_levels_blob,
             instructions=supports_response_instructions(context.wire_shape, context.capabilities),
@@ -1333,7 +1328,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             turn_scoped_instructions=supports_turn_scoped_instructions(spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
             effort_updates=supports_effort_updates(spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
             thinking_levels=spec.thinking_levels_blob,
-            native_origin=native_origin(spec),
+            native_origin=host.route_identity(spec),
         )
     if host.supports_shape_policy and spec.capabilities_blob.get("sampling_policy") is not None:
         options["sampling_policy"] = _sampling_option(spec.capabilities_blob["sampling_policy"])
@@ -1348,6 +1343,12 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             if host.retains_mount_plan else config)
 
 
+def commit_native_selection(host: NativeModelHost, binding: EndpointCodec, observed: str | None,
+                             level: str, digest: str, generation: int) -> NativeSelectionTransaction:
+    return host.commit_selection(_native_model_assembly(binding) or "default_assembly", binding.spec,
+                                  observed, level, digest, generation)
+
+
 def apply_native_user_selection(host: NativeModelHost, binding: EndpointCodec) -> str:
     # Cold image selection is data composition, not a provider access decision.
     return host.user_selected(_native_model_assembly(binding) or "default_assembly", binding.spec)
@@ -1358,8 +1359,9 @@ def resume_native_subscription(host: NativeModelHost, binding: LLMEndpoint) -> N
     apply_native_user_selection(host, binding)
 
 
-def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None) -> tuple[NativeLeftToken | None, NativeInputLayout]:
-    left, skip = bridge.measured_left(endpoint, request) if bridge is not None and bridge.direct else (None, 0)
+def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None, *,
+                     publish_left: bool = True) -> tuple[NativeLeftToken | None, NativeInputLayout]:
+    left, skip = bridge.measured_left(endpoint, request) if publish_left and bridge is not None and bridge.direct else (None, 0)
     recipe = request.native_history_projection
     right = request.messages.right if isinstance(request.messages, NativeProjectedMessages) else request.messages
     active = right.batch.handle if isinstance(right, NativeRightMessages) else None
@@ -1372,7 +1374,7 @@ def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProject
         if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None:
             prefix = (recipe.frozen_preamble.wire_handle,)
         elif recipe.preamble_count:
-            preamble = json.dumps([message_to_payload(_sanitize_message(m, marker_evidence=bridge is not None and bridge.host.supports_marker_evidence))
+            preamble = json.dumps([semantic_message_to_payload(_sanitize_message(m, marker_evidence=bridge is not None and bridge.host.supports_marker_evidence))
                                    for m in request.messages[:recipe.preamble_count]],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         leading = (bridge.host.stable_pins(recipe.batches, recipe=recipe, prefix=prefix, raw=False)
@@ -1388,6 +1390,52 @@ def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: L
                                     left=left, skip=layout.skip, preamble=layout.preamble, leading=layout.leading, active=layout.active)
 
 
+def describe_native_compact_pair(
+    host: NativeModelHost, binding: EndpointCodec, attempt: int,
+    source: tuple[LLMRequestIR, NativeGenerationInput],
+    pending: tuple[LLMRequestIR, NativeGenerationInput] | None,
+    *, control: LLMStreamControl, admission: Callable[[LLMEndpoint], ContextManager[None]],
+    projection_bridge: NativeProjectionBridge,
+) -> None:
+    if not isinstance(binding, LLMEndpoint) or not projection_bridge.direct:
+        raise _unsupported("native compact descriptions require admitted retained input")
+    bound = binding
+    def input(value: tuple[LLMRequestIR, NativeGenerationInput]) -> CompactDescriptionInput:
+        request, seed = value
+        if seed.source() is not request or seed.endpoint != bound.spec.endpoint_id:
+            raise NativeBudgetError(BudgetCode.INVALID, "native compact description input changed")
+        # The two descriptions coexist. Publishing a second L token on the
+        # same scope would retire the first. Carry detached prefix pins from
+        # the admitted measurements instead of changing the resident L.
+        left, layout = _measured_layout(bound.spec.endpoint_id, request, projection_bridge, publish_left=False)
+        config = _native_config(host, bound, request, auxiliary=True)
+        return request, seed, config, left, layout
+    control.raise_if_cancelled()
+    with admission(bound):
+        host.describe_compact_pair(attempt, input(source), input(pending) if pending is not None else None)
+    control.raise_if_cancelled()
+
+
+def advance_native_compact_program(
+    host: NativeModelHost, binding: EndpointCodec, attempt: int,
+    measured: tuple[LLMRequestIR, NativeGenerationInput] | None, *, start: bool, submit: bool, timeout_ms: int,
+    control: LLMStreamControl, admission: Callable[[LLMEndpoint], ContextManager[None]],
+    projection_bridge: NativeProjectionBridge, poll: bool,
+) -> NativeCompactProgramResult:
+    if not isinstance(binding, LLMEndpoint) or not projection_bridge.direct:
+        raise _unsupported("native compact program requires admitted retained input")
+    control.raise_if_cancelled()
+    value = None
+    with admission(binding):
+        if measured is not None:
+            request, seed = measured
+            if seed.source() is not request or seed.endpoint != binding.spec.endpoint_id:
+                raise NativeBudgetError(BudgetCode.INVALID, "native compact program input changed")
+            left, layout = _measured_layout(binding.spec.endpoint_id, request, projection_bridge, publish_left=False)
+            value = (request, seed, _native_config(host, binding, request, auxiliary=True), left, layout)
+        return host.advance_compact_program(attempt, value, timeout_ms=timeout_ms, start=start, submit=submit, poll=poll)
+
+
 def iterate_native_auxiliary(
     host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, *,
     kind: NativeAuxKind, mode: NativeCountMode = NativeCountMode.GENERATION,
@@ -1398,22 +1446,24 @@ def iterate_native_auxiliary(
     owned_successor: OwnedSuccessorQuery | None = None,
     on_compact_prepared: Callable[[int | None], None] | None = None,
     anthropic_policy: NativeAnthropicPolicy | None = None,
+    opening: Callable[[], NativeStreamReceipt] | None = None,
 ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
     spec = binding.spec
-    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or not _supports_native_policy(binding, shape_policy=host.supports_shape_policy)):
+    strict = isinstance(binding.codec, NativeCodecFence)
+    policy = native_binding_policy(host, binding, request.metadata) if strict else None
+    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or
+            (not strict and not _supports_native_policy(binding, shape_policy=host.supports_shape_policy))):
         raise _unsupported("native auxiliary endpoint-specific policy")
-    policy = native_binding_policy(host, binding, request.metadata) if isinstance(binding.codec, NativeCodecFence) else None
     counter = policy.route.counter if policy is not None else binding.adapter.input_counter
     compact = policy.route.compact if policy is not None else binding.adapter.compaction_strategy
     if (kind is NativeAuxKind.COUNT and counter is None
             or kind in (NativeAuxKind.COMPACT, NativeAuxKind.DESCRIBE_COMPACT) and compact != "openai_responses"):
         raise _unsupported("native auxiliary operation")
-    if ((request.request_instructions and not (bool(policy.wire_options.get("instructions")) if policy is not None else
-                                               _native_request_instructions(binding,host.supports_root_instructions)))
-            or set(request.metadata) - _LOCAL_REQUEST):
-        raise _unsupported("native auxiliary request instruction or metadata")
+    if request.request_instructions and not (bool(policy.wire_options.get("instructions")) if policy is not None else
+                                             _native_request_instructions(binding,host.supports_root_instructions)):
+        raise _unsupported("native auxiliary request instructions")
     if kind is NativeAuxKind.COMPACT:
         from pal.llm.cache_policy import native_response_marker_policy, resolve_mode, request_cache_context
         from pal.llm.cache_policy import binding_marker
@@ -1427,7 +1477,9 @@ def iterate_native_auxiliary(
     if control is not None:
         control.raise_if_cancelled()
     with admission(binding):
-        if owned_successor is not None:
+        if opening is not None:
+            receipt = opening()
+        elif owned_successor is not None:
             if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
                     or measured_input is not None or budget_plan is not None or compact_count is not None or owned_compact is not None):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid owned successor opening")
@@ -1464,6 +1516,15 @@ def iterate_native_auxiliary(
         if control is not None:
             control.raise_if_cancelled()
         return receipt
+    return (yield from drain_native_auxiliary(host, receipt, kind=kind, mode=mode, poll=poll, control=control,
+        compact_result=compact_count is not None or owned_successor is not None, on_compact_prepared=on_compact_prepared))
+
+
+def drain_native_auxiliary(
+    host: NativeModelHost, receipt: NativeStreamReceipt, *, kind: NativeAuxKind,
+    mode: NativeCountMode = NativeCountMode.GENERATION, poll: bool, control: LLMStreamControl | None,
+    compact_result: bool = False, on_compact_prepared: Callable[[int | None], None] | None = None,
+) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal]:
     try:
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
         owner = FdLease(resource_kind="llm.native.auxiliary", _resource=resource,
@@ -1498,11 +1559,11 @@ def iterate_native_auxiliary(
                         control.mark_provider_started()
                     elif value.http_status is None and control.provider_started:
                         control.touch_network()
-            elif isinstance(value, NativeCompactCount) and (compact_count is not None or owned_successor is not None):
+            elif isinstance(value, NativeCompactCount) and compact_result:
                 return value
             elif isinstance(value, NativeSourceTier) and kind is NativeAuxKind.COUNT and mode is NativeCountMode.COMPACT_SOURCE_PRICE:
                 return value
-            elif isinstance(value, NativeCounted) and kind is NativeAuxKind.COUNT and mode is not NativeCountMode.COMPACT_SOURCE_PRICE and compact_count is None:
+            elif isinstance(value, NativeCounted) and kind is NativeAuxKind.COUNT and mode is not NativeCountMode.COMPACT_SOURCE_PRICE and not compact_result:
                 return value
             elif isinstance(value, NativeCompactionProposal) and kind is NativeAuxKind.COMPACT:
                 return value

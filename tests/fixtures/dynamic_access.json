@@ -3,10 +3,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/bootstrap/service.py:StubRuntimeHandle.proactive_repository:getattr(manager, 'repository', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/bunshin/architecture_compilation.py:ArchitectureTemplateCompiler.list_specializations:getattr(provider, 'declared_bunshin_architecture_specializations', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -75,10 +71,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/bunshin/llm_transport.py:_interrupt_proxy_stream:getattr(stream, 'interrupt', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/bunshin/machine_dsl.py:target_resolver.decorate:getattr(resolver, '__name__', 'dynamic_target')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -96,122 +88,6 @@
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/bunshin/profiles.py:BunshinProfileRegistry.list_profiles:getattr(provider, 'declared_bunshin_profiles', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/adapters.py:_BunshinOutputPort.queue_reply:getattr(text, 'text', text)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/agent_session.py:AgentSession.build_continuation.build_commit_payload:getattr(state.channel_envelope.event, 'event_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/agent_session.py:AgentSession.build_continuation:getattr(outcome, 'text', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/agent_session.py:AgentSession.build_continuation:getattr(state.channel_envelope.event, 'event_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/agent_session.py:AgentSession.run_agent_loop:getattr(settled, 'state', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/invocation.py:Invocation.close_execution_work:getattr(bundle, 'execution_runtime', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/invocation.py:Invocation.close_execution_work:getattr(getattr(bundle, 'execution_runtime', None), 'close_role_work', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.build_bunshin_retry_note:getattr(outcome, 'finish_reason', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.execute_bunshin_agent_effect:getattr(outcome, 'finish_reason', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.execute_bunshin_agent_effect:getattr(outcome, 'tool_calls', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.execute_bunshin_agent_effect:getattr(result.payload, 'summary', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(message, 'message_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'cache_write_input_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'cached_input_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'cost', 0.0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'finish_reason', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'input_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'output_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'reasoning_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'response', None)": {
-    "count": 2,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'text', '')": {
-    "count": 5,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'tool_calls', [])": {
-    "count": 3,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'uncached_input_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(outcome, 'usage_reported', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/llm_rounds.py:LlmRounds.postprocess_bunshin_llm_round:getattr(response, 'message', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/result_values.py:_memory_candidates_from_sink:getattr(memory_candidate_sink, 'records', [])": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/tool_execution.py:ToolExecution.execute_allowed_tool:getattr(execution_runtime, 'allowed_capabilities', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/tool_execution.py:ToolExecution.execute_allowed_tool:getattr(execution_runtime, 'resolve_capability_address', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/bunshin/runner_components/tool_observation.py:ToolObservation.execute_bunshin_tool_with_observation:getattr(state.execution_runtime, 'advance_tool_result_clock', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
@@ -499,46 +375,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/core/artifact_lease.py:_collect_message_ids:getattr(message, 'parts', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:_collect_message_ids:getattr(message, 'payload', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:_collect_message_ids:getattr(part, 'artifact_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:artifact_ids_from_l1_turns:getattr(turn, 'messages', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:touch_artifacts:getattr(context, 'port_registry', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/artifact_lease.py:touch_artifacts:getattr(service, 'select', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:CompactionGate._require_lock:getattr(self._lock, 'locked', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:CompactionGate._tickets:getattr(self._state, 'compaction_tickets', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:CompactionGate.ticket_for:getattr(self._state, 'compaction_tickets', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/compaction_coordinator.py:compaction_gate_active:getattr(state, 'compaction_tickets', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/core/core_events.py:_handler_name:getattr(handler, '__module__', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -547,541 +383,13 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/core/debug_dump.py:_channel_snapshot:getattr(channel_runtime, 'attachment_outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_channel_snapshot:getattr(channel_runtime, 'list_endpoints', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_channel_snapshot:getattr(channel_runtime, 'mailbox', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_channel_snapshot:getattr(channel_runtime, 'outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_channel_snapshot:getattr(channel_runtime, 'status_outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_channel_snapshot:getattr(channel_runtime, 'stream_update_outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_channel_snapshot:getattr(getattr(channel_runtime, 'mailbox', None), 'peek_all', lambda: [])": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_control_scope_snapshot:getattr(scope, 'pending_requests', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(context, 'event_handler_registry', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(context, 'event_source_registry', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(core, 'context', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(core, 'main_loop', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(core, 'state', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(event_sources, 'keys', lambda: [])": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(getattr(context, 'event_handler_registry', None), 'handlers', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(getattr(context, 'event_source_registry', None), 'sources', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(handlers, 'items', lambda: [])": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_snapshot:getattr(main_loop, 'queue', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'active_turn_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'active_turns', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'control_scopes', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'detached_modules', set())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'diagnostics', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'mode', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'pending_channel_turns', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'prompt_log_enabled', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'resident_quiescing', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_core_state_snapshot:getattr(state, 'turn_tasks', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_coro_name:getattr(code, 'co_name', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_coro_name:getattr(coro, '__qualname__', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_coro_name:getattr(coro, 'cr_code', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(config, 'channel_kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(config, 'endpoint_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'attached', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'attachment_outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'enabled', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'endpoint', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'inspect_backlog', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'inspect_health', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'last_delivery_error', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'mailbox', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'paired', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'status_outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(endpoint, 'stream_update_outbox', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_endpoint_snapshot:getattr(getattr(endpoint, 'mailbox', None), 'peek_all', lambda: [])": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_llm_snapshot:getattr(context, 'port_registry', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_llm_snapshot:getattr(core, 'context', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_llm_snapshot:getattr(registry, 'get', lambda _key: None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_llm_snapshot:getattr(runtime, '_detached_stream_tasks', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_llm_snapshot:getattr(runtime, 'active_endpoint_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_llm_snapshot:getattr(runtime, 'last_endpoint_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'completed_at', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'error_text', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'proactive_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'proactive_run_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'started_at', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'status', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'trigger_kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_run_snapshot:getattr(run, 'turn_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_snapshot:getattr(definition, 'enabled', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_snapshot:getattr(proactive_manager, 'registered', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_snapshot:getattr(proactive_manager, 'schedule_engine', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_snapshot:getattr(proactive_repository, 'latest_run', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_proactive_snapshot:getattr(schedule_engine, 'next_due_by_proactive_id', {})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_runtime_root:getattr(handle, 'registration', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_runtime_root:getattr(registration, 'runtime', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_runtime_root:getattr(runtime, 'runtime_root', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'control_scope_key', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'finalization_only', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'interrupt_reason', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'interrupted', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'pending_tool_call_batch', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'pending_tool_results', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'started', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'tool_batch_count', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'tool_observations', ())": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_snapshot:getattr(continuation, 'waiting_effect_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_task_snapshot:hasattr(task, 'cancelled')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_task_snapshot:hasattr(task, 'done')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:_turn_task_snapshot:hasattr(task, 'get_name')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:build_runtime_debug_snapshot:getattr(handle, 'channel_runtime', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:build_runtime_debug_snapshot:getattr(handle, 'core', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:build_runtime_debug_snapshot:getattr(handle, 'proactive_manager', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/debug_dump.py:build_runtime_debug_snapshot:getattr(handle, 'proactive_repository', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/core/lifecycle_owner.py:ModuleLifecycleOwnerRegistry.register_owner:getattr(owner, 'owner_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/memory_maintenance.py:MemoryMaintenanceMixin.memory_maintenance_busy:getattr(channel, 'mailbox', None)": {
-    "count": 1,
-    "reason": "Resident maintenance admission tolerates a channel without a mailbox during bootstrap; this only determines whether work is pending."
-  },
-  "src/pal/core/memory_maintenance.py:MemoryMaintenanceMixin.remember_user_route:getattr(channel, 'remember_user_route', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/module_lifecycle.py:ModuleLifecycle.reattach_module:getattr(owner, 'reload_module', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/prompt_debug_log.py:summarize_last_provider_payload:getattr(invoker, 'last_payload_summary', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/prompt_debug_log.py:summarize_last_provider_payload:getattr(llm_runtime, 'endpoint_invoker', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_agent_services.py:ResidentAgentServices.send_attachment_for_turn:getattr(channel_runtime, 'queue_attachment', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._deliver_control_delivery_async:getattr(channel_runtime, 'queue_attachment', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._deliver_control_delivery_async:getattr(channel_runtime, 'queue_endpoint_status', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._finish_manual_compact_async:getattr(result, 'summary', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._flush_control_status_async:getattr(channel_runtime, 'flush_endpoint_status', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._route_to_channel_envelope:getattr(endpoint, 'inspect_health', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery.publish_control_catalog_async:getattr(channel_runtime, 'list_endpoints', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery.publish_control_catalog_async:getattr(channel_runtime, 'queue_endpoint_status', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._channel_turn_is_pending:getattr(envelope, 'event', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._channel_turn_is_pending:getattr(getattr(envelope, 'event', None), 'event_id', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._deliver_busy_retry_notice_async:getattr(channel_envelope.event, 'event_id', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._deliver_busy_retry_notice_async:getattr(channel_runtime, 'queue_reply', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._deliver_busy_retry_notice_async:getattr(self.state, 'diagnostics', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._tracked_turn_event_payload:getattr(opening_event, 'event_kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore._tracked_turn_event_payload:getattr(opening_event, 'source_kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore.bind_async_wakeup_sources:hasattr(channel_runtime, 'on_ready')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/runtime.py:PalCore.handle_control_action_async:getattr(channel, 'remember_user_route', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/turns.py:agent_turn_program:getattr(advice.payload, 'reserved_output_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/turns.py:agent_turn_program:getattr(advice.payload, 'status', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/turns.py:agent_turn_program:getattr(advice.payload, 'target_input_budget', 0)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/emotion/runtime.py:EmotionRegistry.broadcast:getattr(renderer.scope, 'handle', None)": {
     "count": 1,
     "reason": "Renderer contributions may be outside a plugin generation; inspect the optional owner handle only to skip withdrawn contributions."
-  },
-  "src/pal/eval_tools.py:_enum_value:getattr(value, 'value', value)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_eval_tool_result_message:getattr(result, 'llm_text', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_eval_tool_result_message:getattr(result, 'ok', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_eval_tool_result_message:getattr(result, 'status', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_eval_tool_result_message:getattr(result, 'structured', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_eval_tool_result_message:getattr(result, 'text', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(invocation, 'effect', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(invocation, 'kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(invocation, 'retry', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(outcome, 'preferred_endpoint_id', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(outcome, 'preferred_model_id', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(outcome.response, 'usage', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(result, 'invocation_result', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(result, 'ok', kind not in {'rejected', 'failed'})": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(result, 'structured', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(seeded_invocation, 'effect', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(seeded_invocation, 'kind', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(seeded_invocation, 'retry', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(seeded_result, 'invocation_result', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(usage, 'reasoning_tokens_reported', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(usage, 'reported', False)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/eval_tools.py:_run_case:getattr(usage, key, 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/execution/activity.py:_Capture.observe:getattr(raw, 'output', None)": {
     "count": 1,
@@ -1098,6 +406,10 @@
   "src/pal/execution/approval.py:ApprovalExecutionDecorator.execute_tool_async:getattr(self.delegate, 'execute_tool_async')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "src/pal/execution/capability_compiler.py:_asynchronous_blueprints:getattr(provider, blueprint.handler_name)": {
+    "count": 1,
+    "reason": "Resolve each declared action blueprint's handler on its provider so the native tool facet can refuse asynchronous plugin tools at mount, by action and by alias."
   },
   "src/pal/execution/capability_compiler.py:_attach_effect_receipt:getattr(result, 'effect_receipt', None)": {
     "count": 1,
@@ -1151,15 +463,15 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:FileReadTool._validate_requested_blocks:getattr(item, 'limit', None)": {
+  "src/pal/execution/file_tool_contracts.py:validate_read_blocks:getattr(item, 'limit', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:FileReadTool._validate_requested_blocks:getattr(item, 'offset', None)": {
+  "src/pal/execution/file_tool_contracts.py:validate_read_blocks:getattr(item, 'offset', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:FileReadTool._validate_requested_blocks:hasattr(item, 'offset')": {
+  "src/pal/execution/file_tool_contracts.py:validate_read_blocks:hasattr(item, 'offset')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
@@ -1167,13 +479,65 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:_requested_blocks:getattr(item, 'limit', None)": {
+  "src/pal/execution/file_tool_contracts.py:_requested_blocks:getattr(item, 'limit', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/execution/file_read.py:_requested_blocks:getattr(item, 'offset', None)": {
+  "src/pal/execution/file_tool_contracts.py:_requested_blocks:getattr(item, 'offset', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "src/pal/execution/native_file_async.py:NativeFilePending.__del__:getattr(self, '_socket', None)": {
+    "count": 1,
+    "reason": "Finalizer guard for a channel that may never have been constructed."
+  },
+  "src/pal/execution/native_file_commit.py:NativeFileCommit.__init__:getattr(binding, 'file_registry_commit', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_commit.py:NativeFileCommit.check:getattr(errno, symbol, errno.EIO)": {
+    "count": 1,
+    "reason": "errno symbol lookup for a typed native error code with an explicit EIO fallback."
+  },
+  "src/pal/execution/native_file_io.py:NativeFileIo.__init__:getattr(binding, 'file_registry_io', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_io.py:NativeFileIo._request:getattr(errno, symbol, errno.EIO)": {
+    "count": 1,
+    "reason": "errno symbol lookup for a typed native error code with an explicit EIO fallback."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_cancel', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_read_view', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_scope', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, 'file_registry_text', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_operations.py:NativeFileOperations.__init__:getattr(binding, capability, None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_file_read.py:present_read:getattr(errno, symbol, errno.EIO)": {
+    "count": 1,
+    "reason": "errno symbol lookup for a typed native error code with an explicit EIO fallback."
+  },
+  "src/pal/execution/native_file_registry.py:NativeFileRegistry.__init__:getattr(binding, 'file_registry_scope', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
+  },
+  "src/pal/execution/native_logical_state.py:NativeLogicalState.ainvoke_file_tool:getattr(self._binding, 'file_registry_submit', None)": {
+    "count": 1,
+    "reason": "Required native file-registry capability check on the binding; it refuses with a typed error when absent."
   },
   "src/pal/execution/runtime.py:ExecutionRuntime._budget_invocation_result:getattr(result, 'context_delivery', None)": {
     "count": 1,
@@ -1487,6 +851,26 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(binding_module, 'MODEL_GENERATION_CALL_ENABLED', 0)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(binding_module, 'MODEL_GENERATION_LOGICAL_LEDGER_ENABLED', 0)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(binding_module, 'MODEL_GENERATION_USAGE_OWNER_ENABLED', 0)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(self._binding, 'advance_compact_program', None)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
+  "src/pal/llm/native_model_service.py:NativeModelHost.__init__:getattr(self._binding, 'finish_catalogue_generation', None)": {
+    "count": 1,
+    "reason": "Optional native model-generation flag or binding capability with an explicit disabled/absent default."
+  },
   "src/pal/llm/output_recovery.py:endpoint_output_upper_limit:getattr(endpoint, 'capabilities_blob', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
@@ -1531,13 +915,25 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/llm/runtime.py:LLMRuntime._catalogue_generation_program:getattr(exc, 'llm_attempt_recorded', False)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
   "src/pal/llm/runtime.py:LLMRuntime._compile_request:getattr(endpoint, key)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
+  "src/pal/llm/runtime.py:LLMRuntime._default_recovery_attempts:getattr(self.config, 'llm_max_output_recovery_attempts', 3)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
   "src/pal/llm/runtime.py:LLMRuntime._effective_thinking_level:getattr(endpoint, 'default_thinking_level', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._effort_declaration:getattr(endpoint, 'default_thinking_level', None)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
   },
   "src/pal/llm/runtime.py:LLMRuntime._endpoint_identity_fields:getattr(endpoint, 'capabilities_blob', None)": {
     "count": 1,
@@ -1562,6 +958,22 @@
   "src/pal/llm/runtime.py:LLMRuntime._endpoint_identity_fields:getattr(endpoint, 'thinking_levels_blob', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'display_name', None)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'enabled', True)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'priority', 0)": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
+  },
+  "src/pal/llm/runtime.py:LLMRuntime._native_catalogue_inputs:getattr(endpoint, 'transport', 'http')": {
+    "count": 1,
+    "reason": "Optional endpoint, configuration or exception attribute default on native catalogue and recovery inputs."
   },
   "src/pal/llm/runtime.py:LLMRuntime._projection_binding:getattr(endpoint, 'endpoint_spec_revision', '')": {
     "count": 1,
@@ -1651,11 +1063,11 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/llm/runtime.py:LLMRuntime.refresh_llm_endpoints:getattr(self.endpoint_invoker, 'refresh_credentials', None)": {
+  "src/pal/llm/runtime.py:LLMRuntime._refresh_llm_endpoints:getattr(self.endpoint_invoker, 'refresh_credentials', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/llm/runtime.py:LLMRuntime.refresh_llm_endpoints:getattr(self.settings_repository, 'refresh', None)": {
+  "src/pal/llm/runtime.py:LLMRuntime._refresh_llm_endpoints:getattr(self.settings_repository, 'refresh', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
@@ -1808,10 +1220,6 @@
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/memory/dreaming/pipeline.py:validate_result:getattr(merge.entry, name)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/memory/dreaming/service.py:DreamingService._verify:getattr(metadata, key)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
@@ -2107,15 +1515,15 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/plugins/host.py:PluginHost._attach_plugin:getattr(instance, 'register_with_core', None)": {
+  "src/pal/plugins/host.py:PluginHost._load_plugin_instance:getattr(instance, 'register_with_core', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/plugins/host.py:PluginHost._attach_plugin:getattr(instance, 'start', None)": {
+  "src/pal/plugins/host.py:PluginHost._load_plugin_instance:getattr(instance, 'start', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/plugins/host.py:PluginHost._attach_plugin:getattr(module, 'build_plugin')": {
+  "src/pal/plugins/host.py:PluginHost._load_plugin_instance:getattr(module, 'build_plugin')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
@@ -2208,18 +1616,6 @@
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/proactive/repository.py:ProactiveRepository.upsert_definition:setattr(instance, key, value)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/runtime_app.py:PalRuntimeApp._checkpoint_for_shutdown_async:getattr(core.context.execution_runtime, 'prepare_shutdown_async', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/runtime_app.py:PalRuntimeApp.run:getattr(self.handle.core, 'publish_control_catalog_async', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/runtime_app.py:PalRuntimeApp.run:getattr(signal, 'SIGUSR1', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
@@ -2318,10 +1714,6 @@
   "src/pal/web_fetch/browser_service.py:_PlaywrightCliWorker._close_workspace_sessions:getattr(exc, 'stdout', None)": {
     "count": 1,
     "reason": "Subprocess exception boundary: TimeoutExpired can carry captured stdout/stderr; ordinary launch exceptions do not. Preserve streams when supplied."
-  },
-  "src/pal/web_fetch/capabilities.py:WebFetchIntrospectionProvider._document_result:getattr(call.meta.get('tool_call'), 'call_id', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
   "src/pal/web_fetch/tool_models.py:BrowserExtensionManageInput.validate_operation:getattr(self, field)": {
     "count": 1,

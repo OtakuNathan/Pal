@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.bunshin.authoring_errors import AuthoringProgress, authoring_error_result
 from pal.bunshin.ipc import BunshinManagerRpcError
 from pal.bunshin.role_gateway import RoleAssignmentGateway
@@ -14,7 +14,7 @@ from pal.bunshin.submission_drafts import SubmissionDraftContext, SubmissionDraf
 from pal.bunshin.submission_errors import role_gateway_error_kind
 from pal.foundation.sidecar import dispatch_sidecar_request
 from pal.shared.tool_protocol import new_tool_call
-from tests.test_bunshin_verifier_progress_evidence import verifier
+from tests.bunshin_verifier_fixture import verifier
 
 
 @pytest.fixture

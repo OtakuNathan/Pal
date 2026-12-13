@@ -9,12 +9,12 @@ from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResul
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.persistence.contracts import NativeRecoveryHistory, EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeResetArchiveCapture
 from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
 from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
-from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, NativeColdRestore, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, NativeControlProjectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -24,12 +24,13 @@ from enum import StrEnum
 from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pal.memory.history_owner import StampTuple
     from pal.memory.context_view import L1ContextView
     from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
     from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
-    LLMMessageIR, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch,
+    LLMMessageIR, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch, NativeControlHistory,
     MessageRole,
     MessageState,
     TextPartIR,
@@ -354,8 +355,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         self._replacement_reference_hooks: list[ReplacementReferenceHooks | None] = []
         self._view_sources = None
         self._view = None
-        self.continuity: Continuity | None = None
-        self._summary_turn_id = ""
+        self._continuity_view: Continuity | None = None
+        self._continuity_view_key: tuple[str, str, int] | None = None
+        self._portable_summary_turn_id = ""
         self.replace_all(turns)
 
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence:
@@ -380,12 +382,30 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def project_request_seed(self, turn_id: str, source: NativeHistoryBatch, head: NativeHistoryBatch) -> NativeHistoryBatch | None:
         return self._records.project_request_seed(turn_id, source, head)
 
+    @property
+    def supports_selected_seed(self) -> bool:
+        return self._records.supports_selected_seed
+
+    def project_selected_request_seed(self, source_id: str, settled: NativeSettledHistory, cut: CutPosition,
+                                      active: NativeHistoryBatch | None, tail_header: bool
+                                      ) -> tuple[NativeHistoryBatch, Callable[[], LLMMessageIR]] | None:
+        return self._records.project_selected_request_seed(source_id, settled, cut, active, tail_header)
+
     def select_native_history(self, input_id: str, *, preserve_scoped: bool = False) -> "NativeSettledHistory | None":
         return self._records.select_native_history(input_id, preserve_scoped=preserve_scoped)
 
     def select_native_control_history(self) -> "tuple[NativeSettledHistory, bool, bool] | None":
         return (self._records.select_native_control_history()
                 if isinstance(self._records, NativeControlSelectionPort) else None)
+
+    @property
+    def supports_native_control_projection(self) -> bool:
+        return (isinstance(self._records, NativeControlProjectionPort)
+                and self._records.supports_native_control_projection)
+
+    def select_native_control_projection(self, cut: CutPosition) -> NativeControlHistory | None:
+        return (self._records.select_native_control_projection(cut)
+                if isinstance(self._records, NativeControlProjectionPort) else None)
 
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
         return self._records.native_promotable(whole, intra, include_active)
@@ -415,6 +435,23 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
                                    whole: int, intra: int, ids: tuple[str, ...]) -> bool:
         return self._records.validate_native_submission(proof, fence, whole, intra, ids)
 
+    def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]:
+        return self._records.restored_cut_extent(position, include_boundary)
+
+    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None:
+        return self._records.prepare_restored_root(original, raw)
+
+    def capture_native_archive(self, prior: HistoryCursor = EMPTY_HISTORY_CURSOR, *,
+                               identities_only: bool = False) -> NativeArchiveCapture | None:
+        return self._records.checkpoint_archive(prior, identities_only)
+
+    def capture_native_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture | None:
+        return self._records.checkpoint_reset_archive(request)
+
+    def capture_complete_native_history(self) -> NativeHistoryCapture | None:
+        """A full detached checkpoint of the selected owner, not an L1 IR view."""
+        return self._records.checkpoint_native(EMPTY_HISTORY_CURSOR)
+
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         capture = self._records.checkpoint_native(prior)
         if capture is None:
@@ -423,6 +460,32 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     def new_like(self, turns: Iterable[L1TurnIR] = ()) -> L1TurnStore:
         return L1TurnStore(turns, table_factory=self._table_factory)
+
+    def restore_cold_records(self, original: list[Mapping[str, Any]]) -> frozenset[str] | None:
+        restored = self.restore_cold_snapshot(original, None)
+        return restored[0] if restored is not None else None
+
+    def restore_cold_snapshot(self, original: list[Mapping[str, Any]], raw_root: Any) -> tuple[frozenset[str], StampTuple | None] | None:
+        """Only a private, empty candidate can import detached history records."""
+        self._require_cold_candidate()
+        result = self._records.prepare_cold_records(original, raw_root)
+        return self._publish_cold_candidate(result) if result is not None else None
+
+    def restore_cold_recovery(self, history: NativeRecoveryHistory) -> tuple[frozenset[str], StampTuple | None]:
+        self._require_cold_candidate()
+        return self._publish_cold_candidate(self._records.prepare_cold_recovery(history))
+
+    def _require_cold_candidate(self) -> None:
+        if self._records.ids() or self._change_listeners or self._change_validators or self._reference_hooks or self._replacement_reference_hooks:
+            raise L1TurnProtocolError("cold history import requires a detached empty candidate")
+
+    def _publish_cold_candidate(self, result: NativeColdRestore) -> tuple[frozenset[str], StampTuple | None]:
+        with result.reservation:
+            continuity = result.summary
+            result.reservation.publish()
+        self._remember_summary(result.summary_turn, continuity)
+        self._invalidate_view()
+        return result.conversation_turns, result.stamp
 
     def add_change_listener(self, listener, *, validate=None,
                             validate_references: ReferenceCallback | None = None,
@@ -500,6 +563,10 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def is_active(self, turn_id: str) -> bool:
         return self._records.is_active(str(turn_id or "").strip())
 
+    @property
+    def conversation_stamps_owned(self) -> bool:
+        return self._records.conversation_stamps_owned
+
     def conversation_membership(self, keys: ConversationKeys) -> bytes:
         return self._records.conversation_membership(keys)
 
@@ -508,19 +575,67 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     @property
     def summary_turn_id(self) -> str:
-        """Turn owning the compact seed, if any (v3 N11 read)."""
-        return self._summary_turn_id
+        """The published owner of the compact seed."""
+        identity = self._records.summary_identity()
+        return self._portable_summary_turn_id if identity is None else identity[0]
+
+    @property
+    def continuity_identity(self) -> tuple[str, str, int]:
+        """Observe the committed seed coordinates without reading its body."""
+        identity = self._records.summary_identity()
+        if identity is not None:
+            return identity
+        return (self._portable_summary_turn_id,
+                self._continuity_view.source_id if self._continuity_view is not None else "", 0)
+
+    @property
+    def continuity_source_id(self) -> str:
+        return self.continuity_identity[1]
+
+    @property
+    def continuity(self) -> Continuity | None:
+        # Native publication, not this presentation cache, selects the
+        # summary source. Resolve just that exact record on a cache miss.
+        identity = self._records.summary_identity()
+        return self.continuity_for_identity(identity)
+
+    def continuity_for_identity(self, identity: tuple[str, str, int] | None) -> Continuity | None:
+        if identity is None or identity == self._continuity_view_key:
+            return self._continuity_view
+        turn_id, source_id, _ = identity
+        if not source_id:
+            self._continuity_view, self._continuity_view_key = None, identity
+            return None
+        view = self._records.summary_presentation(identity)
+        if view is None or view.source_id != source_id or self._records.summary_identity() != identity:
+            raise L1TurnProtocolError("native summary identity changed during presentation")
+        self._continuity_view, self._continuity_view_key = view, identity
+        return view
+
+    def _remember_summary(self, turn_id: str, view: Continuity | None) -> None:
+        identity = self._records.summary_identity()
+        if identity is None:
+            self._portable_summary_turn_id = turn_id
+            self._continuity_view = view
+            self._continuity_view_key = None
+        elif identity[:2] == (turn_id, view.source_id if view is not None else ""):
+            self._continuity_view, self._continuity_view_key = view, identity
+        else:
+            # A cache cannot publish or override a native selection.
+            self._continuity_view, self._continuity_view_key = None, None
 
     def append(self, turn: L1TurnIR) -> None:
-        continuity = self.continuity or self._read_continuity(turn)
+        previous = self.continuity
+        continuity = previous or self._read_continuity(turn)
         with self._records.prepare(TurnChange.APPEND, (turn,)) as prepared:
             self._validate_change((turn,))
             prepared.publish()
         self._notify_change((), (turn,))
-        if self.continuity is None:
-            self.continuity = continuity
-            if self.continuity is not None:
-                self._summary_turn_id = turn.turn_id
+        if self._records.summary_identity() is None:
+            if self._continuity_view is None and continuity is not None:
+                self._remember_summary(turn.turn_id, continuity)
+        elif previous is None and continuity is not None:
+            self._remember_summary(turn.turn_id, continuity)
         self._invalidate_view()
 
     @staticmethod
@@ -536,17 +651,49 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         if continuity.native_window is not None:
             return continuity.project_standalone(messages)
         if not continuity.anchor:
-            from pal.memory.continuity import is_summary_projection
-            visible = {m.message_id for m in messages}
-            # Bind once to durable input, never to a transient compiler message.
-            anchor = next((m.message_id for turn in self.turns for m in turn.messages
-                           if m.message_id in visible and m.role == MessageRole.USER
-                           and m.semantic_kind != "pal_prompt_context" and not is_summary_projection(m)),
-                          continuity.standalone_id)
-            source = self.get(self._summary_turn_id)
-            self.replace(replace(source, revision=source.revision + 1,
-                                 metadata={**source.metadata, ANCHOR_KEY: anchor}))
-            continuity = self.continuity
+            identity = self.continuity_identity
+            hooks = self._native_mutation_hooks()
+            selected = self._records.prepare_continuity_anchor(identity, tuple(m.message_id for m in messages),
+                                                               references=bool(hooks))
+            if selected is not None:
+                old = updated = None
+                mutation = selected.mutation
+                if mutation is not None:
+                    if hooks is not None:
+                        self._publish_native_mutation(identity[0], mutation, hooks)
+                    else:
+                        # A legacy observer is entitled to the same detached
+                        # old/new summary DTOs, not a scan of the entire L1.
+                        with mutation.reservation:
+                            old = self.get(identity[0])
+                            if old is None:
+                                raise L1TurnProtocolError("native continuity record disappeared")
+                            updated = replace(old, revision=old.revision + 1,
+                                              metadata={**old.metadata, ANCHOR_KEY: selected.anchor})
+                            self._validate_change((updated,))
+                            if self.get(identity[0]) is not old:
+                                raise L1TurnProtocolError("continuity changed during publication preparation")
+                            mutation.reservation.publish()
+                        self._invalidate_view()
+                observed = self._records.summary_identity()
+                if observed != (identity[0], identity[1], selected.token):
+                    raise L1TurnProtocolError("native continuity anchor publication identity changed")
+                continuity = replace(continuity, anchor=selected.anchor)
+                self._continuity_view, self._continuity_view_key = continuity, observed
+                if old is not None and updated is not None:
+                    self._notify_change((old,), (updated,))
+            else:
+                # Explicit portable/older comparison store.
+                from pal.memory.continuity import is_summary_projection
+                visible = {m.message_id for m in messages}
+                anchor = next((m.message_id for turn in self.turns for m in turn.messages
+                               if m.message_id in visible and m.role == MessageRole.USER
+                               and m.semantic_kind != "pal_prompt_context" and not is_summary_projection(m)),
+                              continuity.standalone_id)
+                source = self.get(self.summary_turn_id)
+                self.replace(replace(source, revision=source.revision + 1,
+                                     metadata={**source.metadata, ANCHOR_KEY: anchor}))
+                continuity = self.continuity
         return continuity.project(messages)
 
     def begin(self, turn_id: str, *, user_text: str = "", user_message: LLMMessageIR | None = None,
@@ -715,23 +862,23 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         prepared = self._records.prepare_tool_rollback(publication, references=bool(hooks))
         self._publish_native_mutation(publication.turn_id, prepared, hooks)
 
-    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str) -> bool:
+    def stream_native_delta(self, turn_id: str, delta: NativeAssistantDelta, timestamp: str, *, owned_stamp: bool = False) -> bool:
         key = str(turn_id or "").strip()
-        accepted = self._records.stream_native_delta(key, delta, timestamp)
+        accepted = self._records.stream_native_delta(key, delta, timestamp, owned_stamp=owned_stamp)
         if accepted:
             self._invalidate_view()
         return accepted
 
-    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str) -> bool:
+    def stream_native_response(self, turn_id: str, message: LLMMessageIR, provisional: bool, timestamp: str, *, owned_stamp: bool = False) -> bool:
         key = str(turn_id or "").strip()
-        accepted = self._records.stream_native_response(key, message, provisional, timestamp)
+        accepted = self._records.stream_native_response(key, message, provisional, timestamp, owned_stamp=owned_stamp)
         if accepted:
             self._invalidate_view()
         return accepted
 
-    def stream_assistant(self, turn_id: str, message: LLMMessageIR) -> None:
+    def stream_assistant(self, turn_id: str, message: LLMMessageIR, *, owned_stamp: bool = False) -> None:
         key = str(turn_id or "").strip()
-        self._records.stream_assistant(key, message)
+        self._records.stream_assistant(key, message, owned_stamp=owned_stamp)
         self._invalidate_view()
 
     def message(self, turn_id: str, message_id: str) -> LLMMessageIR | None:
@@ -756,7 +903,8 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         """
         if self.get(turn.turn_id) is not expected:
             raise L1TurnProtocolError("L1 changed during rollback")
-        continuity = self._read_continuity(turn) if turn.turn_id == self._summary_turn_id else self.continuity
+        summary_turn = self.summary_turn_id
+        continuity = self._read_continuity(turn) if turn.turn_id == summary_turn else self.continuity
         with self._records.prepare(TurnChange.REPLACE, (turn,)) as prepared:
             self._validate_change((turn,))
             if before_publish is not None:
@@ -764,7 +912,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             if self.get(turn.turn_id) is not expected:
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
             prepared.publish()
-        self.continuity = continuity
+        self._remember_summary(summary_turn, continuity)
         self._invalidate_view()
         if after_publish is not None:
             after_publish()
@@ -806,7 +954,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             # The native prepared ticket rejects any intervening table epoch;
             # no Python read of the unaffected R is needed for that fence.
             prepared.reservation.publish()
-        self._summary_turn_id, self.continuity = seed.turn_id, continuity
+        self._remember_summary(seed.turn_id, continuity)
         self._invalidate_view()
         after_publish()
         for _, changed in hooks:
@@ -830,7 +978,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             if len(current) != len(previous) or any(a is not b for a, b in zip(current, previous)):
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
             prepared.publish()
-        self._summary_turn_id, self.continuity = summary_turn_id, continuity
+        self._remember_summary(summary_turn_id, continuity)
         self._invalidate_view()
         if after_publish is not None:
             after_publish()

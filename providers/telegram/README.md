@@ -70,3 +70,205 @@ provider updated directly on disk, use
 `manage_plugin(name="telegram", operation="reload")` at an idle boundary;
 rescan alone does not reload existing provider code. If online installation
 already activated the provider, do not reload it again.
+
+### Native physical contribution (0.3.6)
+
+This version also packages `native_physical.py` and declares its
+Native physical adapter in `provider.toml`. The existing legacy
+entrypoint remains unchanged. The independent Native Resident can mount
+the real installed provider through the explicitly bound language image
+without constructing the Python ChannelRuntime or provider manager.
+
+The contribution reuses Telegram's SDK polling, exact configured
+pairing and Markdown renderer. It preserves the update backlog at
+mount, forwards only normalized human text and inline image bytes
+(the channel owns identity, message/thread IDs and reply targets),
+uses the existing receipt reaction, and batches ordinary streaming
+text until its terminal physical delivery. The fixed Memory sleep
+notice uses the same exact observed reply authority. A failed or
+unconfirmed send is not acknowledged or automatically replayed; a
+plain-text formatting fallback is allowed only after a definite
+Telegram entity-parse rejection. SDK startup and shutdown require
+real receipts.
+
+This is an independent Native **human text/image** contribution, not
+the final production cutover. Non-image artifacts need the remaining
+Native artifact exposure contract and are explicitly refused. The
+legacy interaction/approval store is neither loaded nor consumed;
+old callbacks are explicitly refused in this mode. Native Memory
+review card presentation and the remaining status/UI parity are
+separate follow-up work. Do not activate this as a full legacy
+replacement before the common Resident release gates pass.
+
+### Native Memory review projection (0.3.7)
+
+The installed Native contribution now advertises interactive Memory
+review presentation. It consumes only the Native
+`memory_candidate_approval` projection: review details, opaque buttons
+and an optional whole-value text prompt. Long details are sent intact
+as a UTF-8 document. A physical reply maps back to the exact
+chat/thread/actor and current card message, not an action argument.
+Selections and text corrections are sent as normalized interaction
+events to the Native Memory Owner, whose revision and persistence
+checks remain authoritative. Telegram does not decide whether a
+candidate is saved.
+
+New UI mappings are published only after all physical send receipts.
+Replacement invalidates the old local tokens before withdrawing old
+keyboards. A selection attempt consumes the physical card revision;
+an unconfirmed attempt requires reopening the review. Stale callbacks
+or replies to old Memory prompts cannot become new decisions or model
+messages. These mappings are ephemeral to the current physical mount;
+after restart use `/memory_review` to reopen the durable review.
+
+The legacy interaction/approval store remains untouched. Other
+interaction types, non-image artifact exposure, and remaining general
+status/UI parity are still separate cutover gates.
+
+### Native model-switch confirmation (0.3.8)
+
+The physical Native contribution additionally advertises the explicit
+model-confirmation capability. The native resident owns the pending
+switch, compact/direct policy and exact actor-scoped confirmation.
+Telegram renders the detached target details and one confirmation
+button, binds a random physical callback to the opaque native card/token,
+and rejects stale, wrong-message/thread/actor and repeated physical
+selections. A new model card in the same actor scope retires the older
+keyboard. Telegram never supplies model settings or calls any legacy
+control handler. The user can still use `/confirm`; a button is only
+another presentation of the same native pending permit.
+
+### Native fixed cache reminder presentation (0.3.9)
+
+The physical-only provider opts in to a separate `cache_notice`
+presentation capability. Cache reminders are now projected as one
+estimated-deadline message with three opaque buttons; they do not
+enter the Memory or model-confirmation callback namespace. The
+Telegram lane retains the exact chat/thread/actor and returned SDK
+message ID for withdrawal. It never interprets a cache epoch, decides
+whether to Compact, or performs any model-side action.
+
+A withdrawal can still join after the selected route moved to a new
+human message. If a show had an unknown SDK receipt, no selection is
+published and withdrawal reports the unresolved physical effect
+instead of claiming success. The independent resident mounts the actual estimated-deadline
+timer and exact human actions only when the Cache Reminder declaration
+is enabled. The physical capability alone cannot mount the business
+owner. Automatic paid keep-alive is a separate Model-owned obligation.
+
+### Native hot Compact result (0.3.10)
+
+The provider explicitly opts in to `cache_hot_result` in addition to the
+cache reminder card capability. The Resident may publish one detached
+fixed outcome on the exact previously selected ordinary reply route after
+the hot Compact transaction joins. No caller-supplied result text, new
+reply handle, or automatic retry is accepted. A committed Memory review
+projection may accompany a successful result; its native approval binding
+is published only after the complete physical receipt. An older provider
+which only advertises the reminder card capability does not authorize
+automatic hot Compact.
+
+### Native reset confirmation (0.3.11)
+
+The installed physical provider explicitly advertises the
+`reset_confirmation` capability. The Native Resident owns the exact reset
+offer, human scope, expiry and two one-use opaque choices. Telegram renders
+Confirm Reset and Cancel, maps callbacks only to the matching live card and
+message, and forwards the detached selection. Rendering or callback receipt
+is not confirmation of a successful reset. A renewal replaces the old card;
+a stale, cross-scope or replayed selection cannot reset history. Providers
+without this capability continue to render the existing textual confirmation.
+Neither the card nor callback transport grants model or tool authority.
+
+### Native model and thinking menus (0.3.12)
+
+The installed physical provider explicitly advertises `model_menu`.
+The Native Model/Control owners issue the model directory and allowed
+thinking-level choices with exact opaque tokens. Selection uses the same
+native model assessment, confirmation and effort-setting transactions as
+the existing text commands. The provider renders labels and returns only
+the selected token; it never constructs an endpoint request or slash
+command. Menus are scoped, one-use, generation-bound and expire after
+60 seconds. A stale, wrong-scope or replayed choice is refused. A provider
+without this capability retains the complete existing text view.
+
+
+### Native slash-command menu (0.3.13)
+
+The installed Native provider receives the owning Control route
+catalogue through its physical mount binding. It publishes exactly
+those public names and descriptions using the existing Telegram SDK
+menu presenter after the paired transport starts. The provider does
+not reconstruct a command registry, add private confirmation/quit
+entries, or send a catalogue to the model. A failed optional Telegram
+menu publication is recorded in the existing provider status and log;
+the authenticated input transport continues.
+
+
+### Native human control panel (0.3.14)
+
+Capable installed Telegram channels render the Native Control Owner's
+`/control` panel using the existing opaque physical card projection.
+Only a matched callback in the original chat/thread/actor and physical
+message can forward the opaque choice. Native owns the separate panel
+family, one-use permit, expiry and mounted route. The provider never
+reconstructs executable command text or domain parameters. New panel
+and model/reset cards retire their related old physical keyboards;
+the Native owner independently refuses stale/foreign/repeated choices.
+The reset button opens the existing confirmation card, not a committed
+reset. A consumed or expired panel can be reopened with `/control`.
+
+### Native task completion notices (0.3.15)
+
+A paired Telegram endpoint can deliver a plain task result after the
+opening turn has finished. The provider checks the original chat, thread,
+sender and endpoint against the persisted task route and current pairing.
+The message uses a separate delivery ticket and leaves any streamed answer
+intact. A failed send with unknown extent is reported as uncertain, including
+when an earlier text segment may already have reached Telegram. Task notices
+require the corresponding native channel package and physical image ABI 35.
+
+### Native task attachments (0.3.16)
+
+The optional task attachment capability uses physical image ABI 36. A
+task result can contain several files followed by the final summary.
+The provider checks the original scope, pins the file bytes, verifies the
+producer's content digest and rechecks current pairing before sending to
+the original topic. The SDK receives the requested filename and caption.
+Local artifact paths and delivery tokens stay outside the message.
+
+### Native task interactions (0.3.17)
+
+Physical image ABI 37 adds an opt-in task card presentation. The provider
+checks the paired user and topic on delivery and again on selection.
+Telegram sees an ephemeral callback key. Manager decision tokens, action
+arguments, and workflow identifiers stay in the task domain. Clarifications
+accept one custom answer per line for multiple questions. Architecture
+edits require a reply to the corresponding prompt. A stale reply is
+consumed locally and cannot become a new user turn.
+
+A callback acknowledgement only confirms local admission. Wait for the
+resident's decision receipt. If the receipt is unknown, check task status
+before taking another action. Card handles are local to the current mount.
+
+### Task Memory review (0.3.18)
+
+Physical image ABI 38 adds a separate task presentation for an already
+staged native Memory review. The initial card goes to the task's bound
+topic. Follow-up actions use the ordinary Memory review interaction path.
+A successful channel receipt only confirms presentation. Long-term writes
+require the separate human submission and producer validation. If no
+candidate survives normalization, the channel receives only the diagnostic.
+
+### Default task destination (0.3.19)
+
+An explicit task rebind can select this endpoint by name. A paired
+`chat_user` binding supplies the chat and actor. A `user` binding uses the
+direct chat for that user. A chat-only binding has no unique actor and
+publishes no default. The provider snapshots the default at mount time
+and checks the binding again before presentation. The default has no
+original message ID or topic. A reply to the originating endpoint keeps
+its exact message and topic instead.
+
+The resident passes the private route through physical ABI 39 to the
+owned task facade for that turn. The tool accepts no chat or user IDs.

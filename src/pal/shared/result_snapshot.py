@@ -67,6 +67,16 @@ class NativeHistoryReplacementFacts:
             raise ValueError("invalid native history replacement identities")
 
 
+@dataclass(frozen=True, slots=True)
+class InitialSnapshotReferences:
+    facts: NativeHistoryReplacementFacts
+    check_current: Callable[[], None]
+
+
+class SnapshotReferenceSource:
+    capture_snapshot_references: Callable[[], InitialSnapshotReferences] | None = None
+
+
 def message_snapshot_refs(message) -> tuple[ResultSnapshotRef, ...]:
     refs = list(getattr(message, "snapshot_refs", ()))
     for part in getattr(message, "parts", ()):

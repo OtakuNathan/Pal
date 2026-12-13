@@ -389,9 +389,10 @@ def test_output_continuation_does_not_apply_endpoint_hook_again_to_merged_result
 
 def test_sandboxed_worker_loads_both_hook_layers_from_read_only_configuration(tmp_path, monkeypatch):
     import json
+    from pathlib import Path
     import shutil
     import subprocess
-    from pal.bunshin.harnesses import pal_harness_spec
+    import sys
     from pal.bunshin.sandbox import build_sandboxed_runner_invocation
     from pal.shared import BunshinInvocationPack
 
@@ -426,7 +427,7 @@ def test_sandboxed_worker_loads_both_hook_layers_from_read_only_configuration(tm
                                  metadata={"sandbox": {"enabled": True, "backend": "bwrap", "run_id": "hook-config"}})
     monkeypatch.setenv("PAL_BUNSHIN_SANDBOX_SCRATCH_ROOT", str(tmp_path / "scratch"))
     argv, env = build_sandboxed_runner_invocation(
-        runtime_root=tmp_path, pack=pack, argv=[pal_harness_spec().worker_argv[0], "-c", script], env={"PATH": "/usr/bin:/bin"},
+        runtime_root=tmp_path, pack=pack, argv=[str(Path(sys.executable).resolve()), "-c", script], env={"PATH": "/usr/bin:/bin"},
     )
     result = subprocess.run(argv, env=env, cwd=repo, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr

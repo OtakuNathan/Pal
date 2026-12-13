@@ -41,6 +41,7 @@ from pal.shared.inspection import inspection_snapshot
 
 if TYPE_CHECKING:
     from pal.core.main_context import MainContext
+    from pal.plugins.lifecycle import StagedMainContext
 
 
 class ArtifactImportInput(StrictToolModel):
@@ -176,7 +177,7 @@ class ArtifactIntrospectionProvider:
 
 
 
-def register_with_core(context: "MainContext", service: ArtifactManager) -> ModuleHandle:
+def register_with_core(context: "MainContext | StagedMainContext", service: ArtifactManager) -> ModuleHandle:
     from pal.artifact.prompt import ArtifactPromptFragmentProvider
 
     provider = ArtifactIntrospectionProvider(service=service, execution_runtime=context.execution_runtime)

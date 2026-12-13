@@ -1,6 +1,7 @@
 """Daily append-only searchable dialogue and compact references, without leases."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
@@ -9,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import threading
-from typing import Callable, Iterable
+from typing import Awaitable, Callable, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pal.memory.compaction_candidate import CompactArchiveReference
@@ -23,16 +24,35 @@ from pal.memory.contracts import L2Entry
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.turn_ir import L1TurnIR
 from pal.shared.json_values import thaw_json
+from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.shared.tool_protocol import ToolResultIR
 
 
+def _archive_preview(text: str, refs: Iterable[ResultSnapshotRef]) -> str:
+    for ref in refs:
+        for hint in snapshot_hint_variants(ref):
+            text = text.replace(hint, "[External snapshot omitted; archived preview only.]")
+    return text
+
+
+def finalize_native_archive_rows(rows: list[dict]) -> list[dict]:
+    # Native owns first-occurrence projection, masking and canonical
+    # timestamp order. Only the historical non-string comparison contract
+    # needs the portable Python ordering semantics.
+    if rows and all(row["timestamp"] for row in rows) and not all(isinstance(row["timestamp"], str) for row in rows):
+        rows.sort(key=lambda row: row["timestamp"])
+    return rows
+
+
 def history_records(snapshot: LeftSnapshot) -> list[dict]:
+    source = snapshot.native_source
+    if source is not None and source.read_archive_rows is not None:
+        return finalize_native_archive_rows(source.read_archive_rows())
     return conversation_records(snapshot.turns)
 
 
 def conversation_records(turns: Iterable[L1TurnIR]) -> list[dict]:
     records = []
-    seen = set()
     for turn in turns:
         replies = turn.metadata.get("conversation_replies", ())
         for message in turn.messages:
@@ -67,10 +87,7 @@ def conversation_records(turns: Iterable[L1TurnIR]) -> list[dict]:
                 for part in message.parts:
                     if not isinstance(part, ToolResultIR):
                         continue
-                    text = part.content
-                    for ref in part.snapshot_refs:
-                        for hint in snapshot_hint_variants(ref):
-                            text = text.replace(hint, "[External snapshot omitted; archived preview only.]")
+                    text = _archive_preview(part.content, part.snapshot_refs)
                     records.append({**base, "message_id": f"{message.message_id}:{part.call_id}",
                                     "role": "tool", "tool_name": part.name, "call_id": part.call_id,
                                     "ok": part.ok, "status": part.status,
@@ -85,7 +102,12 @@ def conversation_records(turns: Iterable[L1TurnIR]) -> list[dict]:
                             "message_id": reply["message_id"], "timestamp": reply.get("timestamp"),
                             "origin": "channel_submission", "partial": bool(reply.get("partial")),
                             "text": reply["text"]})
+    return _finalize_records(records)
+
+
+def _finalize_records(records: Iterable[dict]) -> list[dict]:
     unique = []
+    seen = set()
     for record in records:
         if record["message_id"] not in seen:
             seen.add(record["message_id"])
@@ -278,38 +300,12 @@ class ConversationTextJournal:
 
 
 @dataclass(frozen=True)
-class ConversationHistoryReference(CompactArchiveReference):
-    """Stage frozen L privately before compact and attach future lookup ranges."""
+class _ConversationReference(CompactArchiveReference):
+    """Small public lookup metadata; neither variant owns history itself."""
 
     writer: ConversationTextJournal
     paths: tuple[Path, ...]
     header: dict
-    records: tuple[dict, ...]
-    stage_batch: Callable[[dict], None]
-
-    @classmethod
-    def prepare(cls, writer: ConversationTextJournal, snapshot: LeftSnapshot,
-                incarnation: str, stage_batch: Callable[[dict], None]) -> ConversationHistoryReference:
-        records = [{**row, "conversation_id": incarnation, "archive_op_id": snapshot.run_id}
-                   for row in history_records(snapshot)]
-        paths = tuple(sorted({writer.record_path(record) for record in records}))
-        times = [record["timestamp"] for record in records
-                 if writer.record_path(record).name != "undated.jsonl"]
-        ranges = []
-        for path in paths:
-            rows = [row for row in records if writer.record_path(row) == path]
-            times_for_day = [row["timestamp"] for row in rows if path.name != "undated.jsonl"]
-            ranges.append({"path": str(path), "first_message_id": rows[0]["message_id"],
-                           "last_message_id": rows[-1]["message_id"], "record_count": len(rows),
-                           "start": min(times_for_day, key=datetime.fromisoformat) if times_for_day else None,
-                           "end": max(times_for_day, key=datetime.fromisoformat) if times_for_day else None})
-        header = {"conversation_id": incarnation, "compact_op_id": snapshot.run_id,
-                  "source_stamp": snapshot.stamp,
-                  "conversation_start": min(times, key=datetime.fromisoformat) if times else None,
-                  "conversation_end": max(times, key=datetime.fromisoformat) if times else None,
-                  "timestamps_missing": len(records) - len(times),
-                  "record_count": len(records), "timezone": str(writer.timezone), "ranges": ranges}
-        return cls(writer, paths, header, tuple(records), stage_batch)
 
     def history_reference(self) -> dict:
         return {**self.header, "paths": [str(path) for path in self.paths]}
@@ -336,8 +332,87 @@ class ConversationHistoryReference(CompactArchiveReference):
         )
         return replace(entry, payload=payload, rendered=(entry.rendered or entry.summary) + hint)
 
+@dataclass(frozen=True)
+class ConversationHistoryReference(_ConversationReference):
+    """Portable authored batch, retained as the explicit historical path."""
+
+    records: tuple[dict, ...]
+    stage_batch: Callable[[dict], None]
+    async_stage_batch: Callable[[dict], Awaitable[None]] | None = field(default=None, repr=False)
+
+    @classmethod
+    def prepare(cls, writer: ConversationTextJournal, snapshot: LeftSnapshot,
+                incarnation: str, stage_batch: Callable[[dict], None],
+                async_stage_batch: Callable[[dict], Awaitable[None]] | None = None) -> ConversationHistoryReference:
+        records = [{**row, "conversation_id": incarnation, "archive_op_id": snapshot.run_id}
+                   for row in history_records(snapshot)]
+        paths = tuple(sorted({writer.record_path(record) for record in records}))
+        times = [record["timestamp"] for record in records
+                 if writer.record_path(record).name != "undated.jsonl"]
+        ranges = []
+        for path in paths:
+            rows = [row for row in records if writer.record_path(row) == path]
+            times_for_day = [row["timestamp"] for row in rows if path.name != "undated.jsonl"]
+            ranges.append({"path": str(path), "first_message_id": rows[0]["message_id"],
+                           "last_message_id": rows[-1]["message_id"], "record_count": len(rows),
+                           "start": min(times_for_day, key=datetime.fromisoformat) if times_for_day else None,
+                           "end": max(times_for_day, key=datetime.fromisoformat) if times_for_day else None})
+        header = {"conversation_id": incarnation, "compact_op_id": snapshot.run_id,
+                  "source_stamp": snapshot.stamp,
+                  "conversation_start": min(times, key=datetime.fromisoformat) if times else None,
+                  "conversation_end": max(times, key=datetime.fromisoformat) if times else None,
+                  "timestamps_missing": len(records) - len(times),
+                  "record_count": len(records), "timezone": str(writer.timezone), "ranges": ranges}
+        return cls(writer, paths, header, tuple(records), stage_batch, async_stage_batch)
+
+    @classmethod
+    def prepare_native(cls, writer: ConversationTextJournal, snapshot: LeftSnapshot,
+                       incarnation: str, stage_batch: Callable[[dict], None],
+                       stage_prepared: Callable[[object], None],
+                       async_stage_batch: Callable[[dict], Awaitable[None]] | None = None,
+                       async_stage_prepared: Callable[[object], Awaitable[None]] | None = None,
+                       ) -> ConversationHistoryReference | NativeConversationHistoryReference:
+        source = snapshot.native_source
+        if source is None or source.prepare_archive_reference is None:
+            raise RuntimeError("native frozen archive preparation unavailable")
+        result = source.prepare_archive_reference((snapshot.run_id, incarnation, snapshot.stamp,
+                                                   str(writer.timezone), str(writer.directory)))
+        if result is None:
+            # Explicit historical non-string timestamp comparison contract.
+            # An ordinary native failure is raised, not routed here.
+            return cls.prepare(writer, snapshot, incarnation, stage_batch, async_stage_batch)
+        header, prepared = result
+        paths = tuple(Path(item["path"]) for item in header["ranges"])
+        return NativeConversationHistoryReference(writer, paths, header, prepared, stage_prepared, async_stage_prepared)
+
+    def _authored_batch(self) -> dict:
+        return {"operation_id": self.header["compact_op_id"], "kind": "compact",
+                "source_incarnation": self.header["conversation_id"], "source_stamp": self.header["source_stamp"],
+                "timezone": self.header["timezone"], "records": list(self.records)}
+
     def stage(self) -> None:
-        self.stage_batch({"operation_id": self.header["compact_op_id"], "kind": "compact",
-                          "source_incarnation": self.header["conversation_id"],
-                          "source_stamp": self.header["source_stamp"],
-                          "timezone": self.header["timezone"], "records": list(self.records)})
+        self.stage_batch(self._authored_batch())
+
+    async def stage_async(self) -> None:
+        if self.async_stage_batch is None:
+            await asyncio.to_thread(self.stage)
+        else:
+            await self.async_stage_batch(self._authored_batch())
+
+
+@dataclass(frozen=True)
+class NativeConversationHistoryReference(_ConversationReference):
+    """Only the native capsule owns the immutable authored batch."""
+
+    prepared: object = field(repr=False)
+    stage_prepared: Callable[[object], None] = field(repr=False)
+    async_stage_prepared: Callable[[object], Awaitable[None]] | None = field(default=None, repr=False)
+
+    def stage(self) -> None:
+        self.stage_prepared(self.prepared)
+
+    async def stage_async(self) -> None:
+        if self.async_stage_prepared is None:
+            await asyncio.to_thread(self.stage)
+        else:
+            await self.async_stage_prepared(self.prepared)

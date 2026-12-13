@@ -1,18 +1,27 @@
 # pal-native-core (isolated_demo)
 
-See [MIGRATION.md](MIGRATION.md) for the contract and cutover sequence for the full
-resident runtime, including the separate sidecar RPC boundary.
+Use the [full resident cutover plan](../../docs/native_resident_cutover_plan.md)
+for production ownership and release gates. [MIGRATION.md](MIGRATION.md)
+describes the earlier scheduling experiment.
 
 The standalone C++20 experiment runs the native resident loop against the
 production Python effect implementations and compares both sides. The same
-kernel is used by the explicitly built production native wheel; the standalone
+kernel is used by the explicitly built transitional native wheel; the standalone
 comparison driver itself is not a deployed runtime.
 
 In addition to the differential executable, the [live Portal transport](live/README.md)
 builds `_pal_native_resident`, an event-driven native session consumed by the
-real Python business owners on their existing asyncio loop. The actual
-production host and native wheel can select it at `pal run`, with explicit
-`--python-core` rollback.
+legacy Python business owners on their existing asyncio loop. The
+mixed host remains an explicit private differential fixture, not a
+public native launch path. The public CLI hands off to the independent
+executable in the installation prefix and refuses when the complete
+artifact is unavailable.
+
+The independent [native CLI entry](bootstrap/README.md) is opt-in via
+`PAL_NATIVE_BUILD_BOOTSTRAP=ON`. It shares the actual configuration
+owner, key owner and journal codec. The public `pal run` command
+executes this installed binary. The optional Python plugin image must
+match its ABI. Use the independent CLI tests for resident acceptance.
 
 The driver is `pal-native-demo <native|differential|measure> <script> <wire>`
 (`pal_native/demo.hpp`). It creates a fresh private experiment directory, selects the
@@ -27,6 +36,7 @@ then reads both evidence artifacts and compares them field for field.
 | --- | --- | --- |
 | Flux Foundry | `eedb15cf081ad10570c7ae20da86d9d848deaf67` | bounded FF/libuv loop (not a second event loop) |
 | Jacquard | `d5296bb0dff255f929968d741efe7b69e44f3f0c` | generated production DSL (`smgen`) |
+| Lease | `f99738a73fdfef0fcd3684b6e63e746273283345` | resident access handles |
 | Portal | `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` + local Python binding extension | typed in-process Python calls and callbacks |
 | Pal Python environment | `8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00` | retained effect implementations, encrypted storage, differential oracle |
 
@@ -45,18 +55,26 @@ the selected Pal interpreter. The interpreter must import the pinned Pal source
 and its Python dependencies; it serves both the native owner and the separate
 reference process.
 
+Building the resident bootstrap also requires libarchive 3.3 or newer
+with ZIP support, OpenSSL Crypto and toml++ headers. On Debian install
+`libarchive-dev` for the headers and linker metadata. Use the CMake
+`LibArchive_INCLUDE_DIR` and `LibArchive_LIBRARY` cache entries for
+a private installation. The executable requires the corresponding
+libarchive runtime at launch.
+
 ```sh
 cmake -S experiments/native_core -B build/native_core -G Ninja \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<flux-foundry checkout root> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard/include> \
+  -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease checkout root> \
   -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<patched portal checkout root> \
   -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal python>
 cmake --build build/native_core -j 4
 ```
 
-Every `*.cpp` under `experiments/native_core` except this module's `demo/` directory is
-composed into the executable, so a missing sibling implementation surfaces as an
-unresolved symbol instead of a silently reduced experiment.
+The `pal-native-demo` target lists its fixture, edge, reference and evidence
+sources explicitly. The standalone resident has its own build graph.
+Adding a resident translation unit does not add its dependencies to the demo.
 
 The developer corpus (this module only, no pinned externals required):
 
@@ -126,6 +144,12 @@ causal trace links. Generated request IDs, a message's own generated response-it
 namespace, and the explicitly generated private archive path have named comparison
 rules; other values are compared. Missing or incompatible evidence fails closed.
 
+The projection compares every paired record in each incarnation and lane.
+A repeated field difference shows the first record number and an occurrence
+count such as `x33`. The report keeps at most 16 diagnostic paths or count
+differences and flags truncation. A recurring prompt mismatch does not stop
+comparison of subsequent fields or rounds.
+
 The original `differential` verdict still checks strict raw evidence equality. An
 `observable projection: MATCH` is **only** a match for the selected projection:
 the legacy reference artifact does not identify the original routing handle, and
@@ -133,7 +157,28 @@ turn archive metadata, live streaming/presentation timing and unexercised featur
 remain outside this comparison. It does not waive native invariant checks or prove
 complete production parity.
 
-## Deliberately on the Python side
+### Diagnose request differences against legacy 27874658
+
+From the repository root, select the clean pinned checkout explicitly. Use
+a fresh private output directory and the interpreter with the test dependencies.
+
+```sh
+PAL_NATIVE_SINK_REFERENCE_ROOT="$legacy" python experiments/native_core/demo/check_observable.py \
+  --demo "$demo" --output "$output"
+python -m tests.isolated_demo.developer.audit_legacy_provider "$output"
+```
+
+The first command returns 1 when the projection differs. Keep that result.
+The second command reads a complete 13-case matrix and checks the reference
+revision for every process, including both restart processes. It reconstructs
+the expected request and prefix using the reviewed repository guidance and
+the read_tool to man_tool rename. It accounts for the private archive path,
+generated request IDs and the native-only routing handle. It fails on other
+decoded request changes. It does not compare raw traces, streaming, terminal
+delivery or tool execution. A successful diagnosis cannot clear either
+original verdict.
+
+## Python ownership in the isolated fixtures
 
 The standalone fixture executable is intentionally not the full host. Its
 private corpus does not exercise all production module/control or sidecar
@@ -142,8 +187,8 @@ source, compact, reset, `/btw`, maintenance and model-change admission using
 the existing business service ports. The sidecars, provider adapters, Memory,
 prompt IR and their persistence implementations remain independent business
 owners. Bunshin's resident client continues to use RPC, not an embedded role
-runner. See [live/README.md](live/README.md) for the production path; experimental
-driver runs must still use fresh private roots.
+runner. See [live/README.md](live/README.md) for the mixed regression path.
+Use fresh private roots for driver runs.
 
 `contracts/` holds the `python_boundary` public record contracts (`pal_native_corpus.pyi`,
 `pal_native_evidence.pyi`, `pal_native_reference.pyi`): the verified fixture streams and

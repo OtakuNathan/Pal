@@ -1,0 +1,78 @@
+#pragma once
+#include "package_job_work.hpp"
+#include "../config/package_transaction.hpp"
+namespace pal::native_v1::bootstrap::package_publication {
+namespace lane = plugin_inventory_work;
+namespace pkg = config::packages;
+namespace pub = pkg::publication;
+struct Open {
+    std::string root;
+    pkg::Distribution distribution;
+    pkg::job::Launch launch;
+};
+struct Apply {
+    lease::access::exclusive_access<pub::Transaction, lease::access::shared> transaction;
+    std::variant<pub::Ticket, pub::Closed> action;
+    pub::Activation activation;
+};
+struct Work {
+    using Result = std::variant<pub::Opened, pub::Receipt, pkg::Outcome>;
+    std::variant<Open, Apply> action;
+    std::stop_token stop;
+    Result apply();
+};
+using Joined = std::variant<Work::Result, int>;
+using Worker = std::function<Enqueue(lane::Port<Work::Result>, Work, std::function<void(Joined)>)>;
+Enqueue submit(uv_loop_s&, lane::Port<Work::Result>, Work, std::function<void(Joined)>) noexcept;
+struct Change {
+    pub::Ticket ticket;
+    pkg::Record identity;
+    pub::Membership prior;
+    bool replacing;
+};
+using Changed = std::variant<pub::Membership, pub::Activation, pub::Success, pkg::Failure>;
+using ChangedDone = std::function<void(Changed)>;
+struct Ports {
+    Worker worker;
+    std::function<Enqueue(Change, ChangedDone)> change;
+    std::function<void(std::string)> release;
+    std::function<void(pkg::Failure)> report;
+};
+// Resident owns one stable flow through all foreground/background joins.
+// The worker holds exclusive access only while the owner's slot is busy.
+class Flow final {
+    Ports ports_;
+    lane::Slot<Work::Result> slot_;
+    lane::Port<Work::Result> port_ = lease::access::make_ro(std::as_const(slot_));
+    struct Attempt {
+        pub::Owner owner;
+        std::string job;
+        pub::Membership prior{};
+        pub::Activation activation = pub::Activation::installed_inactive;
+        std::optional<pub::Transaction> transaction;
+        std::optional<pub::Ticket> pending;
+        std::stop_token stop;
+        lane::PrepareDone done;
+    };
+    std::optional<Attempt> active_;
+    struct Access {
+        mutable lease::access::exclusive_access<Flow> owner;
+        void joined(Joined value) const;
+        void changed(pub::Ticket, Changed) const;
+    };
+    Access access_{lease::access::make_rw(*this)};
+    lease::access::shared_access<Access const> callback_ =
+        lease::access::make_ro(std::as_const(access_));
+    void joined(Joined);
+    void changed(pub::Ticket, Changed);
+    void dispatch(pub::Step);
+    void complete(pkg::Preparation);
+
+  public:
+    explicit Flow(Ports ports) : ports_(std::move(ports)) {}
+    [[nodiscard]] Enqueue start(Open, std::stop_token, lane::PrepareDone);
+    [[nodiscard]] bool busy() const {
+        return active_.has_value();
+    }
+};
+}

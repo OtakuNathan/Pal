@@ -11,11 +11,8 @@ from pal.execution.tool_semantics import (
 )
 from pal.execution.tool_facade import NextToolHint, ToolGuidance
 
-from pal.execution.generated_tool_models import (
-    MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput,
+from pal.execution.memory_tool_models import (
     MemoryCapabilitiesMemoryIntrospectionProviderRecallInput,
-    MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput,
-    MemoryCapabilitiesMemoryIntrospectionProviderWriteInput,
 )
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -25,18 +22,16 @@ from pal.control.interactions import delivery_for_interaction
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.execution.contracts import CapabilityCall
 from pal.foundation.diagnostics import exception_reason
+from pal.memory.mutation_actions import delete_action, update_action, write_action
 from pal.memory.mutations import mutation_id_from_call
 from pal.memory.review_models import CommitMemoryCandidatesInput
 from pal.memory.dreaming.tool_models import DreamingInput, MemoryHistoryInput
 from pal.memory.candidates import memory_star_from_args, star_text_fields
-from pal.memory.contracts import L3CommitRequest, L3CorrectRequest, L3DeleteRequest, MemoryQuery
+from pal.memory.contracts import L3CommitRequest, L3CorrectRequest, L3DeleteRequest
 from pal.memory.rendering import (
     build_mutation_structured_payload,
-    build_recall_structured_payload,
-    normalize_recall_view,
     render_mutation_result_for_llm,
     render_batch_result_for_llm,
-    render_recall_result_for_llm,
 )
 from pal.memory.service import MemoryService
 from pal.shared import (
@@ -53,6 +48,7 @@ from pal.shared.inspection import inspection_snapshot
 
 if TYPE_CHECKING:
     from pal.core.main_context import MainContext
+    from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
 
 
 def _read_mem_ref(args: dict[str, Any]) -> str:
@@ -62,10 +58,6 @@ def _read_mem_ref(args: dict[str, Any]) -> str:
 def _read_task_id(args: dict[str, Any]) -> str | None:
     task_id = str(args.get("task_id") or "").strip()
     return task_id or None
-
-
-def _recall_scope_for_task_id(task_id: str | None) -> str | None:
-    return "task" if task_id else None
 
 
 def _memory_title_from_summary(summary: str) -> str:
@@ -341,61 +333,12 @@ class MemoryIntrospectionProvider:
         aliases=("recall_memory",),
     )
     def recall(self, call: IntrospectionCall) -> IntrospectionResult:
-        provider_id = str(call.args.get("provider_id") or self.service.l3_selector.active_provider_id).strip()
-        provider = self.service.l3_selector.resolver(provider_id)
-        task_id = _read_task_id(call.args)
-        query = MemoryQuery(
-            mem_ref=str(call.args.get("mem_ref") or "").strip() or None,
-            level=str(call.args.get("level") or "warm"),
-            queries=[str(value) for value in list(call.args.get("queries") or [])],
-            topic_scope=[str(value) for value in list(call.args.get("topic_scope") or [])],
-            task_id=task_id,
-            limit=int(call.args.get("limit") or 5),
-            kind=str(call.args.get("kind")) if call.args.get("kind") is not None else None,
-            scope=_recall_scope_for_task_id(task_id),
-            view=normalize_recall_view(call.args.get("view")),
-        )
-        result = provider.recall(query)
-        payload = build_recall_structured_payload(provider_id=provider_id, query=query, result=result, view=query.view)
-        return IntrospectionResult(
-            status=RuntimeStatus.OK,
-            text="memory recall result",
-            structured=payload,
-            llm_text=render_recall_result_for_llm(provider_id=provider_id, query=query, result=result, view=query.view),
-        )
+        selector = self.service.l3_selector
+        if selector is None:
+            raise RuntimeError("memory recall provider selector unavailable")
+        return self.service.recall_policy.recall(call.args, selector.active_provider_id, selector.resolver)
 
-    @capability_action(
-        namespace=OPERATION_NAMESPACE,
-        scope="module",
-        family="commit",
-        action_name="write",
-        guidance=ToolGuidance(
-            search_objects=('memory', 'memories', 'record', 'records'),
-            search_terms=('save', 'store', 'write', 'add',),
-            purpose="Remember a new durable memory record.",
-            use_when=(
-                "Only when the user explicitly asks to remember/save, or states a clear durable fact/preference. "
-                "For facts, preferences, project context, prior decisions. "
-                "After fixing a bug or completing a debugging session with reusable lessons — write kind='case'. "
-                "Remember creates a new record; semantic duplicates are handled by dreaming. "
-                "If a corresponding record is already recalled, use update_memory to add, correct or supersede its information. "
-                "Do not recall solely as a prerequisite for every new memory, or consolidate unrelated records speculatively."
-            ),
-            do_not_use_when=(
-                "Not for current runtime state or external facts. "
-                "Do not invent mem_ref values. Canonical conflicts require explicit update."
-            ),
-            failure_next_steps=(
-                "Use summary for prompt-ready text and search_text for retrieval; mem_ref prefixes (fact:/case:) are "
-                "part of the ref. If creation may have succeeded, reconcile with recall_memory using the candidate "
-                "text before retrying so a duplicate record is not created."
-            ),
-        ),
-        metadata={"omit_family_in_canonical": True, "native_function": True},
-        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderWriteInput,
-        execution=INDIRECT_EXTERNAL_WRITE,
-        aliases=("remember_memory",),
-    )
+    @write_action
     def write(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
         kind = str(call.args.get("kind") or "").strip()
         summary = str(call.args.get("summary") or "").strip()
@@ -458,32 +401,7 @@ class MemoryIntrospectionProvider:
             llm_failure_details={},
         )
 
-    @capability_action(
-        namespace=OPERATION_NAMESPACE,
-        scope="module",
-        family="correct",
-        action_name="update",
-        guidance=ToolGuidance(
-            search_objects=('memory', 'memories', 'record', 'records'),
-            search_terms=('edit', 'modify', 'correct', 'replace', 'revise'),
-            purpose="Replace an existing durable memory record's current content while retaining prior revisions.",
-            use_when=(
-                "Instead of remember_memory when a corresponding recalled record needs additional, corrected or superseding information. "
-                "If it already contains all the candidate information, no write is needed; recalling alone does not require an update. "
-                "Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:."
-                " Supply content with the complete replacement memory; the backend updates both its current summary and retrieval/origin text together."
-            ),
-            do_not_use_when=(
-                "Not for new memories (use remember_memory). "
-                "Do not invent or shorten mem_ref values."
-            ),
-            failure_next_steps="Correct invalid input and copy mem_ref exactly from recall_memory. If the update outcome is uncertain, use recall_memory with that exact mem_ref and reconcile its current content before following any retry affordance.",
-        ),
-        metadata={"omit_family_in_canonical": True, "native_function": True},
-        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput,
-        execution=INDIRECT_EXTERNAL_WRITE,
-        aliases=("update_memory",),
-    )
+    @update_action
     def update(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
         mem_ref = _read_mem_ref(call.args)
         if not mem_ref:
@@ -528,29 +446,7 @@ class MemoryIntrospectionProvider:
             llm_failure_details={},
         )
 
-    @capability_action(
-        namespace=OPERATION_NAMESPACE,
-        scope="module",
-        family="delete",
-        action_name="delete",
-        guidance=ToolGuidance(
-            search_objects=('memory', 'memories', 'record', 'records'),
-            search_terms=('delete', 'remove', 'erase',),
-            purpose="Forget an existing durable memory record.",
-            use_when=(
-                "Only when the user explicitly asks to forget/delete a specific memory, or approves deleting a clearly invalid record. "
-                "Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:."
-            ),
-            do_not_use_when=(
-                "Do not invent or shorten mem_ref values."
-            ),
-            failure_next_steps="Correct invalid input and copy mem_ref exactly from recall_memory. If deletion may have succeeded, reconcile with recall_memory(mem_ref=<exact returned ref>) before following any retry affordance; do not issue a blind duplicate delete.",
-        ),
-        metadata={"omit_family_in_canonical": True, "native_function": True},
-        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput,
-        execution=INDIRECT_EXTERNAL_WRITE,
-        aliases=("forget_memory",),
-    )
+    @delete_action
     def delete(self, call: IntrospectionCall) -> CapabilityResult:
         mem_ref = _read_mem_ref(call.args)
         provider = self.service.l3_selector.resolve()
@@ -580,6 +476,7 @@ def register_with_core(
     service: MemoryService,
     *,
     config: Any = None,
+    native_checkpoint_metadata: NativeMemoryCheckpointMetadata | None = None,
 ) -> ModuleHandle:
     _ = config
     from pal.memory.prompt import MemoryPromptFragmentProvider
@@ -622,7 +519,7 @@ def register_with_core(
         configuration_handlers=backend_owner.configuration_handlers(),
         ports={"memory": service},
         port_contracts=(MEMORY,),
-        runtime_state_port=MemoryRuntimeStatePort(service),
+        runtime_state_port=MemoryRuntimeStatePort(service, native_checkpoint_metadata=native_checkpoint_metadata),
         quiesce_async=backend_owner.close,
         shutdown_async=backend_owner.close,
     )

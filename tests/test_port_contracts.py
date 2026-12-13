@@ -132,6 +132,12 @@ def test_external_memory_owner_can_publish_without_native_seed_projection():
         history = service.history
         history_root = service.history_root
 
+        @property
+        def background_handoff_ids(self):
+            # This is now an explicit owner property, not a dynamically
+            # resolved data field. Keep the fixture on the same port contract.
+            return service.background_handoff_ids
+
         def __getattr__(self, name):
             if name == "standalone_request_seed":
                 raise AttributeError(name)

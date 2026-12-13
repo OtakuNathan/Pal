@@ -8,6 +8,7 @@ counterpart so a rejection is attributable to the one invalid field.
 from __future__ import annotations
 
 import shutil
+import subprocess
 
 import pytest
 
@@ -102,3 +103,28 @@ def test_marker_without_the_restart_selection_is_refused(tmp_path):
     assert run.returncode == EXIT_INPUT_ERROR, run.stderr
     assert "not the restart replay" in run.stderr
     assert not (evidence / "inc-000001").exists()
+
+
+def test_explicit_reference_root_never_uses_ambient_pal(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAL_NATIVE_SINK_REFERENCE_ROOT", str(tmp_path / "absent"))
+    result = run_child("ordinary", "openai_completion", tmp_path)
+    assert result.returncode == EXIT_INPUT_ERROR
+    assert "legacy reference checkout is missing runtime_app" in result.stderr
+    assert not result.complete and not result.marker.exists()
+
+
+def test_reference_rejects_unpinned_source_before_import(tmp_path, monkeypatch):
+    checkout = tmp_path / "unrelated"
+    package = checkout / "src/pal"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("raise AssertionError('must not import')")
+    (package / "runtime_app.py").touch()
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "-c", "user.name=fixture",
+                    "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                    "commit", "--allow-empty", "-qm", "unrelated"], check=True)
+    monkeypatch.setenv("PAL_NATIVE_SINK_REFERENCE_ROOT", str(checkout))
+    result = run_child("ordinary", "openai_completion", tmp_path)
+    assert result.returncode == EXIT_INPUT_ERROR
+    assert "unmodified pinned source tree" in result.stderr
+    assert not result.complete

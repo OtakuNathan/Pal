@@ -9,13 +9,13 @@ import logging
 import random
 import sqlite3
 import time
+import sys
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
 from contextlib import aclosing, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Literal, TypeVar, overload
 
 from pal.llm.contracts import (
@@ -31,8 +31,12 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
-from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, drain_native_auxiliary, native_binding_policy, native_history_admission, NativeRouteReason
+from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, CatalogueCandidateRow, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard, NativeEndpointPresentation
+from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortBatchPort, EffortDeclaration, SelectionReceipt
+from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
+from pal.llm.native_replay_catalogue import NativeReplayCatalogueView, same_frozen_config_json
+from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeGenerationSettled, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactFinished, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -91,16 +95,20 @@ from pal.llm.output_recovery import (
     merge_responses,
     recovery_settings,
     recovery_policy_input,
+    recovery_intent,
+    recovery_rules,
     safe_truncated_response,
     stream_recovery_updates,
     with_recovery_stage,
 )
-from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.repository import LLMEndpointRepository
+from pal.llm.settings_contracts import ModelSelectionSettingsPort
 from pal.llm.response_hooks import (
     ProviderResponseHookError,
     ProviderResponseHookRegistry,
 )
 from pal.llm.usage import LLMUsageLedger
+from pal.llm.native_usage import NativeUsageLedger
 from pal.llm.chatgpt import QUOTA_CODE, exception_error, is_chatgpt
 from pal.llm.shapes.base import ShapeDecodeError
 from pal.llm.transport import (
@@ -153,7 +161,6 @@ def _compact_step(step: CompactStep, *expected: CompactAction) -> tuple[CompactA
 # Advice caches are independent from generation usage boundaries and each
 # other. An empty budget scope intentionally never retains stable facts.
 _SWITCH_HISTORY_SCOPE = "pal:control:model-switch:history"
-_SWITCH_FIXED_SCOPE = "pal:control:model-switch:fixed"
 
 
 @dataclass(frozen=True)
@@ -165,8 +172,8 @@ class ModelSwitchAdvice:
 
 @dataclass
 class EndpointResolver:
-    repository: LLMEndpointRepository | None = None
-    endpoints: tuple[LLMEndpointModel, ...] = ()
+    repository: LLMEndpointRepository | NativeLLMEndpointRepository | None = None
+    endpoints: tuple[LLMEndpointModel | LLMEndpointSpec, ...] = ()
 
     def __post_init__(self) -> None:
         if self.endpoints:
@@ -175,11 +182,43 @@ class EndpointResolver:
         else:
             self.refresh()
 
-    def refresh(self) -> tuple[LLMEndpointModel, ...]:
-        if self.repository is not None:
-            self.endpoints = tuple(self.repository.list_enabled())
-        self._validate()
+    def candidate(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+        candidate = tuple(self.repository.list_enabled()) if self.repository is not None else self.endpoints
+        for endpoint in candidate:
+            LLMEndpointSpec.from_value(endpoint)
+        return candidate
+
+    def publish(self, candidate: tuple[LLMEndpointModel | LLMEndpointSpec, ...]) -> None:
+        self.endpoints = candidate
+
+    def refresh(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+        # Prepare the entire new inventory before publishing it.
+        self.publish(self.candidate())
         return self.endpoints
+
+    def lookup(self, identity: str, *, requires_vision: bool = False) -> LLMEndpointModel | LLMEndpointSpec | None:
+        endpoint = next((item for item in self.endpoints if item.endpoint_id == identity), None)
+        return endpoint if endpoint is not None and (not requires_vision or bool(endpoint.supports_vision)) else None
+
+    def output_limit(self, identity: str) -> int | None:
+        endpoint = self.lookup(identity)
+        if endpoint is None:
+            return None
+        if endpoint.max_output_tokens is not None:
+            return int(endpoint.max_output_tokens)
+        return int(endpoint.context_window) if endpoint.context_window is not None else None
+
+    def output_budget(self, identity: str, requested: int | None, fallback: int | None) -> int:
+        limit = self.output_limit(identity)
+        if requested is not None:
+            if requested < 1:
+                raise ValueError("Requested output budget must be positive")
+            return min(requested, limit or OUTPUT_LIMIT, OUTPUT_LIMIT)
+        if limit is not None:
+            return min(limit, OUTPUT_LIMIT)
+        if fallback is None:
+            raise AttributeError("runtime configuration has no fallback_max_output_tokens")
+        return min(fallback, OUTPUT_LIMIT)
 
     def _validate(self) -> None:
         for endpoint in self.endpoints:
@@ -190,15 +229,15 @@ class EndpointResolver:
         *,
         preferred_endpoint_id: str | None = None,
         include_remaining: bool = True,
-    ) -> list[LLMEndpointModel]:
+    ) -> list[LLMEndpointModel | LLMEndpointSpec]:
         items = list(self.endpoints)
-        ordered: list[LLMEndpointModel] = []
+        ordered: list[LLMEndpointModel | LLMEndpointSpec] = []
         seen: set[str] = set()
         for endpoint_id in (preferred_endpoint_id,):
             normalized = str(endpoint_id or "").strip()
             if not normalized or normalized in seen:
                 continue
-            match = next((item for item in items if item.endpoint_id == normalized), None)
+            match = self.lookup(normalized)
             if match is not None:
                 ordered.append(match)
                 seen.add(normalized)
@@ -210,8 +249,18 @@ class EndpointResolver:
         self,
         *,
         preferred_endpoint_id: str | None = None,
-    ) -> LLMEndpointModel | None:
-        return next((item for item in self.endpoints if item.endpoint_id == preferred_endpoint_id), None)
+    ) -> LLMEndpointModel | LLMEndpointSpec | None:
+        return self.lookup(preferred_endpoint_id) if preferred_endpoint_id is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class LLMModelCatalogueSnapshot:
+    selected: str | None
+    effective: str | None
+    endpoints: tuple[LLMEndpointModel | LLMEndpointSpec | NativeEndpointPresentation, ...]
+
+    def endpoint(self, identity: str | None) -> LLMEndpointModel | LLMEndpointSpec | NativeEndpointPresentation | None:
+        return next((item for item in self.endpoints if item.endpoint_id == identity), None)
 
 
 _CALL_FACTS: ContextVar[dict[str, Any] | None] = ContextVar("llm_call_facts", default=None)
@@ -224,32 +273,14 @@ class _NativeBoundaryConfiguration:
     digest: str
 
 
-def _same_frozen_config_json(left: object, right: object) -> bool:
-    """Compare exact JSON spelling facts, not Python's bool/int/float equality.
-
-    Unsupported (potentially mutable or user-authored) values cannot select a
-    cache hit. The digest's existing cold encoder remains authoritative.
-    """
-    kind = type(left)
-    if kind is not type(right):
-        return False
-    if kind is MappingProxyType:
-        return (len(left) == len(right) and all(type(k) is str for k in right)
-                and all(type(k) is str and k in right and _same_frozen_config_json(v, right[k])
-                        for k, v in left.items()))
-    if kind is tuple:
-        return len(left) == len(right) and all(_same_frozen_config_json(a, b) for a, b in zip(left, right))
-    if kind is float:
-        return left.hex() == right.hex()
-    if kind in (str, int, bool, type(None)):
-        return left == right
-    return False
 
 
 @dataclass
 class LLMRuntime:
     endpoint_resolver: EndpointResolver
-    settings_repository: RuntimeSettingRepository
+    settings_repository: ModelSelectionSettingsPort
+    role_effort_store: EffortBatchPort | None = field(default=None, kw_only=True, repr=False)
+    route_identity: Callable[[object], str] = field(default=native_origin, kw_only=True, repr=False)
     endpoint_invoker: LLMEndpointInvokerPort | None = None
     config: Any = None
     safety_margin_tokens: int = 16_384
@@ -265,10 +296,11 @@ class LLMRuntime:
     _selection_loaded: bool = field(default=False, init=False)
     _observed_configured_selection: str | None = field(default=None, init=False)
     event_sink: Callable[[dict[str, Any]], None] | None = None
-    usage_ledger: LLMUsageLedger = field(default_factory=LLMUsageLedger, repr=False)
+    usage_ledger: LLMUsageLedger | NativeUsageLedger = field(default_factory=LLMUsageLedger, repr=False)
     cache_profile_generation: int = field(default=1, init=False)
     model_hooks: ModelHookRegistry = field(init=False)
     model_adapters: dict[str, BoundModelAdapter] = field(default_factory=dict, init=False)
+    _native_replay_view: NativeReplayCatalogueView | None = field(default=None, init=False, repr=False)
     _usage_boundaries: dict[tuple, UsageBoundary] = field(default_factory=dict, init=False, repr=False)
     _native_boundary_configs: dict[str, _NativeBoundaryConfiguration] = field(default_factory=dict, init=False, repr=False)
     _native_token_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
@@ -290,6 +322,14 @@ class LLMRuntime:
     )
 
     def __post_init__(self) -> None:
+        if self.role_effort_store is not None and self.role_effort_store is not self.settings_repository:
+            raise ValueError("role effort store belongs to another model settings owner")
+        if self._native_model_required():
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            host = self.endpoint_invoker.native_model_host
+            if host is None:
+                raise RuntimeError("native model route identity unavailable")
+            self.route_identity = host.route_identity
         runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
         native_only = self._native_policy_owner()
         self.model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
@@ -307,9 +347,22 @@ class LLMRuntime:
             )
         self.model_adapters = self._bind_model_adapters(self.endpoint_resolver.endpoints,
                                                       self.model_hooks, self.provider_response_hooks)
+        self._native_replay_view = self._compile_replay_view(self.endpoint_resolver.endpoints, self.model_adapters)
         if isinstance(self.endpoint_invoker, ModelAdapterInvokerPort):
             self.endpoint_invoker.configure_model_hooks(self.model_hooks)
         managed = self._managed_invoker()
+        if self._selection_store() is not None:
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            host = self.endpoint_invoker.native_model_host
+            if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
+                    or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch
+                    or not host.owns_catalogue_effort_read or not host.owns_catalogue_view
+                    or not host.owns_catalogue_cache_snapshot or not host.owns_catalogue_reminder or not host.owns_catalogue_metadata):
+                raise RuntimeError("native terminal model settings owner unavailable")
+            if type(self.usage_ledger) is LLMUsageLedger:
+                self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
+            if not isinstance(self.usage_ledger, NativeUsageLedger) or not self.usage_ledger.belongs_to(host):
+                raise RuntimeError("native catalogue generation requires its model usage owner")
         if managed is not None:
             managed.configure_response_hooks(self.provider_response_hooks)
             managed.configure_attempt_sink(self.usage_ledger.record_attempt)
@@ -318,7 +371,121 @@ class LLMRuntime:
             1,
             int(getattr(self.config, "llm_endpoint_retry_attempts", self.endpoint_retry_attempts) or 1),
         )
+        if self._selection_store() is not None:
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            host = self.endpoint_invoker.native_model_host
+            if host is None:
+                raise RuntimeError("native endpoint configuration service unavailable")
+            receipt = host.configure_catalog(0, self._native_catalogue_inputs(
+                self.endpoint_resolver.endpoints, self.model_adapters, self.model_hooks, self.provider_response_hooks, replay_view=self._native_replay_view))
+            self._require_catalog_receipt(receipt)
+            self.cache_profile_generation = receipt.generation
         self.refresh_runtime_settings()
+
+    def _native_catalogue_inputs(self, endpoints, adapters, models, responses, *,
+                                 replay_view: NativeReplayCatalogueView | None = None) -> tuple[CatalogueCandidateRow, ...]:
+        from pal.llm.cache_reminder import reminder_binding
+        from pal.shared.json_values import thaw_json
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise RuntimeError("native endpoint configuration service unavailable")
+        replay_view = replay_view or self._compile_replay_view(endpoints, adapters)
+        if replay_view is None:
+            raise LLMTransportError("native model replay catalogue unavailable")
+        rows = []
+        for endpoint in endpoints:
+            stub = _is_stub_endpoint(endpoint)
+            policy = adapters[endpoint.endpoint_id].native_policy
+            if policy is None:
+                raise LLMTransportError("native endpoint omitted its bound policy")
+            _, native_bindings, aliases = replay_view.selection(endpoint)
+            origin = self.route_identity(endpoint)
+            digest = replay_view.configuration(endpoint, adapters[endpoint.endpoint_id].identity)
+            if not stub:
+                rows.append(host.catalogue_facts_input(LLMEndpointSpec.from_value(endpoint), policy, digest=digest,
+                    origin=origin, bindings=native_bindings, aliases=aliases, direct=bool(invoker.native_direct_projection)))
+                continue
+            # The explicit local stub fixture has no mounted SO cold plan.
+            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
+            history = native_history_admission(host, binding, policy).wire()
+            context = _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context"))
+            recovery = recovery_rules(endpoint, default_attempts=self._default_recovery_attempts())
+            upper = endpoint_output_upper_limit(endpoint)
+            supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
+            append = ()
+            allowed = None
+            instructions = self._portable_instruction_facts(endpoint)
+            bindings = [list(item) for item in native_bindings]
+            levels = tuple(endpoint.thinking_levels_blob or ())
+            replay_policy = (endpoint.wire_shape, endpoint.endpoint_id, endpoint.model_id, origin,
+                             tuple((shape, ep, model) for shape, ep, model in bindings), aliases, levels, supports)
+            rules = (min(endpoint.max_output_tokens or 0, (1 << 64) - 1),
+                     context, allowed, str(endpoint.default_thinking_level or ""))
+            route = adapters[endpoint.endpoint_id].native_route
+            if route is None:
+                raise LLMTransportError("native endpoint omitted its budget rules")
+            budget_rules = (route.physical_window, route.max_input or 0, route.standard_input or 0,
+                            endpoint.context_window or 0, bool(route.counter))
+            presentation = {
+                "context_window": str(endpoint.context_window) if endpoint.context_window is not None else None,
+                "max_output_tokens": str(endpoint.max_output_tokens) if endpoint.max_output_tokens is not None else None,
+                "max_output_tokens_upper_limit": str(upper) if upper is not None else None,
+                "supports_streaming": bool(endpoint.supports_streaming),
+                "supports_tools": bool(endpoint.supports_tools),
+                "supports_vision": bool(endpoint.supports_vision),
+                "input_modalities": list(endpoint.input_modalities_blob or ()),
+                "output_modalities": list(endpoint.output_modalities_blob or ()),
+                # Open catalog-only JSON remains lossless even outside the
+                # native protocol's numeric range.
+                "capabilities_wire": json.dumps(thaw_json(dict(endpoint.capabilities_blob or {})), separators=(",", ":")),
+                "thinking_levels": list(levels),
+                "default_thinking_level": endpoint.default_thinking_level,
+                "direct_projection": bool(invoker.native_direct_projection),
+                "display_name": getattr(endpoint, "display_name", None),
+                "provider": str(endpoint.provider),
+                "priority": str(int(getattr(endpoint, "priority", 0) or 0)),
+                "enabled": bool(getattr(endpoint, "enabled", True)),
+                "transport": getattr(endpoint, "transport", "http"),
+            }
+            rows.append((endpoint.endpoint_id,
+                digest, origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, history, bool(endpoint.supports_vision),
+                    recovery,
+                    (str(endpoint.provider), str(endpoint.base_url or ""),
+                     json.dumps(thaw_json((endpoint.capabilities_blob or {}).get("prompt_cache") or {}),
+                                ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+                     policy.mode, reminder_binding(endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id,
+                        provider_id=endpoint.provider, wire_shape=endpoint.wire_shape, base_url=endpoint.base_url or "")),
+                    ((instructions["supports_request_instructions"], instructions["supports_response_instructions"],
+                      instructions["supports_suffix_instructions"], instructions["supports_turn_scoped_instructions"],
+                      instructions["supports_interaction_instructions"]), not stub, replay_policy[4],
+                     json.dumps(presentation, ensure_ascii=True, separators=(",", ":")))))
+        return tuple(rows)
+
+    def _native_catalog_facts(self, endpoints, adapters, models, responses, *,
+                              replay_view: NativeReplayCatalogueView | None = None) -> tuple[CatalogEndpointFacts, ...]:
+        """Explicit detached diagnostic, not the production publication path."""
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise LLMTransportError("native endpoint configuration service unavailable")
+        return tuple(host.inspect_catalogue_row(value) for value in
+                     self._native_catalogue_inputs(endpoints, adapters, models, responses, replay_view=replay_view))
+
+    @staticmethod
+    def _require_catalog_receipt(receipt: NativeCatalogReceipt) -> None:
+        if receipt.code is NativeCatalogCode.OK:
+            return
+        if receipt.code in (NativeCatalogCode.COMPILE, NativeCatalogCode.COMPILE_DIGEST):
+            raise LLMTransportError("native catalogue facts refused" if receipt.code is NativeCatalogCode.COMPILE
+                                    else "native catalogue facts digest unavailable")
+        if receipt.code is NativeCatalogCode.REPLAY_CONFLICT:
+            raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
+        if receipt.failure is not None:
+            raise NativeModelError(receipt.failure)
+        raise RuntimeError(f"native endpoint configuration {receipt.code.name.lower()}")
 
     def _bind_model_adapters(self, endpoints, models, responses) -> dict[str, BoundModelAdapter]:
         if not self._native_model_required():
@@ -331,14 +498,42 @@ class LLMRuntime:
             raise LLMTransportError("native endpoint route policy owner unavailable")
         result = {}
         for endpoint in endpoints:
-            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
+            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True, route_identity=self.route_identity)
             policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
-                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens)
+                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False, observe_cold=True,
+                                           default_recovery_attempts=self._default_recovery_attempts())
             if binding.adapter is None:
                 raise LLMTransportError("native endpoint omitted its model identity")
+            if not _is_stub_endpoint(endpoint) and policy.cold is None:
+                raise LLMTransportError("native endpoint omitted its cold policy")
             result[endpoint.endpoint_id] = replace(binding.adapter, compaction_strategy=policy.route.compact,
-                                                   input_counter=policy.route.counter, native_route=policy.route)
+                                                   input_counter=policy.route.counter, native_route=policy.route, native_replay=policy.replay_assembly,
+                                                   native_policy=policy)
         return result
+
+    def _compile_replay_view(self, endpoints, adapters) -> NativeReplayCatalogueView | None:
+        if not self._native_model_required():
+            return None
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise LLMTransportError("native model replay catalogue owner unavailable")
+        entries = []
+        for endpoint in endpoints:
+            adapter = adapters[endpoint.endpoint_id]
+            if adapter.native_replay is None:
+                raise LLMTransportError("native endpoint omitted its replay assembly identity")
+            entries.append((LLMEndpointSpec.from_value(endpoint), adapter.native_replay, adapter.identity))
+        return host.replay_catalogue.compile(tuple(entries), self.route_identity)
+
+    def _replay_bindings(self, endpoint) -> list[list[str]]:
+        if not self._native_model_required():
+            return compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints, route_identity=self.route_identity)
+        view = self._native_replay_view
+        if view is None:
+            raise LLMRequestPreparationError("native model replay catalogue unavailable")
+        return view.bindings(endpoint)
 
     def _native_route(self, endpoint) -> NativeRoutePolicy | None:
         if not self._native_model_required():
@@ -385,7 +580,7 @@ class LLMRuntime:
     def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
                               poll_native: bool, budget_plan: NativeBudgetPlan | None = None, measured_input: NativeGenerationInput | None = None) -> Generator[NativePull, None, int | NativeBudgetCounted]:
         invoker = self.endpoint_invoker
-        if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_for(endpoint, request):
+        if isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request):
             count_control = control.for_auxiliary_request() if control is not None else None
             result = yield from invoker.native_auxiliary_program(endpoint, request, kind=NativeAuxKind.COUNT,
                 mode=NativeCountMode.COMPACT_SOURCE if compact_source else NativeCountMode.GENERATION,
@@ -502,13 +697,13 @@ class LLMRuntime:
         premium_submitted = False
         marker_compact = (isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_host is not None
                           and invoker.native_model_host.supports_compact_cache_markers)
-        direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request, allow_marker_generation=marker_compact)
-                  and (next_request is None or self._native_direct_for(endpoint, next_request, allow_marker_generation=marker_compact)))
-
         if self._native_model_required():
             direct = self._native_direct_for(endpoint, None, allow_marker_generation=marker_compact)
             if not direct:
                 raise LLMRequestPreparationError("native-only compact route is not admitted")
+        else:
+            direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request, allow_marker_generation=marker_compact)
+                      and (next_request is None or self._native_direct_for(endpoint, next_request, allow_marker_generation=marker_compact)))
 
         gate: NativeCompactAdmission | None = None
         host = invoker.native_model_host if direct and isinstance(invoker, ShapeEndpointInvoker) else None
@@ -516,6 +711,9 @@ class LLMRuntime:
         attempt: int | None = None
         owns_submission = owner is not None and owner.owns_compact_submit
         owns_replay = owner is not None and owner.owns_compact_replay
+        catalogue_compact = self._selection_store() is not None
+        if catalogue_compact and (not owns_replay or host is None or not host.owns_compact_program):
+            raise LLMRequestPreparationError("native catalogue compact program unavailable")
 
         def started(number: int) -> None:
             nonlocal attempt
@@ -523,7 +721,7 @@ class LLMRuntime:
 
         preparation = NativeCompactPreparation(
             next_request is not None, bool(request.metadata.get("compact_includes_right_tail")), started,
-            (endpoint.model_id, native_origin(endpoint), adapter.identity) if owns_replay else None,
+            (endpoint.model_id, self.route_identity(endpoint), adapter.identity) if owns_replay else None,
         ) if owner is not None and owner.prepares_compact else None
 
         def finish_owner(possible: bool) -> bool:
@@ -566,6 +764,49 @@ class LLMRuntime:
                 if not isinstance(receipt, NativeCompactCount):
                     raise LLMRequestPreparationError("Native compact count omitted its admission receipt")
                 return receipt
+
+            if catalogue_compact:
+                if host is None or attempt is None or prepared.generation_input is None or not isinstance(invoker, ShapeEndpointInvoker):
+                    raise LLMRequestPreparationError("native compact program lost its admitted source")
+                identity = attempt
+                def advance(measured=None, *, start=False, submit=False):
+                    try:
+                        return invoker.native_compact_program_advance(endpoint, identity, measured, control=control,
+                            start=start, submit=submit, timeout_ms=int(timeout_seconds * 1000) if start else 0, poll=poll_native)
+                    except NativeBudgetError as exc:
+                        translated = self._native_budget_failure(exc)
+                        if translated is exc:
+                            raise
+                        raise translated from exc
+                effect = advance((prepared.request, prepared.generation_input), start=True)
+                while True:
+                    if isinstance(effect, NativeCompactFinished):
+                        attempt = None
+                        return effect.result
+                    if isinstance(effect, NativeCompactNeedPending):
+                        pending = yield from compile_pending()
+                        if pending.generation_input is None:
+                            raise LLMRequestPreparationError("native compact pending measurement missing")
+                        effect = advance((pending.request, pending.generation_input))
+                        continue
+                    if isinstance(effect, NativeCompactSubmitReady):
+                        def open_submission() -> NativeStreamReceipt:
+                            opened = advance(submit=True)
+                            if not isinstance(opened, NativeStreamReceipt):
+                                raise LLMRequestPreparationError("native compact submission omitted carrier")
+                            return opened
+                        yield from invoker.native_auxiliary_program(endpoint, prepared.request, kind=NativeAuxKind.COMPACT,
+                            timeout_seconds=timeout_seconds, stream_control=control, poll_native=poll_native, opening=open_submission)
+                    elif isinstance(effect, NativeStreamReceipt):
+                        counted = yield from drain_native_auxiliary(host, effect, kind=NativeAuxKind.COUNT,
+                            poll=poll_native, control=control.for_auxiliary_request(), compact_result=True)
+                        if not isinstance(counted, NativeCompactCount):
+                            raise LLMRequestPreparationError("native compact program omitted count receipt")
+                        if counted.step[0] == CompactAction.REFUSED:
+                            raise NativeCompactAdmissionError(counted.step[2])
+                    else:
+                        raise LLMRequestPreparationError("native compact program omitted its effect")
+                    effect = advance()
 
             factory = host.compact_admission if host is not None else None
             if owner is not None:
@@ -673,14 +914,16 @@ class LLMRuntime:
                     premium_submitted = above_tier
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
-                output, usage = proposal.body, thaw_json(proposal.usage)
+                output = proposal.body
+                usage = thaw_json(proposal.usage)
                 if owns_replay:
                     assert host is not None
                     if not isinstance(output, NativeCompactOutput) or proposal.marker_pin is None:
                         raise LLMRequestPreparationError("Native compact proposal omitted its owned replay pin")
                     base_request = (pending or prepared).request
                     reuse = (self._compact_successor_context(endpoint, next_request if next_request is not None else base_request,
-                              base_request, adapter, pending=next_request is not None) if host.reuses_compact_successor else None)
+                              base_request, adapter, pending=next_request is not None)
+                              if host.reuses_compact_successor else None)
                     if reuse is not None:
                         assert attempt is not None
                         try:
@@ -707,7 +950,7 @@ class LLMRuntime:
                         raise LLMRequestPreparationError("Native compact proposal omitted its output pin")
                     assert isinstance(evidence, NativeCompactionEvidence) and (pending_evidence is None or isinstance(pending_evidence, NativeCompactionEvidence))
                     sealed_marker = host.seal_compact_marker(evidence, pending_evidence, endpoint=endpoint.endpoint_id,
-                        model=endpoint.model_id, origin=native_origin(endpoint), adapter=adapter.identity,
+                        model=endpoint.model_id, origin=self.route_identity(endpoint), adapter=adapter.identity,
                         base=base.value if base is not None else None)
                 else:
                     assert isinstance(evidence, NativeCompactionEvidence) and (pending_evidence is None or isinstance(pending_evidence, NativeCompactionEvidence))
@@ -750,11 +993,11 @@ class LLMRuntime:
                                         NativeCompactPayload(output, sealed_marker))
             else:
                 from pal.llm.effort_updates import EFFORT_PIN
-                window = {"version": 1, "origin": native_origin(endpoint), "covered_prefix": [] if isinstance(prefix, NativeCompactPrefix) else prefix,
+                window = {"version": 1, "origin": self.route_identity(endpoint), "covered_prefix": [] if isinstance(prefix, NativeCompactPrefix) else prefix,
                           "adapter": adapter.identity}
                 if effective_effort is not None and base is not None:
                     window[EFFORT_PIN] = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
-                                         "route_origin": native_origin(endpoint),
+                                         "route_origin": self.route_identity(endpoint),
                         "wire_shape": endpoint.wire_shape, "base": base.value, "effective": effective_effort}
                 def make_payload() -> Mapping[str, Any]:
                     marker = NativeCompactMarker(window, prefix) if isinstance(prefix, NativeCompactPrefix) else window
@@ -801,7 +1044,7 @@ class LLMRuntime:
                 assert host is not None and isinstance(output, NativeCompactOutput)
                 if owns_replay:
                     assert attempt is not None
-                    bound = host.complete_compact_replay(attempt, same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter)
+                    bound = host.complete_compact_replay(attempt, same_adapter=None if catalogue_compact else self.model_adapters.get(endpoint.endpoint_id) is adapter)
                     attempt = None
                     marker = host.compact_marker_from_pin(bound, endpoint.endpoint_id, endpoint.model_id)
                 else:
@@ -825,10 +1068,14 @@ class LLMRuntime:
                 next_request = self._portable_worker_request(next_request)
             return await self._await_native_job(lambda: _run_native_sync(program(poll_native=False)), control)
         except Exception as exc:
-            if attempt is not None:
-                premium_submitted = finish_owner(possibly_submitted(exc))
-            elif gate is not None:
-                premium_submitted = gate.failed(possibly_submitted(exc))
+            try:
+                if attempt is not None:
+                    premium_submitted = finish_owner(possibly_submitted(exc))
+                elif gate is not None:
+                    premium_submitted = gate.failed(possibly_submitted(exc))
+            except Exception as cleanup:
+                exc.add_note(f"native compact cleanup refused: {cleanup}")
+                raise exc from cleanup
             if premium_submitted:
                 raise PremiumCompactionError(str(exc)) from exc
             if isinstance(exc, NativeCompactAdmissionError):
@@ -836,7 +1083,13 @@ class LLMRuntime:
             raise
         finally:
             if attempt is not None:
-                finish_owner(False)
+                primary = sys.exc_info()[1]
+                try:
+                    finish_owner(False)
+                except Exception as cleanup:
+                    if primary is None:
+                        raise
+                    primary.add_note(f"native compact cleanup refused: {cleanup}")
 
     @staticmethod
     def _portable_worker_request(request: LLMRequestIR) -> LLMRequestIR:
@@ -877,7 +1130,30 @@ class LLMRuntime:
             task.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
             raise
 
+    def catalogue_snapshot(self) -> LLMModelCatalogueSnapshot:
+        """Passive committed selection and ordered catalogue, never a refresh."""
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed catalogue owner unavailable")
+            try:
+                view = host.read_catalogue_view(self.cache_profile_generation)
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
+            return LLMModelCatalogueSnapshot(view.selected, view.effective, view.presentations)
+        selected = self.active_endpoint_id
+        primary = self.endpoint_resolver.primary(preferred_endpoint_id=selected)
+        return LLMModelCatalogueSnapshot(selected, primary.endpoint_id if primary is not None else None,
+                                         tuple(self.endpoint_resolver.enabled()))
+
     def active_endpoint(self) -> LLMEndpointModel | None:
+        if self._selection_store() is not None:
+            selected = self._enabled_endpoints_for_preference()
+            return selected[0] if selected else None
         return self._endpoint_by_id(self.active_endpoint_id)
 
     @property
@@ -963,6 +1239,10 @@ class LLMRuntime:
             # A sidecar's process-bound invoker owns provider compilation;
             # a worker must never prepare a competing wire projection.
             return None
+        if self._native_model_required():
+            # Strict native preparation is the sole plan authority, even
+            # when the authored request eventually fails native validation.
+            return None
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception:
@@ -1017,7 +1297,7 @@ class LLMRuntime:
         )
         if isinstance(selection, Mapping):
             capabilities["prompt_cache"] = thaw_json(dict(selection))
-        capabilities[REPLAY_BINDINGS_KEY] = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+        capabilities[REPLAY_BINDINGS_KEY] = self._replay_bindings(endpoint)
         return capabilities
 
     def _endpoint_identity_fields(self, endpoint: LLMEndpointModel, *,
@@ -1040,7 +1320,7 @@ class LLMRuntime:
             "base_url": str(endpoint.base_url or ""),
             "auth_kind": str(endpoint.auth_kind),
             "credential_ref": str(endpoint.credential_ref or ""),
-            "replay_compatible_bindings": (compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+            "replay_compatible_bindings": (self._replay_bindings(endpoint)
                                            if replay_bindings is None else replay_bindings),
             "context_window": int(getattr(endpoint, "context_window", 0) or 0),
             "max_output_tokens": int(getattr(endpoint, "max_output_tokens", 0) or 0),
@@ -1071,6 +1351,12 @@ class LLMRuntime:
         profile, so callers compare THIS digest before trusting a prepared
         binding."""
 
+        if self._native_model_required():
+            view = self._native_replay_view
+            if view is None:
+                raise LLMRequestPreparationError("native model configuration identity unavailable")
+            adapter = self.model_adapters[endpoint.endpoint_id].identity if adapter_identity is None else adapter_identity
+            return view.configuration(endpoint, adapter, replay_bindings)
         return hashlib.sha256(
             json.dumps(
                 self._endpoint_identity_fields(endpoint, adapter_identity=adapter_identity, replay_bindings=replay_bindings),
@@ -1080,6 +1366,8 @@ class LLMRuntime:
         ).hexdigest()
 
     def _native_boundary_config_digest(self, endpoint) -> str:
+        if self._native_model_required():
+            return self._endpoint_config_digest(endpoint)
         # Only an exact validated immutable snapshot can reuse the static
         # configuration digest. A live mutable repository row keeps the
         # original recomputable identity at publication/refresh time.
@@ -1087,7 +1375,7 @@ class LLMRuntime:
             return self._endpoint_config_digest(endpoint)
         adapter_identity = self.model_adapters[endpoint.endpoint_id].identity
         bindings = tuple((shape, ep, model) for shape, ep, model in
-                         compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints))
+                         self._replay_bindings(endpoint))
         exact_facts = type(adapter_identity) is str and all(type(field) is str for row in bindings for field in row)
         if not exact_facts:
             self._native_boundary_configs.pop(endpoint.endpoint_id, None)
@@ -1095,13 +1383,13 @@ class LLMRuntime:
         cached = self._native_boundary_configs.get(endpoint.endpoint_id)
         if (cached is not None and cached.adapter_identity == adapter_identity and cached.replay_bindings == bindings
                 and (cached.spec is endpoint or
-                     (_same_frozen_config_json(cached.spec.capabilities_blob, endpoint.capabilities_blob)
+                     (same_frozen_config_json(cached.spec.capabilities_blob, endpoint.capabilities_blob)
                       and cached.spec == endpoint))):
             return cached.digest
         # Use the exact facts checked above; do not reread mutable registry
         # or adapter information while constructing a reusable digest.
         digest = self._endpoint_config_digest(endpoint, adapter_identity=adapter_identity, replay_bindings=bindings)
-        if not _same_frozen_config_json(endpoint.capabilities_blob, endpoint.capabilities_blob):
+        if not same_frozen_config_json(endpoint.capabilities_blob, endpoint.capabilities_blob):
             self._native_boundary_configs.pop(endpoint.endpoint_id, None)
             return digest
         if endpoint.endpoint_id not in self._native_boundary_configs and len(self._native_boundary_configs) >= 256:
@@ -1164,7 +1452,7 @@ class LLMRuntime:
             config_fingerprint=f"fingerprint-{fingerprint}",
             endpoint_config_digest=self._endpoint_config_digest(endpoint),
             base_url=str(endpoint.base_url), provider_id=str(endpoint.provider),
-            route_origin=native_origin(endpoint),
+            route_origin=self.route_identity(endpoint),
         )
 
     def _binding_is_current(
@@ -1209,18 +1497,77 @@ class LLMRuntime:
 
         return self._binding_is_current(plan.binding, endpoint)
 
-    def refresh_runtime_settings(self) -> None:
-        previous = self.active_endpoint()
+    def _selection_store(self) -> NativeRuntimeSettingsRepository | None:
+        settings = self.settings_repository
+        if self._native_model_required() and isinstance(settings, NativeRuntimeSettingsRepository):
+            if not settings.owns_selection_settings:
+                raise RuntimeError("native selection service unavailable")
+            return settings
+        return None
+
+    def _accept_selection_receipt(self, receipt: SelectionReceipt,
+                                  entries: tuple[EffortDeclaration, ...] = (), *,
+                                  commit: bool = False, selection: bool = False) -> dict[str, str]:
+        storage, view, rejected, levels = receipt
+        # Readback is a detached facade view, including observed settings on
+        # partial failures. A dispatch failure has no authoritative view.
+        if view is not None:
+            self.active_endpoint_id, self._observed_configured_selection, self.think_level = view
+            self._selection_loaded = True
+        code, sqlite_code, cleanup, applied, _ = storage
+        status, extent = SettingsCode(code), SettingsExtent(applied)
+        if status is not SettingsCode.OK:
+            raise NativeSettingsError(status, sqlite_code, cleanup, extent, selection=selection)
+        expected_extent = SettingsExtent.COMMITTED if commit else SettingsExtent.NOT_APPLIED
+        if extent is not expected_extent or view is None:
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        if rejected is not None:
+            allowed = next((item[2] for item in entries if item[0] == rejected), None)
+            raise ValueError(f"endpoint {rejected} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
+        return dict(levels)
+
+    def _capture_native_selection(self, settings: NativeRuntimeSettingsRepository, *, inventory: bool) -> tuple[dict[str, str], dict[str, Any] | None]:
+        from pal.llm.native_model_service import decode_catalogue_cache_snapshot
+        code, receipt, allowed, cache = settings.capture_catalogue_settings(self.cache_profile_generation, inventory=inventory)
+        status = NativeCatalogCode(code)
+        if status is NativeCatalogCode.STALE:
+            raise LLMEndpointSpecStaleError("native settings catalogue generation is stale")
+        if status is not NativeCatalogCode.OK:
+            raise LLMRequestPreparationError(f"native catalogue settings {status.name.lower()}")
+        rejected = receipt[2]
+        # Only diagnostic facts for a refused declaration cross back.
+        entries = ((rejected, (), allowed, ""),) if rejected is not None else ()
+        levels = self._accept_selection_receipt(receipt, entries)
+        if (cache is not None) != inventory:
+            raise LLMRequestPreparationError("native catalogue settings omitted its committed cache snapshot")
+        return levels, decode_catalogue_cache_snapshot(cache, self.cache_profile_generation) if cache is not None else None
+
+    def _publish_native_selection(self, endpoint: str, effort: str, *, endpoint_changed: bool) -> bool:
+        settings = self._selection_store()
+        if settings is None:
+            return False
+        self._accept_selection_receipt(settings.publish_selection(endpoint, effort, endpoint_changed=endpoint_changed))
+        return True
+
+    def _observe_runtime_selection(self) -> None:
         configured = self.settings_repository.get_active_llm_endpoint_id()
         self._observed_configured_selection = configured
+        # External settings refresh cannot perform a history handoff. Keep the
+        # admitted source model until the idle control path commits a selection.
         if not self._selection_loaded:
             self.active_endpoint_id = configured
             self._selection_loaded = True
-        # External settings refresh cannot perform a history handoff. Keep the
-        # admitted source model until the idle control path commits a selection.
-        endpoint = self.active_endpoint()
-        level = self._effective_thinking_level(endpoint) or ""
-        self.think_level = level
+
+    def refresh_runtime_settings(self) -> None:
+        previous = self.active_endpoint()
+        settings = self._selection_store()
+        if settings is not None:
+            self._capture_native_selection(settings, inventory=False)
+            endpoint = self.active_endpoint()
+        else:
+            self._observe_runtime_selection()
+            endpoint = self.active_endpoint()
+            self.think_level = self._effective_thinking_level(endpoint) or ""
         if endpoint is not None and (
             previous is None or previous.endpoint_id != endpoint.endpoint_id
         ):
@@ -1230,6 +1577,52 @@ class LLMRuntime:
 
     def refresh_llm_endpoints(self) -> dict[str, Any]:
         runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
+        invoker = self.endpoint_invoker
+        if self._selection_store() is not None and isinstance(invoker, ShapeEndpointInvoker):
+            with invoker.selection_observer_scope():
+                return self._refresh_native_catalog(invoker, runtime_root)
+        return self._refresh_llm_endpoints(runtime_root)
+
+    def _refresh_native_catalog(self, invoker: ShapeEndpointInvoker, runtime_root: Path) -> dict[str, Any]:
+        host = invoker.native_model_host
+        if host is None:
+            raise RuntimeError("native endpoint configuration service unavailable")
+        models = ModelHookRegistry.load(runtime_root, native_only=True)
+        responses = ProviderResponseHookRegistry.load(runtime_root, defaults=self._response_hook_defaults, native_only=True)
+        candidate = self.endpoint_resolver.candidate()
+        adapters = self._bind_model_adapters(candidate, models, responses)
+        replay_view = self._compile_replay_view(candidate, adapters)
+        receipt = host.configure_catalog(self.cache_profile_generation,
+                                         self._native_catalogue_inputs(candidate, adapters, models, responses, replay_view=replay_view))
+        if receipt.keepalive_cleared:
+            invoker.discard_native_keepalive_observation()
+        self._require_catalog_receipt(receipt)
+        self.endpoint_resolver.publish(candidate)
+        self.model_hooks = models
+        self.model_adapters = adapters
+        self._native_replay_view = replay_view
+        self.provider_response_hooks = responses
+        self.cache_profile_generation = receipt.generation
+        self._native_token_counts.clear()
+        self._usage_boundaries.clear()
+        self._native_boundary_configs.clear()
+        refreshed = invoker.observe_native_catalog(candidate, models, responses)
+        self.refresh_runtime_settings()
+        primary = self.active_endpoint()
+        return {
+            "before_count": receipt.before, "enabled_count": receipt.count,
+            "added_endpoint_ids": list(receipt.added), "removed_endpoint_ids": list(receipt.removed),
+            "configured_active_endpoint_id": self._observed_configured_selection,
+            "active_endpoint_id": self.active_endpoint_id,
+            "primary_endpoint_id": primary.endpoint_id if primary else None,
+            "primary_model_id": primary.model_id if primary else None,
+            "model_hook_count": len(models.hooks),
+            "provider_response_hook_count": len(responses.hooks),
+            "endpoint_response_hook_count": len(responses.endpoint_hooks),
+            "credentials_refreshed": refreshed,
+        }
+
+    def _refresh_llm_endpoints(self, runtime_root: Path) -> dict[str, Any]:
         native_only = self._native_policy_owner()
         model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
         response_hooks = ProviderResponseHookRegistry.load(
@@ -1237,31 +1630,30 @@ class LLMRuntime:
         )
         before = {endpoint.endpoint_id for endpoint in self.endpoint_resolver.endpoints}
         previous_endpoints = self.endpoint_resolver.endpoints
-        try:
-            self.endpoint_resolver.refresh()
-            # The supported config path performs a semantic handoff and an
-            # offline replacement. An external edit must not bypass it by
-            # refreshing the same ID while its old route is still resident.
-            from pal.llm.effort_updates import effort_route_changed
-            previous_by_id = {ep.endpoint_id: ep for ep in previous_endpoints}
-            def changed(source, target):
-                if self._native_model_required() and not _is_stub_endpoint(source) and not _is_stub_endpoint(target):
-                    return (native_origin(source) != native_origin(target)
-                            or self._effort_policy_facts(source) != self._effort_policy_facts(target)
-                            or not set(source.thinking_levels_blob or ()) <= set(target.thinking_levels_blob or ()))
-                return effort_route_changed(source, target)
-            if any(ep.endpoint_id in previous_by_id and changed(previous_by_id[ep.endpoint_id], ep)
-                   for ep in self.endpoint_resolver.endpoints):
-                raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
-            adapters = self._bind_model_adapters(self.endpoint_resolver.endpoints, model_hooks, response_hooks)
-        except Exception:
-            self.endpoint_resolver.endpoints = previous_endpoints
-            raise
+        candidate = self.endpoint_resolver.candidate()
+        # The supported config path performs a semantic handoff and an
+        # offline replacement. An external edit must not bypass it by
+        # refreshing the same ID while its old route is still resident.
+        from pal.llm.effort_updates import effort_route_changed
+        previous_by_id = {ep.endpoint_id: ep for ep in previous_endpoints}
+        def changed(source, target):
+            if self._native_model_required() and not _is_stub_endpoint(source) and not _is_stub_endpoint(target):
+                return (self.route_identity(source) != self.route_identity(target)
+                        or self._effort_policy_facts(source) != self._effort_policy_facts(target)
+                        or not set(source.thinking_levels_blob or ()) <= set(target.thinking_levels_blob or ()))
+            return effort_route_changed(source, target)
+        if any(ep.endpoint_id in previous_by_id and changed(previous_by_id[ep.endpoint_id], ep)
+               for ep in candidate):
+            raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
+        adapters = self._bind_model_adapters(candidate, model_hooks, response_hooks)
+        replay_view = self._compile_replay_view(candidate, adapters)
+        self.endpoint_resolver.publish(candidate)
         refresh_settings = getattr(self.settings_repository, "refresh", None)
         if callable(refresh_settings):
             refresh_settings()
         self.model_hooks = model_hooks
         self.model_adapters = adapters
+        self._native_replay_view = replay_view
         self._native_token_counts.clear()
         self._usage_boundaries.clear()
         self._native_boundary_configs.clear()
@@ -1321,9 +1713,12 @@ class LLMRuntime:
         if self.active_endpoint_id != normalized:
             self.clear_keepalive()
             self._usage_boundaries.clear()
-        self.active_endpoint_id = normalized
-        self._observed_configured_selection = normalized
-        self.think_level = self._effective_thinking_level(self.active_endpoint()) or ""
+        if not self._publish_native_selection(normalized, self.think_level, endpoint_changed=True):
+            self.active_endpoint_id = normalized
+            self._observed_configured_selection = normalized
+        effective = self._effective_thinking_level(self.active_endpoint()) or ""
+        if not self._publish_native_selection(normalized, effective, endpoint_changed=False):
+            self.think_level = effective
         activate = getattr(self.endpoint_invoker, "activate_endpoint", None)
         if callable(activate):
             activate(normalized)
@@ -1332,9 +1727,18 @@ class LLMRuntime:
     def apply_model_selection(self, endpoint_id: str, think_level: str) -> None:
         """Commit the control plane's validated selection as one settings write."""
         endpoint = self._endpoint_by_id(endpoint_id)
-        if endpoint is None or think_level not in self._thinking_levels(endpoint):
+        if endpoint is None:
             raise ValueError("Model endpoint or thinking level is no longer available.")
-        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+        if self._selection_store() is not None:
+            # The native terminal command checks the exact catalogue level
+            # before any access/retirement effect.
+            self._apply_native_model_selection(endpoint, think_level)
+            return
+        if think_level not in self._thinking_levels(endpoint):
+            raise ValueError("Model endpoint or thinking level is no longer available.")
+        if self._native_model_required() and (
+            not _is_stub_endpoint(endpoint) or isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
+        ):
             self._apply_native_model_selection(endpoint, think_level)
             return
         previous, previous_think = self.active_endpoint_id, self.think_level
@@ -1355,6 +1759,55 @@ class LLMRuntime:
                     activate(previous)
             raise
 
+    def _require_selection_transaction(self, receipt: NativeSelectionTransaction) -> None:
+        if receipt.setting[1] is not None or receipt.code is NativeSelectionCode.STORAGE:
+            self._accept_selection_receipt(receipt.setting, commit=receipt.settings_committed, selection=True)
+        if receipt.code is NativeSelectionCode.OK:
+            return
+        if receipt.failure is not None:
+            raise NativeModelError(receipt.failure)
+        if receipt.code is NativeSelectionCode.CONFLICT:
+            raise ValueError("Active model or endpoint configuration changed during selection.")
+        if receipt.code is NativeSelectionCode.INVALID and not (receipt.access_settled or receipt.transport_retired or receipt.settings_committed):
+            raise ValueError("Model endpoint or thinking level is no longer available.")
+        raise RuntimeError(f"native model selection {receipt.code.name.lower()}")
+
+    def _apply_native_owned_selection(self, endpoint: LLMEndpointModel, think_level: str,
+                                      invoker: ShapeEndpointInvoker) -> None:
+        from pal.foundation.diagnostics import exception_reason
+        target = endpoint.endpoint_id
+        receipt = invoker.commit_native_selection(endpoint, self._observed_configured_selection,
+                    think_level, self._endpoint_config_digest(endpoint), self.cache_profile_generation)
+        # Native owns the complete transaction. The observer may discard local
+        # presentation/cache state, but cannot authorize or undo a commit.
+        def observe() -> None:
+            if receipt.keepalive_cleared or receipt.transport_retired:
+                invoker.observe_native_selection(keepalive_cleared=receipt.keepalive_cleared,
+                    transport_retired=receipt.transport_retired, endpoint_id=target)
+        try:
+            if receipt.settings_committed:
+                self._usage_boundaries.clear()
+            try:
+                self._require_selection_transaction(receipt)
+            except Exception as primary:
+                try:
+                    observe()
+                except Exception as observer_error:
+                    primary.add_note(f"selection observer failed: {exception_reason(observer_error)}")
+                raise
+            observe()
+            if receipt.ticket or not receipt.access_settled or not receipt.transport_retired or not receipt.settings_committed or not receipt.published:
+                raise RuntimeError("native model selection terminal receipt incomplete")
+        except Exception as exc:
+            settings_unknown = isinstance(exc, NativeSettingsError) and exc.extent is SettingsExtent.UNKNOWN
+            extent = "unknown" if settings_unknown else ("committed" if receipt.settings_committed else "not_applied")
+            if receipt.access_rearmed or receipt.transport_retired or receipt.settings_committed or settings_unknown:
+                raise RuntimeError(
+                    f"{exception_reason(exc)}; access rearmed={receipt.access_rearmed}; "
+                    f"transport retired={receipt.transport_retired}; settings committed={receipt.settings_committed}; "
+                    f"settings extent={extent}") from exc
+            raise
+
     def _apply_native_model_selection(self, endpoint: LLMEndpointModel, think_level: str) -> None:
         from pal.llm.native_selection_commit import SelectionEffect
         from pal.foundation.diagnostics import exception_reason
@@ -1364,16 +1817,28 @@ class LLMRuntime:
         host = invoker.native_model_host
         if host is None:
             raise RuntimeError("native model selection owner unavailable")
+        native_settings = self._selection_store()
+        if native_settings is not None:
+            native_settings.require_direct_selection()
+            with invoker.selection_observer_scope():
+                self._apply_native_owned_selection(endpoint, think_level, invoker)
+            return
         target = endpoint.endpoint_id
         observed = self._observed_configured_selection
         digest = self._endpoint_config_digest(endpoint)
         ledger = host.selection_commit(observed, target, think_level, digest, self.cache_profile_generation)
         storage_committed = False
+        publication_attempted = False
 
         def publish_local() -> None:
-            self.active_endpoint_id = target
-            self._observed_configured_selection = target
-            self.think_level = think_level
+            nonlocal publication_attempted
+            publication_attempted = True
+            # Native durable selection has already installed its view.
+            # Only the explicit legacy settings fixture needs publication.
+            if self._selection_store() is None:
+                self.active_endpoint_id = target
+                self._observed_configured_selection = target
+                self.think_level = think_level
             self._usage_boundaries.clear()
 
         try:
@@ -1399,25 +1864,34 @@ class LLMRuntime:
             ledger.settle(SelectionEffect.PUBLISHED)
         except Exception as exc:
             # A committed DB write cannot be undone by a later receipt failure.
-            if storage_committed:
-                publish_local()
+            publication_failure = ""
+            if storage_committed and not publication_attempted:
+                try:
+                    publish_local()
+                except Exception as publication_error:
+                    publication_failure = f"; publication failed: {exception_reason(publication_error)}"
+            settings_unknown = isinstance(exc, NativeSettingsError) and exc.extent is SettingsExtent.UNKNOWN
+            settings_extent = "unknown" if settings_unknown else ("committed" if storage_committed else "not_applied")
             try:
                 partial = ledger.settle(SelectionEffect.FAIL)
             except Exception as ledger_error:
                 raise RuntimeError(
                     f"Model selection failed: {exception_reason(exc)}; "
-                    f"settings committed={storage_committed}; terminal receipt unavailable: {exception_reason(ledger_error)}"
+                    f"settings committed={storage_committed}; settings extent={settings_extent}; terminal receipt unavailable: {exception_reason(ledger_error)}{publication_failure}"
                 ) from exc
-            if partial.access_rearmed or partial.transport_retired or storage_committed:
+            if partial.access_rearmed or partial.transport_retired or storage_committed or settings_unknown:
                 raise RuntimeError(
                     f"{exception_reason(exc)}; access rearmed={partial.access_rearmed}; "
-                    f"transport retired={partial.transport_retired}; settings committed={storage_committed}"
+                    f"transport retired={partial.transport_retired}; settings committed={storage_committed}; settings extent={settings_extent}{publication_failure}"
                 ) from exc
             raise
 
     def supports_native_switch_advice(self, endpoint_id: str) -> bool:
         endpoint = self._endpoint_by_id(endpoint_id)
-        if endpoint is None or self._native_budget_host(endpoint) is None:
+        if endpoint is None:
+            return False
+        host = self._native_budget_host(endpoint)
+        if host is None or not host.owns_switch_assessment:
             return False
         hook = self.model_adapters[endpoint_id].hook
         return not (hook.adjust_messages or hook.adjust_tools or hook.developer_instructions)
@@ -1429,53 +1903,98 @@ class LLMRuntime:
                 or fixed.native_history_projection is not None
                 or any(m.prompt_region == PromptRegionIR.SETTLED_HISTORY for m in fixed.messages)):
             return None
-        host = self._native_budget_host(endpoint, fixed)
+        if self._native_model_required():
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            if self._selection_store() is None:
+                reason = invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed), check_semantics=False)
+                if reason is not NativeRouteReason.DIRECT:
+                    raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
+            host = invoker.native_model_host
+        else:
+            host = self._native_budget_host(endpoint, fixed)
         if host is None:
-            if self._native_model_required():
-                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-                reason = self.endpoint_invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed))
-                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
             return None
         request = capture.budget_request()
+        settings = self._selection_store()
+        if settings is not None:
+            return self._catalogue_switch_advice(LLMEndpointSpec.from_value(endpoint), capture, request, host, settings)
         # Advice never sends. A history binding refusal is the answer to this
         # read-only query, not a reason to materialize an incompatible L.
         prepared = self._compile_request(endpoint, request, check_replay=False, switch_advice_host=host)
         if prepared.request.messages is not request.messages:
             raise LLMRequestPreparationError("Model hook changed an admitted native switch projection")
-        bindings = prepared.request.metadata[REPLAY_BINDINGS_KEY]
-        effort_updates=(bool(self.endpoint_invoker.model_binding_policy(endpoint,prepared.request.metadata).wire_options.get("effort_updates"))
-                        if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
-        guard = without_replay_payload(self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,effort_updates=effort_updates))
-        incompatible = capture.history.unbound_opaque
-        if self._native_model_required():
-            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            # Admission also covers nonopaque replay, images and other history
-            # features outside the narrower opaque-replay guard below.
-            reason = self.endpoint_invoker.native_model_route(endpoint, prepared.request)
-            if reason not in {NativeRouteReason.DIRECT, NativeRouteReason.HISTORY}:
-                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
-            incompatible = incompatible or reason is NativeRouteReason.HISTORY
-        try:
-            host.measure_budget(endpoint.endpoint_id, _SWITCH_HISTORY_SCOPE, "", prepared.request, replay_policy=guard)
-        except NativeBudgetError as exc:
-            if exc.code not in {BudgetCode.EFFORT_BINDING, BudgetCode.WINDOW_ORIGIN, BudgetCode.OPAQUE_BINDING}:
-                translated = self._native_budget_failure(exc)
-                if translated is exc:
-                    raise
-                raise translated from exc
-            incompatible = True
+        if prepared.native_replay_guard is not None:
+            guard = replace(prepared.native_replay_guard, check_route=True, check_payload=False, catalogue_history=True)
+        else:
+            bindings = prepared.request.metadata[REPLAY_BINDINGS_KEY]
+            effort_updates = None
+            history_admission = None
+            if self._native_model_required() and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
+                policy = self.endpoint_invoker.model_binding_policy(endpoint, prepared.request.metadata, observe_cold=True)
+                effort_updates = bool(policy.wire_options.get("effort_updates"))
+                history_admission = self.endpoint_invoker.native_history_admission(endpoint, policy)
+            guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host,
+                                                                     effort_updates=effort_updates, history_admission=history_admission))
         source = self.active_endpoint()
         base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
-        base_tokens = host.measure_budget(endpoint.endpoint_id, _SWITCH_FIXED_SCOPE, "", base).estimate
-        return ModelSwitchAdvice(*host.switch_advice(source.model_id if source is not None else None,
-            endpoint.model_id, capture.history.handoff, incompatible, prepared.compact_required,
-            prepared.target_input_budget, base_tokens, prepared.request.policy.max_output_tokens))
+        try:
+            assessment = host.assess_switch_advice(
+                endpoint.endpoint_id, prepared.request, base, guard=guard,
+                source_model=source.model_id if source is not None else None, target_model=endpoint.model_id,
+                handoff=capture.history.handoff,
+                incompatible=capture.history.unbound_opaque or prepared.switch_history_incompatible,
+                budget_compact=prepared.compact_required, target_budget=prepared.target_input_budget,
+                reserved_output=prepared.request.policy.max_output_tokens,
+            )
+        except NativeSwitchAdviceError as exc:
+            if exc.stage is not SwitchAssessmentStage.HISTORY and exc.code not in (BudgetCode.HISTORY_FEATURE, BudgetCode.REQUEST_FEATURE):
+                raise
+            translated = self._native_budget_failure(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+        return ModelSwitchAdvice(assessment.compact_required, assessment.history_budget, assessment.reserved_output)
+
+    def _catalogue_switch_advice(self, endpoint: LLMEndpointSpec, capture: NativeSwitchPrompt | None, request: LLMRequestIR,
+                                 host: NativeModelHost, settings: NativeRuntimeSettingsRepository) -> ModelSwitchAdvice:
+        from pal.llm.prompt_cache import CacheProfileError
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        snapshot = request.metadata.get("cache_policy_snapshot")
+        if snapshot is None:
+            snapshot = self.cache_policy_snapshot()
+        selection = snapshot.get(str(endpoint.endpoint_id))
+        expected = (endpoint.model_id, endpoint.provider, endpoint.wire_shape, endpoint.base_url)
+        if selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != expected:
+            raise CacheProfileError("endpoint identity changed after turn cache-policy snapshot")
+        authored = replace(request, model_hint=endpoint.model_id,
+                           metadata={**dict(request.metadata), "cache_policy_selection": dict(selection["policy"])})
+        binding = invoker.model_binding_policy(endpoint, authored.metadata)
+        fields, effective = self._catalogue_policy_fields(endpoint, authored.policy, request, settings, check_replay=False)
+        fixed = replace(authored, messages=capture.fixed.messages, native_history_projection=None) if capture is not None else None
+        limits = NativeCatalogueBudgetLimits(self.safety_margin_tokens, False,
+            authored.metadata.get("purpose") == "memory_compaction_engine" and bool(authored.metadata.get("compaction_policy")))
+        try:
+            decision, assessment = host.assess_catalogue_switch(endpoint.endpoint_id, self._native_boundary_config_digest(endpoint),
+                self.cache_profile_generation, authored, fixed, fields, limits,
+                handoff=capture.history.handoff if capture is not None else False,
+                incompatible=capture.history.unbound_opaque if capture is not None else False,
+                effort_updates=bool(binding.wire_options.get("effort_updates")))
+            self._decode_policy_decision(endpoint, authored.policy, decision, effective)
+        except NativeBudgetError as exc:
+            if isinstance(exc, NativeSwitchAdviceError) and exc.stage is SwitchAssessmentStage.FIXED and exc.code not in (BudgetCode.HISTORY_FEATURE, BudgetCode.REQUEST_FEATURE):
+                raise
+            translated = self._native_budget_failure(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+        if assessment is None:
+            raise LLMRequestPreparationError("native catalogue switch omitted its assessment")
+        return ModelSwitchAdvice(assessment.compact_required, assessment.history_budget, assessment.reserved_output)
 
     def model_switch_advice(self, endpoint_id: str, request: LLMRequestIR | NativeSwitchPrompt) -> ModelSwitchAdvice:
         """Read-only compatibility and capacity check; never sends a request."""
-        from pal.llm.replay_acceptance import has_opaque_continuation
-        from pal.llm.ir import PromptRegionIR
-
         endpoint = self._endpoint_by_id(endpoint_id)
         if endpoint is None:
             raise ValueError("Target model endpoint is unavailable.")
@@ -1486,12 +2005,24 @@ class LLMRuntime:
             if self._native_model_required() and not _is_stub_endpoint(endpoint):
                 raise LLMRequestPreparationError("native-only model switch history advice is unavailable")
             request = request.compatibility_request()
+        settings = self._selection_store()
+        if settings is not None:
+            if request.native_history_projection is not None:
+                raise LLMRequestPreparationError("native switch advice requires captured control history for a projected request")
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native catalogue switch owner unavailable")
+            return self._catalogue_switch_advice(LLMEndpointSpec.from_value(endpoint), None, request, host, settings)
+        from pal.llm.replay_acceptance import has_opaque_continuation
+        from pal.llm.ir import PromptRegionIR
         prepared = self._compile_request(endpoint, request, check_replay=False)
         capabilities = {REPLAY_BINDINGS_KEY: prepared.request.metadata[REPLAY_BINDINGS_KEY]}
         incompatible = any(
             has_opaque_continuation(message) and (
                 message.replay is None or (is_native_window(message) and
-                    message.replay.payload[NATIVE_WINDOW_KEY]["origin"] != native_origin(endpoint)) or not accepts_replay(
+                    message.replay.payload[NATIVE_WINDOW_KEY]["origin"] != self.route_identity(endpoint)) or not accepts_replay(
                     message.replay, wire_shape=WireShape(endpoint.wire_shape),
                     endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id,
                     capabilities=capabilities,
@@ -1530,14 +2061,47 @@ class LLMRuntime:
     def _effort_policy_facts(self, endpoint: LLMEndpointModel) -> dict[str, Any]:
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            strategy = self.endpoint_invoker.model_binding_policy(endpoint, {})
+            strategy = self.model_adapters[endpoint.endpoint_id].native_policy
+            if strategy is None:
+                raise LLMTransportError("native endpoint omitted its bound policy")
             return {"supports_effort_updates": strategy.supports_effort_updates,
                     "effort_append_from": dict(strategy.effort_append_from)}
         from pal.llm.cache_capabilities import supports_effort_updates
         return {"supports_effort_updates": supports_effort_updates(
             endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob)}
 
+    def _catalogue_effort_rows(self, settings: NativeRuntimeSettingsRepository, endpoint_id: str | None,
+                               *, inventory: bool) -> tuple[tuple[str, str, tuple[str, ...], str | None, bool], ...]:
+        preferred = str(endpoint_id).strip() if endpoint_id else None
+        code, storage, rows, rejected, allowed = settings.read_catalogue_effort(
+            self.cache_profile_generation, preferred, inventory=inventory)
+        status = NativeCatalogCode(code)
+        if status is NativeCatalogCode.STALE:
+            raise LLMEndpointSpecStaleError("native effort catalogue generation is stale")
+        if status is not NativeCatalogCode.OK:
+            raise LLMRequestPreparationError(f"native catalogue effort read {status.name.lower()}")
+        storage_code, sqlite_code, cleanup, applied, _ = storage
+        extent = SettingsExtent(applied)
+        if storage_code != SettingsCode.OK:
+            raise NativeSettingsError(SettingsCode(storage_code), sqlite_code, cleanup, extent)
+        if extent is not SettingsExtent.NOT_APPLIED:
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        if rejected is not None:
+            raise ValueError(f"endpoint {rejected} declares unsupported thinking levels; allowed: {', '.join(allowed)}")
+        return rows
+
     def thinking_status(self, endpoint_id: str | None = None) -> dict[str, Any]:
+        settings = self._selection_store()
+        if settings is not None and not settings.has_staged_settings:
+            entries = self._catalogue_effort_rows(settings, endpoint_id, inventory=False)
+            if not entries:
+                return {"available": False, "endpoint_id": None, "model_id": None, "current": None, "choices": []}
+            if len(entries) != 1:
+                raise LLMRequestPreparationError("native catalogue effort status returned multiple rows")
+            endpoint, model, levels, effective, updates = entries[0]
+            return {"effort_update_mode": "append" if updates else "compact",
+                    "available": bool(levels), "endpoint_id": endpoint, "model_id": model, "current": effective,
+                    "choices": [{"id": level, "label": level.replace("xhigh", "extra high").title()} for level in levels]}
         endpoint = self._endpoint_by_id(endpoint_id) if endpoint_id else self.active_endpoint()
         if endpoint is None:
             return {"available": False, "endpoint_id": None, "model_id": None, "current": None, "choices": []}
@@ -1551,7 +2115,41 @@ class LLMRuntime:
             "choices": [{"id": level, "label": level.replace("xhigh", "extra high").title()} for level in levels],
         }
 
+    def _native_effort_batch_snapshot(
+        self, settings: EffortBatchPort,
+        *, active_first: str | None = None,
+    ) -> dict[str, str]:
+        endpoints = self.endpoint_resolver.enabled()
+        # Resolve the active model first, as the former separate refresh did.
+        # The returned snapshot retains the catalogue's original order.
+        ordered = (sorted(endpoints, key=lambda endpoint: endpoint.endpoint_id != active_first)
+                   if active_first is not None else endpoints)
+        entries: tuple[EffortDeclaration, ...] = tuple(
+            self._effort_declaration(endpoint) for endpoint in ordered)
+        decisions = settings.resolve_model_effort_batch(entries, persist=True)
+        levels = {}
+        for entry, (code, effective, _) in zip(entries, decisions):
+            endpoint_id, _, allowed, _ = entry
+            if code != 0:
+                raise ValueError(f"endpoint {endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
+            if effective is not None:
+                levels[endpoint_id] = effective
+        if len(decisions) != len(entries):
+            raise RuntimeError("native effort snapshot omitted a setting")
+        return {endpoint.endpoint_id: levels[endpoint.endpoint_id]
+                for endpoint in endpoints if endpoint.endpoint_id in levels}
+
     def thinking_levels_snapshot(self) -> dict[str, str]:
+        catalogue = self._selection_store()
+        if catalogue is not None and not catalogue.has_staged_settings:
+            return {endpoint: effective for endpoint, _, _, effective, _ in
+                    self._catalogue_effort_rows(catalogue, None, inventory=True) if effective is not None}
+        if self.role_effort_store is not None:
+            return self._native_effort_batch_snapshot(self.role_effort_store)
+        settings = self.settings_repository
+        if (self._native_model_required() and isinstance(settings, NativeRuntimeSettingsRepository)
+                and settings.owns_effort_batch):
+            return self._native_effort_batch_snapshot(settings)
         return {
             endpoint.endpoint_id: level
             for endpoint in self.endpoint_resolver.enabled()
@@ -1559,10 +2157,27 @@ class LLMRuntime:
         }
 
     def set_think_level(self, value: str, *, endpoint_id: str | None = None) -> str:
+        normalized = str(value or "").strip().lower()
+        settings = self._selection_store()
+        if settings is not None:
+            preferred = str(endpoint_id).strip() if endpoint_id else None
+            if preferred == "":
+                raise ValueError("no enabled LLM endpoint is available")
+            code, endpoint, choices, receipt = settings.write_catalogue_effort(self.cache_profile_generation, preferred, normalized)
+            status = NativeCatalogCode(code)
+            if status is NativeCatalogCode.INVALID:
+                if endpoint is None:
+                    raise ValueError("no enabled LLM endpoint is available")
+                raise ValueError(f"invalid think level for {endpoint}; available: {', '.join(choices)}")
+            if status is NativeCatalogCode.STALE:
+                raise LLMEndpointSpecStaleError("native effort catalogue generation is stale")
+            if status is not NativeCatalogCode.OK:
+                raise RuntimeError(f"native catalogue effort {status.name.lower()}")
+            self._accept_selection_receipt(receipt, commit=True)
+            return normalized
         endpoint = self._endpoint_by_id(endpoint_id) if endpoint_id else self.active_endpoint()
         if endpoint is None:
             raise ValueError("no enabled LLM endpoint is available")
-        normalized = str(value or "").strip().lower()
         levels = self._thinking_levels(endpoint)
         if normalized not in levels:
             raise ValueError(f"invalid think level for {endpoint.endpoint_id}; available: {', '.join(levels)}")
@@ -1593,7 +2208,8 @@ class LLMRuntime:
             active_model=prepared.endpoint.model_id,
             fallback_chain=[],
             target_input_budget=prepared.target_input_budget,
-            reserved_output_tokens=prepared.request.policy.max_output_tokens,
+            reserved_output_tokens=(prepared.native_budget_advice.reserved_output if prepared.native_budget_advice is not None
+                                    else prepared.request.policy.max_output_tokens),
             breakdown={
                 **(prepared.budget_details or {}),
                 "estimated_input_tokens": prepared.estimated_input_tokens,
@@ -1633,20 +2249,53 @@ class LLMRuntime:
         return LLMMetadata(**self._endpoint_facts(preferred_endpoint_id=preferred_endpoint_id,
             preferred_endpoint_source=preferred_endpoint_source))
 
+    @staticmethod
+    def _portable_instruction_facts(endpoint) -> dict[str, bool]:
+        from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions
+        return {
+            "supports_request_instructions": supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            "supports_response_instructions": supports_response_instructions(endpoint.wire_shape, endpoint.capabilities_blob),
+            "supports_suffix_instructions": endpoint.capabilities_blob.get("request_instruction_mode") != "chronological" and supports_suffix_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url),
+            "supports_turn_scoped_instructions": supports_turn_scoped_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            "supports_interaction_instructions": supports_interaction_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+        }
+
     def _endpoint_facts(
         self,
         *,
         preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None,
     ) -> dict[str, Any]:
-        endpoints = self._enabled_endpoints_for_preference(
-            preferred_endpoint_id=preferred_endpoint_id,
-            preferred_endpoint_source=preferred_endpoint_source,
-        )
-        endpoint = endpoints[0] if endpoints else None
+        native_facts = None
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed model metadata unavailable")
+            preferred = str(preferred_endpoint_id).strip() if preferred_endpoint_id else None
+            if preferred == "":
+                selected, endpoint = None, None
+            else:
+                try:
+                    selected, native_facts = host.read_catalogue_metadata(self.cache_profile_generation, preferred)
+                except NativeBudgetError as exc:
+                    if exc.code is BudgetCode.STALE_CATALOG:
+                        raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                    raise LLMRequestPreparationError(exc.diagnostic) from exc
+                if native_facts is not None:
+                    return native_facts
+                endpoint = None
+        else:
+            endpoints = self._enabled_endpoints_for_preference(
+                preferred_endpoint_id=preferred_endpoint_id,
+                preferred_endpoint_source=preferred_endpoint_source,
+            )
+            selected = self.active_endpoint_id
+            endpoint = endpoints[0] if endpoints else None
         if endpoint is None:
             return {
-                "endpoint_id": str(preferred_endpoint_id or self.active_endpoint_id or "") or None,
+                "endpoint_id": str(preferred_endpoint_id or selected or "") or None,
                 "model_id": None,
                 "wire_shape": None,
                 "context_window": None,
@@ -1660,21 +2309,32 @@ class LLMRuntime:
                 "thinking_levels": [],
                 "default_thinking_level": None,
             }
-        from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions
+        policy_facts: dict[str, Any]
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            # The same selected assembly that admits the codec options is
+            # authoritative for the public prompt capability facts.
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            policy = self.model_adapters[endpoint.endpoint_id].native_policy
+            if policy is None or policy.cold is None:
+                raise LLMTransportError("native endpoint omitted its cold policy")
+            upper_limit = policy.cold.recovery[1] or None
+            policy_facts = {
+                "supports_effort_updates": policy.supports_effort_updates,
+                "effort_append_from": dict(policy.effort_append_from),
+                **policy.instruction_facts(endpoint.wire_shape),
+            }
+        else:
+            upper_limit = endpoint_output_upper_limit(endpoint)
+            policy_facts = {**self._effort_policy_facts(endpoint), **self._portable_instruction_facts(endpoint)}
         return {
-            "route_origin": native_origin(endpoint),
-            **self._effort_policy_facts(endpoint),
-            "supports_request_instructions": supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
-            "supports_response_instructions": supports_response_instructions(endpoint.wire_shape, endpoint.capabilities_blob),
-            "supports_suffix_instructions": endpoint.capabilities_blob.get("request_instruction_mode") != "chronological" and supports_suffix_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url),
-            "supports_turn_scoped_instructions": supports_turn_scoped_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
-            "supports_interaction_instructions": supports_interaction_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            "route_origin": self.route_identity(endpoint),
+            **policy_facts,
             "endpoint_id": endpoint.endpoint_id,
             "model_id": endpoint.model_id,
             "wire_shape": endpoint.wire_shape,
             "context_window": endpoint.context_window,
             "max_output_tokens": endpoint.max_output_tokens,
-            "max_output_tokens_upper_limit": endpoint_output_upper_limit(endpoint),
+            "max_output_tokens_upper_limit": upper_limit,
             "supports_streaming": bool(endpoint.supports_streaming),
             "supports_tools": bool(endpoint.supports_tools),
             "supports_vision": bool(endpoint.supports_vision),
@@ -1685,24 +2345,51 @@ class LLMRuntime:
                 **({"_pal_native_direct_projection": True}
                    if self._native_direct_for(endpoint) else {}),
             },
-            "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
+            "replay_compatible_bindings": self._replay_bindings(endpoint),
             "thinking_levels": list(endpoint.thinking_levels_blob or ()),
             "default_thinking_level": endpoint.default_thinking_level,
         }
 
     def snapshot_turn_settings(self) -> LLMTurnSettings:
+        settings = self._selection_store()
+        if settings is not None:
+            levels, cache = self._capture_native_selection(settings, inventory=True)
+            if cache is None:
+                raise LLMRequestPreparationError("native committed turn settings unavailable")
+            return LLMTurnSettings(thinking_levels=levels, cache_policy=cache)
         self.refresh_runtime_settings()
         return LLMTurnSettings(thinking_levels=self.thinking_levels_snapshot(), cache_policy=self.cache_policy_snapshot())
 
+    def _catalogue_output(self, preferred_endpoint_id: str | None, requested: int | None) -> tuple[int | None, int]:
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise LLMRequestPreparationError("native catalogue output owner unavailable")
+        invalid_requested = requested is not None and requested < 1
+        preferred = str(preferred_endpoint_id).strip() if preferred_endpoint_id else None
+        ceiling = (1 << 64) - 1
+        code, limit, budget = host.read_catalogue_output((self.cache_profile_generation, preferred,
+            0 if invalid_requested else min(int(requested), ceiling) if requested is not None else None,
+            min(int(self.config.fallback_max_output_tokens), ceiling)))
+        status = NativeCatalogCode(code)
+        if status is NativeCatalogCode.STALE:
+            raise LLMEndpointSpecStaleError("native output catalogue generation is stale")
+        if status is NativeCatalogCode.INVALID and invalid_requested:
+            raise ValueError("Requested output budget must be positive")
+        if status is not NativeCatalogCode.OK:
+            raise LLMRequestPreparationError(f"native catalogue output {status.name.lower()}")
+        if budget < 1:
+            raise LLMRequestPreparationError("native catalogue output omitted its budget")
+        return limit, budget
+
     def resolve_output_budget(self, *, preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None, requested: int | None = None) -> int:
-        limit = self.resolve_max_output_tokens(preferred_endpoint_id=preferred_endpoint_id,
-            preferred_endpoint_source=preferred_endpoint_source)
-        if requested is not None:
-            if requested < 1:
-                raise ValueError("Requested output budget must be positive")
-            return min(requested, limit or OUTPUT_LIMIT, OUTPUT_LIMIT)
-        return min(limit or self.config.fallback_max_output_tokens, OUTPUT_LIMIT)
+        if self._selection_store() is not None:
+            return self._catalogue_output(preferred_endpoint_id, requested)[1]
+        selected = str(preferred_endpoint_id or self.active_endpoint_id or "").strip()
+        fallback = (self.config.fallback_max_output_tokens if self.config is not None and requested is None else None)
+        return self.endpoint_resolver.output_budget(selected, requested, fallback)
 
     def resolve_max_output_tokens(
         self,
@@ -1710,16 +2397,10 @@ class LLMRuntime:
         preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None,
     ) -> int | None:
-        endpoints = self._enabled_endpoints_for_preference(
-            preferred_endpoint_id=preferred_endpoint_id,
-            preferred_endpoint_source=preferred_endpoint_source,
-        )
-        endpoint = endpoints[0] if endpoints else None
-        if endpoint is None:
-            return None
-        if endpoint.max_output_tokens is not None:
-            return int(endpoint.max_output_tokens)
-        return int(endpoint.context_window) if endpoint.context_window is not None else None
+        if self._selection_store() is not None:
+            return self._catalogue_output(preferred_endpoint_id, None)[0]
+        selected = str(preferred_endpoint_id or self.active_endpoint_id or "").strip()
+        return self.endpoint_resolver.output_limit(selected)
 
     def _generate_response(
         self, request: LLMRequestIR, *,
@@ -1736,6 +2417,194 @@ class LLMRuntime:
             generation_plan=generation_plan,
             on_submitted=on_submitted,
         )
+
+    def _catalogue_generation_program(
+        self, request: LLMRequestIR, *, stream_requested: bool, poll_native: bool,
+        allow_stale_refresh: bool, stream_control: LLMStreamControl | None = None,
+        on_submitted: Callable[[RequestSubmission], None] | None = None, presentation: bool = False,
+    ) -> Iterator[NativeProgramItem]:
+        """Presentation/effect adapter for one native logical generation call.
+
+        A second preparation is authorized only by a native refresh receipt.
+        The physical stream owner controls all provider retries; the terminal
+        owner settles the original call and its usage before presentation.
+        """
+        from pal.llm.native_retry import retry_input, retry_reason
+        invoker = self.endpoint_invoker
+        host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
+        if host is None or not host.owns_generation_terminal or not host.owns_logical_retry:
+            error = LLMRequestPreparationError("native catalogue generation call owner unavailable")
+            result = _failure_result(_public_failure_text(error), exc=error)
+            yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+            return
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        preferred = str(request.metadata.get("preferred_endpoint_id") or "").strip() or None
+        opened = host.generation_call((0, self.cache_profile_generation, preferred, request_has_image_input(request),
+                                       allow_stale_refresh and not request.metadata.get("single_compaction_attempt")))
+        if opened.code is not GenerationCallCode.OK:
+            if opened.code is GenerationCallCode.NO_ENDPOINT:
+                result = _failure_result("Selected LLM endpoint is unavailable or not configured. Select one with /model.")
+            else:
+                error = (LLMEndpointSpecStaleError("native catalogue generation route is stale") if opened.code is GenerationCallCode.STALE
+                         else LLMRequestPreparationError(f"native generation call {opened.code.name.lower()}"))
+                result = _failure_result(_public_failure_text(error), exc=error)
+            yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+            return
+        if opened.action is not GenerationCallAction.ADMITTED or not opened.identity or not opened.endpoint:
+            raise LLMRequestPreparationError("native generation call omitted its admission")
+        identity, endpoint_id = opened.identity, opened.endpoint
+        try:
+            while True:
+                endpoint = self._endpoint_by_id(endpoint_id)
+                invocation_started = False
+                accepted = False
+                semantic_seen = False
+                joined_terminal = False
+                native_attempt_index = 0
+                last_update: LLMResponseUpdate | NativePresentationUpdate | None = None
+                failure_attempts: list[dict[str, Any]] = []
+
+                def submitted(value: RequestSubmission) -> None:
+                    nonlocal accepted
+                    accepted = True
+                    if on_submitted is not None:
+                        on_submitted(value)
+
+                try:
+                    if endpoint is None:
+                        raise LLMEndpointSpecStaleError("native catalogue endpoint missing from its facade snapshot")
+                    prepared = yield from self._compile_request_program(endpoint, request, stream_control=stream_control,
+                        poll_native=poll_native, retain_for="generate", generation_call=identity)
+                    effective = prepared.request
+                    if prepared.compact_required:
+                        result = self._compact_required_result(endpoint, effective, prepared=prepared)
+                        yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                        return
+                    if _is_stub_endpoint(endpoint):
+                        result = self._success(endpoint, _text_response("stub response", LLMFinishReason.STUB))
+                        yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                        return
+                    if prepared.generation_input is None:
+                        raise LLMRequestPreparationError("native generation call omitted its retained input")
+                    retry_limit = 1 if (effective.metadata.get("single_compaction_attempt") or
+                        effective.metadata.get("keepalive_compact_epoch")) else self.endpoint_retry_attempts
+                    invocation_started = True
+                    updates = invoker.native_update_program(endpoint, effective, generation_input=prepared.generation_input,
+                        timeout_seconds=self._timeout_seconds(effective), stream_control=stream_control,
+                        submission_sink=submitted, presentation=presentation, stream=stream_requested and endpoint.supports_streaming,
+                        retry_limit=retry_limit)
+                    try:
+                        for update in updates:
+                            if isinstance(update, NativePull):
+                                if poll_native:
+                                    yield update
+                                else:
+                                    update.execute_sync()
+                                continue
+                            if isinstance(update, NativeAttemptRejected):
+                                if retry_limit <= 1 or not update.delay_ms or update.index != native_attempt_index:
+                                    raise RuntimeError("unexpected native logical retry settlement")
+                                error = native_failure_exception(update.failure)
+                                failure_attempts.append({"endpoint_id": endpoint_id, "error": exception_report(error)})
+                                self._record_failure(endpoint, error, update.index, provider_attempt=False,
+                                                     error_kind=retry_reason(update.reason_code))
+                                native_attempt_index += 1
+                                continue
+                            last_update = update
+                            if isinstance(update, NativePresentationUpdate):
+                                if not presentation:
+                                    raise RuntimeError("unexpected native presentation receipt")
+                                semantic_seen = semantic_seen or update.has_semantics
+                                yield update
+                                continue
+                            if (update.response.finish_reason == LLMFinishReason.ERROR or
+                                    update.response.message.metadata.get("provider_error")):
+                                continue
+                            semantic_seen = semantic_seen or (update.delta_kind != LLMResponseDeltaKind.STATE and bool(update.response.message.parts))
+                            if stream_requested and update.delta_kind != LLMResponseDeltaKind.STATE:
+                                yield update
+                    finally:
+                        updates.close()
+                    completed = (materialize_presentation(last_update) if isinstance(last_update, NativePresentationUpdate)
+                                 else last_update.response if last_update is not None else None)
+                    if completed is None:
+                        raise RuntimeError("native generation produced no response")
+                    joined_terminal = True
+                    accepted = True  # a joined semantic terminal is never a pre-submission stale refusal
+                    original = completed
+                    completed, was_recovered = yield from self._catalogue_terminal_program(endpoint, effective, original,
+                        allow_discarded_retry=not stream_requested, poll_native=poll_native, stream_control=stream_control,
+                        generation_call=identity)
+                    if completed.finish_reason == LLMFinishReason.ERROR:
+                        raise _accounted_response_error(endpoint, completed)
+                    if was_recovered and stream_requested and endpoint.supports_streaming:
+                        for update in stream_recovery_updates(original, completed):
+                            if update.delta_kind != LLMResponseDeltaKind.STATE:
+                                yield update
+                    result = self._success(endpoint, completed, owner_settled=True)
+                    yield LLMResponseUpdate(completed, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                    return
+                except Exception as exc:
+                    facts = retry_input(exc, attempt=native_attempt_index, limit=1,
+                        accepted=accepted or bool(stream_control and stream_control.provider_started),
+                        semantic=semantic_seen, fallback=lambda: self._native_local_failure(exc), entropy=0)
+                    unaccounted = ((str(endpoint.endpoint_id), str(endpoint.model_id), str(endpoint.provider))
+                        if endpoint is not None and invocation_started and not joined_terminal and not getattr(exc, "llm_attempt_recorded", False) else None)
+                    settled = host.generation_call((1, identity, facts, invocation_started, unaccounted))
+                    if settled.code is not GenerationCallCode.OK:
+                        raise LLMTransportError(f"native generation failure settlement {settled.code.name.lower()}") from exc
+                    if settled.action is GenerationCallAction.REFRESH:
+                        if endpoint is not None:
+                            self._emit("llm_endpoint_spec_refresh", endpoint=endpoint, reason=retry_reason(settled.reason))
+                        try:
+                            self.refresh_llm_endpoints()
+                            resumed = host.generation_call((2, identity, self.cache_profile_generation))
+                            if resumed.code is not GenerationCallCode.OK or resumed.action is not GenerationCallAction.ADMITTED or resumed.identity != identity or resumed.endpoint != endpoint_id:
+                                raise LLMEndpointSpecStaleError("native generation refresh refused")
+                        except Exception as refresh_error:
+                            exc = refresh_error
+                            facts = retry_input(exc, attempt=0, limit=1, accepted=False, semantic=False,
+                                fallback=lambda: self._native_local_failure(exc), entropy=0)
+                            settled = host.generation_call((1, identity, facts, False, None))
+                            if settled.code is not GenerationCallCode.OK or settled.action is not GenerationCallAction.FAILED:
+                                raise LLMTransportError("native generation refresh failure settlement refused") from exc
+                        else:
+                            request = replace(request, metadata={**dict(request.metadata), "preferred_endpoint_id": endpoint_id})
+                            self.last_request = request
+                            continue
+                    if settled.action is not GenerationCallAction.FAILED:
+                        raise LLMTransportError("native generation omitted its failure terminal") from exc
+                    error_kind = retry_reason(settled.reason)
+                    if endpoint is not None and not (isinstance(exc, CacheProfileError) and not invocation_started):
+                        failure_attempts.append({"endpoint_id": endpoint_id, "error": exception_report(exc)})
+                        self._record_failure(endpoint, exc, native_attempt_index, provider_attempt=False, error_kind=error_kind)
+                        if not settled.provider_started:
+                            self._emit("llm_endpoint_exhausted", endpoint=endpoint, reason=error_kind)
+                    _log_decode_failure(exc, endpoint_id)
+                    if stream_requested and settled.provider_started:
+                        partial = (materialize_presentation(last_update) if isinstance(last_update, NativePresentationUpdate)
+                                   else last_update.response if last_update is not None
+                                   else _text_response(_public_failure_text(exc, error_kind=error_kind), LLMFinishReason.ERROR))
+                        response = _response_with_failure(partial, exc, error_kind=error_kind,
+                            partial_output_chars=len(str(partial.message.text or "")) if semantic_seen else 0)
+                        response = replace(response, message=replace(response.message,
+                            metadata={**dict(response.message.metadata), "failure_attempts": failure_attempts}))
+                        result = LLMGenerationResult(response=response)
+                    else:
+                        result = _failure_result(_public_failure_text(exc, error_kind=error_kind), exc=exc,
+                            failure_attempts=failure_attempts, error_kind=error_kind)
+                    yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                    return
+        finally:
+            primary = sys.exc_info()[1]
+            try:
+                retired = host.generation_call((3, identity))
+                if retired.code is not GenerationCallCode.OK or retired.action is not GenerationCallAction.RETIRED:
+                    raise LLMTransportError("native generation call retirement refused")
+            except Exception as cleanup:
+                if primary is None:
+                    raise
+                primary.add_note(f"native generation call cleanup refused: {cleanup}")
 
     def _generate(
         self,
@@ -1755,6 +2624,21 @@ class LLMRuntime:
         if self._native_model_required() and (projection is not None or generation_plan is not None):
             error = LLMRequestPreparationError("native-only generation refuses compatibility projection")
             return _failure_result(str(error), exc=error)
+        if self._selection_store() is not None:
+            program = self._catalogue_generation_program(request, stream_requested=False, poll_native=False,
+                allow_stale_refresh=allow_stale_refresh, on_submitted=on_submitted)
+            result = None
+            try:
+                for item in program:
+                    if isinstance(item, (NativePull, NativeDelay)):
+                        item.execute_sync()
+                    elif isinstance(item, LLMResponseUpdate) and item.completion is not None:
+                        result = item.completion
+            finally:
+                program.close()
+            if result is None:
+                raise LLMTransportError("native generation omitted a logical result")
+            return result
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception as exc:
@@ -1796,7 +2680,7 @@ class LLMRuntime:
                     continue
             effective = prepared.request
             if prepared.compact_required:
-                return self._compact_required_result(endpoint, effective)
+                return self._compact_required_result(endpoint, effective, prepared=prepared)
             if _is_stub_endpoint(endpoint):
                 response = _text_response("stub response", LLMFinishReason.STUB)
                 return self._success(endpoint, response)
@@ -2035,6 +2919,11 @@ class LLMRuntime:
             error = LLMRequestPreparationError("native-only generation refuses compatibility projection")
             yield LLMResponseUpdate(_failure_result(str(error), exc=error).response, delta_kind=LLMResponseDeltaKind.STATE)
             return
+        if self._selection_store() is not None:
+            yield from self._catalogue_generation_program(request, stream_requested=True, poll_native=poll_native,
+                allow_stale_refresh=allow_stale_refresh, stream_control=stream_control, on_submitted=on_submitted,
+                presentation=presentation)
+            return
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception as exc:
@@ -2084,7 +2973,7 @@ class LLMRuntime:
                     continue
             effective = prepared.request
             if prepared.compact_required:
-                result = self._compact_required_result(endpoint, effective)
+                result = self._compact_required_result(endpoint, effective, prepared=prepared)
                 yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
                 return
             if _is_stub_endpoint(endpoint):
@@ -2168,8 +3057,7 @@ class LLMRuntime:
                             )
                             if (
                                 update.delta_kind == LLMResponseDeltaKind.STATE
-                                and update.response.finish_reason
-                                == LLMFinishReason.LENGTH and not self._semantic_generation_owner()
+                                and update.response.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner()
                             ):
                                 continue
                             yield update
@@ -2651,6 +3539,18 @@ class LLMRuntime:
                     and self.endpoint_invoker.keepalive_compact_valid(endpoint, epoch))
 
     def prompt_cache_reminder_snapshot(self) -> dict[str, Any]:
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed reminder owner unavailable")
+            try:
+                return host.read_catalogue_reminder(self.cache_profile_generation, now=time.monotonic())
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
         from pal.llm.cache_policy import resolve_mode
         from pal.llm.cache_reminder import reminder_binding
         from pal.llm.shapes.base import ShapeContext
@@ -2763,6 +3663,18 @@ class LLMRuntime:
         )
 
     def cache_policy_snapshot(self) -> dict[str, Any]:
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed cache owner unavailable")
+            try:
+                return host.read_catalogue_cache_snapshot(self.cache_profile_generation)
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
         from pal.shared.json_values import thaw_json
         snapshots = {}
         for endpoint in self.endpoint_resolver.endpoints:
@@ -2801,11 +3713,16 @@ class LLMRuntime:
         count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, retain_for: Literal["generate", "auxiliary"] | None = None,
         compact_preparation: NativeCompactPreparation | None = None,
         switch_advice_host: NativeModelHost | None = None,
-        authorized_output_ceiling: int | None = None,
+        authorized_output_ceiling: int | None = None, generation_call: int = 0,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
         if switch_advice_host is not None and (check_replay or retain_for is not None or poll_native or compact_preparation is not None):
             raise LLMRequestPreparationError("Native switch advice cannot submit or retain generation")
         endpoint = LLMEndpointSpec.from_value(endpoint)
+        if retain_for == "generate" and self._selection_store() is not None and not _is_stub_endpoint(endpoint):
+            invoker = self.endpoint_invoker
+            host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
+            if host is None or not host.owns_generation_terminal:
+                raise LLMRequestPreparationError("native catalogue generation terminal owner unavailable")
         endpoint_request = replace(request, model_hint=endpoint.model_id)
         if retain_for == "generate" and self._semantic_generation_owner():
             # The immutable role assignment and trusted Manager own the
@@ -2834,9 +3751,9 @@ class LLMRuntime:
         selected_binding=None
         if self._native_model_required():
             assert isinstance(self.endpoint_invoker,ShapeEndpointInvoker)
-            selected_binding=self.endpoint_invoker.model_binding_policy(endpoint,hooked.metadata)
-            if hooked.request_instructions and not selected_binding.wire_options.get("instructions"):
-                raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
+            selected_binding=self.endpoint_invoker.model_binding_policy(endpoint,hooked.metadata,
+                observe_cold=self._selection_store() is None)
+
         else:
             validate_cache_policy(ShapeContext(
                 wire_shape=WireShape(endpoint.wire_shape), endpoint_id=endpoint.endpoint_id,
@@ -2847,45 +3764,73 @@ class LLMRuntime:
                 from pal.llm.cache_capabilities import supports_request_instructions
                 if not supports_request_instructions(endpoint.wire_shape,endpoint.model_id,endpoint.base_url,endpoint.capabilities_blob):
                     raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
-        policy_endpoint = (replace(endpoint, max_output_tokens=authorized_output_ceiling)
-                           if authorized_output_ceiling is not None else endpoint)
-        policy = self._compile_generation_policy(policy_endpoint, hooked.policy, request, check_replay=check_replay)
-        replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+        settings = self._selection_store()
+        if settings is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = switch_advice_host or invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native catalogue request owner unavailable")
+            replay_bindings = self._replay_bindings(endpoint)
+            authored = replace(hooked, model_hint=endpoint.model_id, metadata={
+                **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
+            })
+            # The binding policy above supplies the observer's cache facts.
+            # Catalogue preparation owns semantic and generation admission;
+            # it does not re-enter the compatibility route classifier.
+            return (yield from self._prepare_catalogue_request_program(
+                endpoint, authored, request, host, settings, check_replay=check_replay,
+                count_native=count_native, poll_native=poll_native, retain_for=retain_for, control=stream_control,
+                compact_preparation=compact_preparation, switch_advice=switch_advice_host is not None,
+                authorized_output_ceiling=authorized_output_ceiling,
+                check_history=selected_binding is not None and switch_advice_host is None,
+                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None,
+                generation_call=generation_call))
+        policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay,
+                                                 authorized_output_ceiling=authorized_output_ceiling)
+        replay_bindings = self._replay_bindings(endpoint)
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
         })
-        if not _is_stub_endpoint(endpoint) and not self._native_direct_for(endpoint, prepared):
-            if self._native_model_required():
-                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-                reason = self.endpoint_invoker.native_model_route(endpoint, prepared)
-                if not (
-                    switch_advice_host is not None
-                    and reason is NativeRouteReason.HISTORY
-                    and prepared.messages is request.messages
-                    and isinstance(prepared.messages, NativeProjectedMessages)
-                    and prepared.native_history_projection is not None
-                    and prepared.native_history_projection.source_messages is prepared.messages
-                    and self._native_direct_for(endpoint, replace(
-                        prepared, messages=prepared.messages.preamble, native_history_projection=None))
-                ):
-                    raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
-                # Only an exact read-only switch projection may measure refused
-                # history. The fixed prompt must still pass strict admission.
-                # The caller converts HISTORY into a mandatory Compact result.
+        # A prepared request has its replay bindings and effective policy.
+        # Reuse its route decision when selecting the budget owner.
+        stub = _is_stub_endpoint(endpoint)
+        reason = None
+        if not stub and self._native_model_required():
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            reason = self.endpoint_invoker.native_model_route(endpoint, prepared, check_semantics=False)
+            direct = reason is NativeRouteReason.DIRECT
+        else:
+            direct = (not stub or switch_advice_host is None) and self._native_direct_for(endpoint, prepared)
+        if not stub and not direct:
+            if reason is not None:
+                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
             if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_auto):
                 raise LLMEndpointSpecStaleError("native request route changed during compilation")
-        native_host = switch_advice_host or self._native_budget_host(endpoint, prepared)
+        native_host = switch_advice_host
+        if native_host is None and direct:
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            native_host = self.endpoint_invoker.native_model_host
         if native_host is not None:
-            replay_policy = self._native_replay_policy(endpoint,replay_bindings,check_replay=check_replay,host=native_host,
-                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None)
+            history_admission = None
+            check_history = self._native_model_required() and selected_binding is not None and switch_advice_host is None
+            if check_history and self._selection_store() is None:
+                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+                history_admission = self.endpoint_invoker.native_history_admission(endpoint, selected_binding)
+            replay_policy = self._native_replay_policy(
+                endpoint, replay_bindings, check_replay=check_replay, host=native_host,
+                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None,
+                history_admission=history_admission)
             # Original and effective projections have separate authority.
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
                 self._measure_native_budget(endpoint, request, replay_policy=without_replay_payload(replay_policy))
-            return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
-                                                   control=stream_control, poll_native=poll_native,
-                                                   replay_policy=replay_policy, retain_for=retain_for,
-                                                   compact_preparation=compact_preparation, switch_advice_host=switch_advice_host))
+            result = yield from self._budget_program(
+                endpoint, prepared, verify=check_replay and count_native, control=stream_control,
+                poll_native=poll_native, replay_policy=replay_policy, retain_for=retain_for,
+                compact_preparation=compact_preparation, host=native_host, switch_advice=switch_advice_host is not None,
+            )
+            return result
 
         if compact_preparation is not None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
@@ -2894,7 +3839,7 @@ class LLMRuntime:
         from pal.llm.effort_updates import incompatible_effort_update
         from pal.llm.cache_capabilities import supports_effort_updates
         effort_facts = {"endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
-                        "wire_shape": endpoint.wire_shape, "route_origin": native_origin(endpoint),
+                        "wire_shape": endpoint.wire_shape, "route_origin": self.route_identity(endpoint),
                         "capabilities": {**dict(endpoint.capabilities_blob or {}), REPLAY_BINDINGS_KEY: replay_bindings}, "thinking_levels": endpoint.thinking_levels_blob,
                         "supports_effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob)}
         if check_replay and any(incompatible_effort_update(m, effort_facts) for m in (*request.messages, *prepared.messages)):
@@ -2906,7 +3851,7 @@ class LLMRuntime:
             replay = message.replay
             if check_replay and is_native_window(message):
                 validate_native_window(replay)
-                if replay.payload[NATIVE_WINDOW_KEY]["origin"] != native_origin(endpoint):
+                if replay.payload[NATIVE_WINDOW_KEY]["origin"] != self.route_identity(endpoint):
                     raise LLMRequestPreparationError("Native compact history belongs to another model or service; hand off on the previous endpoint first")
             if check_replay and replay is not None and has_opaque_continuation(message) and not accepts_replay(replay,
                 capabilities={REPLAY_BINDINGS_KEY: replay_bindings},
@@ -2923,11 +3868,63 @@ class LLMRuntime:
         return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                control=stream_control, poll_native=poll_native))
 
+    def _prepare_catalogue_request_program(
+        self, endpoint: LLMEndpointSpec, authored: LLMRequestIR, original: LLMRequestIR,
+        host: NativeModelHost, settings: NativeRuntimeSettingsRepository, *,
+        check_replay: bool, count_native: bool, poll_native: bool,
+        retain_for: Literal["generate", "auxiliary"] | None, control: LLMStreamControl | None,
+        compact_preparation: NativeCompactPreparation | None, switch_advice: bool,
+        authorized_output_ceiling: int | None, check_history: bool, effort_updates: bool | None,
+        generation_call: int = 0,
+    ) -> Generator[NativePull, None, PreparedLLMRequest]:
+        fields, effective = self._catalogue_policy_fields(endpoint, authored.policy, original, settings, check_replay=check_replay)
+        digest = self._native_boundary_config_digest(endpoint)
+        generation = self.cache_profile_generation
+        scope, boundary = ((_SWITCH_HISTORY_SCOPE, "") if switch_advice else self._native_budget_key(endpoint, authored, host))
+        verify = check_replay and count_native
+        limits = NativeCatalogueBudgetLimits(self.safety_margin_tokens, verify,
+            authored.metadata.get("purpose") == "memory_compaction_engine" and bool(authored.metadata.get("compaction_policy")))
+        retain_generate = retain_for == "generate" or (retain_for == "auxiliary" and host.retains_aux_input)
+        retain_usage = retain_for == "generate" and not authored.metadata.get("compaction_policy")
+        # Strict model hooks never replace the admitted message sequence.
+        if check_replay and authored.messages is not original.messages:
+            raise LLMRequestPreparationError("native catalogue preparation changed the admitted message identity")
+        try:
+            decision, guard, native = host.prepare_catalogue_request(
+                endpoint.endpoint_id, digest, generation, scope, boundary, authored, fields, limits,
+                authorized_output_ceiling=authorized_output_ceiling, persist=check_replay,
+                check_route=check_replay, check_history=check_history, effort_updates=effort_updates,
+                retain_usage=retain_usage, retain_generate=retain_generate, compact_preparation=compact_preparation,
+                generation_call=generation_call)
+            effective_policy = self._decode_policy_decision(endpoint, authored.policy, decision, effective)
+            if guard is None or native is None:
+                raise LLMRequestPreparationError("native catalogue preparation omitted its prepared input")
+            prepared = replace(authored, policy=effective_policy)
+            measured = host.catalogue_budget_receipt(endpoint.endpoint_id, scope, boundary, prepared, native,
+                retain_usage=retain_usage, retain_generate=retain_generate)
+        except NativeBudgetError as exc:
+            translated = self._native_budget_failure(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+        result = yield from self._budget_program(endpoint, prepared, verify=verify, control=control,
+            poll_native=poll_native, retain_for=retain_for, host=host, switch_advice=switch_advice,
+            measured_override=measured)
+        return replace(result, native_replay_guard=guard) if switch_advice else result
+
     def _compile_generation_policy(
         self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR, *, check_replay: bool,
+        authorized_output_ceiling: int | None = None,
     ) -> GenerationPolicyIR:
         invoker = self.endpoint_invoker
         host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection else None
+        settings = self._selection_store()
+        if settings is not None and host is not None:
+            compiled, _ = self._compile_catalog_generation_policy(endpoint, policy, request, host, settings, check_replay=check_replay,
+                                                                 authorized_output_ceiling=authorized_output_ceiling)
+            return compiled
+        if authorized_output_ceiling is not None:
+            endpoint = replace(endpoint, max_output_tokens=authorized_output_ceiling)
         compiler = host.compile_policy if host is not None else None
         if compiler is not None:
             return self._compile_native_generation_policy(endpoint, policy, request, compiler, check_replay=check_replay)
@@ -2983,12 +3980,9 @@ class LLMRuntime:
             thinking_selection="configured",
         )
 
-    def _compile_native_generation_policy(
-        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
-        compiler: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision], *, check_replay: bool,
-    ) -> GenerationPolicyIR:
+    @staticmethod
+    def _policy_request_fields(endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR) -> tuple[CatalogPolicyRequest, Any]:
         levels, contexts = _POLICY_LEVELS, _POLICY_CONTEXTS
-        self._thinking_levels(endpoint)
         turn_levels = request.metadata.get("think_levels")
         snapshot = isinstance(turn_levels, Mapping) and endpoint.endpoint_id in turn_levels
         effective = turn_levels[endpoint.endpoint_id] if snapshot else None
@@ -3001,19 +3995,63 @@ class LLMRuntime:
                 status = 2
                 selected = levels.index(effective)
         ceiling = (1 << 64) - 1
+        return (min(policy.max_output_tokens, ceiling), levels.index(policy.thinking_level),
+                min(policy.thinking_budget_tokens or 0, ceiling), contexts.index(policy.reasoning_context),
+                policy.thinking_selection == "lowest_supported", status, selected), effective
+
+    def _catalogue_policy_fields(self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
+                                 settings: NativeRuntimeSettingsRepository, *, check_replay: bool) -> tuple[CatalogPolicyRequest, Any]:
+        fields, effective = self._policy_request_fields(endpoint, policy, request)
+        # A plugin's explicit staged settings transaction is a distinct owner.
+        # It must contribute its staged selection, never commit a hidden repair.
+        if settings.has_staged_settings and fields[-2] == 0 and fields[1] == 0 and not fields[4]:
+            effective = self._effective_thinking_level(endpoint, persist=check_replay)
+            fields = (*fields[:-2], 2, _POLICY_LEVELS.index(effective))
+        return fields, effective
+
+    def _compile_catalog_generation_policy(
+        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
+        host: NativeModelHost, settings: NativeRuntimeSettingsRepository, *, check_replay: bool,
+        authorized_output_ceiling: int | None, check_history: bool = False, effort_updates: bool | None = None,
+    ) -> tuple[GenerationPolicyIR, NativeReplayGuard]:
+        fields, effective = self._catalogue_policy_fields(endpoint, policy, request, settings, check_replay=check_replay)
+        try:
+            decision, guard = host.compile_catalog_admission(
+                endpoint.endpoint_id, self._native_boundary_config_digest(endpoint), self.cache_profile_generation,
+                fields, authorized_output_ceiling=authorized_output_ceiling, persist=check_replay, check_route=check_replay,
+                check_history=check_history, effort_updates=effort_updates)
+        except NativeBudgetError as exc:
+            if exc.code is BudgetCode.STALE_CATALOG:
+                raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+            raise LLMRequestPreparationError(exc.diagnostic) from exc
+        compiled = self._decode_policy_decision(endpoint, policy, decision, effective)
+        if guard is None:
+            raise LLMRequestPreparationError("native catalogue omitted its replay authority")
+        return compiled, guard
+
+    def _compile_native_generation_policy(
+        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
+        compiler: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision], *, check_replay: bool,
+    ) -> GenerationPolicyIR:
+        self._thinking_levels(endpoint)
+        fields, effective = self._policy_request_fields(endpoint, policy, request)
+        ceiling = (1 << 64) - 1
         inputs: RequestPolicyValue = (
             endpoint.thinking_mask, min(endpoint.max_output_tokens or 0, ceiling),
             endpoint.wire_shape == WireShape.ANTHROPIC_MESSAGES.value,
             endpoint.wire_shape == WireShape.OPENAI_RESPONSE.value,
-            contexts.index(endpoint.capabilities_blob.get("reasoning_context")),
-            min(policy.max_output_tokens, ceiling), levels.index(policy.thinking_level),
-            min(policy.thinking_budget_tokens or 0, ceiling), contexts.index(policy.reasoning_context),
-            policy.thinking_selection == "lowest_supported", status, selected,
+            _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context")), *fields,
         )
         decision = compiler(inputs)
         if decision[0] == RequestPolicyCode.CONFIGURED_LEVEL_REQUIRED:
             effective = self._effective_thinking_level(endpoint, persist=check_replay)
-            decision = compiler((*inputs[:-2], 2, levels.index(effective)))
+            decision = compiler((*inputs[:-2], 2, _POLICY_LEVELS.index(effective)))
+        return self._decode_policy_decision(endpoint, policy, decision, effective)
+
+    @staticmethod
+    def _decode_policy_decision(endpoint: LLMEndpointSpec, policy: GenerationPolicyIR,
+                                decision: RequestPolicyDecision | RetainedPolicyDecision, effective: Any) -> GenerationPolicyIR:
+        levels, contexts = _POLICY_LEVELS, _POLICY_CONTEXTS
         code, output, level, budget, context = decision[:5]
         if code == RequestPolicyCode.OK:
             effective_policy = replace(policy, max_output_tokens=output, thinking_level=levels[level],
@@ -3061,7 +4099,7 @@ class LLMRuntime:
     def _native_route_request(self, endpoint, request: LLMRequestIR | None) -> LLMRequestIR | None:
         if request is None or REPLAY_BINDINGS_KEY in request.metadata:
             return request
-        bindings = compatible_replay_bindings(LLMEndpointSpec.from_value(endpoint), self.endpoint_resolver.endpoints)
+        bindings = self._replay_bindings(endpoint)
         return replace(request, metadata={**request.metadata, REPLAY_BINDINGS_KEY: bindings})
 
     def _native_direct_for(self, endpoint, request: LLMRequestIR | None = None, *, allow_marker_generation: bool = True) -> bool:
@@ -3070,6 +4108,11 @@ class LLMRuntime:
             return False
         if not invoker.native_model_auto:
             return True
+        if invoker.native_model_required:
+            if self._selection_store() is not None:
+                return invoker.native_model_host is not None
+            return invoker.native_model_route(endpoint, self._native_route_request(endpoint, request),
+                allow_marker_generation=allow_marker_generation, check_semantics=False) is NativeRouteReason.DIRECT
         return invoker.native_direct_for(endpoint, self._native_route_request(endpoint, request), allow_marker_generation=allow_marker_generation)
 
     def _native_model_required(self) -> bool:
@@ -3095,14 +4138,22 @@ class LLMRuntime:
         return bool(endpoints) and all(invoker.native_model_for(endpoint, self._native_route_request(endpoint, request))
                                        for endpoint in endpoints)
 
-    @staticmethod
-    def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None,
-                              effort_updates: bool | None = None) -> ReplayGuard:
+    def _native_replay_policy(self, endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None,
+                              effort_updates: bool | None = None,
+                              history_admission: NativeHistoryAdmission | None = None, check_history: bool = False) -> ReplayGuard:
         if host is not None and host.retains_replay_guard:
-            return host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
-                                             check_route=check_replay,effort_updates=effort_updates)
+            if self._selection_store() is not None:
+                guard = host.prepare_catalog_replay_guard(
+                    endpoint.endpoint_id, self._native_boundary_config_digest(endpoint), self.cache_profile_generation,
+                    check_route=check_replay, effort_updates=effort_updates, check_history=check_history)
+            else:
+                guard = host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
+                                                 check_route=check_replay, effort_updates=effort_updates)
+            return replace(guard, history=history_admission)
+        if history_admission is not None or check_history:
+            raise LLMRequestPreparationError("native history admission owner unavailable")
         from pal.llm.cache_capabilities import supports_effort_updates
-        origin = native_origin(endpoint)
+        origin = self.route_identity(endpoint)
         return {
             "endpoint_id": endpoint.endpoint_id, "model_id": endpoint.model_id,
             "wire_shape": endpoint.wire_shape, "route_origin": origin,
@@ -3115,12 +4166,15 @@ class LLMRuntime:
             "check_route": check_replay, "check_payload": True,
         }
 
-    def _native_budget_limits(self, endpoint, request, *, verify: bool, price, counter) -> NativeBudgetLimits:
+    def _native_budget_limits(self, endpoint, request, *, verify: bool, price, counter) -> BudgetLimits:
+        compact = request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy"))
+        if self._selection_store() is not None:
+            return NativeCatalogueBudgetLimits(self.safety_margin_tokens, verify, compact)
         return NativeBudgetLimits(
             window=self._route_physical_window(endpoint), max_input=self._route_max_input(endpoint) or 0,
             reserved_output=min(request.policy.max_output_tokens, OUTPUT_LIMIT), safety_margin=self.safety_margin_tokens,
             standard=price or 0, watermark=endpoint.context_window or 0, verify=verify, counter=bool(counter),
-            compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
+            compact=compact,
         )
 
     def _compact_successor_context(self, endpoint: LLMEndpointSpec, original: LLMRequestIR, compiled: LLMRequestIR,
@@ -3144,7 +4198,7 @@ class LLMRuntime:
         if (selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != identity
                 or thaw_json(selection["policy"]) != thaw_json(compiled.metadata.get("cache_policy_selection"))):
             return None
-        bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
+        bindings = self._replay_bindings(endpoint)
         if bindings != thaw_json(compiled.metadata.get(REPLAY_BINDINGS_KEY, ())):
             return None
         policy = original.policy
@@ -3164,9 +4218,16 @@ class LLMRuntime:
             effort_updates=effort_updates),limits)
 
     def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
+        invoker = self.endpoint_invoker
+        if self._native_model_required() and isinstance(invoker, ShapeEndpointInvoker):
+            if self._selection_store() is not None:
+                return invoker.native_model_host
+            if invoker.native_model_route(endpoint, self._native_route_request(endpoint, request), check_semantics=False) is NativeRouteReason.DIRECT:
+                return invoker.native_model_host
+            return None
         if self._native_direct_for(endpoint, request):
-            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            return self.endpoint_invoker.native_model_host
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            return invoker.native_model_host
         return None
 
     def _native_budget_key(self, endpoint, request, host: NativeModelHost | None) -> tuple[str, NativeBoundaryValue]:
@@ -3183,7 +4244,7 @@ class LLMRuntime:
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None,
-                               limits: NativeBudgetLimits | None = None, retain_usage: bool = False, retain_generate: bool = False,
+                               limits: BudgetLimits | None = None, retain_usage: bool = False, retain_generate: bool = False,
                                compact_preparation: NativeCompactPreparation | None = None, switch_advice: bool = False):
         if switch_advice and (retain_usage or retain_generate or compact_preparation is not None):
             raise LLMRequestPreparationError("Native switch measurement cannot retain a generation or usage boundary")
@@ -3205,6 +4266,14 @@ class LLMRuntime:
 
     @staticmethod
     def _native_budget_failure(exc: NativeBudgetError) -> Exception:
+        if exc.code is BudgetCode.STALE_CATALOG:
+            return LLMEndpointSpecStaleError(exc.diagnostic)
+        if exc.code is BudgetCode.REQUEST_FEATURE:
+            if exc.diagnostic == "request-scoped instructions not supported":
+                return LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
+            return LLMRequestPreparationError(f"native-only request route is not admitted (request_features): {exc.diagnostic}")
+        if exc.code is BudgetCode.HISTORY_FEATURE:
+            return LLMRequestPreparationError(f"native-only request route is not admitted (history_features): {exc.diagnostic}")
         if exc.code is BudgetCode.EFFORT_BINDING:
             return LLMRequestPreparationError("Retained effort updates require semantic handoff on the previous route")
         if exc.code is BudgetCode.WINDOW_SCHEMA:
@@ -3251,24 +4320,32 @@ class LLMRuntime:
     def _budget_program(self, endpoint, request, *, verify, control=None,
                         poll_native: bool, replay_policy=None, retain_for: Literal["generate", "auxiliary"] | None = None,
                         compact_preparation: NativeCompactPreparation | None = None,
-                        switch_advice_host: NativeModelHost | None = None) -> Generator[NativePull, None, PreparedLLMRequest]:
+                        host: NativeModelHost | None = None, switch_advice: bool = False,
+                        measured_override: NativeBudgetReceipt | None = None) -> Generator[NativePull, None, PreparedLLMRequest]:
         price = self._route_standard_input(endpoint)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
-        host = switch_advice_host or self._native_budget_host(endpoint, request)
+        if host is None:
+            host = self._native_budget_host(endpoint, request)
         if compact_preparation is not None and host is None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
         plan = None
         if host is not None:
-            limits = None
-            if host.plans_budget:
-                limits = self._native_budget_limits(endpoint, request, verify=verify, price=price, counter=counter)
-            measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
-                                                   retain_generate=retain_for == "generate" or (retain_for == "auxiliary" and host.retains_aux_input),
-                                                   retain_usage=retain_for == "generate" and not request.metadata.get("compaction_policy"),
-                                                   compact_preparation=compact_preparation, switch_advice=switch_advice_host is not None)
-            plan = measured.plan
-            if limits is not None and plan is None:
-                raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")
+            if measured_override is not None:
+                measured = measured_override
+                plan = measured.plan
+                if plan is None:
+                    raise NativeBudgetError(BudgetCode.INVALID, "native catalogue omitted its budget plan")
+            else:
+                limits = None
+                if host.plans_budget:
+                    limits = self._native_budget_limits(endpoint, request, verify=verify, price=price, counter=counter)
+                measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
+                                                       retain_generate=retain_for == "generate" or (retain_for == "auxiliary" and host.retains_aux_input),
+                                                       retain_usage=retain_for == "generate" and not request.metadata.get("compaction_policy"),
+                                                       compact_preparation=compact_preparation, switch_advice=switch_advice)
+                plan = measured.plan
+                if limits is not None and plan is None:
+                    raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")
             estimate, growth, baseline = measured.estimate, measured.growth, measured.baseline
             matched, native, uncertain = measured.matched, measured.native_window, measured.uncertain
         else:
@@ -3282,6 +4359,7 @@ class LLMRuntime:
             estimate = growth + baseline
             native = request_has_native_window(request)
             uncertain = request_has_image_input(delta)
+        admission = plan.advice if measured_override is not None and plan is not None else None
         if plan is not None:
             physical, target, action, premium = plan.physical, plan.target, plan.action, plan.premium
         else:
@@ -3307,6 +4385,8 @@ class LLMRuntime:
                 count = yield from self._count_native_program(endpoint, request, control=control,
                                                                poll_native=poll_native, budget_plan=plan)
                 estimate, target, premium = count.input_tokens, count.target, count.premium
+                if measured_override is not None:
+                    admission = count.advice
                 if count.count_failure is not None:
                     failure = count.count_failure
                     details.update(budget_source="local_after_count_failure",
@@ -3344,20 +4424,21 @@ class LLMRuntime:
             premium, target = True, physical
         if premium:
             details["premium_compact"] = True
+        if measured_override is not None and (admission is None or admission.reserved_output != request.policy.max_output_tokens):
+            raise LLMRequestPreparationError("native catalogue omitted its final generation budget advice")
         return PreparedLLMRequest(endpoint, request, estimate, target, details,
                                   measured.usage_prefix if host is not None else None,
-                                  measured.generation_input if host is not None else None)
+                                  measured.generation_input if host is not None else None,
+                                  native_budget_advice=admission)
 
     def _enabled_endpoints(self, request: LLMRequestIR | None) -> list[LLMEndpointModel]:
         metadata = dict(request.metadata) if request is not None else {}
-        endpoints = self._enabled_endpoints_for_preference(
+        return self._enabled_endpoints_for_preference(
             preferred_endpoint_id=str(metadata.get("preferred_endpoint_id") or "").strip() or None,
             preferred_endpoint_source=str(metadata.get("preferred_endpoint_source") or "").strip() or None,
             endpoint_fallback_policy=str(metadata.get("endpoint_fallback_policy") or "").strip() or None,
+            requires_vision=request is not None and request_has_image_input(request),
         )
-        if request is not None and request_has_image_input(request):
-            return [endpoint for endpoint in endpoints if bool(endpoint.supports_vision)]
-        return endpoints
 
     def _enabled_endpoints_for_preference(
         self,
@@ -3365,15 +4446,84 @@ class LLMRuntime:
         preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None,
         endpoint_fallback_policy: str | None = None,
+        requires_vision: bool = False,
     ) -> list[LLMEndpointModel]:
         # Legacy metadata is accepted but cannot enable endpoint fallback.
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native catalogue route owner unavailable")
+            preferred = str(preferred_endpoint_id).strip() if preferred_endpoint_id else None
+            if preferred == "":
+                return []
+            try:
+                selected = host.select_catalogue_route(
+                    self.cache_profile_generation, preferred, requires_vision=requires_vision)
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
+            if selected is None:
+                return []
+            endpoint = self._endpoint_by_id(selected)
+            if endpoint is None:
+                raise LLMEndpointSpecStaleError("native catalogue endpoint missing from its facade snapshot")
+            return [endpoint]
         selected = str(preferred_endpoint_id or self.active_endpoint_id or "").strip()
-        endpoint = self._endpoint_by_id(selected)
+        endpoint = self.endpoint_resolver.lookup(selected, requires_vision=requires_vision)
         return [endpoint] if endpoint is not None else []
+
+    def _effort_declaration(self, endpoint: LLMEndpointModel) -> EffortDeclaration:
+        declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
+        allowed = None
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            allowed = invoker.model_binding_policy(endpoint, {}, require_hook=False).effort_allowed_levels
+        default = str(getattr(endpoint, "default_thinking_level", None) or "")
+        return endpoint.endpoint_id, declared, allowed, default
+
+    def _native_effort_setting(self, endpoint: LLMEndpointModel, persisted: str | None, *, persist: bool = False) -> tuple[tuple[str, ...], str | None, bool]:
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None or host.resolve_effort_setting is None:
+            raise RuntimeError("native model effort setting owner unavailable")
+        _, declared, allowed, default = self._effort_declaration(endpoint)
+        if persisted is None:
+            assert isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
+            code, effective, needs_persistence = self.settings_repository.resolve_model_effort(
+                endpoint.endpoint_id, declared, allowed, default, persist=persist)
+        else:
+            code, effective, needs_persistence = host.resolve_effort_setting((declared, allowed, persisted, default))
+        if code != 0:
+            raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
+        return declared, effective, needs_persistence
 
     def _effective_thinking_level(self, endpoint: LLMEndpointModel | None, *, persist: bool = True) -> str | None:
         if endpoint is None:
             return None
+        if self.role_effort_store is not None:
+            entry = self._effort_declaration(endpoint)
+            decisions = self.role_effort_store.resolve_model_effort_batch((entry,), persist=persist)
+            if len(decisions) != 1:
+                raise RuntimeError("native role effort receipt omitted its setting")
+            code, effective, _ = decisions[0]
+            if code != 0:
+                raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(entry[2] or ())}")
+            return effective
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            if (isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
+                    and self.settings_repository.owns_effort_resolution):
+                _, effective, _ = self._native_effort_setting(endpoint, None, persist=persist)
+                return effective
+            persisted = str(self.settings_repository.get_think_level(endpoint.endpoint_id) or "").strip().lower()
+            _, effective, needs_persistence = self._native_effort_setting(endpoint, persisted)
+            if persist and needs_persistence and effective is not None:
+                self.settings_repository.set_think_level(endpoint.endpoint_id, effective)
+            return effective
         levels = self._thinking_levels(endpoint)
         if not levels:
             return None
@@ -3390,17 +4540,14 @@ class LLMRuntime:
         return effective
 
     def _thinking_levels(self, endpoint: LLMEndpointModel) -> tuple[str, ...]:
-        declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
-            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            allowed = self.endpoint_invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
-            if allowed is not None and any(level not in allowed for level in declared):
-                raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed)}")
-        return declared
+            declared, _, _ = self._native_effort_setting(endpoint, "")
+            return declared
+        return LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
 
     def _endpoint_by_id(self, endpoint_id: str | None) -> LLMEndpointModel | None:
         normalized = str(endpoint_id or "").strip()
-        return next((endpoint for endpoint in self.endpoint_resolver.endpoints if endpoint.endpoint_id == normalized), None)
+        return self.endpoint_resolver.lookup(normalized)
 
     def _needs_compaction(self, endpoint: LLMEndpointModel, request: LLMRequestIR) -> bool:
         return self._budget_request(LLMEndpointSpec.from_value(endpoint), request, verify=True).compact_required
@@ -3418,12 +4565,15 @@ class LLMRuntime:
                   self._route_standard_input(endpoint))
         return min((limit for limit in limits if limit), default=0)
 
-    def _compact_required_result(self, endpoint: LLMEndpointModel, request: LLMRequestIR) -> LLMGenerationResult:
+    def _compact_required_result(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+                                 prepared: PreparedLLMRequest | None = None) -> LLMGenerationResult:
         response = _text_response("Context compaction is required before LLM invocation.", LLMFinishReason.COMPACT_REQUIRED)
+        advice = prepared.native_budget_advice if prepared is not None else None
         return LLMGenerationResult(
             response=response,
-            target_input_budget=self._target_input_budget(LLMEndpointSpec.from_value(endpoint), request.policy.max_output_tokens),
-            reserved_output_tokens=request.policy.max_output_tokens,
+            target_input_budget=(advice.generation_target if advice is not None
+                                 else self._target_input_budget(LLMEndpointSpec.from_value(endpoint), request.policy.max_output_tokens)),
+            reserved_output_tokens=advice.reserved_output if advice is not None else request.policy.max_output_tokens,
             preferred_endpoint_id=endpoint.endpoint_id,
             preferred_model_id=endpoint.model_id,
         )
@@ -3448,6 +4598,98 @@ class LLMRuntime:
             program.close()
         raise RuntimeError("synchronous recovery produced a native async effect")
 
+    def _catalogue_terminal_program(
+        self, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
+        allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None = None,
+        authorized_output_ceiling: int | None = None, generation_call: int = 0,
+    ) -> Generator[NativePull, None, tuple[LLMResponseIR, bool]]:
+        invoker = self.endpoint_invoker
+        host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
+        pin = first.native_generation_terminal
+        if pin is None:
+            raise LLMRequestPreparationError("native catalogue generation omitted its terminal authority")
+        try:
+            if host is None:
+                raise LLMRequestPreparationError("native catalogue generation lost its terminal owner")
+            if stream_control is not None:
+                stream_control.raise_if_cancelled()
+            decision = host.finish_catalogue_generation(first, recovery_intent(request, authorized_output_ceiling),
+                                                        allow_discarded_retry=allow_discarded_retry, generation_call=generation_call)
+            if isinstance(decision, NativeGenerationSettled):
+                if decision.usage.code != BudgetCode.OK:
+                    self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=decision.usage.code.name.lower())
+                if not decision.accepted:
+                    raise _accounted_response_error(endpoint, first)
+                return replace(first, native_generation_terminal=None), False
+            recovered = yield from self._catalogue_recovery_program(host, endpoint, request, first, identity=decision,
+                poll_native=poll_native, stream_control=stream_control)
+            return recovered, True
+        finally:
+            pin.release()
+
+    def _catalogue_recovery_program(
+        self, host: NativeModelHost, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
+        identity: int, poll_native: bool, stream_control: LLMStreamControl | None,
+    ) -> Generator[NativePull, None, LLMResponseIR]:
+        # Only native-issued physical effects reach the observer. Neither
+        # recovery phase transitions nor transform/budget decisions are
+        # interpreted at the application boundary.
+        observer_request = request
+        submitted: LLMResponseIR | None = None
+        try:
+            while True:
+                if stream_control is not None:
+                    stream_control.raise_if_cancelled()
+                effect = host.advance_recovery_program(identity, timeout_ms=int(self._timeout_seconds(observer_request) * 1000),
+                                                       poll=poll_native, submitted=submitted)
+                submitted = None
+                if isinstance(effect, NativeStreamReceipt):
+                    control = stream_control.for_auxiliary_request() if stream_control is not None else None
+                    yield from join_native_recovery_count(host, effect, poll=poll_native, control=control)
+                    continue
+                if isinstance(effect, NativeRecoveryFinished):
+                    if effect.usage.code != BudgetCode.OK:
+                        self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=effect.usage.code.name.lower())
+                    if effect.event == 1:
+                        self._emit("llm_output_limit_recovery_succeeded", endpoint=endpoint,
+                                   stage="escalate" if effect.escalated else "continue",
+                                   attempt=effect.attempt, max_output_tokens=effect.upper)
+                    elif effect.event == 2:
+                        self._emit("llm_output_limit_recovery_exhausted", endpoint=endpoint, stage="continue",
+                                   attempt=effect.attempt, max_output_tokens=effect.upper)
+                    return replace(effect.response if effect.response is not None else first, native_recovery_binding=None, native_generation_terminal=None)
+                if not isinstance(effect, NativeRecoveryProposal):
+                    raise LLMRequestPreparationError("native recovery omitted its physical effect")
+                if effect.attempt == 0:
+                    observer_request = with_recovery_stage(observer_request, stage="escalate", attempt=0, max_output_tokens=effect.upper)
+                    stage = "escalate"
+                else:
+                    if effect.previous is None:
+                        raise LLMRequestPreparationError("native recovery omitted sanitized observer response")
+                    observer_request = continuation_request(observer_request, effect.previous, max_output_tokens=effect.upper,
+                            attempt=effect.attempt, sanitized_message=effect.previous.message, instruction_message_id=effect.instruction_id)
+                    stage = "continue"
+                self._emit("llm_output_limit_recovery_started", endpoint=endpoint, stage=stage,
+                           attempt=effect.attempt, max_output_tokens=effect.upper)
+                invoker = self._invoker()
+                if not isinstance(invoker, ShapeEndpointInvoker):
+                    raise LLMRequestPreparationError("native output recovery lost its invoker")
+                if poll_native:
+                    submitted = yield from invoker.native_response_program(
+                        endpoint, observer_request, timeout_seconds=self._timeout_seconds(observer_request),
+                        stream_control=stream_control, recovery_permit=effect.permit)
+                else:
+                    submitted, _ = invoker.invoke(endpoint, observer_request, stream=False,
+                        timeout_seconds=self._timeout_seconds(observer_request), recovery_permit=effect.permit)
+        finally:
+            primary = sys.exc_info()[1]
+            try:
+                host.abort_recovery_program(identity)
+            except Exception as cleanup:
+                if primary is None:
+                    raise
+                primary.add_note(f"native recovery program cleanup refused: {cleanup}")
+
     def _native_recover_length_program(
         self, host: NativeModelHost, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
@@ -3457,8 +4699,9 @@ class LLMRuntime:
         if self._native_model_required() and not owned_budget:
             raise LLMRequestPreparationError("native output recovery omitted its retained generation binding")
         transaction = host.recovery_transaction(
-            endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts,
-                authorized_output_ceiling=authorized_output_ceiling),
+            endpoint.endpoint_id,
+            recovery_policy_input(endpoint, request, default_attempts=default_attempts,
+                                  authorized_output_ceiling=authorized_output_ceiling),
             first, allow_discarded_retry=allow_discarded_retry,
         )
         step = transaction.step()
@@ -3558,12 +4801,32 @@ class LLMRuntime:
             if RecoveryAction(step[0]) not in (RecoveryAction.COMPLETE, RecoveryAction.ORIGINAL, RecoveryAction.ABORTED):
                 transaction.abort(step[1])
 
+    def _default_recovery_attempts(self) -> int:
+        return max(0, int(getattr(self.config, "llm_max_output_recovery_attempts", 3) or 0))
+
     def _recover_length_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool,
         stream_control: LLMStreamControl | None = None,
         authorized_output_ceiling: int | None = None,
     ) -> Generator[NativePull, None, LLMResponseIR]:
+        if self._selection_store() is not None and first.native_generation_terminal is not None:
+            # Recovery-only clients retain their own logical accounting boundary.
+            # Ordinary Generation enters finish_catalogue_generation instead.
+            invoker = self.endpoint_invoker
+            host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
+            pin = first.native_generation_terminal
+            try:
+                if host is None:
+                    raise LLMRequestPreparationError("native catalogue generation lost its terminal owner")
+                if stream_control is not None:
+                    stream_control.raise_if_cancelled()
+                identity = host.start_recovery_program(first, recovery_intent(request, authorized_output_ceiling),
+                                                       allow_discarded_retry=allow_discarded_retry)
+                return (yield from self._catalogue_recovery_program(host, endpoint, request, first, identity=identity,
+                    poll_native=poll_native, stream_control=stream_control))
+            finally:
+                pin.release()
         if first.finish_reason != LLMFinishReason.LENGTH:
             return first
         invoker = self.endpoint_invoker
@@ -3582,17 +4845,7 @@ class LLMRuntime:
             if has_committed_tool_calls(first):
                 return first
         try:
-            default_attempts = max(
-                0,
-                int(
-                    getattr(
-                        self.config,
-                        "llm_max_output_recovery_attempts",
-                        3,
-                    )
-                    or 0
-                ),
-            )
+            default_attempts = 0 if native and self._selection_store() is not None else self._default_recovery_attempts()
         except (TypeError, ValueError, OverflowError):
             if binding is not None:
                 binding.release()
@@ -3732,6 +4985,7 @@ class LLMRuntime:
         response: LLMResponseIR,
         *,
         projection_receipt: ProjectionSendReceipt | None = None,
+        owner_settled: bool = False,
     ) -> LLMGenerationResult:
         self.last_endpoint_id = endpoint.endpoint_id
         if (facts := _CALL_FACTS.get()) is not None:
@@ -3739,7 +4993,8 @@ class LLMRuntime:
         self.last_model_id = endpoint.model_id
         if (facts := _CALL_FACTS.get()) is not None:
             facts["preferred_model_id"] = endpoint.model_id
-        self._record_success(endpoint, response)
+        if not owner_settled:
+            self._record_success(endpoint, response)
         return LLMGenerationResult(
             response=response,
             preferred_endpoint_id=endpoint.endpoint_id,
@@ -3773,24 +5028,27 @@ class LLMRuntime:
         if compiler is None:
             return None
         from pal.llm.native_retry import decide_retry
-        def classify_local() -> str:
-            # No lower native evidence means there is no positive proof of
-            # rejection. The bridge identifies local admission errors only;
-            # arbitrary exception text cannot authorize a second submission.
-            if isinstance(exc, (NativeModelMountError, sqlite3.DatabaseError)):
-                return "local_state"
-            if isinstance(exc, NativeLeftError):
-                return "request" if exc.code in {LeftCode.INVALID, LeftCode.SYNTAX, LeftCode.SCHEMA, LeftCode.LIMIT} else "local_state"
-            if isinstance(exc, (LLMRequestPreparationError, CacheProfileError)):
-                return "request"
-            if isinstance(exc, LLMCredentialUnavailableError):
-                return "credential"
-            if isinstance(exc, LLMEndpointSpecStaleError):
-                return "endpoint_spec_stale"
-            return "provider_started"
 
         return decide_retry(compiler, exc, attempt=attempt, limit=limit, accepted=accepted, semantic=semantic,
-                            fallback=classify_local if self._native_model_required() else lambda: _classify_retry_error(exc))
+                            fallback=lambda: self._native_local_failure(exc) if self._native_model_required() else _classify_retry_error(exc))
+
+    @staticmethod
+    def _native_local_failure(exc: Exception) -> str:
+        # No lower native evidence means there is no positive proof of
+        # rejection. The bridge identifies local admission errors only;
+        # arbitrary exception text cannot authorize a second submission.
+        if isinstance(exc, (NativeModelMountError, sqlite3.DatabaseError)):
+            return "local_state"
+        if isinstance(exc, NativeLeftError):
+            return "request" if exc.code in {LeftCode.INVALID, LeftCode.SYNTAX, LeftCode.SCHEMA, LeftCode.LIMIT} else "local_state"
+        if isinstance(exc, (LLMRequestPreparationError, CacheProfileError)):
+            return "request"
+        if isinstance(exc, LLMCredentialUnavailableError):
+            return "credential"
+        if isinstance(exc, LLMEndpointSpecStaleError):
+            return "endpoint_spec_stale"
+        return "provider_started"
+
 
     def _record_failure(self, endpoint: LLMEndpointModel, exc: Exception, attempt: int, *, provider_attempt: bool = True,
                         error_kind: str | None = None) -> str:
@@ -3923,6 +5181,7 @@ def _response_with_failure(
         response,
         message=replace(response.message, metadata=metadata),
         finish_reason=LLMFinishReason.ERROR,
+        native_recovery_binding=None, native_generation_terminal=None,
     )
 
 

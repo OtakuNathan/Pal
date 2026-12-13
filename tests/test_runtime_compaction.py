@@ -16,16 +16,16 @@ import pytest
 from pal.control import ControlAction, ControlRoute
 from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine, CompactionSnapshot
 from pal.core.turns import L1CommitPayload, MemoryCompactEffect, TurnContinuation, TurnOutcome
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.llm.compaction_engine import build_compaction_units
 from pal.llm.resident_compaction import PalCompactionPolicy
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.turns import (
     EffectResult,
     LLMPreflightEffect,
-    agent_turn_program,
 )
+from tests.legacy_host.turn_programs import agent_turn_program
 from pal.core.turn_events import TURN_END
 from pal.foundation import EventEnvelope
 from pal.execution.session_state import FileDeliveryManifest, FileDeliverySpan

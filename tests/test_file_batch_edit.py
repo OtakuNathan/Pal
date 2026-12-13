@@ -211,7 +211,7 @@ def test_error_after_replacement_does_not_claim_nothing_applied(tmp_path):
 
 
 def test_partial_success_survives_runtime_output_validation(tmp_path):
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     from pal.shared.tool_protocol import new_tool_call
     from pal.execution.tool_facade import EffectOutcome

@@ -61,7 +61,11 @@ IR library. An individual image can be built by targeting
    Python runtime, or model assembly is involved.
 3. Optional offline differential corpus: configure again with
    `-DPAL_NATIVE_SHAPE_PYTEST_EXECUTABLE=/path/to/python-with-pytest`.
-   This registers `native_shape_sdk_corpus` under the same CTest label.
+   This registers `native_shape_sdk_corpus` and, for exception-disabled images,
+   `native_shape_image_corpus` under the same CTest label. The second suite
+   feeds fixed offline streams through the built SO's ABI and verifies the
+   joined response/refusal, streamed observations and close/quiescence against
+   the independently tested source-level decoder. Its port is memory-only.
    It uses the checked-in pinned official SDK and independent fixture
    data, reference results, negative cases and scalar/batch/auto parity
    tests. Only pytest is needed, not an installed Pal or provider SDK;

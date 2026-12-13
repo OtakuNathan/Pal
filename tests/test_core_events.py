@@ -16,7 +16,7 @@ from pal.core.core_events import (
     TURN_TOOL_CALL_BEFORE, TURN_TOOL_CALL_AFTER, RUNTIME_SNAPSHOT,
 )
 from pal.core.main_context import MainContext
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.plugins.lifecycle import PluginScope
 from pal.failure import FailureSignal
 from tests.test_failure_flow import _core_with_failure_runtime, _RecordingFailureLLM

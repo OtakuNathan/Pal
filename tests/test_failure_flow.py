@@ -9,8 +9,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.failure.presentation import _render_failure_primary_input
 from pal.execution import CapabilityResult
 from pal.execution.tool_facade import EmptyToolInput, StructuredToolOutput, ToolGuidance

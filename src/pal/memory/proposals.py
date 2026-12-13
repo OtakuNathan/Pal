@@ -3,12 +3,16 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 MAX_MEMORY_CANDIDATES = 5
 CANDIDATE_FIELDS = frozenset({"kind", "title", "summary", "source_excerpt", "search_text",
     "why_durable", "confidence", "task_id", "topics", "star", "canonical_key"})
 STAR_FIELDS = ("situation", "task", "action", "result")
+
+
+class MemoryCandidateNormalizer(Protocol):
+    def __call__(self, value: object, *, limit: int | None = MAX_MEMORY_CANDIDATES) -> tuple[list[dict[str, Any]], list[str]]: ...
 
 
 @dataclass(frozen=True)

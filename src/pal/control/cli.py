@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import argparse
 
-from pal.cli_config import add_config_options, configuration_target, emit_error, emit_result, require_runtime, request_owner
+from pal.cli_arguments import configure_native_configuration_arguments
+from pal.cli_config import configuration_target, emit_error, emit_result, require_runtime, request_owner
 from pal.control.configuration import configuration_endpoint
 from pal.foundation.sidecar import SidecarRpcClient
 
 
 def configure_control_parser(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="control_command", required=True)
-    add_config_options(commands.add_parser("status"), online=True)
+    configure_native_configuration_arguments(commands.add_parser("status"), ("control", "status"))
 
 
 async def run_control_cli_async(args: argparse.Namespace) -> int:

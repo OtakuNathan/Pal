@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/cache_anchor_values.hpp"
+#include "pal_native/legacy_request_record.hpp"
 #include <algorithm>
 #include <chrono>
 #include <map>
@@ -264,13 +265,9 @@ class Book {
                     continue;
                 // The model view may deliberately hide authored metadata. A missing
                 // field is not proof that an authored turn instruction is reusable.
-                if (message.metadata.read_field("pal_authored", false, [](ir::Json const& value) {
-                        return value.is_boolean() && !value.get<bool>();
-                    }))
+                if (message.context_author() == ir::ContextAuthor::no)
                     continue;
-                if (message.metadata.read_field("scope_turn_id", false, [](ir::Json const& value) {
-                        return value.is_string() && value == "";
-                    }))
+                if (message.context_scope_empty())
                     continue;
                 compact_scope_safe = false;
             }
@@ -282,10 +279,11 @@ class Book {
         if (auto* error = std::get_if<ir::Error>(&empty))
             return Failure{FailureKind::protocol, Extent::not_submitted,
                            std::string(error->diagnostic)};
-        auto shell = ir::encode_request(
+        auto shell = ir::encode_request_record(
             ir::Request{std::move(std::get<ir::MessageBatch>(empty)), source.request->tools,
                         source.request->policy, source.request->model_hint,
-                        source.request->logical_scope_id, std::move(source.context.metadata), ""});
+                        source.request->logical_scope_id, ""},
+            std::move(source.context.metadata));
         if (auto* error = std::get_if<ir::Error>(&shell))
             return Failure{FailureKind::protocol, Extent::not_submitted,
                            std::string(error->diagnostic)};

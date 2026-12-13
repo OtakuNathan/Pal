@@ -109,7 +109,7 @@ ir::Result<std::string> recovery_prefix(ir::RequestRef request) {
             if (message.role == ir::Role::user && message.semantic_kind == "output_continuation")
                 continue;
             if (message.role == ir::Role::assistant &&
-                message.metadata.is_true("preserve_replay_for_output_recovery")) {
+                message.recovery_replay() == ir::RecoveryReplay::preserve) {
                 auto text = replay_text(message);
                 if (text.empty())
                     return grammar_error("DeepSeek recovery replay has no text");
@@ -336,7 +336,7 @@ class DeepSeekStream final : public ResponseHook {
         candidate.message.state = ir::State::complete;
         if (hidden && candidate.finish_reason == ir::Finish::length) {
             candidate.message.parts = std::move(projected_);
-            candidate.message.metadata["preserve_replay_for_output_recovery"] = true;
+            candidate.message.controls.recovery_replay = ir::RecoveryReplay::preserve;
         } else if (hidden) {
             if (candidate.finish_reason != ir::Finish::stop &&
                 candidate.finish_reason != ir::Finish::tool_calls)
@@ -371,7 +371,7 @@ class DeepSeekStream final : public ResponseHook {
                         result = push(std::move(result), ToolDelta{call});
                     candidate.message.parts.emplace_back(std::move(call));
                 }
-                candidate.message.metadata["protocol_tool_inventory_adapted"] = true;
+                candidate.message.owner.protocol_adaptation = true;
             } else {
                 // Preserve native provider order rather than the lookup map order.
                 for (auto& p : projected_)
@@ -385,9 +385,7 @@ class DeepSeekStream final : public ResponseHook {
                 return fail(std::move(completed), "DeepSeek response has no semantic parts");
         }
         if (candidate.message.replay) {
-            auto flag = candidate.message.metadata.find("protocol_tool_inventory_adapted");
-            bool adapted =
-                flag != candidate.message.metadata.end() && flag->is_boolean() && flag->get<bool>();
+            bool adapted = candidate.message.owner.protocol_adapted();
             auto replay = bind_messages_replay(
                 std::move(*candidate.message.replay),
                 lease::access::make_ro(std::as_const(candidate.message.parts)), adapted);
@@ -494,8 +492,7 @@ bool safe_fragment(ReplayReviewInput input, bool continued, bool thinking) {
     if (!complete || !complete->response || !result.tail.empty())
         return false;
     auto& message = complete->response->message;
-    auto flag = message.metadata.find("preserve_replay_for_output_recovery");
-    return flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>() &&
+    return message.controls.recovery_replay == ir::RecoveryReplay::preserve &&
            same_parts(message.parts, std::move(input.accepted));
 }
 struct NormalizedReplay {
@@ -519,8 +516,8 @@ ir::Result<NormalizedReplay> normalize_replay_parts(std::string id, std::vector<
     if (!complete || !complete->response || !result.tail.empty())
         return grammar_error("DeepSeek replay normalization refused");
     auto message = complete->response->message;
-    bool hidden = message.metadata.contains("preserve_replay_for_output_recovery");
-    bool adapted = message.metadata.contains("protocol_tool_inventory_adapted");
+    bool hidden = message.controls.recovery_replay == ir::RecoveryReplay::preserve;
+    bool adapted = message.owner.protocol_adapted();
     return NormalizedReplay{std::move(message.parts), hidden, adapted};
 }
 std::string raw_body(std::vector<ir::Part> parts) {
@@ -685,7 +682,7 @@ class DeepSeekHooks final : public ModelResponseHooks {
 class DeepSeekAssembler final : public ModelAssembler {
   public:
     BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
-        return assembly::binding::compile(std::move(query));
+        return assembly::binding::compile(std::move(query), false, false, true);
     }
     CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override {
         return assembly::builtin_cache_lifetime(std::move(query));

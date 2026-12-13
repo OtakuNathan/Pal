@@ -19,19 +19,22 @@ from uuid import uuid4
 
 import pytest
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.channel.endpoints.socket_protocol import read_socket_message
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from pal.llm.continuity_compaction import CONTINUITY_FIELDS
 from pal.llm.native_model_service import NativeModelHost
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 from pal.tty.session import SocketSession
 from pal.wizard import WizardService
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 class OperatorProvider:
-    def __init__(self):
+    def __init__(self, *, first_tool: str | None = None, second_fault: str | None = None,
+                 discovery_queries: tuple[dict, ...] = (), discovery_tool: str = "search_tools",
+                 first_gate: tuple[threading.Event, threading.Event] | None = None):
+        assert second_fault in {None, "reject", "disconnect"}
         self.requests: list[tuple[str, dict]] = []
         self.responses: list[dict] = []
         self.heartbeats = 0
@@ -45,6 +48,20 @@ class OperatorProvider:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 owner.requests.append((self.path, request))
                 number = len(owner.requests)
+                if first_gate and number == 1:
+                    entered, release = first_gate
+                    entered.set()
+                    assert release.wait(30), "provider was never released"
+                fault = second_fault if number == 2 and self.path.endswith("/responses") else None
+                if fault == "reject":
+                    wire = json.dumps({"error": {"message": "fixture invalid request",
+                                                "type": "invalid_request_error", "code": "invalid_value"}}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(wire)))
+                    self.end_headers()
+                    self.wfile.write(wire)
+                    return
                 model = request.get("model", "")
                 raw = json.dumps(request, ensure_ascii=False)
                 compact = ("<compact_source" in raw or "The final visible JSON checkpoint" in raw)
@@ -60,6 +77,17 @@ class OperatorProvider:
                     response = {"id": f"resp_{number}", "object": "response", "model": model, "status": "completed",
                         "output": [*reasoning, {"type": "message", "id": f"msg_{number}", "role": "assistant", "status": "completed",
                                     "content": [{"type": "output_text", "text": text, "annotations": []}]}], "usage": usage}
+                    if discovery_queries and number == 1:
+                        response["output"] = [*reasoning, *(
+                            {"type": "function_call", "id": f"fc_search_{i}", "call_id": f"call_search_{i}",
+                             "name": discovery_tool, "arguments": json.dumps(query), "status": "completed"}
+                            for i, query in enumerate(discovery_queries)
+                        )]
+                    elif first_tool and number == 1:
+                        response["output"][-1] = {
+                            "type": "function_call", "id": "fc_inventory", "call_id": "call_inventory",
+                            "name": first_tool, "arguments": "{}", "status": "completed",
+                        }
                 elif self.path.endswith("/messages"):
                     thinking = [] if compact else [{"type": "thinking", "thinking": "fixture thought",
                         "signature": f"fixture-signature-{number}"}]
@@ -92,6 +120,8 @@ class OperatorProvider:
                         opened = ({**item, "content": [], "status": "in_progress"}
                                   if item["type"] == "message"
                                   else {key: value for key, value in item.items() if key != "encrypted_content"})
+                        if item["type"] == "function_call":
+                            opened = {**item, "arguments": "", "status": "in_progress"}
                         events.append({"type": "response.output_item.added", "output_index": ix, "item": opened})
                         events.append({"type": "keepalive", "sequence_number": 3})
                         owner.heartbeats += 1
@@ -103,6 +133,11 @@ class OperatorProvider:
                                 {"type": "response.output_text.delta", **block, "delta": part["text"]},
                                 {"type": "response.output_text.done", **block, "text": part["text"]},
                                 {"type": "response.content_part.done", **block, "part": part},
+                            ])
+                        elif item["type"] == "function_call":
+                            events.extend([
+                                {"type": "response.function_call_arguments.delta", **identity, "delta": item["arguments"]},
+                                {"type": "response.function_call_arguments.done", **identity, "arguments": item["arguments"]},
                             ])
                         events.append({"type": "response.output_item.done", "output_index": ix, "item": item})
                     events.append({"type": "response.completed", "response": response})
@@ -120,6 +155,10 @@ class OperatorProvider:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(wire)))
                 self.end_headers()
+                if fault == "disconnect":
+                    # The client has received reasoning and a complete item but no terminal.
+                    wire = wire[:wire.index(b"event: response.completed")]
+                    self.close_connection = True
                 self.wfile.write(wire)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -138,7 +177,7 @@ class OperatorProvider:
 
 @pytest.mark.parametrize("native_core", [False, True], ids=["python-oracle", "native"])
 def test_private_native_operator_think_and_model_switch(native_module, tmp_path, monkeypatch, native_core):
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     for variable in _PILOTS.values():
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PAL_OPERATOR_FIXTURE_KEY", "synthetic-local-key")
@@ -240,7 +279,24 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
                     if task.done():
                         task.result()
                     await asyncio.sleep(.02)
+            # Real history owner closes a completed local tool exchange
+            # without a further assistant generation. The next public
+            # socket turn must be admitted with that frozen history.
+            from pal.llm.ir import LLMMessageIR, MessageRole
+            from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+            memory = handle.memory_service
+            prior = "dogfood-closed-tool"
+            memory.begin_l1_turn(prior, user_text="Previous fixture inspection")
+            memory.upsert_l1_assistant(prior, LLMMessageIR(MessageRole.ASSISTANT,
+                (ToolCallIR("dogfood-closed-call", "call_tool", {"name": "fixture_read_only", "args": {}}),)))
+            memory.append_l1_tool_result(prior, ToolResultIR("dogfood-closed-call", "call_tool", "fixture result"))
+            closed = memory.settle_l1_turn(prior)
+            assert closed.messages[-1].semantic_kind == "runtime_generated_closure"
+            assert closed.messages[-1].metadata == {"pal_authored": True}
+            if native_core:
+                assert memory.history.native_projection_batch(closed) is not None
             assert "fixture reply" in await cli("Please greet me.")
+            assert "Tool interaction closed without a further assistant reply." in json.dumps(fixture.requests[-1][1])
             assert fixture.heartbeats >= 1, "Responses dogfood did not exercise SSE keepalive"
             before = len(fixture.requests)
             assert "updated to high" in await cli("/think high")

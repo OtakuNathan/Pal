@@ -15,7 +15,7 @@ from pal.llm.ir import LLMRequestIR, LLMUsageIR
 from pal.llm.shapes.base import EncodedRequest, ShapeContext
 
 if TYPE_CHECKING:
-    from pal.llm.native_model_service import NativeModelHost, NativeCacheLifetime
+    from pal.llm.native_model_service import NativeModelHost, NativeCacheLifetime, CacheReminderValue
 
 
 # These are scheduling estimates. Providers may evict earlier; none of these
@@ -189,11 +189,17 @@ class NativeCacheReminderTracker(CacheReminderTracker):
             return {"eligible": False, "estimated": True, "reason": "no_successful_response"}
         value = self.host.cache_reminder((2, logical_scope_id, binding, "", "", "", "", "", 0, 0,
             0., time.monotonic(), "", False, 0, 0))
-        _, present, eligible, provider_tokens, epoch, endpoint, model, provider, ttl, source, tokens, remaining, utc = value
-        if not present:
-            return {"eligible": False, "estimated": True, "reason": "no_successful_response"}
-        return {"eligible": eligible, "estimated": True,
-                "reason": "estimated_response_lifetime" if eligible else "estimated_lifetime_elapsed",
-                "anchor_epoch": epoch, "anchor_ttl_seconds": ttl, "anchor_remaining_ttl_seconds": remaining,
-                "context_tokens": tokens, "prefix_tokens": tokens, "tokens_source": "provider_usage" if provider_tokens else "local_estimate",
-                "ttl_source": source, "endpoint_id": endpoint, "model_id": model, "provider_id": provider, "response_returned_at": utc}
+        return decode_native_reminder(value)
+
+
+def decode_native_reminder(value: CacheReminderValue) -> dict[str, Any]:
+    code, present, eligible, provider_tokens, epoch, endpoint, model, provider, ttl, source, tokens, remaining, utc = value
+    if code != 0:
+        raise RuntimeError(f"native cache reminder refused: {code}")
+    if not present:
+        return {"eligible": False, "estimated": True, "reason": "no_successful_response"}
+    return {"eligible": eligible, "estimated": True,
+            "reason": "estimated_response_lifetime" if eligible else "estimated_lifetime_elapsed",
+            "anchor_epoch": epoch, "anchor_ttl_seconds": ttl, "anchor_remaining_ttl_seconds": remaining,
+            "context_tokens": tokens, "prefix_tokens": tokens, "tokens_source": "provider_usage" if provider_tokens else "local_estimate",
+            "ttl_source": source, "endpoint_id": endpoint, "model_id": model, "provider_id": provider, "response_returned_at": utc}

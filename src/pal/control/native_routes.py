@@ -9,8 +9,9 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import Callable, Protocol, cast
 from pal.control.native_lexer import NativeCommandLexer
+from pal.foundation.native_contracts import bind_native_factory
 
-from pal.control.contracts import ControlCommandSpec, ControlInteractionSpec
+from pal.control.contracts import CommandRegistryStatus, ControlCommandSpec, ControlInteractionSpec
 
 
 class ControlRouteKind(IntEnum):
@@ -24,6 +25,9 @@ class _RoutesPort(Protocol):
     def withdraw(self, mount: int) -> tuple[int, int, int]: ...
     def resolve(self, query: tuple[int, str]) -> tuple[int, int, int]: ...
     def matches(self, exact: tuple[int, str, int, int]) -> bool: ...
+    def status(self) -> tuple[int, int, int, tuple[str, ...]]: ...
+    def command_catalogue(self) -> tuple[int, int, tuple[tuple[str, tuple[str, ...], int, int], ...]]: ...
+    def project_panel(self, rows: tuple[tuple[str, str, str], ...]) -> tuple[str, tuple[tuple[str, str], ...]]: ...
 
 
 class _ModulePort(Protocol):
@@ -44,9 +48,16 @@ class BoundControlRoute:
 class NativeControlRoutes:
     def __init__(self, module: object) -> None:
         port = cast(_ModulePort, module)
-        if port.CONTROL_ROUTES_ENABLED != 1:
-            raise RuntimeError("native human-control routes unavailable")
-        self._owner = port.HumanControlRoutes(1)
+        factory = bind_native_factory(lambda: ((port.CONTROL_ROUTES_ENABLED,), port.HumanControlRoutes),
+                                      (2,), "native human-control routes unavailable")
+        self._owner = factory(2)
+        try:
+            methods = (self._owner.install, self._owner.withdraw, self._owner.resolve, self._owner.matches,
+                       self._owner.command_catalogue, self._owner.project_panel, self._owner.status)
+        except AttributeError as error:
+            raise RuntimeError("native human-control command catalogue unavailable") from error
+        if not all(callable(method) for method in methods):
+            raise RuntimeError("native human-control command catalogue unavailable")
         self._payloads: dict[int, tuple[tuple[ControlRouteKind, object], ...]] = {}
         self.generation = 0
         self.catalog_changed: Callable[[], None] | None = None
@@ -56,9 +67,35 @@ class NativeControlRoutes:
             self.catalog_changed()
 
     def commands(self) -> tuple[ControlCommandSpec, ...]:
-        # Cold read-only metadata projection. The route table itself is native.
-        return tuple(cast(ControlCommandSpec, value) for rows in self._payloads.values()
-                     for kind, value in rows if kind is ControlRouteKind.COMMAND)
+        # The native committed catalogue is the only membership/order authority.
+        # The facade attaches the original plugin-owned presentation values.
+        code, revision, rows = self._owner.command_catalogue()
+        if code != 0 or revision != self.generation:
+            raise RuntimeError(f"native control catalogue unavailable (code={code}, revision={revision})")
+        result: list[ControlCommandSpec] = []
+        for name, aliases, mount, slot in rows:
+            payloads = self._payloads.get(mount)
+            if payloads is None or not 1 <= slot <= len(payloads):
+                raise RuntimeError("native control catalogue has no exact callback payload")
+            kind, payload = payloads[slot - 1]
+            if (kind is not ControlRouteKind.COMMAND or not isinstance(payload, ControlCommandSpec)
+                    or payload.name != name or payload.aliases != aliases):
+                raise RuntimeError("native control catalogue declaration mismatch")
+            result.append(payload)
+        return tuple(result)
+
+    def configuration_status(self) -> CommandRegistryStatus:
+        code, revision, aliases, commands = self._owner.status()
+        if code != 0 or revision != self.generation:
+            raise RuntimeError(f"native control catalogue unavailable (code={code}, revision={revision})")
+        return CommandRegistryStatus(commands, aliases)
+
+    def panel_projection(self) -> tuple[str, tuple[tuple[str, str], ...]]:
+        # The original specs are opaque presentation payloads. The committed
+        # native snapshot selects them; projection accepts no callbacks.
+        rows = tuple((spec.name, spec.usage, spec.description)
+                     for spec in self.commands() if spec.show_in_panel)
+        return self._owner.project_panel(rows)
 
     def install(self, owner: str, commands: tuple[ControlCommandSpec, ...],
                 interactions: tuple[ControlInteractionSpec, ...],
@@ -77,13 +114,13 @@ class NativeControlRoutes:
             payloads.append((ControlRouteKind.COMMAND, normalized))
             declarations.extend((int(ControlRouteKind.COMMAND), key, len(payloads))
                                 for key in (spec.name, *spec.aliases))
-        for spec in interactions:
-            if not isinstance(spec, ControlInteractionSpec) or not callable(spec.handler):
+        for interaction in interactions:
+            if not isinstance(interaction, ControlInteractionSpec) or not callable(interaction.handler):
                 raise TypeError("control interactions require ControlInteractionSpec with a callable parser")
-            payloads.append((ControlRouteKind.INTERACTION, spec))
-            declarations.append((int(ControlRouteKind.INTERACTION), spec.action_key, len(payloads)))
-        for key, spec in actions.items():
-            payloads.append((ControlRouteKind.ACTION, spec))
+            payloads.append((ControlRouteKind.INTERACTION, interaction))
+            declarations.append((int(ControlRouteKind.INTERACTION), interaction.action_key, len(payloads)))
+        for key, action in actions.items():
+            payloads.append((ControlRouteKind.ACTION, action))
             declarations.append((int(ControlRouteKind.ACTION), key.strip(), len(payloads)))
         if not declarations:
             return None
@@ -146,6 +183,9 @@ class NativeCommandRegistry:
     @property
     def aliases(self) -> dict[str, str]:
         return {alias: spec.name for spec in self.native_routes.commands() for alias in spec.aliases}
+
+    def configuration_status(self) -> CommandRegistryStatus:
+        return self.native_routes.configuration_status()
 
     def resolve(self, name: str) -> ControlCommandSpec | None:
         normalized = self.lexer.explicit(name, (), "")[0]

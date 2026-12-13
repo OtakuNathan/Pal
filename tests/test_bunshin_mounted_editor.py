@@ -28,7 +28,6 @@ def exercise_worker_tools():
     from pal.foundation.bwrap_companion import CHANNEL_ENV
     from pal.bunshin.scoped_execution import BunshinScopedExecutionRuntime
     from pal.core.main_context import MainContext
-    from pal.core.runtime import PalCore
     from pal.execution import register_with_core
     from pal.execution.backend import build_execution_runtime
     from pal.shared.tool_protocol import new_tool_call
@@ -45,11 +44,10 @@ def exercise_worker_tools():
             raise AssertionError(key)
     old = Path('impl').stat()
     # Go through normal read delivery and edit admission.
-    core = PalCore(context=MainContext(execution_runtime=build_execution_runtime()))
-    register_with_core(core.context)
-    core.publish_module_capabilities("execution")
+    context = MainContext(execution_runtime=build_execution_runtime())
+    context.publish_module_capabilities(register_with_core(context))
     scoped = BunshinScopedExecutionRuntime(
-        core.context.execution_runtime, ["op_file_read", "op_file_edit", "op_file_write"],
+        context.execution_runtime, ["op_file_read", "op_file_edit", "op_file_write"],
         workspace={"repo_path": str(Path.cwd()), "run_id": "edit", "coder_repository_read": True,
                    "write_path_scopes": [{"kind": "file", "path": key} for key in ("impl", "fresh")]},
     )

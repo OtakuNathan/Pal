@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING, Any
 from pal.foundation.diagnostics import exception_report
 from pal.memory.backend_contracts import SqliteGenerationPort
 from pal.memory.repository import MemoryDurableRepository
-from pal.memory.swap_state import PRECOMMIT_PHASES, SwapEvent, SwapLaunch, SwapPhase, can_wake, decide_launch
+from pal.memory.swap_state import PRECOMMIT_PHASES, SwapEvent, SwapLaunch, SwapPhase, can_wake
 from pal.memory.generation_maintenance import BACKEND_SLEEP_NOTICE, GenerationMaintenance
 from pal.memory.swap_store import SwapJob, SwapStore
+from pal.memory.native_swap_store import IndexAction, NativeIndexStep
 from pal.foundation.workers import join_owned_task, run_worker
 
 if TYPE_CHECKING:
@@ -82,12 +83,8 @@ class MemorySwapManager:
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            job = store.load(job_id)
-            if job.phase not in (SwapPhase.COMPLETE, SwapPhase.SUPERSEDED):
-                job.paused = True
-                job.error = "Migration paused; resume this job to continue"
-                store.save(job)
-            return self.status(job_id)
+            job = await run_worker(lambda: store.pause(job_id))
+            return self._status(store, job)
         finally:
             self._pausing.discard(job_id)
 
@@ -96,23 +93,33 @@ class MemorySwapManager:
             raise RuntimeError("Memory migration owner is stopping")
         if job.job_id in self.tasks or job.job_id in self._pausing:
             return
-        facts = store.facts(job)
-        decision = decide_launch(job.phase, facts, paused=job.paused and not resume)
-        if decision is SwapLaunch.IGNORE:
-            return
-        if decision is SwapLaunch.SUPERSEDE:
-            job.paused = False
-            store.advance(job, SwapEvent.SUPERSEDE)
-            return
+        plan = None
+        if store.native is not None:
+            job, plan = store.prepare_native_launch(job.job_id, resume=resume)
+            if plan.action is not SwapLaunch.RUN:
+                return
+            needs_source = plan.needs_source
+        else:
+            facts = store.facts(job)
+            decision = store.launch_decision(job, facts, paused=job.paused and not resume)
+            if decision is SwapLaunch.IGNORE:
+                return
+            if decision is SwapLaunch.SUPERSEDE:
+                job.paused = False
+                store.advance(job, SwapEvent.SUPERSEDE)
+                return
+            needs_source = job.phase in PRECOMMIT_PHASES and not facts.published
         target = self._backend(job.target_provider)
-        if target.migration_identity != job.profile:
+        if plan is None and target.migration_identity != job.profile:
             raise RuntimeError("Migration target embedding identity changed; restore its declared configuration before resuming")
         names: tuple[str, ...] = (f"l3.{job.target_provider}",)
-        if job.phase in PRECOMMIT_PHASES and not store.facts(job).published:
+        if needs_source:
             names += (f"l3.{job.source_provider}",)
         release = self.host.current.retain_modules(names)
         try:
-            if job.paused:
+            if plan is not None:
+                job = store.claim_native_launch(job, plan, resume=resume, profile=target.migration_identity)
+            elif job.paused:
                 job.paused = False
                 job.error = ""
                 store.save(job)
@@ -134,11 +141,13 @@ class MemorySwapManager:
 
     def status(self, job_id: str) -> dict[str, Any]:
         store = self._store(job_id)
-        job = store.load(job_id)
-        head = store.storage.current()
+        return self._status(store, store.load(job_id))
+
+    def _status(self, store: SwapStore, job: SwapJob) -> dict[str, Any]:
+        head, provider = store.storage.committed_binding()
         return {"status": "error" if job.error else "ok", "activation": "live" if head == job.candidate_generation else "pending",
-                "state": {**asdict(job), "running": job_id in self.tasks,
-                          "active_generation": head, "active_provider_id": store.storage.active_provider_id()}}
+                "state": {**asdict(job), "running": job.job_id in self.tasks,
+                          "active_generation": head, "active_provider_id": provider}}
 
     async def recover_pending(self) -> None:
         if self.closing:
@@ -199,15 +208,16 @@ class MemorySwapManager:
             bound=lambda: self.service.is_l3_generation_bound(store.storage.active_provider_id(), store.storage.current()),
             component=job.component, announce=True)
         try:
-            if job.phase is not SwapPhase.PREPARING:
-                store.advance(job, SwapEvent.RETRY)
-            store.advance(job, SwapEvent.SNAPSHOT)
+            if store.precommit is None or job.dreaming_run_id:
+                if job.phase is not SwapPhase.PREPARING:
+                    store.advance(job, SwapEvent.RETRY)
+                store.advance(job, SwapEvent.SNAPSHOT)
             def capture() -> None:
                 acquired.append(store.capture(job))
             await run_worker(capture)
             candidate = acquired[0]
             await run_worker(lambda: target_port.prepare_generation(candidate))
-            store.advance(job, SwapEvent.COPIED)
+            store.accept_copy(job, candidate)
             documents = await run_worker(lambda: store.catch_up(job, candidate))
             await run_worker(lambda: target_port.prepare_generation(candidate, tuple(documents)))
             await maintenance.enter()
@@ -239,6 +249,9 @@ class MemorySwapManager:
                 and can_wake(True, self.service.is_l3_generation_bound(job.target_provider, store.storage.current()),
                              not store.storage.is_frozen(job.source_generation))):
             await self.host.current.leave_memory_maintenance_async(snapshot.memory_maintenance_token)
+        if store.native is not None:
+            await self._index_native(store, job, target)
+            return
         if job.phase is SwapPhase.COMMITTED:
             store.advance(job, SwapEvent.INDEX)
         while store.facts(job).published:
@@ -255,6 +268,33 @@ class MemorySwapManager:
                 raise RuntimeError("Memory indexing made no progress; resume after repairing the embedding backend")
             await asyncio.sleep(0)
         store.advance(job, SwapEvent.SUPERSEDE)
+
+    async def _index_native(self, store: SwapStore, job: SwapJob, target: SqliteGenerationPort) -> None:
+        owner = store.native
+        if owner is None:
+            raise RuntimeError("native memory indexing owner unavailable")
+        root = store.storage.root.parent
+        async def accept(previous: NativeIndexStep, result: dict[str, object]) -> NativeIndexStep:
+            receipt = await run_worker(lambda: owner.index_step(root, job.job_id, previous=previous, batch=result))
+            if receipt.action is IndexAction.FINISH:
+                if receipt.generation != job.candidate_generation or receipt.provider != job.target_provider:
+                    raise RuntimeError("native memory index completion differs from retention")
+                target.finish_indexing(receipt.generation)
+                await run_worker(store.storage.collect)
+            return receipt
+
+        step = await run_worker(lambda: owner.index_step(root, job.job_id))
+        while step.action is IndexAction.BATCH:
+            if step.generation != job.candidate_generation or step.provider != job.target_provider:
+                raise RuntimeError("native memory index provider retention differs from admission")
+            result = await run_worker(lambda: target.index_generation(step.generation, limit=32))
+            # Join the terminal commit and provider finish together: a
+            # cancellation after the durable commit cannot skip finish.
+            step = await join_owned_task(asyncio.create_task(accept(step, result)))
+            if step.action is IndexAction.BATCH:
+                await asyncio.sleep(0)
+        if step.action is IndexAction.FAILURE:
+            raise RuntimeError(step.error)
 
     async def close(self) -> None:
         self.closing = True

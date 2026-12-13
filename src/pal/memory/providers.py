@@ -2,9 +2,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from threading import RLock
+from pathlib import Path
 
 from pal.memory.contracts import L3ProviderPort
 from pal.shared.registration import RegistrationKey, OwnershipEvent, owner_relation, reduce_ownership
+
+
+@dataclass
+class L3CatalogIdentity:
+    """Portable per-service catalog identity."""
+    _path: Path | None = None
+
+    def validate(self, path: Path) -> None:
+        if self._path is not None and self._path != path:
+            raise ValueError("L3 publication cannot replace the committed Memory catalog")
+
+    def record(self, path: Path) -> None:
+        self.validate(path)
+        self._path = path
 
 
 @dataclass

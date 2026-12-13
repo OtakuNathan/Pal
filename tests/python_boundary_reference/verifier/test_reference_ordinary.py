@@ -88,3 +88,18 @@ def test_ordinary_replay_records_the_real_turn(tmp_path, wire):
     for record in resident:
         if record[3] == "released":
             assert record[6] in {"chat", "background"}, record
+
+
+def test_pinned_legacy_reference_child(tmp_path, monkeypatch):
+    import os
+
+    root = os.environ.get("PAL_NATIVE_LEGACY_ORACLE_ROOT")
+    if not root:
+        pytest.skip("independent production legacy reference root not supplied")
+    monkeypatch.setenv("PAL_NATIVE_SINK_REFERENCE_ROOT", root)
+    result = run_child("ordinary", "openai_completion", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "legacy reference revision 278746586f47da59a16db6e36b60e8378a3792bf" in result.stderr
+    assert result.complete and result.header["origin"] == "reference"
+    assert len(result.lanes("provider")) == 2
+    assert stages(result, "tool").count("result") == 2

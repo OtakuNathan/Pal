@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Awaitable, Callable
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 from pal.foundation import ArtifactIngestor
+from pal.foundation.artifact import StoredArtifact
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_reason, diagnostic_reason, public_diagnostics
 from pal.shared.result_rendering import render_titled_structured_for_llm
@@ -96,6 +98,7 @@ def browser_tool_error(
 @dataclass
 class BrowserScreenshotTool:
     service: WebFetchService
+    import_stored: Callable[[StoredArtifact, str, str], Awaitable[CapabilityResult]] | None = None
 
     async def ainvoke(
         self,
@@ -143,14 +146,19 @@ class BrowserScreenshotTool:
             ) from exc
 
     async def _attach_saved_screenshot(self, payload, stored, runtime, turn_id) -> CapabilityResult:
-        owner = getattr(runtime, "provider_registry", {}).get("artifact:artifact")
-        register = getattr(owner, "import_local_for_turn", None)
-        if not callable(register):
-            payload["registration"] = "unavailable"
-            payload["next_step"] = "Screenshot saved but not registered or attached inline: artifact owner is unavailable. Once available, use import_artifact with artifact.local_cached_path."
-            return _result(RuntimeStatus.OK, "Browser screenshot saved", payload)
+        register = None
+        if self.import_stored is None and runtime is not None:
+            owner = getattr(runtime, "provider_registry", {}).get("artifact:artifact")
+            register = getattr(owner, "import_local_for_turn", None)
         try:
-            imported = await register(stored, runtime=runtime, turn_id=turn_id, source_channel="web_fetch")
+            if self.import_stored is not None:
+                imported = await self.import_stored(stored, turn_id, "web_fetch")
+            elif callable(register):
+                imported = await register(stored, runtime=runtime, turn_id=turn_id, source_channel="web_fetch")
+            else:
+                payload["registration"] = "unavailable"
+                payload["next_step"] = "Screenshot saved but not registered or attached inline: artifact owner is unavailable. Once available, use import_artifact with artifact.local_cached_path."
+                return _result(RuntimeStatus.OK, "Browser screenshot saved", payload)
         except Exception as exc:
             payload["registration"] = "unknown"
             payload["registration_error"] = exception_reason(exc)

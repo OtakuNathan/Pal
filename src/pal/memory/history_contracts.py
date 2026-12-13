@@ -10,7 +10,12 @@ from pal.llm.compaction import is_native_window
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
 from pal.memory.native_submission import NativeDiagnosticRight, FrozenReplayFacts, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
-from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
+from pal.shared.result_snapshot import (
+    InitialSnapshotReferences as InitialSnapshotReferences,
+    NativeHistoryReferenceFacts,
+    NativeHistoryReplacementFacts,
+    SnapshotReferenceSource as SnapshotReferenceSource,
+)
 
 if TYPE_CHECKING:
     from pal.memory.turn_ir import L1TurnIR
@@ -283,16 +288,6 @@ class EffortHistorySource:
     effort_reader: EffortHistoryReader | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class InitialSnapshotReferences:
-    facts: NativeHistoryReplacementFacts
-    check_current: Callable[[], None]
-
-
-class SnapshotReferenceSource:
-    capture_snapshot_references: Callable[[], InitialSnapshotReferences] | None = None
-
-
 class CompactReferenceReader(Protocol):
     def result_ids(self) -> tuple[str, ...]: ...
     def artifact_ids(self) -> tuple[str, ...]: ...
@@ -311,6 +306,8 @@ class HistoryReadPort(Protocol):
     def continuity(self) -> Continuity | None: ...
     @property
     def summary_turn_id(self) -> str: ...
+    @property
+    def continuity_identity(self) -> tuple[str, str, int]: ...
     def get(self, turn_id: str) -> L1TurnIR | None: ...
     def has_open_round(self, turn_id: str) -> bool: ...
     def add_change_listener(
@@ -332,7 +329,14 @@ class HistoryReadPort(Protocol):
     ) -> None: ...
 
 
+# Detached checkpoint stamp and diagnostic-only abandoned compact run.
+HistoryCheckpointFacts = tuple[tuple[str, str, int, int, int, int], tuple[str, str] | None]
+
+
 class HistoryRootPort(Protocol):
+    def checkpoint_facts(self) -> HistoryCheckpointFacts:
+        ...
+
 
     @property
     def incarnation(self) -> str:

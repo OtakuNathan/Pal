@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.main_context import MainContext
 from pal.core.module_registry import ModuleHandle, MODULE_TIER_DETACHABLE
 from pal.execution import register_with_core

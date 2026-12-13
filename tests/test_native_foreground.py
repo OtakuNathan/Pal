@@ -20,7 +20,7 @@ import signal
 import sys
 import threading
 import _pal_native_resident as native
-from pal.core.native_foreground import current_foreground, run_foreground
+from tests.legacy_host.native_foreground import current_foreground, run_foreground
 
 case = sys.argv[1]
 previous = signal.getsignal(signal.SIGTERM)
@@ -80,8 +80,8 @@ def test_generation_cancellation_requires_observed_submission(observed, closed, 
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from pal.core.native_effects import NativeRoundEffects
-    from pal.core.turn_executor import PreparedLLMRound
+    from tests.legacy_host.native_effects import NativeRoundEffects
+    from tests.legacy_host.turn_executor import PreparedLLMRound
     from pal.llm.request_contracts import RequestSubmission
 
     effects = object.__new__(NativeRoundEffects)

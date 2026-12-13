@@ -8,10 +8,16 @@ import sys
 from pathlib import Path
 
 from pal.cli_paths import default_runtime_root, RUNTIME_ROOT_HELP, RUNTIME_ROOT_HINT
-from pal.foundation.service_logging import configure_process_logging
-from pal.runtime_app import build_runtime_app
-from pal.socket_client import default_socket_path, run_tty, send_message
-from pal.web_fetch import run_browser_service_cli
+
+
+def _configure_run_parser(run_parser: argparse.ArgumentParser) -> None:
+    run_parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
+    resident_group = run_parser.add_mutually_exclusive_group()
+    resident_group.add_argument("--native-core", dest="native_core", action="store_true",
+        help="Require the independent Native resident executable")
+    resident_group.add_argument("--python-core", dest="native_core", action="store_false",
+        help="Retired here. Use a separate legacy installation for Python rollback.")
+    run_parser.set_defaults(native_core=None)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -69,13 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # -- run -----------------------------------------------------------------
     run_parser = subparsers.add_parser("run", help="Run the Pal runtime")
-    run_parser.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
-    resident_group = run_parser.add_mutually_exclusive_group()
-    resident_group.add_argument("--native-core", dest="native_core", action="store_true",
-        help="Require the Portal/FF native resident")
-    resident_group.add_argument("--python-core", dest="native_core", action="store_false",
-        help="Use the legacy Python resident (rollback)")
-    run_parser.set_defaults(native_core=None)
+    _configure_run_parser(run_parser)
 
     # -- client --------------------------------------------------------------
     client_parser = subparsers.add_parser("client", help="Send one message to a running Pal instance")
@@ -126,25 +126,6 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _run_resident(args: argparse.Namespace, native_core: bool) -> int:
-    from pal.runtime_app import DEFAULT_DB_FILENAME
-    if not (args.runtime_root / DEFAULT_DB_FILENAME).is_file():
-        print(f"No configured Pal runtime found at {args.runtime_root}. "
-              f"{RUNTIME_ROOT_HINT} Run pal setup for a new installation.", file=sys.stderr)
-        return 2
-    configure_process_logging(component="pal")
-    from pal.packages.process import runtime_lease
-    from pal.llm.schema import LLMEndpointSchemaError
-    with runtime_lease(args.runtime_root):
-        try:
-            app = build_runtime_app(args.runtime_root, native_core=native_core)
-        except LLMEndpointSchemaError as exc:
-            print(f"Pal cannot start: {exc}", file=sys.stderr)
-            return 2
-        await app.run()
-    return 0
-
-
 async def _run_async(args: argparse.Namespace) -> int:
     if args.command == "memory":
         from pal.memory.cli import run_memory_cli_async
@@ -162,6 +143,8 @@ async def _run_async(args: argparse.Namespace) -> int:
         from pal.bunshin.config_cli import run_bunshin_config_cli_async
         return await run_bunshin_config_cli_async(args)
     if args.command in {"client", "tty"}:
+        from pal.socket_client import default_socket_path, run_tty, send_message
+
         socket = default_socket_path(args.runtime_root)
         if not socket.is_socket():
             print(f"No Pal socket found at {socket}. Start Pal for this runtime. {RUNTIME_ROOT_HINT}", file=sys.stderr)
@@ -182,7 +165,44 @@ async def _run_async(args: argparse.Namespace) -> int:
     return 1
 
 
+def _launch_run(args: argparse.Namespace) -> int:
+    from pal.native_launch import installed_executable, launch
+
+    root = args.runtime_root
+    if not root.is_dir():
+        print(f"No configured Pal runtime found at {root}. "
+              f"{RUNTIME_ROOT_HINT} Run pal setup for a new installation.", file=sys.stderr)
+        return 2
+    if args.native_core is False:
+        print("Pal cannot start with --python-core in this installation. "
+              "Use pal run from a separate legacy installation for rollback.", file=sys.stderr)
+        return 2
+    try:
+        binary = installed_executable()
+    except (ImportError, OSError, ValueError) as exc:
+        print(f"Pal native resident location is unavailable: {exc}.", file=sys.stderr)
+        return 2
+    return launch(binary, root)
+
+
 def main() -> int:
+    # Parse the cold run command before importing any of the older
+    # business modules (including imports made by other CLI parsers).
+    if len(sys.argv) > 1 and sys.argv[1] == "run":
+        run_parser = argparse.ArgumentParser(prog="pal run")
+        _configure_run_parser(run_parser)
+        run_args = run_parser.parse_args(sys.argv[2:])
+        run_args.runtime_root = Path(run_args.runtime_root).expanduser().resolve()
+        return _launch_run(run_args)
+
+    # Actual installed Native configuration owners handle their CLI
+    # before any Python domain imports. The remaining routes use the
+    # existing portable/development handlers.
+    from pal.native_launch import launch_configuration
+    native_configuration = launch_configuration(sys.argv[1:])
+    if native_configuration is not None:
+        return native_configuration
+
     parser = _build_parser()
     args = parser.parse_args()
     if getattr(args, "runtime_root", None) is not None:
@@ -241,6 +261,8 @@ def main() -> int:
         return run_setup_wizard(runtime_root=getattr(args, "runtime_root", None))
 
     if args.command == "browser-service":
+        from pal.web_fetch import run_browser_service_cli
+
         browser_service_token = str(
             args.token or os.environ.get("PAL_BROWSER_SERVICE_TOKEN") or ""
         ).strip()
@@ -270,16 +292,7 @@ def main() -> int:
 
         return run_efficiency_command(args, stdout=sys.stdout, stderr=sys.stderr)
     if args.command == "run":
-        from pal.core.native_backend import select_native_module
-        try:
-            native = select_native_module(args.native_core)
-        except (ImportError, RuntimeError, OSError) as exc:
-            print(f"Pal native resident extension is unavailable: {exc}. Use --python-core for rollback.", file=sys.stderr)
-            return 2
-        if native is not None and "make_foreground" in native.__dict__:
-            from pal.core.native_foreground import run_foreground
-            return run_foreground(native, lambda: _run_resident(args, True))
-        return asyncio.run(_run_resident(args, native is not None))
+        return _launch_run(args)
     return asyncio.run(_run_async(args))
 
 

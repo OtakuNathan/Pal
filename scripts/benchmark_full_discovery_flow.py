@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.benchmark_full_discovery import build_catalog
 from scripts.benchmark_discovery_flow import prompt_messages
 from scripts.replay_purpose_discovery import load_matcher
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.runtime import ExecutionRuntime
 from pal.execution.dispatch import PythonDispatch
 from pal.execution.tool_facade import InvocationMode, RejectedResult
@@ -195,7 +195,7 @@ async def run_case(llm,values,case,generation,search,schema,prompt,*,max_output_
     from pal.llm.conversions import message_ir_from_dict,tool_definition_ir_from_dict
     from pal.llm.ir import GenerationPolicyIR,LLMRequestIR
     from pal.llm.serde import message_to_payload
-    from pal.eval_tools import _eval_tool_result_message
+    from scripts.legacy_tools_eval import _eval_tool_result_message
     row=dict(**case,searches=[],reads=[],usage=[],responses=[],rejections=[],correct=False)
     definitions={
         'search_tools':{'type':'function','function':{'name':'search_tools','description':
@@ -285,8 +285,8 @@ async def run_case(llm,values,case,generation,search,schema,prompt,*,max_output_
 async def main(args):
     from pal.execution.generated_tool_models import ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchInput as SearchInput
     from pal.llm.serde import message_to_payload
-    values=__import__('pal.tool_efficiency_benchmark',fromlist=['endpoint_snapshot']).endpoint_snapshot(args.runtime_root,args.endpoint)
-    from pal.tool_efficiency_benchmark import build_llm
+    values=__import__('scripts.tool_efficiency_benchmark',fromlist=['endpoint_snapshot']).endpoint_snapshot(args.runtime_root,args.endpoint)
+    from scripts.tool_efficiency_benchmark import build_llm
     records,cases,generations=build_flow_catalog()
     if args.category!='all':cases=[c for c in cases if c['category']==args.category]
     selected_ids = set(args.case_id or ())

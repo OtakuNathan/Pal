@@ -10,8 +10,8 @@ import sys
 
 import pytest
 
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_event_owner import NativeEventOwner
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_event_owner import NativeEventOwner
 from pal.foundation import EventEnvelope
 from pal.shared import EventKind
 from tests.core_factory import build_context

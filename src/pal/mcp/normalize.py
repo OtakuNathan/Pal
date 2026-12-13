@@ -174,6 +174,14 @@ def normalize_tool_result(result: dict[str, Any], *, server_id: str, tool_name: 
 
 
 def normalize_protocol_error(exc: Exception, *, server_id: str, name: str, kind: str) -> CapabilityResult:
+    if isinstance(exc, McpManagerRpcError) and exc.kind == "stale_attachment":
+        text = "MCP connection changed before dispatch. Refresh the tool catalogue before calling again."
+        return CapabilityResult(
+            status=RuntimeStatus.INVALID, text=text, llm_text=text,
+            structured={"kind": "rejected", "error_code": "mcp_stale_attachment",
+                        "error": text, "retry": "do_not_retry"},
+            effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
+        )
     error_text = exception_reason(exc)
     remote_error = isinstance(exc, McpRemoteError) or (
         isinstance(exc, McpManagerRpcError) and exc.kind == "remote")

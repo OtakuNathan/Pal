@@ -126,7 +126,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::CheckpointCu
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpoint> {
-    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCheckpoint const& value) {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCheckpoint value) {
         py_backend::object_ref out(history_py_detail::checked(PyTuple_New(6)),
                                    py_backend::ref_policy::owned);
         PyTuple_SET_ITEM(
@@ -135,12 +135,130 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpo
         PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, value.outcome));
         PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(value.cursor.table));
         PyTuple_SET_ITEM(out.get(), 3, table_py_detail::keys(ctx, value.cursor.keys));
-        PyTuple_SET_ITEM(
-            out.get(), 4,
-            history_py_detail::checked(PyBytes_FromStringAndSize(
-                reinterpret_cast<char const*>(value.payload.data()), value.payload.size())));
+        PyTuple_SET_ITEM(out.get(), 4,
+                         value.outcome
+                             ? history_py_detail::checked(
+                                   checkpoint_payload_py_detail::hold({std::move(value.payload)}))
+                             : Py_NewRef(Py_None));
         PyTuple_SET_ITEM(out.get(), 5, converter<std::string>::to(ctx, value.references));
         return out.release();
+    }
+};
+template <>
+struct py_backend::converter<::pal::native_v1::persistence::archive_reference::ResetRequest> {
+    using Value = ::pal::native_v1::persistence::archive_reference::ResetRequest;
+    static optional<Value> from(context_t& ctx, PyObject* raw) {
+        auto fields = table_py_detail::route_strings(ctx, raw);
+        if (!fields || fields->size() != 3)
+            return {};
+        return Value{std::move((*fields)[0]), std::move((*fields)[1]), std::move((*fields)[2])};
+    }
+};
+namespace reset_recovery_py_detail {
+using Checkpoint = ::pal::native_v1::history::ResetRecoveryProof;
+inline constexpr char name[] = "pal.native.reset_recovery.v2";
+inline void destroy(PyObject* capsule) noexcept {
+    auto* value = static_cast<Checkpoint*>(PyCapsule_GetPointer(capsule, name));
+    if (value)
+        delete value;
+    else
+        PyErr_Clear();
+}
+inline PyObject* hold(Checkpoint value) {
+    auto owned = std::make_unique<Checkpoint>(std::move(value));
+    auto* capsule = PyCapsule_New(owned.get(), name, destroy);
+    if (capsule)
+        (void)owned.release();
+    return capsule;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::ResetRecoveryRead> {
+    using Value = ::pal::native_v1::history::ResetRecoveryRead;
+    static optional<Value> from(context_t&, PyObject* capsule) {
+        if (!PyCapsule_IsValid(capsule, reset_recovery_py_detail::name))
+            return {};
+        auto* checkpoint = static_cast<reset_recovery_py_detail::Checkpoint const*>(
+            PyCapsule_GetPointer(capsule, reset_recovery_py_detail::name));
+        if (!checkpoint)
+            return {};
+        // Only the explicit rollback read copies the detached proof. Its
+        // sealed message series are immutable, and encoding happens afterward.
+        return Value{*checkpoint};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableResetArchiveCheckpoint> {
+    using Value = ::pal::native_v1::history::TableResetArchiveCheckpoint;
+    static PyObject* to(context_t& ctx, Value value) {
+        using namespace ::pal::native_v1::history;
+        object_ref prepared(
+            value.batch
+                ? history_py_detail::checked(
+                      converter<::pal::native_v1::persistence::archive_outbox::PreparedBatch>::to(
+                          ctx, std::move(*value.batch)))
+                : Py_NewRef(Py_None),
+            ref_policy::owned);
+        object_ref archive_detail(
+            history_py_detail::checked(table_py_detail::diagnostic(ctx, value.archive_outcome)),
+            ref_policy::owned);
+        object_ref legacy(history_py_detail::checked(
+                              converter<std::string>::to(ctx, std::move(value.legacy_rows))),
+                          ref_policy::owned);
+        object_ref archive(history_py_detail::checked(Py_BuildValue(
+                               "(iNNN)", static_cast<int>(value.archive_outcome.code),
+                               archive_detail.release(), legacy.release(), prepared.release())),
+                           ref_policy::owned);
+        auto code = static_cast<int>(value.checkpoint.outcome.code);
+        object_ref detail(
+            history_py_detail::checked(table_py_detail::diagnostic(ctx, value.checkpoint.outcome)),
+            ref_policy::owned);
+        object_ref refs(history_py_detail::checked(
+                            converter<std::string>::to(ctx, value.checkpoint.references)),
+                        ref_policy::owned);
+        object_ref recovery(value.checkpoint.outcome
+                                ? history_py_detail::checked(
+                                      reset_recovery_py_detail::hold(std::move(value.checkpoint)))
+                                : Py_NewRef(Py_None),
+                            ref_policy::owned);
+        object_ref checkpoint(
+            history_py_detail::checked(Py_BuildValue("(iNNN)", code, detail.release(),
+                                                     refs.release(), recovery.release())),
+            ref_policy::owned);
+        return history_py_detail::checked(
+            Py_BuildValue("(NN)", checkpoint.release(), archive.release()));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableArchiveCheckpoint> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableArchiveCheckpoint value) {
+        using namespace ::pal::native_v1::history;
+        auto archive = history_py_detail::checked(
+            Py_BuildValue("(iNNNNKKN)", static_cast<int>(value.archive_outcome.code),
+                          table_py_detail::diagnostic(ctx, value.archive_outcome),
+                          converter<std::string>::to(ctx, std::move(value.archive_rows)),
+                          catalog_py_detail::strings_to(ctx, value.compact_ids),
+                          converter<std::string>::to(ctx, std::move(value.archive_identities)),
+                          static_cast<unsigned long long>(value.index_projected),
+                          static_cast<unsigned long long>(value.index_reused),
+                          PyBool_FromLong(value.index_cache_hit)));
+        return history_py_detail::checked(Py_BuildValue(
+            "(NN)", converter<TableCheckpoint>::to(ctx, std::move(value.checkpoint)), archive));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableCutExtent> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCutExtent const& value) {
+        return history_py_detail::checked(Py_BuildValue(
+            "(iNNN)", static_cast<int>(value.outcome.code),
+            table_py_detail::diagnostic(ctx, value.outcome), table_py_detail::number(value.total),
+            table_py_detail::number(value.boundary_messages)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableRestoreStamp> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRestoreStamp const& value) {
+        auto* stamp = value.stamp
+                          ? converter<::pal::native_v1::history::OwnerStamp>::to(ctx, *value.stamp)
+                          : Py_NewRef(Py_None);
+        return history_py_detail::checked(
+            Py_BuildValue("(iNN)", static_cast<int>(value.outcome.code),
+                          table_py_detail::diagnostic(ctx, value.outcome), stamp));
     }
 };
 namespace table_py_detail {
@@ -204,6 +322,69 @@ template <> struct py_backend::converter<::pal::native_v1::history::ProjectionHe
         if (auto active = converter<ir::ActiveInput>::from(ctx, value))
             return history::ProjectionHead(std::move(*active));
         return {};
+    }
+};
+namespace selected_seed_py_detail {
+using Facts = ::pal::native_v1::history::SelectedSeedFacts;
+inline constexpr char name[] = "pal.native.selected_seed_facts.v1";
+inline void destroy(PyObject* capsule) noexcept {
+    auto* value = static_cast<Facts*>(PyCapsule_GetPointer(capsule, name));
+    delete value;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::SelectedSeedFacts> {
+    using Facts = ::pal::native_v1::history::SelectedSeedFacts;
+    static optional<Facts> from(context_t&, PyObject* value) {
+        if (!PyCapsule_IsValid(value, selected_seed_py_detail::name))
+            return {};
+        return *static_cast<Facts const*>(
+            PyCapsule_GetPointer(value, selected_seed_py_detail::name));
+    }
+    static PyObject* to(context_t&, Facts value) {
+        auto owned = std::unique_ptr<Facts>(new (std::nothrow) Facts(std::move(value)));
+        if (!owned)
+            return PyErr_NoMemory();
+        auto* capsule = PyCapsule_New(owned.get(), selected_seed_py_detail::name,
+                                      selected_seed_py_detail::destroy);
+        if (capsule)
+            (void)owned.release();
+        return capsule;
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::SelectedSeedRequest> {
+    using Input = ::pal::native_v1::history::SelectedSeedRequest;
+    static optional<Input> from(context_t& ctx, PyObject* value) {
+        auto invalid = [] {
+            Input bad;
+            bad.valid = false;
+            return bad;
+        };
+        if (!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 6)
+            return invalid();
+        auto facts = converter<::pal::native_v1::history::SelectedSeedFacts>::from(
+            ctx, PyTuple_GET_ITEM(value, 0));
+        auto source = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+        auto whole = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+        auto intra = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
+        auto* active = PyTuple_GET_ITEM(value, 4);
+        auto* tail = PyTuple_GET_ITEM(value, 5);
+        if (!facts || !source || !whole || !intra || !PyBool_Check(tail) ||
+            *whole > std::numeric_limits<std::size_t>::max() ||
+            *intra > std::numeric_limits<std::size_t>::max())
+            return invalid();
+        Input input{true,
+                    std::move(*facts),
+                    std::move(*source),
+                    {static_cast<std::size_t>(*whole), static_cast<std::size_t>(*intra)},
+                    {},
+                    tail == Py_True};
+        if (active != Py_None) {
+            auto pin = converter<::pal::native_v1::history::ProjectionHead>::from(ctx, active);
+            if (!pin)
+                return invalid();
+            input.active = std::move(*pin);
+        }
+        return input;
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableSeedProjection> {
@@ -1219,6 +1400,52 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableControl
                           PyBool_FromLong(value.handoff), PyBool_FromLong(value.unbound_opaque)));
     }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableControlAdjustment> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::history::TableControlAdjustment const& value) {
+        using namespace ::pal::native_v1;
+        py_backend::object_ref batch(table_py_detail::projection(ctx, value.batch, true),
+                                     py_backend::ref_policy::owned);
+        py_backend::object_ref raw(converter<ir::MessageBatch>::to(ctx, value.raw),
+                                   py_backend::ref_policy::owned);
+        py_backend::object_ref series(converter<ir::BatchSeries>::to(ctx, value.series),
+                                      py_backend::ref_policy::owned);
+        auto const& facts = value.facts;
+        py_backend::object_ref summary(
+            history_py_detail::checked(Py_BuildValue(
+                "(NNNNNN)", PyBool_FromLong(facts.image), PyBool_FromLong(facts.native_window),
+                PyBool_FromLong(facts.unbound_reasoning), PyBool_FromLong(facts.effort_update),
+                table_py_detail::replay_bindings(ctx, facts),
+                PyBool_FromLong(facts.scoped_instruction))),
+            py_backend::ref_policy::owned);
+        if (!batch.get() || !raw.get() || !series.get() || !summary.get())
+            return nullptr;
+        return history_py_detail::checked(
+            Py_BuildValue("(NNNNNNNN)", PyLong_FromSize_t(value.batch_index),
+                          PyLong_FromSize_t(value.absolute_offset), PyBool_FromLong(value.inserted),
+                          batch.release(), raw.release(), series.release(), summary.release(),
+                          PyLong_FromSize_t(value.message_count)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableControlProjection> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::history::TableControlProjection const& value) {
+        using namespace ::pal::native_v1::history;
+        py_backend::object_ref seed(
+            value.seed ? converter<TableSeedProjection>::to(ctx, *value.seed) : Py_NewRef(Py_None),
+            py_backend::ref_policy::owned);
+        py_backend::object_ref adjustment(
+            value.adjustment ? converter<TableControlAdjustment>::to(ctx, *value.adjustment)
+                             : Py_NewRef(Py_None),
+            py_backend::ref_policy::owned);
+        if (!seed.get() || !adjustment.get())
+            return nullptr;
+        return history_py_detail::checked(Py_BuildValue(
+            "(iNNNNN)", static_cast<int>(value.outcome.code),
+            table_py_detail::diagnostic(ctx, value.outcome), PyBool_FromLong(value.handoff),
+            PyBool_FromLong(value.unbound_opaque), seed.release(), adjustment.release()));
+    }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableSelection> {
     static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSelection const& value) {
         using namespace ::pal::native_v1::history;
@@ -1300,6 +1527,66 @@ template <> struct py_backend::converter<::pal::native_v1::history::CompactInput
         if (auto batch = converter<::pal::native_v1::ir::MessageBatch>::from(ctx, value))
             return ::pal::native_v1::history::CompactInputView(std::move(*batch));
         return {};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::warm_suffix::Input> {
+    using Input = ::pal::native_v1::history::warm_suffix::Input;
+    static optional<Input> from(context_t& ctx, PyObject* value) {
+        Input input;
+        auto invalid = [] {
+            Input bad;
+            bad.valid = false;
+            return bad;
+        };
+        if (!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 5)
+            return invalid();
+        auto* batches = PyTuple_GET_ITEM(value, 0);
+        if (!PyTuple_CheckExact(batches))
+            return invalid();
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(batches); ++i) {
+            auto batch = converter<::pal::native_v1::history::CompactInputView>::from(
+                ctx, PyTuple_GET_ITEM(batches, i));
+            if (!batch)
+                return invalid();
+            input.batches.push_back(std::move(*batch));
+        }
+        auto* left = PyTuple_GET_ITEM(value, 1);
+        auto* prefix = PyTuple_GET_ITEM(value, 2);
+        if (left != Py_None) {
+            auto parsed = table_py_detail::route_strings(ctx, left);
+            if (!parsed)
+                return invalid();
+            input.left = std::move(*parsed);
+        }
+        if (prefix != Py_None) {
+            auto parsed = table_py_detail::route_strings(ctx, prefix);
+            if (!parsed)
+                return invalid();
+            input.prefix = std::move(*parsed);
+        }
+        auto anchor = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+        auto source = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));
+        if (!anchor || !source)
+            return invalid();
+        input.anchor = std::move(*anchor);
+        input.continuity_source = std::move(*source);
+        return input;
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::warm_suffix::Receipt> {
+    static PyObject* to(context_t&, ::pal::native_v1::history::warm_suffix::Receipt value) {
+        py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.ranges.size())),
+                                    py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < value.ranges.size(); ++i) {
+            auto row = value.ranges[i];
+            PyTuple_SET_ITEM(rows.get(), i,
+                             history_py_detail::checked(
+                                 Py_BuildValue("(NNN)", table_py_detail::number(row.batch),
+                                               table_py_detail::number(row.first),
+                                               table_py_detail::number(row.count))));
+        }
+        return history_py_detail::checked(
+            Py_BuildValue("(iN)", static_cast<int>(value.code), rows.release()));
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::HistoryRanges> {
@@ -1563,6 +1850,32 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableBoundar
         return out.release();
     }
 };
+template <>
+struct py_backend::converter<::pal::native_v1::persistence::archive_reference::Request> {
+    using Value = ::pal::native_v1::persistence::archive_reference::Request;
+    static optional<Value> from(context_t& ctx, PyObject* raw) {
+        auto fields = table_py_detail::route_strings(ctx, raw);
+        if (!fields || fields->size() != 5)
+            return {};
+        return Value{std::move((*fields)[0]), std::move((*fields)[1]), std::move((*fields)[2]),
+                     std::move((*fields)[3]), std::move((*fields)[4])};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::FrozenArchiveReference> {
+    using Value = ::pal::native_v1::history::FrozenArchiveReference;
+    static PyObject* to(context_t& ctx, Value value) {
+        auto* batch =
+            value.batch
+                ? history_py_detail::checked(
+                      converter<::pal::native_v1::persistence::archive_outbox::PreparedBatch>::to(
+                          ctx, std::move(*value.batch)))
+                : Py_NewRef(Py_None);
+        return history_py_detail::checked(Py_BuildValue(
+            "(iNNNN)", static_cast<int>(value.outcome.code),
+            table_py_detail::diagnostic(ctx, value.outcome), PyBool_FromLong(value.legacy),
+            converter<std::string>::to(ctx, std::move(value.header)), batch));
+    }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableRead> {
     static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRead const& r) {
         py_backend::object_ref out(history_py_detail::checked(PyTuple_New(3)),
@@ -1586,6 +1899,116 @@ template <> struct py_backend::converter<::pal::native_v1::history::TablePrepare
         PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(r.ticket.value));
         PyTuple_SET_ITEM(out.get(), 3, table_py_detail::tokens(r.tokens));
         return out.release();
+    }
+};
+template <>
+struct py_backend::converter<::pal::native_v1::history::cold_record::RecoveryReferences> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::history::cold_record::RecoveryReferences value) {
+        using namespace table_py_detail;
+        py_backend::object_ref rows(
+            history_py_detail::checked(PyTuple_New(value.references.size())),
+            py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < value.references.size(); ++i) {
+            auto ref = std::move(value.references[i]);
+            PyTuple_SET_ITEM(
+                rows.get(), i,
+                history_py_detail::checked(Py_BuildValue(
+                    "(NNNKNN)", converter<std::string>::to(ctx, std::move(ref.snapshot_id)),
+                    converter<std::string>::to(ctx, std::move(ref.path)),
+                    converter<std::string>::to(ctx, std::move(ref.digest)),
+                    static_cast<unsigned long long>(ref.size_bytes),
+                    converter<std::string>::to(ctx, std::move(ref.origin_call_id)),
+                    converter<std::string>::to(ctx, std::move(ref.coverage)))));
+        }
+        return history_py_detail::checked(Py_BuildValue(
+            "(iNKNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome),
+            static_cast<unsigned long long>(value.count),
+            catalog_py_detail::strings_to(ctx, value.replay_shapes), rows.release(),
+            value.legacy ? converter<std::string>::to(ctx, std::move(*value.legacy))
+                         : Py_NewRef(Py_None)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableSummaryIdentity> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSummaryIdentity value) {
+        return history_py_detail::checked(
+            Py_BuildValue("(iNNNK)", static_cast<int>(value.outcome.code),
+                          table_py_detail::diagnostic(ctx, value.outcome),
+                          converter<std::string>::to(ctx, std::move(value.value.turn_id)),
+                          converter<std::string>::to(ctx, std::move(value.value.source_id)),
+                          static_cast<unsigned long long>(value.value.token)));
+    }
+};
+template <> struct py_backend::converter<pal_live::HistorySelectionIdentity> {
+    static PyObject* to(context_t& ctx, pal_live::HistorySelectionIdentity value) {
+        using namespace ::pal::native_v1::history;
+        py_backend::object_ref selection(converter<TableSelection>::to(ctx, value.selection),
+                                         py_backend::ref_policy::owned);
+        py_backend::object_ref identity(
+            converter<TableSummaryIdentity>::to(ctx, std::move(value.identity)),
+            py_backend::ref_policy::owned);
+        py_backend::object_ref facts(
+            value.seed_facts ? converter<SelectedSeedFacts>::to(ctx, std::move(*value.seed_facts))
+                             : Py_NewRef(Py_None),
+            py_backend::ref_policy::owned);
+        if (!selection.get() || !identity.get() || !facts.get())
+            return nullptr;
+        return history_py_detail::checked(
+            Py_BuildValue("(NNN)", selection.release(), identity.release(), facts.release()));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::SummaryPresentation> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::history::SummaryPresentation const& value) {
+        return history_py_detail::checked(
+            Py_BuildValue("(iNNNNNNN)", static_cast<int>(value.outcome.code),
+                          table_py_detail::diagnostic(ctx, value.outcome),
+                          converter<std::string>::to(ctx, value.source_id),
+                          converter<std::string>::to(ctx, value.rendered),
+                          converter<std::string>::to(ctx, value.standalone),
+                          converter<std::string>::to(ctx, value.metadata),
+                          converter<std::string>::to(ctx, value.anchor),
+                          converter<std::string>::to(ctx, value.replay)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableColdPrepared> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableColdPrepared const& r) {
+        py_backend::object_ref out(history_py_detail::checked(PyTuple_New(7)),
+                                   py_backend::ref_policy::owned);
+        PyTuple_SET_ITEM(
+            out.get(), 0,
+            history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+        PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+        PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(r.ticket.value));
+        PyTuple_SET_ITEM(out.get(), 3, table_py_detail::tokens(r.tokens));
+        py_backend::object_ref ids(
+            history_py_detail::checked(PyTuple_New(r.conversation_turns.size())),
+            py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < r.conversation_turns.size(); ++i)
+            PyTuple_SET_ITEM(ids.get(), i,
+                             history_py_detail::checked(
+                                 converter<std::string>::to(ctx, r.conversation_turns[i])));
+        PyTuple_SET_ITEM(out.get(), 4, ids.release());
+        PyTuple_SET_ITEM(
+            out.get(), 5,
+            history_py_detail::checked(converter<std::string>::to(ctx, r.summary_turn)));
+        PyTuple_SET_ITEM(
+            out.get(), 6,
+            history_py_detail::checked(
+                r.summary
+                    ? converter<::pal::native_v1::history::SummaryPresentation>::to(ctx, *r.summary)
+                    : Py_NewRef(Py_None)));
+        return out.release();
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableColdSnapshotPrepared> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::history::TableColdSnapshotPrepared const& value) {
+        using namespace ::pal::native_v1::history;
+        auto* stamp =
+            value.stamp ? converter<OwnerStamp>::to(ctx, *value.stamp) : Py_NewRef(Py_None);
+        return history_py_detail::checked(
+            Py_BuildValue("(NN)", converter<TableColdPrepared>::to(ctx, value.records), stamp));
     }
 };
 namespace table_py_detail {
@@ -1653,6 +2076,27 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCompact
         return out.release();
     }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::ContinuityAnchorRequest> {
+    using Input = ::pal::native_v1::history::ContinuityAnchorRequest;
+    static optional<Input> from(context_t& ctx, PyObject* value) {
+        auto invalid = [] {
+            Input result;
+            result.valid = false;
+            return result;
+        };
+        if (!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 5)
+            return invalid();
+        auto turn = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+        auto source = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+        auto expected = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+        auto visible = table_py_detail::route_strings(ctx, PyTuple_GET_ITEM(value, 3));
+        auto* references = PyTuple_GET_ITEM(value, 4);
+        if (!turn || !source || !expected || !visible || !PyBool_Check(references))
+            return invalid();
+        return Input{true,        std::move(*turn),    std::move(*source),
+                     {*expected}, std::move(*visible), references == Py_True};
+    }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableToolPrepared> {
     static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableToolPrepared const& r) {
         using namespace table_py_detail;
@@ -1677,6 +2121,19 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableToolPre
             out.get(), 7,
             number(refs ? (refs->legacy ? refs->legacy->size() : refs->refs.size()) : 0));
         return out.release();
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableContinuityAnchor> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableContinuityAnchor value) {
+        using namespace ::pal::native_v1::history;
+        py_backend::object_ref mutation(converter<TableToolPrepared>::to(ctx, value.mutation),
+                                        py_backend::ref_policy::owned);
+        py_backend::object_ref anchor(converter<std::string>::to(ctx, std::move(value.anchor)),
+                                      py_backend::ref_policy::owned);
+        if (!mutation.get() || !anchor.get())
+            return nullptr;
+        return history_py_detail::checked(
+            Py_BuildValue("(NN)", mutation.release(), anchor.release()));
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableRecordPrepared> {

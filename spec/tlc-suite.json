@@ -754,6 +754,74 @@
       "invariant": "RetryReplacementWitness"
     },
     {
+      "config": "spec/memory/RuntimeKeyPublication.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/RuntimeKeyReplace.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "negative",
+      "invariant": "NoRotation"
+    },
+    {
+      "config": "spec/memory/RuntimeKeyIgnoreEvidence.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "negative",
+      "invariant": "NoRekeyWithEvidence"
+    },
+    {
+      "config": "spec/memory/RuntimeKeyEarlyReceipt.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "negative",
+      "invariant": "ReceiptAfterDurable"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionPhase.cfg",
+      "module": "spec/memory/ArchiveAdmissionPhase.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionSafety.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionSkipCheckpoint.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "negative",
+      "invariant": "NoUnauthorizedPromotion"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionSkipRevision.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "negative",
+      "invariant": "NoStalePromotion"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionSkipTargetFence.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "negative",
+      "invariant": "CommittedTargetStable"
+    },
+    {
+      "config": "spec/memory/ArchiveRangeReceipt.cfg",
+      "module": "spec/memory/ArchiveRangeReceipt.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/ArchiveRangeEarlyRetire.cfg",
+      "module": "spec/memory/ArchiveRangeReceipt.tla",
+      "kind": "negative",
+      "invariant": "NoLostTask"
+    },
+    {
+      "config": "spec/memory/ArchiveRangeBlindRetry.cfg",
+      "module": "spec/memory/ArchiveRangeReceipt.tla",
+      "kind": "negative",
+      "invariant": "NoDuplicates"
+    },
+    {
       "config": "spec/memory/MemoryBackendSwap.cfg",
       "module": "spec/memory/MemoryBackendSwap.tla",
       "kind": "positive"

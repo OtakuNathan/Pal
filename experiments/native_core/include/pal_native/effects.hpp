@@ -36,6 +36,8 @@ struct UserInput {
     std::string binding;
     // Immutable channel IR may outlive the pending FIFO through its history receipt.
     history::RegisteredBody body{};
+    // New native provider bodies are owning values, not legacy capsules or JSON.
+    std::optional<history::HumanBody> human_body{};
 };
 // A prepared internal runtime observation and its opening delivery authority
 // are kept by the business owner, not turned into a synthetic user message.

@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.module_registry import ModuleHandle
 from pal.execution import register_with_core
 from pal.execution.tool_facade import EffectKind

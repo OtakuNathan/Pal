@@ -1,5 +1,7 @@
 #pragma once
 #include <memory>
+#include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
 #include <variant>
@@ -11,12 +13,24 @@ struct Binding {
     std::string shape, endpoint, model;
     auto operator<=>(Binding const&) const = default;
 };
+struct CatalogBinding {
+    std::uint64_t owner, generation;
+    std::string endpoint, digest;
+};
+// Bound image/shape capabilities, not request-owned metadata. The native
+// history owner applies these to its sealed semantic facts.
+struct HistoryAdmission {
+    bool vision, scoped, effort, unbound_reasoning, private_recovery;
+    bool root_instructions, manual_budget, reasoning_context;
+};
 struct Policy {
     Binding target;
     std::string origin;
     std::set<Binding> accepted;
     std::set<std::string, std::less<>> aliases, levels;
     bool updates = false;
+    std::optional<CatalogBinding> catalog{};
+    std::optional<HistoryAdmission> history{};
 };
 // Immutable detached route facts; copies retain the same configuration, not history authority.
 class PolicyPin {
@@ -36,6 +50,7 @@ class PolicyPin {
 struct GuardUse {
     PolicyPin pin;
     bool check_route, check_payload;
+    std::optional<HistoryAdmission> history{};
 };
 // Empty legacy string means no check. A typed mode always has a policy pin.
 using GuardRequest = std::variant<std::string, GuardUse>;

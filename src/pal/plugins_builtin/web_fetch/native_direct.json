@@ -1,0 +1,47 @@
+[
+  {
+    "alias": "read_browser_page",
+    "canonical": "op_browser_read",
+    "description": "Purpose: Open a webpage URL and read rendered text, metadata and links, or read the current conversation browser page.\nUse when: Supply url to open and read a webpage in one call. Omit url to reread the current page after interaction or content_status=unavailable. Reuse returned text_file and links_file snapshots for content beyond the preview; a separate read is unnecessary unless content changed or is missing.\nDo not use when: Reading beyond a preview: use rg/read_file on the returned text_file. Searching the web (use search_web), reading local files, or calling an API that curl can handle directly.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `capture_browser_snapshot` (indirect) — Current controls and element refs are needed before interaction.\n- `find_browser_text` (indirect) — Locate particular page text or controls.\n- `inspect_browser_status` (indirect) — Browser startup, session or extension diagnosis is needed.\n- `manage_browser_extension` (indirect) — Mount, reload or unmount a local Manifest V3 extension.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "anyOf": [
+            {
+              "maxLength": 8192,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Omit to read the current page; supplying a URL navigates first."
+        },
+        "timeout_ms": {
+          "default": 60000,
+          "description": "Timeout in milliseconds.",
+          "maximum": 120000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "max_chars": {
+          "default": 12000,
+          "description": "Inline page-text preview budget; the complete captured text is saved to text_file for rg/read_file.",
+          "maximum": 100000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "max_links": {
+          "default": 80,
+          "description": "Maximum inline links; the complete captured list is saved to links_file. Zero skips link collection.",
+          "maximum": 500,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  }
+]

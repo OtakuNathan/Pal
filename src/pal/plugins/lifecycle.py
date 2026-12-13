@@ -5,7 +5,9 @@ import inspect
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Generic, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Generic, Protocol, TypeVar, overload, cast
+from collections.abc import Sequence
+from pal.plugins.native_scope_cleanup import NativeScopeCleanup
 
 from pal.shared.ports import PortKey
 from pal.shared.diagnostics import exception_report
@@ -14,13 +16,13 @@ if TYPE_CHECKING:
     from pal.core.main_context import MainContext
     from pal.core.event_source_registry import EventSourceRegistry
     from pal.core.event_handler_registry import EventHandlerRegistry
-    from pal.core.prompt_fragment_registry import PromptFragmentRegistry
+    from pal.core.prompt_fragment_registry import PromptFragmentRegistryPort
 
 T = TypeVar("T")
 R = TypeVar("R")
 
 from pal.core.module_registry import ModuleHandle
-from pal.core.registration_state import RegistrationEvent, RegistrationPhase, RegistrationState
+from pal.core.registration_state import RegistrationPhase, RegistrationPort, RegistrationState
 
 
 Cleanup = Callable[[], Any]
@@ -64,7 +66,7 @@ class _StagedEventHandlers(_StagedRegistry["EventHandlerRegistry"]):
         return self._real.handlers
 
 
-class _StagedPromptFragments(_StagedRegistry["PromptFragmentRegistry"]):
+class _StagedPromptFragments(_StagedRegistry["PromptFragmentRegistryPort"]):
     def register(self, provider) -> None:
         if self._scope.published:
             self._real.register(provider)
@@ -196,13 +198,18 @@ class StagedMainContext:
 class PluginScope:
     core_context: Any
     plugin_id: str
-    cleanups: list[Cleanup] = field(default_factory=list)
+    cleanups: Sequence[Cleanup] = field(default_factory=list)
     handle: ModuleHandle | None = None
-    registration: RegistrationState = field(default_factory=RegistrationState)
+    registration: RegistrationPort = field(default_factory=RegistrationState)
+    cleanup_stack: NativeScopeCleanup | None = field(default=None, repr=False)
     _core_subscriptions: list[Any] = field(default_factory=list, repr=False)
     _pending_cleanup: asyncio.Future[Any] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.cleanup_stack is not None:
+            for callback in self.cleanups:
+                self.cleanup_stack.register(callback)
+            self.cleanups = self.cleanup_stack
         self.context = StagedMainContext(self.core_context, self)
 
     @property
@@ -214,14 +221,9 @@ class PluginScope:
         return self.handle is not None and self.core_context.module_registry.get(self.handle.module_id) is self.handle
 
     def begin_retirement(self) -> None:
-        phase = self.registration.phase
-        if phase is RegistrationPhase.CLOSED:
-            return
-        owns = self.owns_registration
-        event = (RegistrationEvent.RETRY if phase is RegistrationPhase.CLEANING
-                 or (phase is RegistrationPhase.WITHDRAWING and owns)
-                 else RegistrationEvent.RETIRE if owns else RegistrationEvent.ABANDON)
-        self.registration.advance(event, owns_registration=owns)
+        # A closed scope no longer needs to consult a retired module roster.
+        if self.registration.phase is not RegistrationPhase.CLOSED:
+            self.registration.begin_retirement(owns_registration=self.owns_registration)
 
     def subscribe_core_events(self, topics=None, *, max_pending=128):
         """Read system observations in a plugin-owned worker, never inline I/O."""
@@ -240,7 +242,10 @@ class PluginScope:
             subscription.activate()
 
     def defer(self, cleanup: Cleanup) -> Cleanup:
-        self.cleanups.append(cleanup)
+        if self.cleanup_stack is not None:
+            self.cleanup_stack.register(cleanup)
+        else:
+            cast(list[Cleanup], self.cleanups).append(cleanup)
         return cleanup
 
     def track_task(self, task: asyncio.Task[Any]) -> asyncio.Task[Any]:
@@ -291,6 +296,8 @@ class PluginScope:
             handle.shutdown_sync = None
 
     def close(self) -> list[str]:
+        if self.cleanup_stack is not None:
+            return self.cleanup_stack.close(_run_awaitable)
         while self.cleanups:
             cleanup = self.cleanups[-1]
             try:
@@ -311,7 +318,7 @@ class PluginScope:
                 # after its resource must finish before that resource closes.
                 # Retain both the failed step and all earlier dependencies.
                 return [exception_report(exc)]
-            self.cleanups.pop()
+            cast(list[Cleanup], self.cleanups).pop()
         return []
 
 
@@ -337,11 +344,62 @@ def _run_awaitable(value: Awaitable[Any]) -> Any:
     return result[0] if result else None
 
 
+class GenerationCleanupPort(Protocol):
+    @property
+    def started(self) -> bool: ...
+    @property
+    def errors(self) -> tuple[str, ...]: ...
+    @property
+    def released(self) -> bool: ...
+    def begin(self) -> None: ...
+    def fail(self, errors: tuple[str, ...]) -> None: ...
+    def release(self) -> None: ...
+
+
+@dataclass
+class PortableGenerationCleanup:
+    started: bool = False
+    errors: tuple[str, ...] = ()
+    released: bool = False
+
+    def begin(self) -> None:
+        if self.released:
+            raise RuntimeError("plugin generation cleanup already released")
+        self.started = True
+
+    def fail(self, errors: tuple[str, ...]) -> None:
+        if not errors:
+            raise ValueError("plugin cleanup failure has no diagnostic")
+        self.begin()
+        self.errors = errors
+
+    def release(self) -> None:
+        if self.released:
+            raise RuntimeError("plugin generation cleanup already released")
+        self.released = True
+
+
 @dataclass
 class PluginGeneration:
     number: int
     instance: Any
     scope: PluginScope
     handle: ModuleHandle
-    cleanup_errors: tuple[str, ...] = ()
-    cleanup_started: bool = False
+    cleanup: GenerationCleanupPort = field(default_factory=PortableGenerationCleanup)
+
+    @property
+    def cleanup_errors(self) -> tuple[str, ...]:
+        return self.cleanup.errors
+
+    @property
+    def cleanup_started(self) -> bool:
+        return self.cleanup.started
+
+    def begin_cleanup(self) -> None:
+        self.cleanup.begin()
+
+    def retain_cleanup_failure(self, errors: tuple[str, ...]) -> None:
+        self.cleanup.fail(errors)
+
+    def release_membership(self) -> None:
+        self.cleanup.release()

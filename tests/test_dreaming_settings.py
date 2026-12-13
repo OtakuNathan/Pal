@@ -82,11 +82,11 @@ def test_readonly_migration_does_not_write_source(tmp_path, storage):
 def test_sleep_control_preserves_raw_json_and_avoids_llm(tmp_path, storage):
     import json
     import shlex
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.control import ControlCommandInvocation
     from pal.memory.dreaming.runtime import register_dreaming
     core = build_core()
-    from pal.core.capabilities import register_with_core as register_core
+    from tests.legacy_host.capabilities import register_with_core as register_core
     from pal.control import ControlPlane, register_with_core as register_control
     register_core(core)
     plane = ControlPlane()

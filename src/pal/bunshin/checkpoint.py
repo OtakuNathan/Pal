@@ -5,12 +5,12 @@ import json
 import os
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 from uuid import uuid4
 
-from pal.core.runtime_state import validate_runtime_snapshot
+from pal.memory.persistence.contracts import validate_runtime_snapshot
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.bunshin.ipc import bunshin_runtime_dir
 from pal.bunshin.config import bunshin_db_path
@@ -156,6 +156,11 @@ def open_agent_session_checkpoint(
             raise AgentSessionCheckpointError(
                 f"manager-selected agent continuation has a mismatched encrypted {field_name}"
             )
+    return validate_opened_checkpoint(value)
+
+
+def validate_opened_checkpoint(value: dict[str, Any]) -> dict[str, Any]:
+    """Domain snapshot validation after the selected identity authentication."""
     if not isinstance(value.get("coroutine_state"), Mapping):
         raise AgentSessionCheckpointError(
             "manager-selected agent continuation contains no coroutine state"
@@ -188,11 +193,88 @@ def open_agent_session_checkpoint(
     return value
 
 
+class RoleCheckpointOpener(Protocol):
+    def seal(self, runtime_root: Any, payload: Mapping[str, Any]) -> dict[str, Any]: ...
+    def inventory_current(self, runtime_root: Path) -> tuple[str, ...]: ...
+    def retire_current(self, runtime_root: Path, session: str) -> None: ...
+    def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None: ...
+    def publish_current(self, runtime_root: Path, session: str, checkpoint: Mapping[str, Any]) -> None: ...
+    def normalize(self, checkpoint: Mapping[str, Any]) -> dict[str, Any]: ...
+    def decode(self, raw: str) -> dict[str, Any]: ...
+    def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]: ...
+
+
+class PortableRoleCheckpointOpener:
+    def seal(self, runtime_root: Any, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return seal_agent_session_checkpoint(runtime_root, payload)
+
+    def inventory_current(self, runtime_root: Path) -> tuple[str, ...]:
+        root = bunshin_runtime_dir(runtime_root) / "checkpoints"
+        try:
+            directories = tuple(root.iterdir())
+        except FileNotFoundError:
+            return ()
+        result: list[str] = []
+        for directory in directories:
+            if not directory.is_dir() or not (directory / "current.json").is_file():
+                continue
+            try:
+                result.append(_safe_component(directory.name))
+            except AgentSessionCheckpointError:
+                continue
+        return tuple(sorted(result))
+
+    def retire_current(self, runtime_root: Path, session: str) -> None:
+        directory = bunshin_runtime_dir(runtime_root) / "checkpoints" / _safe_component(session)
+        try:
+            (directory / "current.json").unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            directory.rmdir()
+        except (FileNotFoundError, OSError):
+            pass
+
+    def read_current(self, runtime_root: Path, session: str) -> dict[str, Any] | None:
+        path = bunshin_runtime_dir(runtime_root) / "checkpoints" / _safe_component(session) / "current.json"
+        if not path.is_file():
+            if path.exists() or path.is_symlink():
+                raise AgentSessionCheckpointError("logical-coroutine checkpoint is not a regular file")
+            return None
+        try:
+            normalized = self.decode(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint is unreadable") from exc
+        if str(normalized["logical_coroutine_id"]) != str(session):
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint has the wrong identity")
+        return normalized
+
+    def publish_current(self, runtime_root: Path, session: str, checkpoint: Mapping[str, Any]) -> None:
+        target = bunshin_runtime_dir(runtime_root) / "checkpoints" / _safe_component(session) / "current.json"
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(PermissionError):
+            target.parent.chmod(0o700)
+        LogicalCoroutineCheckpointStore._write_envelope(checkpoint, target)
+
+    def normalize(self, checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+        return normalize_agent_session_checkpoint(checkpoint)
+
+    def decode(self, raw: str) -> dict[str, Any]:
+        value = json.loads(raw)
+        if not isinstance(value, Mapping):
+            raise AgentSessionCheckpointError("logical-coroutine checkpoint is not an object")
+        return self.normalize(value)
+
+    def open(self, runtime_root: Any, checkpoint: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]:
+        return open_agent_session_checkpoint(runtime_root, checkpoint, read_only=read_only)
+
+
 @dataclass(frozen=True)
 class LogicalCoroutineCheckpointStore:
     """Read the SQLite-selected interaction checkpoint or the legacy safe point."""
 
     runtime_root: Path
+    checkpoint_opener: RoleCheckpointOpener = field(default_factory=PortableRoleCheckpointOpener)
 
     @property
     def root(self) -> Path:
@@ -219,7 +301,7 @@ class LogicalCoroutineCheckpointStore:
         if row is None:
             return self._read_legacy(logical_coroutine_id)
         try:
-            value = normalize_agent_session_checkpoint(json.loads(row[0]))
+            value = self.checkpoint_opener.decode(row[0])
         except (TypeError, json.JSONDecodeError) as exc:
             raise AgentSessionCheckpointError("selected interaction checkpoint is unreadable") from exc
         if value["logical_coroutine_id"] != logical_coroutine_id:
@@ -227,27 +309,7 @@ class LogicalCoroutineCheckpointStore:
         return value
 
     def _read_legacy(self, logical_coroutine_id: str) -> dict[str, Any] | None:
-        path = self.current_path(logical_coroutine_id)
-        if not path.is_file():
-            if path.exists() or path.is_symlink():
-                raise AgentSessionCheckpointError("logical-coroutine checkpoint is not a regular file")
-            return None
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise AgentSessionCheckpointError(
-                "logical-coroutine checkpoint is unreadable"
-            ) from exc
-        if not isinstance(value, Mapping):
-            raise AgentSessionCheckpointError(
-                "logical-coroutine checkpoint is not an object"
-            )
-        normalized = normalize_agent_session_checkpoint(value)
-        if str(normalized["logical_coroutine_id"]) != str(logical_coroutine_id):
-            raise AgentSessionCheckpointError(
-                "logical-coroutine checkpoint has the wrong identity"
-            )
-        return normalized
+        return self.checkpoint_opener.read_current(self.runtime_root, logical_coroutine_id)
 
     def publish(
         self,
@@ -256,7 +318,7 @@ class LogicalCoroutineCheckpointStore:
         expected_logical_coroutine_id: str,
         current_fencing_token: int,
     ) -> Path:
-        value = normalize_agent_session_checkpoint(checkpoint)
+        value = self.checkpoint_opener.normalize(checkpoint)
         coroutine_id = str(expected_logical_coroutine_id)
         if str(value["logical_coroutine_id"]) != coroutine_id:
             raise AgentSessionCheckpointError(
@@ -269,10 +331,7 @@ class LogicalCoroutineCheckpointStore:
         current = self._read_legacy(coroutine_id)
         self.validate_advance(value, current)
         target = self.current_path(coroutine_id)
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with contextlib.suppress(PermissionError):
-            target.parent.chmod(0o700)
-        self._write_envelope(value, target)
+        self.checkpoint_opener.publish_current(self.runtime_root, coroutine_id, value)
         return target
 
     @staticmethod
@@ -334,37 +393,16 @@ class LogicalCoroutineCheckpointStore:
         return target
 
     def delete(self, logical_coroutine_id: str) -> None:
-        directory = self.current_path(logical_coroutine_id).parent
-        try:
-            (directory / "current.json").unlink()
-        except FileNotFoundError:
-            pass
-        try:
-            directory.rmdir()
-        except (FileNotFoundError, OSError):
-            pass
+        self.checkpoint_opener.retire_current(self.runtime_root, logical_coroutine_id)
 
     def list_logical_coroutine_ids(self) -> tuple[str, ...]:
         """Return checkpoint identities without interpreting their lifecycle."""
-
-        try:
-            directories = tuple(self.root.iterdir())
-        except FileNotFoundError:
-            return ()
-        result: list[str] = []
-        for directory in directories:
-            if not directory.is_dir() or not (directory / "current.json").is_file():
-                continue
-            try:
-                result.append(_safe_component(directory.name))
-            except AgentSessionCheckpointError:
-                continue
-        return tuple(sorted(result))
+        return self.checkpoint_opener.inventory_current(self.runtime_root)
 
 
 def _safe_component(value: str) -> str:
     text = str(value or "").strip()
-    if not text or not re.fullmatch(r"[A-Za-z0-9_.-]+", text):
+    if not text or text in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9_.-]+", text):
         raise AgentSessionCheckpointError(
             "logical coroutine id is not a safe path component"
         )
@@ -386,6 +424,9 @@ __all__ = [
     "AGENT_SESSION_CHECKPOINT_SCHEMA_VERSION",
     "AgentSessionCheckpointError",
     "LogicalCoroutineCheckpointStore",
+    "RoleCheckpointOpener",
+    "PortableRoleCheckpointOpener",
+    "validate_opened_checkpoint",
     "normalize_agent_session_checkpoint",
     "open_agent_session_checkpoint",
     "seal_agent_session_checkpoint",

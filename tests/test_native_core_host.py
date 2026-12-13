@@ -13,10 +13,10 @@ from pal.core.control_action_registry import ControlActionSpec
 from pal.core.module_registry import ModuleHandle
 from pal.control.capabilities import register_with_core as register_control
 from pal.control.service import ControlPlane
-from pal.core.capabilities import register_native_with_core
-from pal.core.memory_maintenance import SLEEP_REPLY
-from pal.core.native_host import NativeCoreHost
-from pal.core.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord
+from tests.legacy_host.registration import register_native_with_core
+from tests.legacy_host.memory_maintenance import SLEEP_REPLY
+from tests.legacy_host.native_host import NativeCoreHost
+from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord
 from pal.foundation import EventEnvelope
 from pal.packages.notifications import PackageCompletionSource
 from pal.shared import ChannelEnvelope, EndpointConfig, EventKind, ResponseHandle, SourceKind
@@ -37,6 +37,9 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
         evidence_dir=str(tmp_path/'evidence'),capacity=8,resume=False)),Gates())
     owner=session.ports._round_host()
     context=owner.context
+    from tests.legacy_host.native_module_lifecycle import NativeLifecycleDirectory
+    assert not context.lifecycle_owner_registry.owners
+    context.lifecycle_owner_registry = NativeLifecycleDirectory(native_module)
     channel=session.ports.outbox
     context.port_registry['channel:channel']=channel
     context.port_registry['agent_io:output']=channel
@@ -181,7 +184,8 @@ def test_native_host_startup_retains_due_callbacks_until_service_activation(nati
     from pal.core.runtime_config import RuntimeConfig
     from tests.core_factory import build_context
     async def run():
-        context=build_context(); core=NativeCoreHost(context,RuntimeConfig.defaults())
+        from tests.legacy_host.native_module_lifecycle import NativeLifecycleDirectory
+        context=build_context(lifecycle_owner_registry=NativeLifecycleDirectory(native_module)); core=NativeCoreHost(context,RuntimeConfig.defaults())
         context.port_registry.register(CORE_CONTROL,core.control_runtime)
         fired=asyncio.Event()
         async def callback(): fired.set()
@@ -207,7 +211,7 @@ def test_native_invoke_defers_revoked_alias_to_execution():
     """Accepted tool batches retain a paired result for a withdrawn tool."""
     import asyncio
     from types import SimpleNamespace
-    from pal.core.native_effects import NativeRoundEffects
+    from tests.legacy_host.native_effects import NativeRoundEffects
     from pal.shared.tool_protocol import ToolCallIR
 
     async def run():
@@ -237,7 +241,7 @@ def test_native_invocation_position_is_the_exact_owner_view():
     import asyncio
     from types import SimpleNamespace
     import pytest
-    from pal.core.native_effects import NativeRoundEffects
+    from tests.legacy_host.native_effects import NativeRoundEffects
     from pal.core.turns import NativeToolPosition
     from pal.shared.tool_protocol import ToolCallIR
 

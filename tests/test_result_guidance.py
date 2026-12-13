@@ -12,7 +12,7 @@ from pal.execution.tool_facade import LifecycleAccess
 
 import pytest
 
-from pal.core.runtime import PalCore as _PalCoreBootstrap
+from tests.legacy_host.runtime import PalCore as _PalCoreBootstrap
 from pal.execution.contracts import CapabilityResult
 from pal.execution.result_guidance import (
     MAX_RESULT_AFFORDANCES,
@@ -121,7 +121,7 @@ class TestDescriptorLayering:
         assert "Failure next steps" not in description
 
     def test_registry_description_and_search_keep_static_relation(self, tmp_path):
-        from pal.core.runtime import PalCore
+        from tests.legacy_host.runtime import PalCore
         from pal.execution import register_with_core
 
         core = build_core()

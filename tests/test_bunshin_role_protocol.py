@@ -9,7 +9,7 @@ from pal.bunshin.checkpoint import LogicalCoroutineCheckpointStore
 from pal.bunshin.artifacts import ContentAddressedArtifactStore
 from pal.bunshin.contracts import ActionEnvelope, AggregateType
 from pal.bunshin.orchestration import BunshinOutboxProcessor
-from pal.bunshin.paths import role_run_id
+from pal.bunshin.paths import role_roots_root, role_run_id
 from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.service import BunshinWorkflowService
 from pal.bunshin.semantic_orchestration import SemanticOrchestrator
@@ -28,7 +28,10 @@ from pal.bunshin.role_protocol import (
 
 class BunshinRoleProtocolTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.runtime_root = Path(tempfile.mkdtemp(prefix="pal-v2-role-protocol-"))
+        self.initialize_role(Path(tempfile.mkdtemp(prefix="pal-v2-role-protocol-")))
+
+    def initialize_role(self, root: Path) -> None:
+        self.runtime_root = root
         self.repository = BunshinRepository(self.runtime_root)
         self.repository.database.ensure_schema()
         self.artifacts = ContentAddressedArtifactStore(
@@ -134,13 +137,20 @@ class BunshinRoleProtocolTests(unittest.TestCase):
         orphan_workspace = runtime / "role-workspaces" / role_run_id("inv_orphan")
         reserved_invocation = runtime / "invocations" / "future-metadata"
         reserved_workspace = runtime / "role-workspaces" / "future-metadata"
+        # The private root a role's resident ran on: kept for a resumable session, swept with the rest.
+        active_root = role_roots_root(self.runtime_root) / role_run_id("session-router")
+        orphan_root = role_roots_root(self.runtime_root) / role_run_id("inv_orphan")
+        reserved_root = role_roots_root(self.runtime_root) / "future-metadata"
         for path in (
             active_invocation,
             active_workspace,
+            active_root,
             orphan_invocation,
             orphan_workspace,
+            orphan_root,
             reserved_invocation,
             reserved_workspace,
+            reserved_root,
         ):
             path.mkdir(parents=True, exist_ok=True)
             (path / "scratch.txt").write_text("derived", encoding="utf-8")
@@ -149,14 +159,17 @@ class BunshinRoleProtocolTests(unittest.TestCase):
 
         self.assertEqual(
             set(retired),
-            {str(orphan_invocation), str(orphan_workspace)},
+            {str(orphan_invocation), str(orphan_workspace), str(orphan_root)},
         )
         self.assertTrue(active_invocation.is_dir())
         self.assertTrue(active_workspace.is_dir())
+        self.assertTrue(active_root.is_dir())
         self.assertFalse(orphan_invocation.exists())
         self.assertFalse(orphan_workspace.exists())
+        self.assertFalse(orphan_root.exists())
         self.assertTrue(reserved_invocation.is_dir())
         self.assertTrue(reserved_workspace.is_dir())
+        self.assertTrue(reserved_root.is_dir())
 
     def test_architecture_reviewer_cannot_retire_before_cycle_is_terminal(self) -> None:
         revision_id = "arch-reviewer-root"
@@ -203,8 +216,9 @@ class BunshinRoleProtocolTests(unittest.TestCase):
             RoleSessionState.UNINITIALIZED.value,
         )
 
-    def start_attempt(self, assignment_id: str) -> tuple[dict, int]:
-        attempt = self.repository.role_assignments.claim_role_assignment(assignment_id)
+    def start_attempt(self, assignment_id: str, *, harness_id: str | None = None) -> tuple[dict, int]:
+        kwargs = {"harness_id": harness_id} if harness_id is not None else {}
+        attempt = self.repository.role_assignments.claim_role_assignment(assignment_id, **kwargs)
         lease = self.repository.leases.claim_lease(
             f"assignment:{assignment_id}",
             attempt["attempt_id"],
@@ -256,7 +270,7 @@ class BunshinRoleProtocolTests(unittest.TestCase):
         self.assertEqual(settled["state"], "settled")
         completed = self.repository.role_attempts.read_latest_completed_role_harness_attempt(
             session_id="session-router",
-            harness_id="pal",
+            harness_id="pal-native-role",
         )
         self.assertIsNotNone(completed)
         self.assertEqual(completed["attempt_id"], attempt["attempt_id"])
@@ -439,8 +453,11 @@ class BunshinRoleProtocolTests(unittest.TestCase):
         runtime = self.runtime_root / "data" / "bunshin" / "runtime"
         invocation_dir = runtime / "invocations" / session_id
         workspace_dir = runtime / "role-workspaces" / role_run_id(session_id)
+        # The private root a role's resident ran on goes with the session's other scratch.
+        root_dir = role_roots_root(self.runtime_root) / role_run_id(session_id)
         invocation_dir.mkdir(parents=True)
         workspace_dir.mkdir(parents=True)
+        root_dir.mkdir(parents=True)
         completed_sessions = self.repository.role_maintenance.complete_workflow_role_sessions(
             "workflow-router"
         )
@@ -451,6 +468,7 @@ class BunshinRoleProtocolTests(unittest.TestCase):
         )
         self.assertFalse(invocation_dir.exists())
         self.assertFalse(workspace_dir.exists())
+        self.assertFalse(root_dir.exists())
 
     def test_deleted_module_can_retire_its_logical_session(self) -> None:
         self.repository.transitions.dispatch(

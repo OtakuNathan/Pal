@@ -8,7 +8,7 @@ from typing import Any
 from pal.bunshin.contracts import AggregateSnapshot, DeferredEffectError, SubmissionInvariantError
 from pal.bunshin.role_protocol import RoleAssignmentState
 from pal.bunshin.semantic_orchestration.role_environment import _role_submission_kind
-from pal.bunshin.harnesses import PAL_HARNESS_ID
+from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID
 from pal.shared import BunshinInvocationPack
 from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.role_contracts import RoleActivation
@@ -91,7 +91,7 @@ class AttemptExecution:
             if ref is None:
                 raise SubmissionInvariantError("durable role receipt lost its original prompt binding")
         else:
-            ref = checkpoints.retry_assignment_prompt_ref(assignment, harness_id=PAL_HARNESS_ID)
+            ref = checkpoints.retry_assignment_prompt_ref(assignment, harness_id=NATIVE_ROLE_HARNESS_ID)
         return BunshinInvocationPack.from_dict(dict(checkpoints.artifacts.read_json(ref))) if ref is not None else None
 
     async def run_profile(

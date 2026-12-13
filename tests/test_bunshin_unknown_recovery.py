@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from pal.bunshin.harnesses import BunshinHarnessRegistryGeneration, pal_harness_spec
+from pal.bunshin.harnesses import BunshinHarnessRegistryGeneration, native_role_harness_spec
 from pal.bunshin import ActionEnvelope, AggregateType, build_default_transition_engine
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
 from pal.bunshin.contracts import AggregateSnapshot, StaleFencingToken
@@ -162,7 +162,7 @@ class BlockingUnknownRecoveryTests(unittest.TestCase):
             instruction="Verify this candidate", reference_refs={}, workspace_override=None,
             prepare_workspace=False,
         )
-        spec = pal_harness_spec()
+        spec = native_role_harness_spec()
         workspace = SimpleNamespace(
             bound_input_entries=[], bound_reference_refs={"candidate_diff": self.candidate},
             contract_authoring=False, workspace={"output_policy": {"primary_artifact": "verification.json"}}, role="verifier", mode="module",

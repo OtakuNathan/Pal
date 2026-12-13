@@ -23,7 +23,7 @@ from pal.core.turns import TurnContinuation
 
 from pal.llm.compaction_engine import CompactionEngine
 from pal.llm.resident_compaction import PalCompactionPolicy
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.llm import generation_result_from_values
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
 from pal.llm.projection_contracts import HistoryCursor
@@ -72,6 +72,9 @@ class _Endpoint:
 class _Resolver:
     def __init__(self, *endpoints: _Endpoint) -> None:
         self.endpoints = list(endpoints)
+
+    def lookup(self, endpoint_id: str) -> _Endpoint | None:
+        return next((endpoint for endpoint in self.endpoints if endpoint.endpoint_id == endpoint_id), None)
 
     def primary(self, *, preferred_endpoint_id=None):
         if preferred_endpoint_id:

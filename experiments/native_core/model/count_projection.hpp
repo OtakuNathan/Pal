@@ -30,21 +30,16 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
                                 : std::span<ir::Message const>{};
     bool normalize = false;
     for (auto const& message : tail) {
-        for (auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-            if (ir::model_local_field(message, it.key()))
-                normalize = true;
-            else if (it.key() == "preserve_replay_for_output_recovery" && it->is_boolean() &&
-                     it->get<bool>() && message.role == ir::Role::assistant &&
-                     message.state == ir::State::complete && message.replay &&
-                     message.prompt_region != ir::Region::stable_system &&
-                     message.prompt_region != ir::Region::settled_history) {
-                // Retain the provider-private marker for the bound model review.
-                // This structural projection is not replay or submission authority.
-                continue;
-            } else if (it.key() != "committed_items" && it.key() != "pal_effort_update")
-                return host_failure(FailureKind::unsupported, Extent::not_submitted,
-                                    "message metadata");
-        }
+        if (ir::invalid_model_context(message))
+            return invalid("invalid authored context identity");
+        if (message.controls.recovery_replay != ir::RecoveryReplay::none &&
+            (message.controls.recovery_replay != ir::RecoveryReplay::preserve ||
+             message.role != ir::Role::assistant || message.state != ir::State::complete ||
+             !message.replay || message.prompt_region == ir::Region::stable_system ||
+             message.prompt_region == ir::Region::settled_history))
+            return host_failure(FailureKind::unsupported, Extent::not_submitted,
+                                "invalid private recovery replay");
+        normalize |= !message.metadata.empty();
     }
     if (!layout.preamble.empty()) {
         auto parsed = ir::parse_json(layout.preamble);
@@ -104,25 +99,22 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
         for (auto const& m : tail) {
             auto view = ir::MetadataView(m, ir::MetadataSelection::model);
             auto metadata = view.materialize();
-            if (view.continuity_start())
-                metadata["continuity_part_index"] = 0;
             joined.push_back({m.role, m.parts, m.message_id, m.state, m.semantic_kind,
-                              m.prompt_region, m.replay, std::move(metadata), m.instruction_scope});
+                              m.prompt_region, m.replay, std::move(metadata), m.instruction_scope,
+                              ir::projected_context_owner(m), m.controls});
         }
         auto sealed = ir::NativeValues::seal_messages(std::move(joined));
         if (auto* error = std::get_if<ir::Error>(&sealed))
             return invalid(error->diagnostic);
         batch = std::move(std::get<ir::MessageBatch>(sealed));
     }
-    if (batch == source->messages && !layout.detached && !layout.active_input &&
-        source->metadata.empty())
+    if (batch == source->messages && !layout.detached && !layout.active_input)
         return source;
     ir::Request wire{std::move(batch),
                      source->tools,
                      source->policy,
                      source->model_hint,
                      source->logical_scope_id,
-                     ir::Json::object(),
                      source->request_instructions,
                      {},
                      std::move(layout.detached),

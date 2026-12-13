@@ -1,5 +1,9 @@
 # Native Execution routing and lifecycle admission
 
+> Historical pilot flag names in this document refer to explicit differential
+> test inputs. Default Native startup rejects ambient pilot overrides;
+> they are not runtime configuration switches.
+
 The immutable `DispatchIndex` owns generation-scoped alias and
 canonical/target lookup. It compiles one typed manifest with alias,
 invocation mode, provider visibility, canonical identity and opaque
@@ -330,7 +334,31 @@ slice is not a rewrite of the search relevance policy or a claim that
 all handler/schema ownership moved. The immutable lookup/filter
 relation introduces no lifecycle state machine.
 
-## Native discovery ranking
+## Installed resident discovery
+
+The installed resident builds its search index from the tool generation.
+The catalog selects visible aliases before ranking. With an owner domain,
+the ranker uses only that domain and the supplied filters. Without a domain
+it tries keywords first, then purpose ranking on a miss. Rank failures
+return an error. A directory lists visible tools for navigation separately
+from matches. Namespace filters use the registered namespace. For example,
+`read_checklist` is an operation with a local read effect.
+
+`search_tools` defaults to three hits. Both `top_k` and `limit` accept 1
+through 5, with `top_k` taking precedence. For a precise match the default
+keeps only ties for the best score. `truncated` reports pagination and
+`omitted_weaker_count` counts only lower scores omitted before pagination.
+Optional `facets` count all ranked candidates, including those omitted.
+The catalog supplies classification fields from the same generation.
+
+Use `man_tool(name=..., view="input")` for an input contract. The output
+and full views require a published output schema. The registration stores
+it alongside the validation schema, separately from the model-facing
+function definition. Use `call_tool(name=..., args=...)` for indirect
+execution. The resident also accepts the prior native spelling
+`alias/arguments` as a pair. Mixing the two spellings is invalid.
+
+## Historical extension discovery ranking
 
 `PAL_NATIVE_EXECUTION_RANK_PILOT=1` selects the immutable native rank
 index together with the catalog and preceding Execution pilots. The

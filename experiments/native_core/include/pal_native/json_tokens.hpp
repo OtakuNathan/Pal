@@ -35,4 +35,15 @@ enum class JsonScanMode { reference, scalar, scalar_batch, avx2, avx512, automat
 // Explicit scanner selection for canonical DOM differential verification.
 [[nodiscard]] Result<Json> parse_json(std::string_view input, JsonScanMode mode);
 [[nodiscard]] Status scan_json(std::string_view input, JsonTokenSink& sink);
+// Cold configuration only: decoded member names and exact owning JSON
+// value lexemes. Reuses the bounded scanner grammar without converting
+// numbers, so opaque discovery data never enters the wire numeric domain.
+struct JsonObjectMember {
+    std::string key, value;
+};
+using JsonObjectMembers = std::vector<JsonObjectMember>;
+[[nodiscard]] Result<JsonObjectMembers> split_json_object(std::string_view input);
+// Same raw numeric domain, with duplicate keys refused at every depth.
+// Durable owner records use this without weakening the typed IR decoder.
+[[nodiscard]] Result<JsonObjectMembers> split_json_object_strict(std::string_view input);
 }

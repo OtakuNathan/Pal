@@ -10,7 +10,6 @@ from pal.execution.tool_semantics import (
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, NextToolHint, StrictToolModel, ToolGuidance
 from pydantic import Field
 from pal.packages.jobs import PackageJobs
-from pal.packages.notifications import PackageCompletionSource
 from pal.packages.tool_models import PackageInstallInput, PackagePrepareInput, PackageStatusInput, PluginUninstallInput
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -32,6 +31,7 @@ from pal.shared.inspection import inspection_snapshot
 from pal.shared.diagnostics import exception_reason
 
 if TYPE_CHECKING:
+    from pal.packages.notifications import PackageCompletionSource
     from pal.plugins.host import PluginHost
 
 
@@ -101,6 +101,7 @@ class PluginsIntrospectionProvider:
 
     def _start_package_job(self, call: IntrospectionCall, operation: str, **args) -> IntrospectionResult:
         if self.completion_events is None:
+            from pal.packages.notifications import PackageCompletionSource
             self.completion_events = PackageCompletionSource(self.host.context)
         return self._package_result(
             self.jobs().start, operation=operation,

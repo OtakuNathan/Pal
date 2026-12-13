@@ -40,6 +40,10 @@ class OutputRecoverySettings:
 # and caller metadata into the typed native recovery compiler input.
 RecoveryPolicyInput = tuple[bool, bool, bool, bool, int, int, int, int]
 
+RecoveryIntent = tuple[bool, bool, bool, int | None]
+RecoveryRules = tuple[bool, int, int, int]
+
+
 class RecoveryEndpoint(Protocol):
     @property
     def capabilities_blob(self) -> Mapping[str, Any] | None: ...
@@ -47,22 +51,13 @@ class RecoveryEndpoint(Protocol):
     def max_output_tokens(self) -> int | None: ...
 
 
-def recovery_policy_input(
-    endpoint: RecoveryEndpoint, request: LLMRequestIR, *, default_attempts: int,
-    authorized_output_ceiling: int | None = None,
-) -> RecoveryPolicyInput:
+def recovery_rules(endpoint: RecoveryEndpoint, *, default_attempts: int) -> RecoveryRules:
     capabilities = dict(endpoint.capabilities_blob or {})
     raw = capabilities.get("max_output_recovery")
     recovery = dict(raw) if isinstance(raw, Mapping) else {}
     enabled = bool(recovery.get("enabled", raw if isinstance(raw, bool) else False))
-    explicit = request.metadata.get("max_output_recovery_enabled")
     endpoint_default = _positive_int(endpoint.max_output_tokens)
     upper = _positive_int(recovery.get("upper_limit", capabilities.get("max_output_tokens_upper_limit")))
-    if authorized_output_ceiling is not None:
-        # The authenticated role reservation is an additional hard ceiling,
-        # not a model setting a worker may extend.
-        endpoint_default = authorized_output_ceiling
-        upper = min(upper or request.policy.max_output_tokens, authorized_output_ceiling)
     raw_continuations = recovery.get(
         "max_continuations",
         capabilities.get("max_output_recovery_attempts", default_attempts),
@@ -73,11 +68,24 @@ def recovery_policy_input(
         continuations = max(0, int(default_attempts))
     # Limits above OUTPUT_LIMIT compare identically after the native
     # compiler applies its protocol ceiling. Never truncate attempt counts.
-    return (
-        enabled, explicit is not None, bool(explicit), explicit is True,
-        request.policy.max_output_tokens, min(OUTPUT_LIMIT, endpoint_default or 0),
-        min(OUTPUT_LIMIT, upper or 0), continuations,
-    )
+    return enabled, min(OUTPUT_LIMIT, endpoint_default or 0), min(OUTPUT_LIMIT, upper or 0), continuations
+
+
+def recovery_intent(request: LLMRequestIR, authorized_output_ceiling: int | None) -> RecoveryIntent:
+    explicit = request.metadata.get("max_output_recovery_enabled")
+    return explicit is not None, bool(explicit), explicit is True, authorized_output_ceiling
+
+
+def recovery_policy_input(
+    endpoint: RecoveryEndpoint, request: LLMRequestIR, *, default_attempts: int,
+    authorized_output_ceiling: int | None = None,
+) -> RecoveryPolicyInput:
+    enabled, endpoint_default, upper, continuations = recovery_rules(endpoint, default_attempts=default_attempts)
+    present, truthy, explicit_true, ceiling = recovery_intent(request, authorized_output_ceiling)
+    if ceiling is not None:
+        endpoint_default = min(OUTPUT_LIMIT, ceiling)
+        upper = min(upper or request.policy.max_output_tokens, ceiling)
+    return enabled, present, truthy, explicit_true, request.policy.max_output_tokens, endpoint_default, min(OUTPUT_LIMIT, upper), continuations
 
 
 def recovery_settings(

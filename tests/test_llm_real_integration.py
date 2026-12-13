@@ -20,13 +20,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.channel.channel_endpoint_queue_base import ChannelEndpointQueueBase
 from pal.channel.contracts import EndpointConfig, ResponseHandle
 from pal.core.runtime_config import RuntimeConfig
 from pal.llm.compaction_engine import CompactionClockKind, CompactionEngine, CompactionSnapshot
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.llm.resident_compaction import PalCompactionPolicy
 from pal.execution import register_with_core as register_execution_with_core
 from pal.foundation import EventEnvelope, PalV2Database
@@ -40,9 +40,6 @@ from pal.llm.shapes import codec_for_shape
 from pal.llm.shapes.base import ShapeContext, _JSONFrame
 from pal.llm.secret_store import EncryptedFileSecretStore, InMemorySecretStore, SecretRef
 from pal.bunshin.ipc import open_manager_connection
-from pal.bunshin.runner import BunshinRunner
-from pal.bunshin.runner_components.models import BunshinRuntimeBundle
-from pal.bunshin.runner_components.runtime_build import build_slim_bunshin_runtime
 from pal.memory import L1TranscriptMessage, MemoryService
 from pal.shared import EventKind, LLMFinishReason, PromptAssemblyContext, RuntimeStatus, BunshinInvocationPack
 from pal.skill import SkillRepository, SkillService, register_with_core as register_skill_with_core

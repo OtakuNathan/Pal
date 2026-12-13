@@ -32,7 +32,7 @@ from pal.shared.ports import PortRegistry
 
 from pal.llm.compaction_engine import CompactionEngine
 from pal.llm.resident_compaction import PalCompactionPolicy
-from pal.core.turn_executor import TurnExecutor
+from tests.legacy_host.turn_executor import TurnExecutor
 from pal.llm import generation_result_from_values
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR, WireShape
 from pal.llm.projection_contracts import (

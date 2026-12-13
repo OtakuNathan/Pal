@@ -7,5 +7,5 @@
 // runs on the interpreter thread the adapter owns.
 
 BEGIN_CALLABLE_GROUP(gate_arrive)
-    DECL_CALLABLE(bool, const std::string&)
+    DECL_CALLABLE(bool, std::string)
 END_CALLABLE_GROUP

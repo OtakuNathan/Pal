@@ -76,7 +76,7 @@ def group_for(case: dict) -> str:
 
 
 def check_generated(group: str | None) -> list[str]:
-    # Compare against production renderers; never regenerate stale files in CI.
+    # Compare against the owning renderers. Never regenerate stale files in CI.
     from pal.bunshin.formal import render_implementation_topology, render_node_scheduling_relation
     from pal.channel.formal import render_endpoint_hub_implementation_relation
     from pal.foundation.fd_lease_formal import render_fd_lease_implementation_topology
@@ -99,7 +99,13 @@ def check_generated(group: str | None) -> list[str]:
             raise ValueError(f"Generated implementation model is stale: {path}")
         checked.append(path)
     if group is None or group == "core":
-        from pal.core.scheduling import render_scheduling_topology
+        # This relation covers the historical Python reference. Keep the
+        # fixture available to the checkout runner, outside the installed wheel.
+        sys.path.insert(0, str(ROOT))
+        try:
+            from tests.legacy_host.scheduling import render_scheduling_topology
+        finally:
+            sys.path.remove(str(ROOT))
         from pal.core.registration_formal import render_registration_relation
 
         path = "spec/core/ResidentSchedulingTopology.tla"
@@ -179,7 +185,10 @@ def run_case(case: dict, *, jar: Path, out: Path, timeout: int, heap: str, worke
     result_path.write_text(json.dumps(result, indent=2) + "\n")
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pal-tlc-") as metadata:
-        command = ["java", f"-Xmx{heap}", "-XX:+UseParallelGC", "-jar", str(jar),
+        # TLC extracts standard modules such as Naturals.tla under java.io.tmpdir.
+        # Concurrent shards must not overwrite or unlink one another's imports.
+        command = ["java", f"-Xmx{heap}", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={metadata}",
+                   "-jar", str(jar),
                    "-workers", str(workers), "-seed", "1", "-metadir", metadata,
                    "-config", config.name, module.name]
         result["command"] = command

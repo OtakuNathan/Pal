@@ -4,6 +4,27 @@ The separately runnable reference side of the native-core differential. Its publ
 contract is `../contracts/pal_native_reference.pyi`; the launcher side is
 `reference_launch(EdgeConfig const&)` in `../include/pal_native/python_edge.hpp`.
 
+## Selecting an independent checkout
+
+Set `PAL_NATIVE_SINK_REFERENCE_ROOT` to the top level of an unmodified
+legacy checkout to run the reference child from that source. Accepted pins
+are the original experiment revision `8ad7788c` and production legacy
+`27874658`. After verifying the corpus, the child checks the Git root,
+revision, clean source tree and imported package location. It records the
+full revision on stderr. The restore step uses that revision's own
+`runtime_app` helper. An unavailable or mismatched source fails the run.
+Only the child launcher selects the source. Importing ReferenceSession
+directly in a checkout test uses the local fixture even when its parent
+environment carries a path intended for child processes. The child checks
+the loaded assembly against the verified revision before reporting it.
+Without the variable the child uses the checkout fixture, which does not
+demonstrate independent legacy parity.
+
+The embedded effect adapter keeps its own import path. The two interpreters
+can therefore have different prompt instructions and tool names. Neither
+the raw evidence comparison nor the observable projection drops these
+differences. Use installed CLI runs for release acceptance.
+
 ## What runs
 
 `pal_native_reference.main(argv)` takes exactly seven literal arguments built from

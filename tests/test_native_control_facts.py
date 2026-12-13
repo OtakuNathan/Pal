@@ -3,9 +3,9 @@ import asyncio
 
 import pytest
 
-from pal.core.native_bridge import NativeLease, NativeResidentBridge
-from pal.core.native_control_admission import NativeControlLease
-from pal.core.native_control_view import Activity, Busy, ControlProbe, ControlStatus, legacy_probe
+from tests.legacy_host.native_bridge import NativeLease, NativeResidentBridge
+from tests.legacy_host.native_control_admission import NativeControlLease
+from tests.legacy_host.native_control_view import Activity, Busy, ControlProbe, ControlStatus, legacy_probe
 from tests.test_native_live_bridge import AsyncOwner, native_module, until  # noqa: F401
 
 

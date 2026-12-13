@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from pal.core.native_bridge import NativeResidentBridge, NativeLease
+from tests.legacy_host.native_bridge import NativeResidentBridge, NativeLease
 from tests.test_native_live_bridge import AsyncOwner, native_module, until  # noqa: F401
 
 

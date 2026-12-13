@@ -11,7 +11,6 @@ from pal.bunshin.checkpoint import AgentSessionCheckpointError
 
 if TYPE_CHECKING:
     from pal.bunshin.ipc import BunshinRoleGatewayClient
-    from pal.bunshin.runner_components.models import BunshinAgentLoopState
     from pal.core.turns import TurnContinuation
 
 

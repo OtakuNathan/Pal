@@ -1,0 +1,431 @@
+"""Native human-channel contribution for the installed Telegram package.
+
+The provider owns pairing, SDK polling and actual presentation. The
+Resident owns slash routing and turn execution. No legacy control or
+approval handler is invoked by this contribution; Native cards are only physical projections.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+from pathlib import Path
+import logging
+import re
+from typing import Any, cast
+
+from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
+from pal.channel.native_endpoint_record import read_physical_endpoint
+from pal.channel.native_physical_provider import CommandMenu, IngressOffer, PhysicalBinding, PhysicalProvider, PhysicalRegistration
+from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
+from pal.foundation import AttachmentSpec, EventEnvelope
+from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
+from pal.shared.enums import EventKind, SourceKind
+
+from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _safe_int
+from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
+
+_LOG = logging.getLogger(__name__)
+_VERSION = "0.3.19"
+_MAX_TEXT = 1024 * 1024
+_MAX_BODY = 16 * 1024 * 1024
+_MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
+
+
+def _rejected(reason: str) -> ChannelDeliveryError:
+    return ChannelDeliveryError("Native Telegram presentation refused.", permanent=True, reason=reason)
+
+
+class NativeTelegramEndpoint(TelegramChannelEndpoint):
+    """Physical-only ingress using the existing authenticated SDK lane."""
+
+    _native_cleanup_failed = False
+
+    def __post_init__(self) -> None:
+        # The factory supplies the exact binding and data-root values.
+        # Do not initialize the legacy durable interaction store.
+        if self.data_root is None or self.runtime_root is None:
+            raise ValueError("Telegram physical endpoint root unavailable")
+        self.memory_cards = MemoryCards()
+
+    async def _expire_persisted_cache_deadlines_async(self) -> None:
+        # These projections belong to the old control composition. Do not
+        # replay or mutate them from the new physical-only owner.
+        return
+
+    async def _shutdown_application(self, app: Any) -> None:
+        updater = getattr(app, "updater", None)
+        await self._shutdown_step("updater.stop", getattr(updater, "stop", None),
+                                  enabled=bool(updater is not None and updater.running))
+        await self._shutdown_step("app.stop", getattr(app, "stop", None),
+                                  enabled=bool(getattr(app, "running", False)))
+        await self._shutdown_step("app.shutdown", getattr(app, "shutdown", None), enabled=True)
+
+    async def _shutdown_step(self, name: str, call: Any, *, enabled: bool) -> None:
+        if not enabled or call is None:
+            return
+        try:
+            await asyncio.wait_for(call(), timeout=max(0.1, float(self._application_shutdown_timeout_seconds)))
+        except Exception as error:
+            self._native_cleanup_failed = True
+            _LOG.error("Telegram physical cleanup refused: %s (%s)", name, type(error).__name__)
+
+    async def _sleep_before_reconnect(self) -> None:
+        if self._native_cleanup_failed:
+            if self._stop_event is not None:
+                self._stop_event.set()
+            return
+        await super()._sleep_before_reconnect()
+
+    async def _native_image(self, item: Any, media_type: str) -> NativeHumanPart:
+        declared = _safe_int(getattr(item, "file_size", None))
+        file_id = str(getattr(item, "file_id", "") or "")
+        if (not file_id or len(media_type) > 128 or re.fullmatch(r"image/[A-Za-z0-9!#$&^_.+-]+", media_type) is None or not self.application
+                or (declared is not None and not 0 < declared <= _MAX_IMAGE_BYTES)):
+            raise _rejected("native_image_unavailable")
+        image = await self.application.bot.get_file(file_id)
+        actual = _safe_int(getattr(image, "file_size", None))
+        if (declared is None and actual is None) or (actual is not None and not 0 < actual <= _MAX_IMAGE_BYTES):
+            raise _rejected("native_image_limit")
+        raw = await image.download_as_bytearray()
+        if not 0 < len(raw) <= _MAX_IMAGE_BYTES:
+            raise _rejected("native_image_limit")
+        # Only inline semantic bytes cross the Native boundary. Never
+        # expose SDK file paths, bot tokens or provider attachment URLs.
+        encoded = base64.b64encode(raw).decode("ascii")
+        return ("image", f"data:{media_type};base64,{encoded}", media_type)
+
+    async def _native_body(self, message: Any) -> NativeBody:
+        text = str(getattr(message, "text", None) or getattr(message, "caption", None) or "")
+        if len(text.encode("utf-8")) > _MAX_TEXT or "\0" in text:
+            raise _rejected("native_text_limit")
+        # The independent graph cannot yet expose arbitrary artifacts.
+        # Refuse such an input explicitly, rather than sending its caption
+        # as if the accompanying attachment had been accepted.
+        if any(getattr(message, name, None) for name in ("audio", "voice", "video", "video_note", "animation", "sticker")):
+            raise _rejected("native_artifact_unavailable")
+        document = getattr(message, "document", None)
+        photos = getattr(message, "photo", None) or []
+        images: list[NativeHumanPart] = []
+        if document is not None:
+            media_type = str(getattr(document, "mime_type", "") or "")
+            if not media_type.startswith("image/"):
+                raise _rejected("native_artifact_unavailable")
+            images.append(await self._native_image(document, media_type))
+        if photos:
+            images.append(await self._native_image(photos[-1], "image/jpeg"))
+        if not images:
+            if not text:
+                raise _rejected("native_empty_message")
+            return text
+        parts: list[NativeHumanPart] = [("text", text)] if text else []
+        parts.extend(images)
+        if sum(len(value.encode("utf-8")) for part in parts for value in part[1:]) > _MAX_BODY:
+            raise _rejected("native_image_limit")
+        return tuple(parts)
+
+    async def _on_update(self, update: Any, context: Any) -> None:
+        _ = context
+        self._last_poll_error = ""
+        self._last_poll_error_at = 0.0
+        # Only the newly projected Native cards can produce
+        # selections. Never consult the legacy persisted interaction store.
+        query = getattr(update, "callback_query", None)
+        if query is not None:
+            message = getattr(query, "message", None)
+            chat_id = _safe_int(getattr(getattr(message, "chat", None), "id", None))
+            user_id = _safe_int(getattr(getattr(query, "from_user", None), "id", None))
+            if chat_id is None or user_id is None or not self._matches_binding(chat_id=chat_id, user_id=user_id):
+                return
+            thread = _safe_int(getattr(message, "message_thread_id", None))
+            message_id = _safe_int(getattr(message, "message_id", None))
+            selection = self.memory_cards.callback((chat_id, thread, user_id), message_id, getattr(query, "data", None))
+            correlation = str(getattr(query, "id", "") or "")
+            if selection is None or message_id is None or not correlation:
+                await query.answer("This interaction is unavailable in the current native channel.")
+                return
+            handle = self.build_response_handle(reply_target=self._build_reply_target(
+                chat_id=chat_id, user_id=user_id, message_id=message_id, thread_id=thread))
+            accepted = self._offer_selection(handle, "callback:" + correlation, selection)
+            if selection.card.kind.startswith("bunshin_"):
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Check Bunshin task status.")
+            elif selection.card.kind == "model_switch_confirmation":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model switch.")
+            elif selection.card.kind == "control_panel":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /control.")
+            elif selection.card.kind == "model_menu":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model menu.")
+            elif selection.card.kind == "reset_confirmation":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the reset confirmation.")
+            elif selection.card.kind == "cache_warm_deadline":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Use /compact if needed.")
+            else:
+                await query.answer("Selection received for review." if accepted else "Selection unconfirmed. Reopen the Memory review.")
+            return
+        message = getattr(update, "effective_message", None)
+        if message is None:
+            return
+        chat_id = _safe_int(getattr(getattr(message, "chat", None), "id", None))
+        user_id = _safe_int(getattr(getattr(message, "from_user", None), "id", None))
+        message_id = _safe_int(getattr(message, "message_id", None))
+        if chat_id is None or user_id is None or message_id is None or not self._matches_binding(chat_id=chat_id, user_id=user_id):
+            return
+        thread = _safe_int(getattr(message, "message_thread_id", None))
+        target = self._build_reply_target(chat_id=chat_id, message_id=message_id, thread_id=thread, user_id=user_id)
+        handle = self.build_response_handle(reply_target=target)
+        matched, selection = self.memory_cards.input((chat_id, thread, user_id), message)
+        if matched:
+            if selection is not None and self._offer_selection(handle, f"{chat_id}:{message_id}", selection):
+                await self._send_receipt_marker_async(handle, {})
+            else:
+                if self.memory_cards.task_prompt(message):
+                    await self._send_reply_async(handle, "Bunshin input is unavailable. Check task status.")
+                else:
+                    await self._send_reply_async(handle, "Memory review input is unavailable. Reopen the review.")
+            return
+        try:
+            body = await self._native_body(message)
+            actor = f"{chat_id}:{thread or 'root'}:{user_id}"
+            envelope = self.emit_normalized(
+                EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind=SourceKind.CHANNEL,
+                              correlation_id=f"{chat_id}:{message_id}",
+                              payload={"actor": actor, "body": body}),
+                response_handle=handle,
+            )
+            if envelope is None:
+                raise _rejected("native_ingress_refused")
+        except Exception as error:
+            # Provider-owned, fixed human diagnostic; no raw exception,
+            # attachment data, endpoint secret or model turn is fabricated.
+            _LOG.warning("Native Telegram ingress refused: %s", type(error).__name__)
+            await self._send_reply_async(handle, "Pal could not confirm acceptance of this message or attachment on the native channel.")
+            return
+        await self._send_receipt_marker_async(handle, {})
+
+
+    def _offer_selection(self, handle: ResponseHandle, request: str, selection: Selection) -> bool:
+        chat, thread, user = scope_of(handle)
+        # One selection attempt per physical card revision. A failed or
+        # unconfirmed admission requires reopening rather than replaying.
+        self.memory_cards.consume(selection)
+        try:
+            return self.emit_normalized(
+                EventEnvelope(event_kind=EventKind.INTERACTION_RESULT, source_kind=SourceKind.CHANNEL,
+                              correlation_id=request, payload={"actor": f"{chat}:{thread or 'root'}:{user}", "body": selection.body}),
+                response_handle=handle,
+            ) is not None
+        except Exception as error:
+            _LOG.warning("Native human card admission refused: %s", type(error).__name__)
+            return False
+
+
+class TelegramPhysical(NativeEndpointAdapter):
+    def __init__(self, binding: PhysicalBinding, offer: IngressOffer) -> None:
+        if binding.provider != "telegram" or binding.kind != "telegram" or binding.version != _VERSION:
+            raise ValueError("Telegram physical declaration differs")
+        record = read_physical_endpoint(binding)
+        endpoint = TelegramChannelEndpointFactory().create(
+            record, runtime_root=binding.runtime_root, endpoint_type=NativeTelegramEndpoint,
+        )
+        if (not isinstance(endpoint, NativeTelegramEndpoint) or not endpoint._can_start()
+                or endpoint.binding.binding_key != record.binding_key):
+            raise ValueError("Telegram physical pairing unavailable")
+        # A Native cold mount is a continuation of this configured endpoint,
+        # not a new bot installation. Preserve the existing SDK backlog.
+        endpoint.drop_pending_updates_on_start = False
+        self._telegram = endpoint
+        self._command_menu = binding.command_menu
+        self._partial: dict[tuple[str, str, str, str], str] = {}
+        super().__init__(binding, endpoint, offer, self._project, self._present)
+
+    @staticmethod
+    def _project(envelope: ChannelEnvelope) -> tuple[str, NativeBody]:
+        return cast(str, envelope.event.payload["actor"]), cast(NativeBody, envelope.event.payload["body"])
+
+    async def start(self) -> None:
+        await super().start()
+        if not self._telegram._authorized or not self._telegram._polling_running:
+            raise _rejected("telegram_startup_failed")
+        if self._command_menu:
+            # Only the exact Native Control snapshot supplies this menu.
+            # The legacy SDK presenter records provider-side failures;
+            # menu cosmetics are not a second channel admission condition.
+            await self._telegram._apply_control_catalog_async(
+                {"commands": [{"command": name, "description": description}
+                              for name, description in self._command_menu]}
+            )
+
+    async def refresh_menu(self, menu: CommandMenu) -> None:
+        self._command_menu = menu
+        await self._telegram._apply_control_catalog_async(
+            {"commands": [{"command": name, "description": text} for name, text in menu]}
+        )
+
+    def _default_task_route(self) -> tuple[str, dict[str, Any]] | None:
+        binding = self._telegram.binding
+        actor = _safe_int(binding.user_id)
+        chat = _safe_int(binding.chat_id or binding.user_id)
+        if not actor or not chat or not self._telegram._matches_binding(chat_id=chat, user_id=actor):
+            return None
+        scope = f"{self._telegram.endpoint.endpoint_id}:{chat}:root:{actor}"
+        return scope, self._telegram._build_reply_target(chat_id=chat, user_id=actor)
+
+    async def _present(self, handle: ResponseHandle, frames: tuple[NativeFrame, ...], kind: str) -> None:
+        target = handle.reply_target
+        chat = _safe_int(target.get("chat_id"))
+        actor = _safe_int(target.get("user_id"))
+        if kind in ("task_notice", "task_attachment", "task_card"):
+            thread = _safe_int(target.get("thread_id"))
+            message = _safe_int(target.get("message_id"))
+            if (not chat or not actor or len(frames) != 1 or len(frames[0]) != (4 if kind == "task_notice" else 5 if kind == "task_card" else 8)
+                    or frames[0][0] != kind or not frames[0][2] or not frames[0][3]
+                    or (not message and self._default_task_route() != (frames[0][1], target))
+                    or frames[0][1] != f"{handle.endpoint_id}:{chat}:{thread or 'root'}:{actor}"
+                    or target != self._telegram._build_reply_target(chat_id=chat, message_id=message, thread_id=thread, user_id=actor)
+                    or not self._telegram._matches_binding(chat_id=chat, user_id=actor)):
+                raise TaskRouteRefused("telegram_task_route_invalid")
+            if kind == "task_notice":
+                await self._telegram._send_reply_async(handle, frames[0][3])
+                return
+            if kind == "task_card":
+                mode, projection = frames[0][3:]
+                if mode not in ("open", "resolve", "memory"):
+                    raise TaskRouteRefused("telegram_task_mode_invalid")
+                card = parse_projection("open" if mode == "memory" else mode, projection)
+                if not (card.kind == "memory_candidate_approval" if mode == "memory" else card.kind.startswith("bunshin_")):
+                    raise TaskRouteRefused("telegram_task_kind_invalid")
+                await self._telegram.memory_cards.render(self._telegram, handle, card)
+                return
+            path, name, mime, caption, digest = frames[0][3:]
+
+            def pin() -> bytes:
+                content = Path(path).read_bytes()
+                if hashlib.sha256(content).hexdigest() != digest:
+                    raise TaskRouteRefused("task attachment changed")
+                return content
+
+            try:
+                content = await asyncio.to_thread(pin)
+            except OSError as exc:
+                raise TaskRouteRefused("task attachment unavailable") from exc
+            if not self._telegram._matches_binding(chat_id=chat, user_id=actor):
+                raise TaskRouteRefused("telegram_task_route_changed")
+            attachment = AttachmentSpec(path=path, file_name=name, mime_type=mime, caption=caption)
+            await self._telegram._send_attachment_async(handle, attachment, pinned=content)
+            return
+        if chat is None or actor is None or not self._telegram._matches_binding(chat_id=chat, user_id=actor):
+            raise _rejected("telegram_target_invalid")
+        if kind == "maintenance":
+            if frames != (("text", SLEEP_NOTICE_TEXT),):
+                raise _rejected("native_notice_invalid")
+            await self._telegram._send_reply_async(handle, SLEEP_NOTICE_TEXT)
+            return
+        if kind == "cache_hot_result":
+            if (len(frames) != 1 or len(frames[0]) != 5 or frames[0][0] != "cache_hot_result" or frames[0][4] not in ("0", "1")):
+                raise _rejected("native_cache_result_invalid")
+            _, identity, outcome, proposal, warning = frames[0]
+            if outcome not in ("compacted", "unavailable", "failed"):
+                raise _rejected("native_cache_result_invalid")
+            projection: CacheHotResult = ("result", identity, outcome, proposal or None, warning == "1")
+            if not valid_cache_projection(projection):
+                raise _rejected("native_cache_result_invalid")
+            # Validate the entire optional review projection before sending
+            # the fixed result. No arbitrary detached text is accepted.
+            card = parse_projection("open", proposal) if proposal else None
+            if card is not None and card.kind != "memory_candidate_approval":
+                raise _rejected("native_cache_result_invalid")
+            text = {
+                "compacted": "Context compacted after cache keep-alive.",
+                "unavailable": "Cache keep-alive ended; warm compact is no longer available. Use /compact if needed.",
+                "failed": "Cache keep-alive ended; automatic warm compact did not complete. Use /compact if needed.",
+            }[outcome]
+            if warning == "1":
+                text += "\n\nMemory proposal publication unconfirmed. Inspect /memory_review if needed."
+            await self._telegram._send_reply_async(handle, text)
+            if card is not None:
+                await self._telegram.memory_cards.render(self._telegram, handle, card)
+            return
+        if kind == "cache_notice":
+            if (len(frames) != 1 or len(frames[0]) != 8 or frames[0][0] != "cache_notice"
+                    or any(not field.isascii() or not field.isdecimal() or len(field) > 20 for field in frames[0][5:7])):
+                raise _rejected("native_cache_notice_invalid")
+            _, identity, compact, dismiss, disable, tokens, seconds, reason = frames[0]
+            projection: CacheNoticeShow = ("show", identity, compact, dismiss, disable, int(tokens), int(seconds), reason)
+            if not valid_cache_projection(projection):
+                raise _rejected("native_cache_notice_invalid")
+            await self._telegram.memory_cards.cache_notice(self._telegram, handle, projection)
+            return
+        if kind == "cache_notice_withdraw":
+            if (len(frames) != 1 or len(frames[0]) != 2 or frames[0][0] != "cache_notice_withdraw"
+                    or not valid_cache_projection(("withdraw", frames[0][1]))):
+                raise _rejected("native_cache_notice_invalid")
+            await self._telegram.memory_cards.withdraw_cache_notice(self._telegram, handle, frames[0][1])
+            return
+        if kind not in ("terminal", "preview"):
+            raise _rejected("native_presentation_kind")
+        key = self._telegram._turn_stream_key(handle)
+        text = self._partial.get(key, "")
+        messages: list[str | Projection] = []
+        # Validate the complete frame batch before physical submission.
+        # Memory cards are opaque UI only, not action dispatch.
+        for frame in frames:
+            if len(frame) == 2 and frame[0] == "text":
+                text += frame[1]
+            elif kind == "terminal" and len(frame) == 3 and frame[0] == "failure":
+                text += frame[2]
+            elif kind == "terminal" and frame == ("message_end",):
+                if text:
+                    messages.append(text)
+                text = ""
+            elif kind == "terminal" and len(frame) == 3 and frame[0] == "interaction":
+                if text:
+                    messages.append(text)
+                    text = ""
+                messages.append(parse_projection(frame[1], frame[2]))
+            elif kind == "terminal" and len(frame) == 3 and frame[0] == "complete":
+                pass
+            else:
+                raise _rejected("native_presentation_frame")
+        if sum(len((item if isinstance(item, str) else item.details).encode("utf-8")) for item in (*messages, text)) > _MAX_BODY:
+            raise _rejected("native_presentation_limit")
+        if kind == "preview":
+            if key not in self._partial and len(self._partial) >= 64:
+                raise _rejected("native_presentation_credit")
+            # Telegram's existing delivery policy batches streamed text.
+            # This is a nonterminal presentation buffer, not a send receipt.
+            self._partial[key] = text
+            return
+        self._partial.pop(key, None)
+        if text:
+            messages.append(text)
+        for message in messages:
+            if isinstance(message, str):
+                await self._telegram._send_reply_async(handle, message)
+            else:
+                await self._telegram.memory_cards.render(self._telegram, handle, message)
+
+    async def stop(self) -> None:
+        await super().stop()
+        self._partial.clear()
+        self._telegram.memory_cards.clear()
+        if self._telegram._native_cleanup_failed:
+            raise _rejected("telegram_cleanup_unconfirmed")
+
+
+def _task_destination(provider: PhysicalProvider) -> tuple[str, str] | None:
+    route = cast(TelegramPhysical, provider)._default_task_route()
+    if route is None:
+        return None
+    scope, target = route
+    return scope, json.dumps(target, separators=(",", ":"))
+
+
+async def _refresh_menu(provider: PhysicalProvider, menu: CommandMenu) -> None:
+    await cast(TelegramPhysical, provider).refresh_menu(menu)
+
+
+def native_registration() -> PhysicalRegistration:
+    return PhysicalRegistration("telegram", _VERSION, ("telegram",), TelegramPhysical, interactive=True, sleep_notice=True,
+                                lifecycle_seconds=30.0, model_confirmation=True, cache_notice=True, cache_hot_result=True, reset_confirmation=True, model_menu=True, control_panel=True, task_notice=True, task_attachment=True, task_card=True, task_destination=_task_destination, menu_update=_refresh_menu,
+                                auth_fields=("bot_token",))

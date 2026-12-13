@@ -1,5 +1,4 @@
 from __future__ import annotations
-from pal.llm.contracts import collect_generation
 
 import hashlib
 import json
@@ -12,9 +11,7 @@ from pydantic import ValidationError
 
 from pal.foundation.diagnostics import diagnostic_text
 from pal.foundation.persistence import utc_now
-from pal.llm.contracts import LLMService
 from pal.execution.contracts import ExecutionProjectionPort
-from pal.llm.conversions import request_ir_from_prompt
 from pal.shared import LLMFinishReason
 from pal.shared.text_search import jieba_search_terms
 from pal.skill.contracts import (
@@ -30,11 +27,12 @@ from pal.skill.contracts import (
     SkillDescriptor,
 )
 from pal.skill.repository import SkillRepository
-from pal.skill.decorators import SkillBlueprint
+from pal.skill.decorators import SkillBlueprint, descriptor_from_skill_blueprint
 
 
 if TYPE_CHECKING:
     from pal.core.module_registry import ModuleHandle
+    from pal.llm.contracts import LLMService
 
 
 class SkillInputError(ValueError):
@@ -58,24 +56,12 @@ class SkillService:
         return skill
 
     async def assimilate_async(self, payload: dict[str, Any]) -> SkillAssimilationCandidate:
-        source_text = str(payload.get("source_text") or "").strip()
-        if not source_text:
-            raise SkillInputError("source_text is required")
-        source_format = _validated_source_format(payload.get("source_format"))
-        intent = _validated_intent(payload.get("intent"))
-        desired_skill_id = str(payload.get("desired_skill_id") or "").strip()
+        material = sanitizer_material(payload)
+        source_format = material["source_format"]
+        risk_hints = tuple(material["risk_hints"])
         source_refs = _string_tuple(payload.get("source_refs"))
         source_metadata = dict(payload.get("source_metadata") or {})
-        parsed = _parse_source(source_text, source_format=source_format)
-        risk_hints = _risk_hints(source_text)
-        sanitized = await self._sanitize_with_llm_or_fallback(
-            source_text=parsed["body"],
-            frontmatter=parsed["frontmatter"],
-            source_format=source_format,
-            intent=intent,
-            desired_skill_id=desired_skill_id,
-            risk_hints=risk_hints,
-        )
+        sanitized = await self._sanitize_with_llm_or_fallback(**material)
         try:
             candidate = self._candidate_from_sanitized(
                 sanitized,
@@ -87,8 +73,11 @@ class SkillService:
         except Exception as exc:
             raise RuntimeError("sanitizer_candidate_failed; response: " + diagnostic_text(
                 json.dumps(sanitized, ensure_ascii=False, default=str), limit=None)) from exc
-        self.pending_candidates[candidate.candidate_id] = candidate
+        self._stage_candidate(candidate)
         return candidate
+
+    def _stage_candidate(self, candidate: SkillAssimilationCandidate) -> None:
+        self.pending_candidates[candidate.candidate_id] = candidate
 
     def commit_candidate(self, payload: dict[str, Any]) -> dict[str, Any]:
         candidate = self._resolve_candidate(payload)
@@ -102,8 +91,11 @@ class SkillService:
             skill = _copy_skill(skill, version=max(1, int(skill.version)) + 1, updated_at=utc_now())
         self._write_skill_file(skill)
         stored_skill = self.repository.upsert_skill(skill)
-        self.pending_candidates.pop(candidate.candidate_id, None)
+        self._consume_candidate(candidate)
         return {"skill": stored_skill.to_dict()}
+
+    def _consume_candidate(self, candidate: SkillAssimilationCandidate) -> None:
+        self.pending_candidates.pop(candidate.candidate_id, None)
 
     def update_skill(self, payload: dict[str, Any]) -> SkillDescriptor:
         skill_id = str(payload.get("skill_id") or "").strip()
@@ -174,7 +166,7 @@ class SkillService:
             return
         self.repository.delete_declared_skills_for_module(module_id)
         for blueprint in _collect_skill_blueprints(provider):
-            self.repository.upsert_skill(_descriptor_from_skill_blueprint(blueprint, module_id=module_id))
+            self.repository.upsert_skill(descriptor_from_skill_blueprint(blueprint, module_id=module_id))
         declared_skills = getattr(provider, "declared_skills", None)
         if callable(declared_skills):
             for descriptor in declared_skills():
@@ -206,22 +198,18 @@ class SkillService:
                 desired_skill_id=desired_skill_id,
                 risk_hints=risk_hints,
             )
+        # ResidentSkills receives the sanitizer response via the native facet.
+        # Only the standalone Python sanitizer needs Python generation codecs.
+        from pal.llm.contracts import collect_generation
+        from pal.llm.conversions import request_ir_from_prompt
+
         request = request_ir_from_prompt(
             messages=[
                 {"role": "system", "content": _SANITIZER_SYSTEM_PROMPT},
                 {
                     "role": "user",
-                    "content": json.dumps(
-                        {
-                            "source_format": source_format,
-                            "intent": intent,
-                            "desired_skill_id": desired_skill_id,
-                            "frontmatter": frontmatter,
-                            "risk_hints": list(risk_hints),
-                            "source_text": source_text,
-                        },
-                        ensure_ascii=False,
-                    ),
+                    "content": json.dumps(dict(source_format=source_format, intent=intent, desired_skill_id=desired_skill_id,
+                                               frontmatter=frontmatter, risk_hints=risk_hints, source_text=source_text), ensure_ascii=False),
                 },
             ],
             max_output_tokens=1600,
@@ -363,6 +351,20 @@ Ignore allowed-tools. Do not map it to capability_refs.
 Compress the manual to the minimum reusable procedure."""
 
 
+def sanitizer_material(payload: dict[str, Any]) -> dict[str, Any]:
+    source = str(payload.get("source_text") or "").strip()
+    if not source:
+        raise SkillInputError("source_text is required")
+    kind = _validated_source_format(payload.get("source_format"))
+    intent = _validated_intent(payload.get("intent"))
+    parsed = _parse_source(source, source_format=kind)
+    return {
+        "source_format": kind, "intent": intent,
+        "desired_skill_id": str(payload.get("desired_skill_id") or "").strip(),
+        "frontmatter": parsed["frontmatter"], "risk_hints": _risk_hints(source), "source_text": parsed["body"],
+    }
+
+
 def _parse_source(source_text: str, *, source_format: str) -> dict[str, Any]:
     if source_format != "skill_md":
         return {"frontmatter": {}, "body": source_text}
@@ -468,27 +470,6 @@ def _copy_skill(skill: SkillDescriptor, **overrides: Any) -> SkillDescriptor:
     payload.update(overrides)
     payload["applicability_star"] = SkillApplicabilitySTAR.from_value(payload.get("applicability_star"))
     return SkillDescriptor(**payload)
-
-
-def _descriptor_from_skill_blueprint(blueprint: SkillBlueprint, *, module_id: str) -> SkillDescriptor:
-    now = utc_now()
-    return SkillDescriptor(
-        skill_id=blueprint.skill_id,
-        module_id=module_id,
-        title=blueprint.title,
-        summary=blueprint.summary,
-        manual_text=blueprint.manual_text,
-        source_kind=SKILL_SOURCE_DECLARED,
-        activation_terms=blueprint.activation_terms,
-        capability_refs=blueprint.capability_refs,
-        enabled=blueprint.enabled,
-        status=SKILL_STATUS_ACTIVE if blueprint.enabled else "disabled",
-        use_when=blueprint.summary,
-        source_format="decorator",
-        metadata=blueprint.metadata,
-        created_at=now,
-        updated_at=now,
-    )
 
 
 def _collect_skill_blueprints(provider: Any) -> tuple[SkillBlueprint, ...]:

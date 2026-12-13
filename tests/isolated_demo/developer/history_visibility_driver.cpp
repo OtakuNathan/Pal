@@ -12,7 +12,19 @@ int main() {
     messages[2].message_id = "old_instruction";
     messages[2].role = ir::Role::developer;
     messages[2].semantic_kind = "pal_prompt_context";
-    messages[2].metadata = {{"pal_authored", true}};
+    messages[2].owner.context.fields = {{ir::ContextField::authored, true},
+                                        {ir::ContextField::scope_turn, std::string{}}};
+    auto projected_owner = ir::projected_context_owner(messages[2]);
+    if (!projected_owner.context.fields.empty() || !projected_owner.context_projection)
+        return 7;
+    auto projected = messages[2];
+    projected.owner = std::move(projected_owner);
+    if (!ir::authored_prompt_context(projected) || !ir::context_scope_empty(projected))
+        return 8;
+    auto exported = ir::Json::object();
+    ir::export_context_identity(exported, projected.owner.context);
+    if (!exported.empty())
+        return 9;
     messages[3].message_id = "call";
     messages[3].role = ir::Role::assistant;
     messages[3].parts.emplace_back(ir::ToolCall{"c", "tool", ir::Json::object()});

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.turns import ToolCallEffect
 from pal.execution import register_with_core
 from pal.execution.tool_facade import EmptyToolInput, EmptyToolOutput, RejectedResult
@@ -47,10 +47,19 @@ def build_plugin(context): return Plugin(context.services["callbacks"])
 '''
 
 
-@pytest.fixture
-def live_plugin(tmp_path):
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+@pytest.fixture(params=("portable", "native"))
+def live_plugin(tmp_path, request):
+    native = request.getfixturevalue("native_module") if request.param == "native" else None
     database = PalV2Database(tmp_path / 'pal.sqlite3')
-    database.initialize([PluginBundleModel])
+    from pal.llm.models import PalRuntimeSettingModel
+    database.initialize([PluginBundleModel, PalRuntimeSettingModel])
+    data = None
+    if native is not None:
+        from pal.plugins.native_data import NativePluginDataFactory
+        data = NativePluginDataFactory(native)(database.db_path)
     community = tmp_path / 'plugins/community'
     _write_plugin(community, 'demo')
     (community / 'demo_runtime.py').write_text(PLUGIN)
@@ -61,7 +70,7 @@ def live_plugin(tmp_path):
     events = []
     services = {'handler': lambda: events.append('handler') or {},
                 'cleanup': lambda: events.append('cleanup')}
-    host = PluginHost(core.context, tmp_path, services={'callbacks': services})
+    host = PluginHost(core.context, tmp_path, services={'callbacks': services}, native_data=data)
     management = register_plugins(core.context, host)
     core.publish_module_capabilities('plugins')
     host.bootstrap()
@@ -79,6 +88,8 @@ def live_plugin(tmp_path):
         core.context.execution_runtime.shutdown()
         sys.path.remove(str(community))
         sys.modules.pop('demo_runtime', None)
+        if data is not None:
+            data.close()
         database.close()
 
 
@@ -379,6 +390,8 @@ def test_partial_cleanup_reports_committed_unload_and_retries_owned_resource(liv
     core, host, provider, services, events = live_plugin
     runtime = core.context.execution_runtime
     generation = host.generations['demo']
+    removal_checkpoint = host.package_lifecycle.removal_checkpoint()
+    assert not removal_checkpoint()
     attempts = []
     def close_once():
         events.append('irreversible_close')
@@ -404,6 +417,8 @@ def test_partial_cleanup_reports_committed_unload_and_retries_owned_resource(liv
     assert events.count('irreversible_close') == 1
     assert attempts == ['attempt', 'attempt']
     assert 'demo' not in host.generations
+    assert removal_checkpoint() and generation.cleanup.released
+    assert generation.cleanup_started and generation.cleanup_errors
 
 
 def test_precleanup_cancel_restores_service_intent_as_well_as_entry(live_plugin, monkeypatch):

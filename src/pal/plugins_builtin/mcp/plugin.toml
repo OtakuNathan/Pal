@@ -7,3 +7,6 @@ module_id = "mcp"
 requires_plugins = []
 requires_ports = []
 reload_modules = ["pal.mcp"]
+
+[native_tools]
+registration = "service.v1"

@@ -24,8 +24,12 @@ from pal.memory.models import (
 )
 from pal.memory.schema import ensure_memory_schema, ensure_sqlite_vec_loaded
 from pal.memory.embedding_space import read_space, require_vector
+from pal.memory.native_generation_lifecycle import NativeGenerationFenceToken
+from pal.memory.native_swap_precommit import PrecommitReceipt
+from pal.memory.native_swap_publication import PublicationReceipt
 
-from pal.memory.contracts import L3ProviderPort, L3ProviderResolver
+from pal.memory.contracts import L3BatchReceipt, L3ProviderPort, L3ProviderResolver
+from pal.memory.swap_state import binding_ready
 from pal.shared.text_search import compile_jieba_fts_queries, jieba_fts_text, normalize_search_text
 
 
@@ -42,6 +46,19 @@ class L3ProviderSelector:
         """Memory installs a startup binding or a committed catalog identity."""
         self._active_provider_id = provider_id
 
+    def adopt_default(self, provider_id: str) -> None:
+        if self.active_provider_id == "null_l3" and provider_id != "null_l3":
+            self._adopt(provider_id)
+
+    def is_committed(self, provider_id: str, generation_id: str, *,
+                     catalog_provider: str, catalog_generation: str) -> bool:
+        return catalog_generation == generation_id and catalog_provider == provider_id
+
+    def is_bound(self, provider_id: str, generation_id: str, *,
+                 repository_generation: str, backend_ready: bool) -> bool:
+        return binding_ready(repository_generation == generation_id, backend_ready,
+                             self.active_provider_id == provider_id)
+
     def resolve(self) -> L3ProviderPort:
         return self.resolver(self.active_provider_id)
 
@@ -57,6 +74,7 @@ class MemoryDurableRepository:
         self.write_lock = threading.RLock()
         self._frozen = False
         self._frozen_writer = None
+        self._native_fence: NativeGenerationFenceToken | None = None
         self.connection_lease: BinaryIO | None = None
 
     @property
@@ -77,11 +95,8 @@ class MemoryDurableRepository:
             try:
                 if self.frozen:
                     raise PermissionError("memory generation was frozen while waiting for a writer")
-                if self.catalog is not None:
-                    with self.catalog.connection() as connection:
-                        retired = connection.execute("SELECT retired_at FROM generations WHERE generation_id=?", (self.generation_id,)).fetchone()
-                    if retired and retired[0]:
-                        raise PermissionError("retired memory generation cannot accept writes")
+                if self.catalog is not None and self.catalog.is_retired(self.generation_id):
+                    raise PermissionError("retired memory generation cannot accept writes")
                 with self.database.atomic():
                     yield
             finally:
@@ -91,6 +106,11 @@ class MemoryDurableRepository:
     def freeze(self) -> None:
         with self.write_lock:
             if self._frozen:
+                return
+            if self.catalog is not None and self.catalog.catalogue_initializer is not None:
+                identity = self.catalog.native_repository_identity(self)
+                self._native_fence = self.catalog.catalogue_initializer.lifecycle.acquire(self.catalog.root.parent, identity)
+                self._frozen = True
                 return
             if self.catalog is not None:
                 self._frozen_writer = self.catalog.writer_lock(self.generation_id)
@@ -110,6 +130,16 @@ class MemoryDurableRepository:
 
     def thaw(self) -> None:
         with self.write_lock:
+            if self.catalog is not None and self.catalog.catalogue_initializer is not None:
+                token = self._native_fence
+                if token is None:
+                    raise RuntimeError("native memory thaw requires its exact writer lease")
+                try:
+                    token.release()
+                finally:
+                    self._native_fence = None
+                    self._frozen = False
+                return
             try:
                 if self.catalog is not None:
                     if not self.catalog.is_retired(self.generation_id):
@@ -122,9 +152,21 @@ class MemoryDurableRepository:
                     self._frozen_writer.close()
                     self._frozen_writer = None
 
+    def verify_native_swap(self, job_id: str, candidate: str) -> PrecommitReceipt:
+        with self.write_lock:
+            if not self._frozen or self._native_fence is None:
+                raise RuntimeError("Memory verification requires the exact native source write fence")
+            return self._native_fence.verify_swap(job_id, candidate)
+
+    def publish_native_swap(self, job_id: str, candidate: str, rows: str) -> PublicationReceipt:
+        with self.write_lock:
+            if not self._frozen or self._native_fence is None:
+                raise RuntimeError("Memory publication requires the exact native source write fence")
+            return self._native_fence.publish_swap(job_id, candidate, rows)
+
     @property
     def owns_write_fence(self) -> bool:
-        return self._frozen and self._frozen_writer is not None
+        return self._frozen and (self._native_fence is not None or self._frozen_writer is not None)
 
     def close(self) -> None:
         self.database.close_all()
@@ -138,6 +180,12 @@ class MemoryDurableRepository:
         self.database.create_tables([self.Fact, self.Case, self.Topic, self.Embedding, self.Vector], safe=True)
         ensure_memory_schema(self.database)
         self.ensure_fts_indexes_synced()
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None:
+        row = self.database.execute_sql(
+            "SELECT request_hash,results_json FROM memory_batch_receipts WHERE batch_id=?", (batch_id,)
+        ).fetchone()
+        return L3BatchReceipt(row[0], row[1]) if row is not None else None
 
     def upsert_fact(self, *, fact_id: str, payload: dict[str, Any]) -> MemoryFactModel:
         now = utc_now()

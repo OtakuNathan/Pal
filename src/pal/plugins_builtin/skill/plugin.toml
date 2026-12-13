@@ -7,3 +7,7 @@ module_id = "skill"
 requires_plugins = []
 requires_ports = []
 reload_modules = ["pal.skill"]
+
+[native_tools]
+registration = "service.v1"
+isolated_transform = { alias = "prepare_skill_candidate", canonical = "op_skill_assimilate", output_tokens = 1600, temperature = 0.1 }

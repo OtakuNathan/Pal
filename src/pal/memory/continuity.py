@@ -13,6 +13,10 @@ ANCHOR_KEY = "continuity_anchor"
 SUMMARY_CONTEXT_KEY = "reference:memory.prompt.default:memory_current_summary:Conversation summary"
 
 
+def standalone_continuity_id(source_id: str) -> str:
+    return f"continuity:{source_id}"
+
+
 def is_summary_projection(message: LLMMessageIR) -> bool:
     return message.semantic_kind == L1MessageKind.RUNTIME_CONTEXT_SUMMARY or bool(
         message.semantic_kind == "pal_prompt_context"
@@ -32,29 +36,38 @@ class Continuity:
     @classmethod
     def from_message(cls, message: LLMMessageIR, metadata: Mapping[str, Any]) -> Continuity:
         if is_native_window(message):
-            validate_native_window(message.replay)
+            return cls.from_rendered(message.message_id, "", "", message.metadata, None, message.replay)
+        text = message.text.strip()
+        standalone = text
+        if not standalone.startswith(("<conversation_summary", "<compact_context")):
+            standalone = f"<conversation_summary>\n{standalone}\n</conversation_summary>"
+        return cls.from_rendered(message.message_id, text, standalone + "\n\n", message.metadata, metadata.get(ANCHOR_KEY))
+
+    @classmethod
+    def from_rendered(cls, source_id: str, rendered: str, standalone: str,
+                      metadata: Mapping[str, Any], anchor: Any,
+                      native_window: ReplayEnvelope | None = None) -> Continuity:
+        """Compatibility DTO over a selected, already-rendered summary."""
+        payload = thaw_json(metadata)
+        if native_window is not None:
+            validate_native_window(native_window)
             entry = L2Entry(entry_id="memory_summary_current", kind="summary", scope="system",
-                            title="Compacted history", summary="", rendered="", payload=thaw_json(message.metadata))
-            return cls(message.message_id, entry, TextPartIR(""), native_window=message.replay)
-        payload = thaw_json(message.metadata)
+                            title="Compacted history", summary="", rendered="", payload=payload)
+            return cls(source_id, entry, TextPartIR(""), native_window=native_window)
         summary = payload.get("summary", {})
         summary = summary if isinstance(summary, dict) else {}
-        text = message.text.strip()
         entry = L2Entry(
             entry_id="memory_summary_current", kind="summary", scope="system",
             title="Conversation Summary", source_kind="l1_compaction", candidate_state="stable",
-            summary=str(summary.get("summary") or text).strip(), rendered=text,
-            search_text=str(summary.get("search_text") or summary.get("summary") or text).strip(),
+            summary=str(summary.get("summary") or rendered).strip(), rendered=rendered,
+            search_text=str(summary.get("search_text") or summary.get("summary") or rendered).strip(),
             payload=payload,
         )
-        if not text.startswith(("<conversation_summary", "<compact_context")):
-            text = f"<conversation_summary>\n{text}\n</conversation_summary>"
-        return cls(message.message_id, entry, TextPartIR(text + "\n\n"),
-                   str(metadata.get(ANCHOR_KEY) or ""))
+        return cls(source_id, entry, TextPartIR(standalone), str(anchor or ""))
 
     @property
     def standalone_id(self) -> str:
-        return f"continuity:{self.source_id}"
+        return standalone_continuity_id(self.source_id)
 
     def standalone_message(self) -> LLMMessageIR:
         """The ONE model-view message this seed projects as (R3).

@@ -89,24 +89,28 @@ def _identity(config):
             "configuration_fingerprint": provider.configuration_fingerprint}
 
 
-def _storage(root, *, read_only=False):
-    storage = MemoryStorage(root, read_only=read_only)
+def _storage(root, *, read_only=False, selected=None):
+    storage = selected if selected is not None else MemoryStorage(root, read_only=read_only)
+    if storage.root.parent.resolve() != Path(root).resolve() or storage.read_only != read_only:
+        raise RuntimeError("Embedding migration requires its exact admitted storage owner")
     if not storage.catalog_path.exists():
         raise RuntimeError("Memory generation storage is absent; run pal setup --upgrade with Pal stopped")
     return storage
 
 
-def inspect_offline(root, name=None):
+def inspect_offline(root, name=None, *, storage=None):
     if name not in (None, "sqlite_vec_l3"):
         raise ValueError("Offline inspection supports sqlite_vec_l3; other providers require the resident owner")
     _config_text(root)
-    storage = _storage(root, read_only=True)
+    storage = _storage(root, read_only=True, selected=storage)
+    journal = _journal(root, storage, recover=False)
+    state = journal.state if journal is not None else _read_journal(root)
     repo = storage.open(read_only=True)
     try:
         return {"status": "ok", "activation": "on_start", "state": {
             "provider_id": "sqlite_vec_l3", "mounted": False, "source": "offline_storage",
             "generation_id": repo.generation_id, "embedding_identity": _identity(RuntimeConfig.load(root)),
-            "inventory": repo.inventory(), "migration": _public_state(_read_journal(root))}}
+            "inventory": repo.inventory(), "migration": _public_state(state)}}
     finally:
         repo.close()
 
@@ -125,6 +129,11 @@ def _public_state(state):
 def _save(root, state):
     atomic_json(journal_path(root), state)
     atomic_json(Path(root) / "memory" / "embedding-migrations" / (state["run_id"] + ".json"), state)
+
+
+def _journal(root, storage, *, recover=True):
+    owner = storage.catalogue_initializer
+    return owner.embedding_journal.session(root, recover=recover) if owner is not None else None
 
 
 def _render_config(before, patch):
@@ -154,14 +163,20 @@ def _write_config(root, patch):
         Path(temporary).unlink(missing_ok=True)
 
 
-def run_embedding_command(root, args):
+def run_embedding_command(root, args, *, storage=None):
     command = args.embedding_command
     if command in {"migrate", "resume"}:
         batch_size = args.batch_size
         if type(batch_size) is not int or not 1 <= batch_size <= 10000:
             raise ValueError("batch-size must be between 1 and 10000")
     if command == "status":
-        return {"status": "ok", "activation": "on_start", "state": _public_state(_read_journal(root))}
+        journal = _journal(root, storage, recover=False) if storage is not None else None
+        state = journal.state if journal is not None else _read_journal(root)
+        return {"status": "ok", "activation": "on_start", "state": _public_state(state)}
+    if command == "migrate":
+        storage = _storage(root, selected=storage)
+        if storage.catalogue_initializer is not None:
+            return _run_native(root, storage, batch_size, patch_file=args.patch_file)
     if command in {"plan", "migrate"}:
         raw = json.loads(args.patch_file.read_text())
         patch = EmbeddingPatch.model_validate(raw, strict=True).model_dump(exclude_unset=True)
@@ -176,20 +191,28 @@ def run_embedding_command(root, args):
                 "reembedding_required": source_identity != target_identity,
                 "dimension_alone_establishes_compatibility": False,
                 "strategy": "rebuild unpublished generation, verify, then publish and update configuration"}}
-        state = _start(root, patch, before, target_identity)
+        state = _start(root, patch, before, target_identity, storage=storage)
     else:
+        storage = _storage(root, selected=storage)
+        if storage.catalogue_initializer is not None:
+            return _run_native(root, storage, batch_size)
         state = _read_journal(root)
         if not state:
             raise ValueError("No embedding migration to resume")
-    return _run(root, state, batch_size)
+    return _run(root, state, batch_size, storage=storage)
 
 
-def _start(root, patch, before, target_identity, *, remote_only=False):
+def _start(root, patch, before, target_identity, *, remote_only=False, storage=None):
+    storage = _storage(root, selected=storage)
+    if storage.catalogue_initializer is not None:
+        raise RuntimeError("Native storage cannot enter the portable embedding declaration")
     require_completed_migration(root)
+    before_digest = _digest(before)
+    target_digest = _digest(_render_config(before, patch) if patch else before)
     state = {"run_id": uuid4().hex, "stage": "creating", "patch": patch,
-             "source_generation": _storage(root).current(), "candidate_generation": None,
-             "target_identity": target_identity, "config_before_digest": _digest(before),
-             "config_target_digest": _digest(_render_config(before, patch) if patch else before),
+             "source_generation": storage.current(), "candidate_generation": None,
+             "target_identity": target_identity, "config_before_digest": before_digest,
+             "config_target_digest": target_digest,
              "refreshed": 0, "remote_only": remote_only}
     backup = Path(root) / "memory" / "embedding-migrations" / (state["run_id"] + ".config-before.toml")
     backup.parent.mkdir(parents=True, exist_ok=True)
@@ -215,10 +238,12 @@ def _has_unidentified_embeddings(connection):
 def upgrade_legacy_embeddings(storage: MemoryStorage, legacy_path: Path, *, remote_only: bool = False):
     """Under the offline runtime lease, rebuild legacy indexes with the configured model."""
     root = storage.root.parent
+    if storage.catalogue_initializer is not None:
+        return _run_native(root, storage, 4, legacy_path=legacy_path, remote_only=remote_only)
     state = _read_journal(root)
     if state and state["stage"] != "completed":
         if state["patch"]:
-            require_completed_migration(root)
+            raise RuntimeError("Embedding migration is incomplete; keep Pal stopped and run pal memory embedding resume")
     else:
         generation = storage.current()
         with closing(sqlite3.connect(storage.path(generation).as_uri() + "?mode=ro", uri=True)) as connection:
@@ -234,21 +259,53 @@ def upgrade_legacy_embeddings(storage: MemoryStorage, legacy_path: Path, *, remo
         config = RuntimeConfig.load(root)
         if remote_only and not config.embedding_ollama_remote_base_urls:
             raise ValueError("Remote-only embedding requires a configured remote Ollama endpoint")
-        state = _start(root, {}, before, _identity(config), remote_only=remote_only)
+        state = _start(root, {}, before, _identity(config), remote_only=remote_only, storage=storage)
     if remote_only and not state.get("remote_only"):
         state["remote_only"] = True
         _save(root, state)
     print("  Rebuilding legacy memory embeddings with the configured model...", flush=True)
     # Legacy search texts can be long. Small batches fit the configured request
     # timeout better and checkpoint progress more often during an offline upgrade.
-    return _run(root, state, batch_size=4)
+    return _run(root, state, batch_size=4, storage=storage)
 
 
-def _run(root, state, batch_size):
+def _run_native(root, storage, batch_size, *, patch_file=None, legacy_path=None, remote_only=False):
+    from pal.plugins.l3.embedding_migration_facet import EmbeddingIndexFacet
+
+    owner = storage.catalogue_initializer
+    if owner is None:
+        raise RuntimeError("Native embedding migration requires its admitted owner")
+    facet = EmbeddingIndexFacet(storage, build_ollama_embedding_provider_from_config)
+    try:
+        if patch_file is not None:
+            receipt = owner.embedding_resume.migrate(root, patch_file, batch_size, facet)
+        elif legacy_path is not None:
+            receipt = owner.embedding_resume.upgrade(root, legacy_path, remote_only, facet)
+        else:
+            receipt = owner.embedding_resume.run(root, batch_size, facet)
+    finally:
+        facet.close()
+    if receipt is None:
+        return None
+    state = _public_state(receipt.record)
+    if receipt.stage:
+        return {"status": "error", "activation": "not_completed", "state": state,
+                "native_receipt": {"stage": receipt.stage, "code": receipt.native_code, "system": receipt.system,
+                                   "sqlite": receipt.sqlite, "cleanup": receipt.cleanup, "journal_extent": receipt.journal_extent,
+                                   "recovered_guard": receipt.recovered_guard, "recovered_marker": receipt.recovered_marker,
+                                   "snapshot": receipt.snapshot, "reservation": receipt.reservation, "seal": receipt.seal,
+                                   "publication": receipt.publication, "configuration": receipt.configuration, "declaration": receipt.declaration},
+                "recovery": "Keep Pal stopped and run pal memory embedding resume; source data and configuration backup are retained"}
+    return {"status": "ok", "activation": "on_start", "state": state}
+
+
+def _run(root, state, batch_size, *, storage=None):
+    if storage is not None and storage.catalogue_initializer is not None:
+        raise RuntimeError("Native storage cannot enter the portable embedding migration")
     if state["stage"] == "completed":
         return {"status": "ok", "activation": "on_start", "state": _public_state(state)}
     try:
-        _resume(root, state, batch_size)
+        _resume(root, state, batch_size, storage=storage)
     except Exception as exc:
         state["error"] = str(exc)
         _save(root, state)
@@ -276,8 +333,10 @@ def _pin_ollama_model(root, state, embedder):
         provider.expected_model_digest = digest
 
 
-def _resume(root, state, batch_size):
-    storage = _storage(root)
+def _resume(root, state, batch_size, *, storage=None):
+    storage = _storage(root, selected=storage)
+    if storage.catalogue_initializer is not None:
+        raise RuntimeError("Native storage cannot enter the portable embedding migration")
     storage.recover_abandoned_fence()
     source = state["source_generation"]
     candidate = state["candidate_generation"]
@@ -286,7 +345,8 @@ def _resume(root, state, batch_size):
     config_digest = _digest(_config_text(root))
     if config_digest not in {state["config_before_digest"], state["config_target_digest"]}:
         raise RuntimeError("Runtime configuration changed since planning; reconcile before resuming")
-    if not candidate:
+    created = not candidate
+    if created:
         old = storage.open(read_only=True)
         try:
             repo = storage.candidate(old)
@@ -294,10 +354,11 @@ def _resume(root, state, batch_size):
             old.close()
         candidate = state["candidate_generation"] = repo.generation_id
         state["stage"] = "preparing_indexes"
-        _save(root, state)
     else:
         repo = storage.open(candidate)
     try:
+        if created:
+            _save(root, state)
         if storage.current() != candidate:
             from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
             from pal.memory.service import MemoryService
@@ -335,7 +396,8 @@ def _resume(root, state, batch_size):
         _save(root, state)
         if state["patch"]:
             _write_config(root, state["patch"])
-        state.update(stage="completed", config_after_digest=_digest(_config_text(root)), error="")
+        after_digest = _digest(_config_text(root))
+        state.update(stage="completed", config_after_digest=after_digest, error="")
         _save(root, state)
     finally:
         repo.close()

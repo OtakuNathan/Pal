@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from pal.bunshin.web_broker import web_result_from_payload, web_result_to_payload
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.shared import IntrospectionCall
 from pal.shared.tool_protocol import new_tool_call

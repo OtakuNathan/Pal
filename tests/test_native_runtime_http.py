@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import os
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 
 import pytest
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 from pal.shared import EndpointConfig, EventKind
 from pal.wizard import WizardService
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -142,7 +143,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     thread.start()
     monkeypatch.setenv("PAL_NATIVE_HTTP_PILOT", "1")
     if default_profile:
-        from pal.core.native_profile import _PILOTS
+        from tests.legacy_host.native_profile import _PILOTS
         for variable in _PILOTS.values():
             monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PAL_TEST_LOCAL_NATIVE_KEY", "local-test-only")
@@ -165,8 +166,16 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
                     input_modalities_blob=["text"], output_modalities_blob=["text"],
                     priority=0, enabled=True, capabilities_blob={})
         RuntimeSettingRepository().set_active_llm_endpoint_id(f"{default_provider}-local")
+        startup = None
+        if not default_profile:
+            from tests.legacy_host.native_startup import NativeStartupSelection
+            from tests.legacy_host.native_profile import select_native_profile
+            root = provisioned.registration.runtime.runtime_root
+            profile = select_native_profile(native_module, root, os.environ)
+            assert profile.mode == "pilot"
+            startup = NativeStartupSelection.bind(root, native_module, profile)
         handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
-                                 database=provisioned.database, native_core=True)
+                                 database=provisioned.database, native_core=True, _native_startup=startup)
         if default_profile:
             assert handle.native_profile.mode == "default" and handle.native_profile.persistence
         from pal.memory.history_owner import NativeHistoryOwner
@@ -309,7 +318,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
             assert recovered["modules"]["memory"]["payload"]["l1_turns"]
             # Current Python resident can restore and durably rebase the
             # exact native file format without invoking the native extension.
-            from pal.runtime_app import build_runtime_app
+            from tests.legacy_runtime_app import build_runtime_app
             from pal.memory.persistence.mapped_journal import MappedJournalStore
             rollback = build_runtime_app(tmp_path / "runtime", native_core=False)
             try:
@@ -354,10 +363,21 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
 
 @pytest.mark.parametrize("provider,expected_native", [("test", True), ("openai", True), ("deepseek", False)])
 def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
-    # This deliberately unsupported DeepSeek Completion fixture is the
-    # earlier-image differential oracle, not a production fallback.
-    if not expected_native and getattr(native_module, "MODEL_API_KEY_ACCESS_ENABLED", False):
+    # An earlier image missing required model access cannot be admitted
+    # as the default Native composition. The old portable differential
+    # branch belongs to an explicitly selected pilot, not a default
+    # resident silently switching implementation.
+    if not expected_native:
+        from tests.legacy_host.native_startup import NativeStartupSelection
+        from tests.legacy_host.native_profile import _PILOTS
+        for variable in _PILOTS.values():
+            monkeypatch.delenv(variable, raising=False)
         monkeypatch.setattr(native_module, "MODEL_API_KEY_ACCESS_ENABLED", 0)
+        root = tmp_path / "unadmitted"
+        with pytest.raises(RuntimeError, match="requires the complete model service declaration"):
+            NativeStartupSelection.select(root)
+        assert not root.exists()
+        return
     if provider == "openai" and not getattr(native_module, "MODEL_AUTOMATIC_CACHE_ENABLED", False):
         pytest.skip("automatic cache image required")
     from pal.llm.native_model_service import NativeModelHost
@@ -366,7 +386,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     from pal.memory.native_selection import NativeActiveTurn, NativeSelectedTurn
     from pal.memory.native_turn_storage import NativeTurnTable
     from pal.memory.turn_ir import L1TurnState
-    from pal.core.turn_executor import TurnExecutor
+    from tests.legacy_host.turn_executor import TurnExecutor
     from pal.memory.history_root import HistoryRoot
     from pal.memory.native_submission import NativeSubmissionMessages
     from pal.memory import prompt_context
@@ -376,7 +396,17 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     native_closures, native_replies = [], []
     native_context_plans, portable_context_plans = [], []
     native_prompt_surfaces = []
-    from pal.core.prompt_compiler import PromptCompiler
+    native_l1_surfaces = []
+    from pal.core.native_prompt_layout import NativePromptLayout
+    old_l1_surface = NativePromptLayout.compile_l1_surface
+
+    def compile_l1_surface(layout, fragments, overlays, **kwargs):
+        result = old_l1_surface(layout, fragments, overlays, **kwargs)
+        native_l1_surfaces.append((kwargs.get("project") is not None, result))
+        return result
+
+    monkeypatch.setattr(NativePromptLayout, "compile_l1_surface", compile_l1_surface)
+    from tests.legacy_host.prompt_compiler import PromptCompiler
     original_compile_messages = PromptCompiler._compile_prompt_ir_messages
     def compile_messages(compiler, prompt_ir, **kwargs):
         if kwargs.get("include_context") is False:
@@ -404,6 +434,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     old_native_write = NativeTurnTable.stream_native_response
     old_legacy_write = NativeTurnTable.stream_assistant
     old_remember = NativeModelHost.remember_budget
+    old_finish_catalogue = NativeModelHost.finish_catalogue_generation
+    catalogue_settlements = []
+    generation_terminal_owners = []
     old_preview_read = NativePreviewParts._materialize
     old_preview_update = TurnExecutor._preview_ir_stream_update
     from pal.llm.native_model_service import NativeComplete
@@ -418,8 +451,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     monkeypatch.setattr(NativeModelHost, "take_presentation_poll", presentation_poll)
 
-    def write_native(table, turn_id, message, provisional, timestamp):
-        accepted = old_native_write(table, turn_id, message, provisional, timestamp)
+    def write_native(table, turn_id, message, provisional, timestamp, **kwargs):
+        accepted = old_native_write(table, turn_id, message, provisional, timestamp, **kwargs)
         native_writes.append((accepted, message.native_response_pin, provisional))
         if message.has_certified_native_replay:
             native_replays.append(message.replay.payload)
@@ -427,13 +460,18 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
             native_parts.append(message.parts)
         return accepted
 
-    def write_legacy(table, turn_id, message):
+    def write_legacy(table, turn_id, message, **kwargs):
         legacy_writes.append(message.message_id)
-        return old_legacy_write(table, turn_id, message)
+        return old_legacy_write(table, turn_id, message, **kwargs)
 
     def remember(host, endpoint, scope, boundary, request, response, *args, **kwargs):
         budget_writes.append(response.native_response_pin)
         return old_remember(host, endpoint, scope, boundary, request, response, *args, **kwargs)
+
+    def finish_catalogue(host, first, intent, **kwargs):
+        receipt = old_finish_catalogue(host, first, intent, **kwargs)
+        catalogue_settlements.append((first.message.native_response_pin, receipt))
+        return receipt
 
     def read_preview(parts):
         preview_reads.append(parts.receipt.sequence)
@@ -449,6 +487,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     monkeypatch.setattr(NativeTurnTable, "stream_native_response", write_native)
     monkeypatch.setattr(NativeTurnTable, "stream_assistant", write_legacy)
     monkeypatch.setattr(NativeModelHost, "remember_budget", remember)
+    monkeypatch.setattr(NativeModelHost, "finish_catalogue_generation", finish_catalogue)
     monkeypatch.setattr(NativePreviewParts, "_materialize", read_preview)
     monkeypatch.setattr(TurnExecutor, "_preview_ir_stream_update", preview_update)
     old_prepare = HistoryRoot.prepare_submission
@@ -597,6 +636,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     old_right = NativeRightMessages._materialize
     old_budget_value = NativeModelHost._budget_value
     old_request_value = NativeModelHost._request
+    old_catalogue_prepare = NativeModelHost.prepare_catalogue_request
+    old_catalogue_receipt = NativeModelHost.catalogue_budget_receipt
+    catalogue_preparations, catalogue_budget_receipts, deferred_budget_values = [], [], []
 
     def read_right(view):
         import traceback
@@ -606,7 +648,22 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     def budget_value(host, endpoint, scope, boundary, request, *args, **kwargs):
         value = old_budget_value(host, endpoint, scope, boundary, request, *args, **kwargs)
         right_budgets.append((request, value))
+        if kwargs.get("defer_policy"):
+            deferred_budget_values.append((request, value))
+
         return value
+
+    def catalogue_prepare(host, endpoint, digest, generation, scope, boundary, request, *args, **kwargs):
+        if isinstance(request.messages, NativeProjectedMessages) and request.native_history_projection.batches:
+            selected_requests.append(request.messages)
+        decision, guard, raw = old_catalogue_prepare(host, endpoint, digest, generation, scope, boundary, request, *args, **kwargs)
+        catalogue_preparations.append((request, decision, guard, raw))
+        return decision, guard, raw
+
+    def catalogue_receipt(host, endpoint, scope, boundary, request, value, **kwargs):
+        receipt = old_catalogue_receipt(host, endpoint, scope, boundary, request, value, **kwargs)
+        catalogue_budget_receipts.append((request, value, receipt))
+        return receipt
 
     def request_value(host, endpoint, request, timeout_ms):
         value = old_request_value(host, endpoint, request, timeout_ms)
@@ -615,6 +672,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     monkeypatch.setattr(NativeRightMessages, "_materialize", read_right)
     monkeypatch.setattr(NativeModelHost, "_budget_value", budget_value)
+    monkeypatch.setattr(NativeModelHost, "prepare_catalogue_request", catalogue_prepare)
+    monkeypatch.setattr(NativeModelHost, "catalogue_budget_receipt", catalogue_receipt)
     monkeypatch.setattr(NativeModelHost, "_request", request_value)
     monkeypatch.setattr(NativeModelHost, "measure_budget", measure)
     monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
@@ -631,6 +690,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     def generate(host, endpoint, request, response_id, **kwargs):
         native_calls.append((kwargs.get("poll"), kwargs.get("left")))
+        generation_terminal_owners.append(host.owns_generation_terminal)
         if host.retains_generate_input:
             seed = kwargs["generation_input"]
             assert seed.source() is request and seed.endpoint == endpoint
@@ -703,7 +763,16 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if getattr(native_module, "HISTORY_RESPONSE_PIN_ENABLED", False):
             assert len(native_writes) == 2 and all(ok and pin is not None and not provisional for ok, pin, provisional in native_writes)
             assert not legacy_writes
-            assert budget_writes == [pin for _, pin, _ in native_writes]
+            if any(generation_terminal_owners):
+                from pal.llm.native_model_service import BudgetCode, NativeGenerationSettled
+                assert all(generation_terminal_owners)
+                assert not budget_writes, "native terminal owns usage; do not publish it again through Python"
+                assert [pin for pin, _ in catalogue_settlements] == [pin for _, pin, _ in native_writes]
+                assert all(isinstance(receipt, NativeGenerationSettled) and receipt.accepted
+                           and receipt.usage.code is BudgetCode.OK and receipt.usage.published
+                           for _, receipt in catalogue_settlements)
+            else:
+                assert budget_writes == [pin for _, pin, _ in native_writes]
             assert len(preview_updates) == 4 and not preview_reads
             if getattr(native_module, "MODEL_PRESENTATION_POLL_ENABLED", False):
                 from pal.llm.native_model_invocation import materialize_presentation
@@ -771,7 +840,22 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                            for request, value in right_budgets)
             if hasattr(native_module, "compile_retained_request_policy"):
                 retained = [(request, value[5]) for request, value in right_budgets if request.policy.native_policy_pin is not None]
-                assert retained
+                if catalogue_preparations:
+                    from pal.llm.native_model_service import RequestPolicyCode
+                    assert deferred_budget_values and catalogue_budget_receipts
+                    assert not retained, "the native catalogue owns policy compilation and the retained generation input"
+                    for request, value in deferred_budget_values:
+                        envelope = value[5]
+                        assert isinstance(envelope, tuple) and len(envelope) == 8
+                        assert envelope[2] is None
+                        assert envelope[3:] == (request.policy.temperature, request.policy.tool_choice,
+                                               request.model_hint, request.logical_scope_id, request.request_instructions)
+                    for authored, decision, guard, raw in catalogue_preparations:
+                        assert decision[0] == RequestPolicyCode.OK and guard is not None and raw is not None
+                        assert any(prepared.messages is authored.messages and prepared_raw is raw
+                                   for prepared, prepared_raw, _ in catalogue_budget_receipts)
+                else:
+                    assert retained
                 for request, envelope in retained:
                     assert isinstance(envelope, tuple)
                     if getattr(native_module, "MODEL_BUDGET_SURFACE_ENABLED", False) and pinned_tools:
@@ -810,7 +894,12 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                 for request, layout in retained_sends:
                     right = request.messages.right
                     assert layout.active is right.batch.handle
-                    assert any(source is request for source, _ in right_budgets)
+                    if catalogue_preparations:
+                        assert any(source is request and receipt.generation_input is not None
+                                   and receipt.generation_input.source() is request
+                                   for source, _, receipt in catalogue_budget_receipts)
+                    else:
+                        assert any(source is request for source, _ in right_budgets)
             else:
                 assert len(right_sends) == 2 and all(len(value) == (5 if pinned_tools else 4) for _, value in right_sends)
                 if pinned_tools:
@@ -834,7 +923,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
             assert len(native_context_plans) >= 2 and not portable_context_plans
             if getattr(native_module, "PROMPT_SURFACE_ENABLED", False):
-                assert len(native_prompt_surfaces) >= 2
+                assert len(native_l1_surfaces) >= 2
+                assert not native_prompt_surfaces, "native L1 assembly must not rebuild Python PromptIR"
+                assert native_l1_surfaces[0][0] and native_l1_surfaces[0][1].preamble
+                assert any(not cold and not surface.preamble for cold, surface in native_l1_surfaces[1:])
         if getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
             assert len(native_closures) == 2 and all(kind is L1CloseKind.SETTLE for _, kind in native_closures)
             assert native_replies  # delivered output was recorded without reconstructing L1
@@ -892,13 +984,13 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
     boundary_calls = []
     if native_route == "direct":
         monkeypatch.setattr(OpenAICompletionCodec, "encode", forbidden)
-        original_message = native_model_service.message_to_payload
+        original_message = native_model_service.semantic_message_to_payload
         def no_settled_json(message):
             if message.prompt_region == PromptRegionIR.SETTLED_HISTORY:
                 raise AssertionError("native settled history was serialized through Python")
             return original_message(message)
-        monkeypatch.setattr(native_model_service, "message_to_payload", no_settled_json)
-        monkeypatch.setattr(native_model_invocation, "message_to_payload", no_settled_json)
+        monkeypatch.setattr(native_model_service, "semantic_message_to_payload", no_settled_json)
+        monkeypatch.setattr(native_model_invocation, "semantic_message_to_payload", no_settled_json)
         from dataclasses import replace
         from pal.llm import runtime as runtime_module
         from pal.llm.context_budget import UsageBoundary, message_fingerprint
@@ -1027,8 +1119,8 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         pytest.skip("native tool result publication required")
     native_batch_pins = bool(getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False))
     from pal.llm.ir import LLMMessageIR, NativeTerminalParts, NativeToolCallSequence
-    from pal.core.native_effect_values import ReceiptKind
-    import pal.core.native_bridge as native_bridge
+    from tests.legacy_host.native_effect_values import ReceiptKind
+    import tests.legacy_host.native_bridge as native_bridge
     pinned_output = bool(getattr(native_module, "NATIVE_ACCEPTED_OUTPUT_ENABLED", False))
     native_finalization = bool(getattr(native_module, "TURN_FINALIZATION_OWNER_ENABLED", False))
     if stagnation and not native_finalization:
@@ -1036,7 +1128,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     native_position = bool(getattr(native_module, "TURN_POSITION_OWNER_ENABLED", False))
     native_rounds = []
     if native_position:
-        from pal.core.turn_executor import TurnExecutor
+        from tests.legacy_host.turn_executor import TurnExecutor
         original_prepare = TurnExecutor.prepare_llm_round
         original_invoke = TurnExecutor.invoke_tool_effect
 
@@ -1078,7 +1170,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         if hasattr(native_module, "read_response_tool_value"):
             monkeypatch.setattr(NativeIRPin, "read_response_tool_call", no_early_read)
         # Exercise finalization on the answer following the published tool batch.
-        from pal.core.turn_executor import TurnExecutor
+        from tests.legacy_host.turn_executor import TurnExecutor
         finalize = TurnExecutor._finalize_accepted_contribution
         async def final_round(executor, continuation, outcome):
             if continuation.tool_observations:
@@ -1090,7 +1182,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         monkeypatch.setattr(TurnExecutor, "_finalize_accepted_contribution", final_round)
     diagnostic_captures = []
     if getattr(native_module, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", False):
-        from pal.core.turn_executor import TurnExecutor
+        from tests.legacy_host.turn_executor import TurnExecutor
         from pal.memory.history_root import HistoryRoot
         from pal.memory.native_submission import NativeDiagnosticRight
         original_diagnostic = TurnExecutor._llm_failure_context
@@ -1158,9 +1250,9 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     monkeypatch.setattr(MemoryService, "append_l1_tool_result", forbidden)
     digest_observed = []
     if getattr(native_module, "TURN_STAGNATION_AUTHORED_ENABLED", False):
-        from pal.core.tool_stagnation import NativeToolStagnationGuard
+        from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard
         if getattr(native_module, "TURN_STAGNATION_ACCEPTED_ENABLED", False):
-            from pal.core.tool_stagnation import canonical_tool_signature_hash, canonical_result_fingerprint, ToolExecutionRecord
+            from tests.legacy_host.tool_stagnation import canonical_tool_signature_hash, canonical_result_fingerprint, ToolExecutionRecord
             from pal.core.runtime_config import RuntimeConfig
             from dataclasses import replace
             accepted = NativeToolStagnationGuard.observe_accepted
@@ -1170,7 +1262,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
                 name, args = pin.read_tool_value(part, call_id)
                 parity = NativeToolStagnationGuard(native_module, replace(RuntimeConfig.defaults(), stagnation_repeat_threshold=2))
                 accepted(parity, turn, pin, part, call_id, payload)
-                from pal.core.tool_stagnation import NativeStagnationDigestError, StagnationDigestCode
+                from tests.legacy_host.tool_stagnation import NativeStagnationDigestError, StagnationDigestCode
                 with pytest.raises(NativeStagnationDigestError) as refused:
                     accepted(parity, turn, pin, part, "not-admitted", payload)
                 assert refused.value.code == StagnationDigestCode.INVALID_LOCATOR
@@ -1181,15 +1273,15 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
                 return accepted(guard, turn, pin, part, call_id, payload)
             monkeypatch.setattr(NativeToolStagnationGuard, "observe_accepted", observe_pin)
             monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", forbidden)
-            monkeypatch.setattr("pal.core.turn_executor.authored_tool_signature", forbidden)
+            monkeypatch.setattr("tests.legacy_host.turn_executor.authored_tool_signature", forbidden)
         else:
             authored = NativeToolStagnationGuard.observe_authored
             def observe(guard, turn, signature, payload):
                 digest_observed.append(turn)
                 return authored(guard, turn, signature, payload)
             monkeypatch.setattr(NativeToolStagnationGuard, "observe_authored", observe)
-        monkeypatch.setattr("pal.core.turn_executor.canonical_tool_signature_hash", forbidden)
-        monkeypatch.setattr("pal.core.turn_executor.canonical_result_fingerprint", forbidden)
+        monkeypatch.setattr("tests.legacy_host.turn_executor.canonical_tool_signature_hash", forbidden)
+        monkeypatch.setattr("tests.legacy_host.turn_executor.canonical_result_fingerprint", forbidden)
     wire = []
     test_native_http_through_runtime(native_module, tmp_path, monkeypatch, "payload",
         True, True, True, True, True, True, True, True, True, True,
@@ -1280,7 +1372,7 @@ def test_default_native_tool_context_batch_keeps_user_authority(native_module, t
 
 @pytest.mark.parametrize("input_path", ["registered", "mixed", "multipart", "cold"])
 def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_module, tmp_path, monkeypatch, input_path):
-    import pal.core.native_effects as effects
+    import tests.legacy_host.native_effects as effects
     from pal.memory.persistence.journal import ResidentJournalStore
     from pal.shared import EventKind
 
@@ -1295,7 +1387,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
             pytest.fail("Python constructed the native opening turn")
         return portable_begin(service, turn_id, **kwargs)
     monkeypatch.setattr(MemoryService, "begin_l1_turn", guard_opening)
-    from pal.core.native_event_owner import NativeEventOwner
+    from tests.legacy_host.native_event_owner import NativeEventOwner
     from pal.shared import ChannelEnvelope
     registered = []
     register = NativeEventOwner.register_event
@@ -1359,7 +1451,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
                 monkeypatch.setattr(effects._RegisteredUserRoute, "read_message",
                     lambda *_: pytest.fail("materialized the registered opening or prefix in Python"))
     if input_path == "mixed":
-        from pal.core.native_bridge import NativeResidentBridge
+        from tests.legacy_host.native_bridge import NativeResidentBridge
         pin = NativeResidentBridge.pin_user_body
         def mixed(bridge, envelope):
             return None if envelope.event.payload.text == "second interjection" else pin(bridge, envelope)

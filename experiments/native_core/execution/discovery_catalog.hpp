@@ -1,6 +1,7 @@
 #pragma once
 #include "catalog_presentation.hpp"
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <cstdint>
 #include <string>
@@ -21,6 +22,7 @@ struct CatalogManifest {
     std::vector<CatalogRow> rows;
     std::string domains;
     std::optional<CatalogPresentationManifest> presentation{};
+    std::map<std::string, std::string> domain_aliases{};
 };
 struct CatalogBuild {
     CatalogCode code;
@@ -34,6 +36,10 @@ struct CatalogSelection {
     CatalogCode code;
     std::vector<std::string> selected, domains;
     std::string exact_alias;
+};
+struct CatalogFacets {
+    CatalogCode code;
+    std::map<std::string, std::size_t> namespaces{}, modules{}, families{};
 };
 struct CatalogPayload {
     CatalogCode code;
@@ -60,6 +66,7 @@ class DiscoveryCatalog {
     std::vector<CatalogRow> rows_;
     std::string domains_json_;
     std::vector<std::string> domains_;
+    std::map<std::string, std::string> domain_aliases_;
     std::optional<CatalogPresentation> presentation_;
     CatalogCode code_ = CatalogCode::invalid_manifest;
     static bool bound(std::string const& filter, std::string const& value) noexcept {
@@ -105,12 +112,37 @@ class DiscoveryCatalog {
             presentation_.emplace(std::move(compiled));
         }
         domains_.erase(std::unique(domains_.begin(), domains_.end()), domains_.end());
+        for (auto const& [key, owner] : manifest.domain_aliases)
+            if (key.empty() || std::binary_search(domains_.begin(), domains_.end(), key) ||
+                !std::binary_search(domains_.begin(), domains_.end(), owner))
+                return;
+        domain_aliases_ = std::move(manifest.domain_aliases);
         rows_ = std::move(manifest.rows);
         domains_json_ = std::move(manifest.domains);
         code_ = CatalogCode::ok;
     }
     CatalogBuild build_receipt() const noexcept {
         return {code_, generation_};
+    }
+    [[nodiscard]] std::string search_owner(std::string domain) const {
+        if (std::binary_search(domains_.begin(), domains_.end(), domain))
+            return domain;
+        std::string key;
+        bool separator = false;
+        for (char c : domain) {
+            if (c == '_' || c == '-' || c == ' ' || (c >= '\t' && c <= '\r')) {
+                separator = !key.empty();
+                continue;
+            }
+            if (separator)
+                key += ' ';
+            key += c;
+            separator = false;
+        }
+        if (key.empty())
+            return domain;
+        auto owner = domain_aliases_.find(key);
+        return owner == domain_aliases_.end() ? key : owner->second;
     }
     CatalogSelection select(CatalogQuery query) const {
         if (code_ != CatalogCode::ok)
@@ -128,6 +160,28 @@ class DiscoveryCatalog {
                 std::includes(row.tags.begin(), row.tags.end(), query.tags.begin(),
                               query.tags.end()))
                 result.selected.push_back(row.alias);
+        }
+        return result;
+    }
+    [[nodiscard]] CatalogFacets facets(std::vector<std::string> aliases) const {
+        if (code_ != CatalogCode::ok)
+            return {code_};
+        std::sort(aliases.begin(), aliases.end());
+        aliases.erase(std::unique(aliases.begin(), aliases.end()), aliases.end());
+        CatalogFacets result{code_};
+        auto row = rows_.begin();
+        for (auto const& alias : aliases) {
+            row = std::lower_bound(row, rows_.end(), alias, [](auto const& item, auto const& name) {
+                return item.alias < name;
+            });
+            if (row == rows_.end() || row->alias != alias)
+                return {CatalogCode::missing};
+            if (!row->name_space.empty())
+                ++result.namespaces[row->name_space];
+            if (!row->module.empty())
+                ++result.modules[row->module];
+            if (!row->family.empty())
+                ++result.families[row->family];
         }
         return result;
     }

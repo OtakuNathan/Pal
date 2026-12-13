@@ -244,7 +244,7 @@ def test_typed_budget_surface_omits_local_metadata_and_preserves_suffix(native_m
         binding = host._require()
         assert binding.measure_budget(raw) == binding.measure_budget(typed)
         with monkeypatch.context() as guard:
-            guard.setattr(native_model_service, "request_envelope", lambda *_a, **_k: pytest.fail("typed budget rebuilt full envelope"))
+            guard.setattr(native_model_service, "semantic_request_envelope", lambda *_a, **_k: pytest.fail("typed budget rebuilt full envelope"))
             assert host.measure_budget("endpoint", "scope", "", req).estimate > 0
             empty = replace(req, messages=())
             no_suffix = host._budget_value("endpoint", "scope", "", empty, typed_surface=True)
@@ -260,8 +260,12 @@ def test_typed_budget_surface_omits_local_metadata_and_preserves_suffix(native_m
             assert error.value.code is code
         with pytest.raises(TypeError):
             binding.measure_budget((*typed[:5], (*envelope[:2], object(), *envelope[3:]), *typed[6:]))
-        extension = replace(req, metadata={"unknown_extension": "retained legacy"})
-        assert len(host._budget_value("endpoint", "scope", "", extension, typed_surface=True)[5]) == 3
+        extension = replace(req, metadata={"unknown_extension": {"owner_diagnostic": "local only"}})
+        extended = host._budget_value("endpoint", "scope", "", extension, typed_surface=True)
+        assert extended[5] == typed[5]
+        extension_raw = host._budget_value("endpoint", "scope", "", extension, typed_surface=False)
+        assert json.loads(extension_raw[5][0])["metadata"] == {}
+        assert binding.measure_budget(extended) == binding.measure_budget(typed)
         inline_tool = replace(req, tools=(ToolDefinitionIR("test", "description", {"type": "object"}),))
         assert len(host._budget_value("endpoint", "scope", "", inline_tool, typed_surface=True)[5]) == 3
     finally:
@@ -586,7 +590,7 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
         if host.owns_compact:
             from pal.llm.ir import TextPartIR
             from pal.llm.native_model_service import (CompactAction, CompactControl, CompactCountStage, NativeBudgetLimits,
-                                                      NativeCompactCount, NativeCountMode, NativeFailure, NativeModelError, SubmissionExtent)
+                                                      NativeCompactCount, NativeCountMode, NativeModelError)
             def seed_for(text, watermark=0, standard=30):
                 last = replace(req.messages[-1], parts=(TextPartIR(text),))
                 source = replace(req, messages=(*req.messages[:-1], last))
@@ -656,11 +660,18 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
             assert isinstance(raw_abandoned, NativeStreamReceipt)
             with pytest.raises(NativeModelError):
                 open_count(first, CompactCountStage.SOURCE, source, seed)
-            assert host.finish_compact(abandoned, False) is False
+            # A live carrier is never retired implicitly: the owner refuses
+            # the settlement until that exact stream has joined.
+            with pytest.raises(RuntimeError, match="could not settle the failed attempt"):
+                host.finish_compact(abandoned, False)
             second = host.begin_compact(seed, pending=True, tail=False)
             assert first != abandoned != second
-            stale = await joined(raw_abandoned)
-            assert isinstance(stale, NativeFailure) and stale.extent is SubmissionExtent.SUBMITTED
+            # The refusal retired nothing: the abandoned carrier still
+            # delivers its own count, and reading it is what joins it.
+            settled = await joined(raw_abandoned)
+            assert isinstance(settled, NativeCompactCount) and settled.input_tokens == 42
+            assert settled.step[0] == CompactAction.PREPARE_PENDING
+            assert host.finish_compact(abandoned, False) is False
             value = await joined(raw_first)
             assert isinstance(value, NativeCompactCount) and value.input_tokens == 42
             assert value.step[0] == CompactAction.PREPARE_PENDING
@@ -727,9 +738,12 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                 assert (await joined(open_count(attempt, CompactCountStage.SOURCE, source, seed))).step[0] == CompactAction.DESCRIBE
                 assert isinstance(owned(attempt, NativeAuxKind.DESCRIBE_COMPACT, source, seed), NativeCompactionEvidence)
                 opened = owned(attempt, NativeAuxKind.COMPACT, source, seed)
+                with pytest.raises(RuntimeError, match="could not settle the failed attempt"):
+                    host.finish_compact(attempt, False)
+                # Closing the unread submission carrier joins it; only then
+                # does the failed attempt settle.
+                assert _Stream(host, opened.stream_id, opened.poll_fd).close().is_detached
                 assert host.finish_compact(attempt, False) is False
-                vanished = await joined(opened)
-                assert isinstance(vanished, NativeFailure) and vanished.extent is SubmissionExtent.SUBMITTED
 
             if host.owns_compact_replay:
                 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
@@ -1082,7 +1096,11 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
                 assert seen[before + 1:] == [("/v1/responses", expected_wire)]
             assert not right.materialized
 
-        bad = replace(req, messages=(replace(req.messages[-1], metadata={"unknown_policy": True}),))
+        annotated = replace(req, messages=(replace(req.messages[-1], metadata={"new_owner_field": True}),))
+        before = len(seen)
+        await count(annotated, plan(annotated))
+        assert len(seen) == before + 1 and "new_owner_field" not in json.dumps(seen[-1][1])
+        bad = replace(req, messages=(replace(req.messages[-1], metadata={"preserve_replay_for_output_recovery": True}),))
         before = len(seen)
         with pytest.raises(NativeModelError) as rejected:
             await count(bad, plan(bad))

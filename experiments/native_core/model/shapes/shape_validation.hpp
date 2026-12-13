@@ -49,13 +49,10 @@ inline bool replay_identity(ir::Replay const& replay, EndpointConfig const& conf
     // the converter's structural and ordered semantic replay validation.
     return replay_binding(config, replay.shape.value, replay.endpoint_id, replay.model_id);
 }
-inline bool effort_binding(EndpointConfig const& config, ir::Json const& marker) {
-    if (!marker.is_object() || !marker.contains("wire_shape") ||
-        marker.at("wire_shape") != config.shape.value || !marker.contains("model_id") ||
-        marker.at("model_id") != config.model_id || !marker.contains("endpoint_id") ||
-        !marker.at("endpoint_id").is_string())
+inline bool effort_binding(EndpointConfig const& config, ir::EffortUpdate const& marker) {
+    if (marker.wire_shape != config.shape.value || marker.model_id != config.model_id)
         return false;
-    auto const& endpoint = marker.at("endpoint_id").get_ref<std::string const&>();
+    auto const& endpoint = marker.endpoint_id;
     if (endpoint == config.endpoint_id)
         return true;
     auto aliases = config.model_options.find("replay_aliases");
@@ -113,24 +110,12 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config,
             (m.instruction_scope != ir::Scope::persistent && !scoped))
             return failure(FailureKind::unsupported, Extent::not_submitted,
                            "native converter message feature not yet implemented");
-        // Committed item evidence is local metadata, not wire authority.
-        auto fields = m.metadata.size();
-        // Provider-reported terminal diagnostics are opaque satellites; they
-        // never participate in request encoding or tool authorization.
-        if (m.metadata.contains("provider_response_metadata")) {
-            if (m.role != ir::Role::assistant ||
-                !m.metadata.read_field("provider_response_metadata", false,
-                                       [](ir::Json const& v) { return v.is_object(); }))
-                return invalid_shape_request("invalid provider response metadata");
-            --fields;
-        }
-        if (m.metadata.contains("continuity_part_index") && m.metadata.continuity_start())
-            --fields;
-        if (m.role == ir::Role::assistant && m.metadata.is_true("protocol_tool_inventory_adapted"))
-            --fields;
-        if (m.metadata.contains("preserve_replay_for_output_recovery")) {
-            if (!config.response_hooks ||
-                !m.metadata.is_true("preserve_replay_for_output_recovery") ||
+        if (m.has_invalid_context_identity())
+            return invalid_shape_request("invalid authored context identity");
+        // Only the typed recovery control can change the provider grammar.
+        // Owner annotations are not converter admission criteria.
+        if (m.recovery_replay() != ir::RecoveryReplay::none) {
+            if (!config.response_hooks || m.recovery_replay() != ir::RecoveryReplay::preserve ||
                 m.role != ir::Role::assistant || !m.replay ||
                 !m.read_replay([&](ir::Replay const& replay) {
                     return replay.endpoint_id == config.endpoint_id &&
@@ -140,18 +125,11 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config,
                 m.prompt_region == ir::Region::stable_system ||
                 m.prompt_region == ir::Region::settled_history)
                 return invalid_shape_request("invalid private recovery replay");
-            --fields;
         }
-        if (fields) {
-            auto committed = m.metadata.read_field("committed_items", false,
-                                                   [](ir::Json const& v) { return v.is_array(); });
-            auto effort = m.metadata.read_field("pal_effort_update", false,
-                                                [](ir::Json const& v) { return v.is_object(); });
-            if (fields != 1 || !((m.role == ir::Role::assistant && committed) ||
-                                 (features.effort_updates && m.role == ir::Role::user && effort)))
-                return failure(FailureKind::unsupported, Extent::not_submitted,
-                               "native converter metadata feature not yet implemented");
-        }
+        if (m.has_effort_update() &&
+            (!features.effort_updates || m.role != ir::Role::user || m.malformed_effort_update()))
+            return failure(FailureKind::unsupported, Extent::not_submitted,
+                           "native converter effort update not supported");
         if (m.replay &&
             (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const& replay) {
                 return replay_identity(replay, config);
@@ -162,12 +140,15 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config,
         for (auto const& part : m.parts) {
             if (std::holds_alternative<ir::Text>(part) && m.role != ir::Role::tool)
                 continue;
-            if (vision && m.role == ir::Role::user) {
-                if (auto* image = std::get_if<ir::Image>(&part)) {
-                    if (blank(image->source))
-                        return invalid_shape_request("empty image source");
-                    continue;
-                }
+            if (auto* image = std::get_if<ir::Image>(&part)) {
+                if (m.role != ir::Role::user)
+                    return invalid_shape_request("image input requires a user message");
+                if (!vision)
+                    return failure(FailureKind::unsupported, Extent::not_submitted,
+                                   "selected endpoint does not support image input");
+                if (blank(image->source))
+                    return invalid_shape_request("empty image source");
+                continue;
             }
             if (features.tools && m.role == ir::Role::assistant)
                 if (auto* call = std::get_if<ir::ToolCall>(&part)) {
@@ -204,7 +185,7 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config,
     if (!r.messages || !p.max_output_tokens)
         return invalid_shape_request("invalid prompt");
     if ((!features.tools && !ir::tool_definitions(r.tools).empty()) ||
-        (!features.instructions && !r.request_instructions.empty()) || !r.metadata.empty() ||
+        (!features.instructions && !r.request_instructions.empty()) ||
         (!features.reasoning && p.thinking_level && *p.thinking_level != ir::Thinking::off) ||
         (!features.reasoning && p.thinking_budget_tokens) ||
         (!features.reasoning_context && p.reasoning_context) ||

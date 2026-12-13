@@ -15,18 +15,28 @@ from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 from threading import RLock
-from typing import Any, Mapping
+from typing import Any, cast
 from uuid import uuid4
 
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_state import (
     FileStateCache,
+    SessionFileStateCache,
     UTF8_BOM,
     file_cache_key,
+    file_exists,
+    file_is_file,
     read_utf8_text_exact,
     resolve_file_path,
 )
-from pal.execution.file_tool_contracts import DEFAULT_FILE_READ_LIMIT
+from pal.execution.file_tool_contracts import (
+    DEFAULT_FILE_READ_LIMIT, ERR_FILE_NOT_FOUND as ERR_FILE_NOT_FOUND,
+    ERR_UNSUPPORTED_TEXT_ENCODING as ERR_UNSUPPORTED_TEXT_ENCODING,
+    ERR_INVALID_ARGUMENT as ERR_INVALID_ARGUMENT, FILE_READ_ERROR_MESSAGES as _ERROR_LLMS,
+    file_read_result as _result, validate_read_blocks, prepare_read_input,
+    _positive_int as _positive_int, _used_explicit_ranges as _used_explicit_ranges,
+    _requested_blocks as _requested_blocks,
+)
 from pal.execution.session_state import (
     FileDeliveryManifest,
     FileDeliverySpan,
@@ -37,22 +47,6 @@ from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_reason
 
 
-# Error codes
-ERR_FILE_NOT_FOUND = "FILE_NOT_FOUND"
-ERR_UNSUPPORTED_TEXT_ENCODING = "UNSUPPORTED_TEXT_ENCODING"
-ERR_INVALID_ARGUMENT = "INVALID_ARGUMENT"
-
-_ERROR_LLMS: dict[str, str] = {
-    ERR_FILE_NOT_FOUND: "The specified file does not exist.",
-    ERR_UNSUPPORTED_TEXT_ENCODING: (
-        "The file could not be decoded as UTF-8 text. "
-        "Binary files, images, and PDFs are not supported by read_file. "
-        "Use import_artifact with the local path to attach an image or process a document. "
-        "For a channel-delivered artifact, use inspect_artifact_info to inspect its representations; "
-        "inspect image pixels only when the image is already inline and the active model supports vision."
-    ),
-    ERR_INVALID_ARGUMENT: "offset and limit must be positive integers.",
-}
 
 DEFAULT_LIMIT = DEFAULT_FILE_READ_LIMIT
 FILE_UNCHANGED_STUB = (
@@ -197,32 +191,19 @@ class FileReadTool:
     defer_delivery: bool = False
 
     def invoke(self, args: dict[str, Any]) -> CapabilityResult:
-        file_path = str(args.get("file_path") or args.get("path") or "").strip()
-        blocks_error = self._validate_requested_blocks(args)
-        offset = _positive_int(args.get("offset"), default=1)
-        limit = _positive_int(args.get("limit"), default=DEFAULT_LIMIT)
-        if offset is None or limit is None:
-            msg = _ERROR_LLMS[ERR_INVALID_ARGUMENT]
-            return _result(
-                RuntimeStatus.INVALID,
-                msg,
-                error_code=ERR_INVALID_ARGUMENT,
-                offset=args.get("offset"),
-                limit=args.get("limit"),
-            )
-        if blocks_error is not None:
-            return _result(
-                RuntimeStatus.INVALID,
-                blocks_error,
-                error_code=ERR_INVALID_ARGUMENT,
-            )
+        prepared = _prepare_read(args)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        resolved, offset, limit = prepared
 
-        if not file_path:
-            return _result(RuntimeStatus.INVALID, "file_path is required.", error_code="MISSING_FILE_PATH")
+        from pal.execution.native_logical_state import NativeLogicalState
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
+            self._check_native_visibility()
+            return self.cache.backend.read_file_view(resolved, session=self.cache.context.execution_lifetime_id, offset=offset,
+                blocks=_requested_blocks(args, offset, limit), multi=_used_explicit_ranges(args), defer=bool(self.defer_delivery),
+                cache_visible=self.cache.visible_result_ids, display_visible=cast(SessionFileVisibilityCache, self.visibility_cache).visible_result_ids)
 
-        resolved = resolve_file_path(file_path)
-
-        if not resolved.exists():
+        if not file_exists(resolved):
             msg = _ERROR_LLMS[ERR_FILE_NOT_FOUND]
             return _result(
                 RuntimeStatus.ERROR,
@@ -231,7 +212,7 @@ class FileReadTool:
                 file_path=str(resolved),
             )
 
-        if not resolved.is_file():
+        if not file_is_file(resolved):
             return _result(
                 RuntimeStatus.ERROR,
                 f"Not a regular file: {resolved}",
@@ -510,69 +491,23 @@ class FileReadTool:
 
     async def ainvoke(self, args: dict[str, Any], **kwargs: Any) -> CapabilityResult:
         _ = kwargs
+        from pal.execution.native_logical_state import NativeLogicalState
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
+            self._check_native_visibility()
+            return await self.cache.backend.ainvoke_file_tool('read', args,
+                session=self.cache.context.execution_lifetime_id, cache_visible=self.cache.visible_result_ids,
+                display_visible=cast(SessionFileVisibilityCache, self.visibility_cache).visible_result_ids, defer=bool(self.defer_delivery))
         return self.invoke(args)
 
-    @staticmethod
-    def _validate_requested_blocks(args: dict[str, Any]) -> str | None:
-        """Return an error message when the ranges argument is malformed."""
+    def _check_native_visibility(self) -> None:
+        if not isinstance(self.cache, SessionFileStateCache):
+            raise RuntimeError('native read requires a scoped file cache')
+        if (not isinstance(self.visibility_cache, SessionFileVisibilityCache)
+                or self.visibility_cache.backend is not self.cache.backend
+                or self.visibility_cache.context.execution_lifetime_id != self.cache.context.execution_lifetime_id):
+            raise RuntimeError('native file read requires matching scoped visibility')
 
-        ranges = args.get("ranges")
-        if ranges in (None, ""):
-            return None
-        if not isinstance(ranges, (list, tuple)) or not ranges:
-            return "ranges must be a non-empty list of {offset, limit} blocks."
-        for item in ranges:
-            if not isinstance(item, Mapping) and not hasattr(item, "offset"):
-                return "each ranges entry must be an object with offset and limit."
-            block_offset = item.get("offset") if isinstance(item, Mapping) else getattr(item, "offset", None)
-            block_limit = item.get("limit") if isinstance(item, Mapping) else getattr(item, "limit", None)
-            if _positive_int(block_offset, default=1) is None or _positive_int(block_limit, default=DEFAULT_LIMIT) is None:
-                return "each ranges entry needs positive integer offset and limit."
-        return None
-
-
-def _positive_int(value: Any, *, default: int) -> int | None:
-    if value is None or value == "":
-        return default
-    if isinstance(value, bool):
-        return None
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return None
-    if parsed < 1:
-        return None
-    return parsed
-
-
-def _used_explicit_ranges(args: dict[str, Any]) -> bool:
-    ranges = args.get("ranges")
-    return bool(ranges) and isinstance(ranges, (list, tuple))
-
-
-def _requested_blocks(
-    args: dict[str, Any],
-    default_offset: int,
-    default_limit: int,
-) -> tuple[tuple[int, int], ...]:
-    """Resolve requested (offset, limit) blocks; ranges wins over offset/limit."""
-
-    ranges = args.get("ranges")
-    if not _used_explicit_ranges(args):
-        _ = ranges
-        return ((default_offset, default_limit),)
-    blocks: list[tuple[int, int]] = []
-    for item in ranges:
-        if isinstance(item, Mapping):
-            block_offset = _positive_int(item.get("offset"), default=1)
-            block_limit = _positive_int(item.get("limit"), default=DEFAULT_LIMIT)
-        else:
-            block_offset = _positive_int(getattr(item, "offset", None), default=1)
-            block_limit = _positive_int(getattr(item, "limit", None), default=DEFAULT_LIMIT)
-        if block_offset is None or block_limit is None:
-            continue
-        blocks.append((block_offset, block_limit))
-    return tuple(blocks) or ((default_offset, default_limit),)
+    _validate_requested_blocks = staticmethod(validate_read_blocks)
 
 
 def _blocks_cover_full_file(
@@ -594,12 +529,5 @@ def _blocks_cover_full_file(
     return len(merged) == 1 and merged[0][0] <= 1 and merged[0][1] >= total_lines
 
 
-def _result(status: str, text: str, **structured: Any) -> CapabilityResult:
-    delivery = structured.pop("_context_delivery", None)
-    return CapabilityResult(
-        status=status,
-        llm_text=text,
-        text=text,
-        structured=structured,
-        context_delivery=dict(delivery) if isinstance(delivery, dict) else None,
-    )
+def _prepare_read(args: dict[str, Any]) -> tuple[Path, int, int] | CapabilityResult:
+    return prepare_read_input(args, resolve_file_path)

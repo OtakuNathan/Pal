@@ -1,4 +1,5 @@
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/legacy_request_record.hpp"
 #include <iostream>
 #include <iterator>
 #include <fstream>
@@ -78,7 +79,64 @@ int main(int argc, char** argv) {
         DRIVER_TRY(batch, decode_messages(std::move(json), 1024));
         DRIVER_TRY(out, encode_messages(batch));
         std::cout << out.dump();
+    } else if (mode == "prompt_provenance_owner") {
+        DRIVER_TRY(batch, decode_messages(std::move(json)));
+        auto out = Json::array();
+        for (auto const& message : *batch) {
+            auto const& record = message.owner.conversation.prompt;
+            auto fields = Json::object();
+            for (auto const& entry : record.fields)
+                export_conversation_annotation(fields, prompt_provenance_key(entry.field),
+                                               entry.value);
+            if (record.present()) {
+                auto duplicate = message;
+                duplicate.metadata[fields.begin().key()] = "duplicate";
+                if (!std::holds_alternative<Error>(
+                        NativeValues::seal_messages({std::move(duplicate)})))
+                    return reject({ErrorKind::schema, "duplicate prompt provenance accepted"});
+                auto misplaced = message;
+                misplaced.semantic_kind = "ordinary";
+                if (!std::holds_alternative<Error>(
+                        NativeValues::seal_messages({std::move(misplaced)})))
+                    return reject({ErrorKind::schema, "misplaced prompt provenance accepted"});
+            }
+            out.push_back({{"metadata", message.metadata}, {"record", std::move(fields)}});
+        }
+        std::cout << out.dump();
+    } else if (mode == "text_summary_owner") {
+        DRIVER_TRY(batch, decode_messages(std::move(json)));
+        auto out = Json::array();
+        for (auto const& message : *batch) {
+            auto const& record = message.owner.conversation.text_summary;
+            auto item = Json{{"metadata", message.metadata}, {"record", nullptr}};
+            if (record) {
+                item["record"] = {
+                    {"kind", record->kind == TextSummaryKind::pal ? "pal" : "bunshin"},
+                    {"document", record->document}};
+                auto duplicate = message;
+                duplicate.metadata["summary"] = "duplicate";
+                if (!std::holds_alternative<Error>(
+                        NativeValues::seal_messages({std::move(duplicate)})))
+                    return reject({ErrorKind::schema, "duplicate summary authority accepted"});
+                auto invalid = message;
+                invalid.role = Role::user;
+                if (!std::holds_alternative<Error>(
+                        NativeValues::seal_messages({std::move(invalid)})))
+                    return reject({ErrorKind::schema, "summary owner on wrong role accepted"});
+                invalid = message;
+                invalid.owner.conversation.text_summary->document["unknown"] = true;
+                if (!std::holds_alternative<Error>(
+                        NativeValues::seal_messages({std::move(invalid)})))
+                    return reject({ErrorKind::schema, "unknown summary owner field accepted"});
+            }
+            out.push_back(std::move(item));
+        }
+        std::cout << out.dump();
     } else if (mode == "request") {
+        DRIVER_TRY(record, decode_request_record(std::move(json), 1024));
+        DRIVER_TRY(out, encode_request_record(*record.semantic, std::move(record.owner_metadata)));
+        std::cout << out.dump();
+    } else if (mode == "semantic_request") {
         DRIVER_TRY(request, decode_request(std::move(json), 1024));
         DRIVER_TRY(out, encode_request(*request));
         std::cout << out.dump();

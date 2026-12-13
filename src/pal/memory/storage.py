@@ -12,6 +12,7 @@ import sqlite3
 import fcntl
 from functools import wraps
 from contextlib import ExitStack, closing, contextmanager
+from importlib.resources import files
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,53 +23,14 @@ from pal.foundation import utc_now
 from pal.foundation.sqlite_database import OwnedSqliteDatabase
 from pal.memory.repository import MemoryDurableRepository
 from pal.memory.embedding_space import read_space, verify_space
+from pal.memory.native_catalogue import CatalogueQuery, NativeMemoryCatalogueInitialization
+from pal.memory.native_generation import NativeMemoryGeneration
 
 
-CATALOG_SCHEMA = """
-CREATE TABLE IF NOT EXISTS generations (
- generation_id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
- published_at TEXT, retired_at TEXT, collected INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS memory_head (singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation_id TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS generation_bindings (
- generation_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, profile_json TEXT NOT NULL DEFAULT '{}'
-);
-INSERT OR IGNORE INTO generation_bindings(generation_id,provider_id)
- SELECT generation_id,'sqlite_vec_l3' FROM generations WHERE published_at IS NOT NULL;
-CREATE TABLE IF NOT EXISTS workflow_pins (
- workflow_id TEXT PRIMARY KEY, generation_id TEXT NOT NULL,
- released INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS workflow_memory_owners (
- workflow_id TEXT PRIMARY KEY
-);
-CREATE TABLE IF NOT EXISTS deleted_memories (document_id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS archive_records (
- document_id TEXT PRIMARY KEY, content_revision INTEGER NOT NULL,
- document_json TEXT NOT NULL, successors_json TEXT NOT NULL,
- reason TEXT NOT NULL, archived_at TEXT NOT NULL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(document_id UNINDEXED, body);
-CREATE TABLE IF NOT EXISTS dreaming_runs (
- run_id TEXT PRIMARY KEY, slot TEXT UNIQUE, status TEXT NOT NULL,
- source_generation TEXT, config_json TEXT NOT NULL DEFAULT '{}',
- report_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS dreaming_single_active ON dreaming_runs((1))
- WHERE status NOT IN ('completed','failed');
-CREATE TABLE IF NOT EXISTS dreaming_batches (
- fingerprint TEXT PRIMARY KEY, refs_json TEXT NOT NULL,
- result_json TEXT NOT NULL, review_json TEXT NOT NULL, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS memory_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS dreaming_neighbors (
- document_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, neighbors_json TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS dreaming_pairs (
- left_ref TEXT NOT NULL, right_ref TEXT NOT NULL, scope TEXT NOT NULL, fingerprint TEXT NOT NULL,
- PRIMARY KEY(left_ref,right_ref,scope)
-);
-"""
+CATALOG_SCHEMA = (
+    files("pal.memory").joinpath("catalogue_schema.sql").read_text(encoding="utf-8")
+    + files("pal.memory").joinpath("catalogue_binding_backfill.sql").read_text(encoding="utf-8")
+)
 
 
 def serialized_initialization(method):
@@ -82,17 +44,27 @@ def serialized_initialization(method):
 
 
 class MemoryStorage:
-    def __init__(self, runtime_root: Path, *, read_only=False):
+    def __init__(self, runtime_root: Path, *, read_only=False,
+                 catalogue_initializer: NativeMemoryCatalogueInitialization | None = None,
+                 generation_owner: NativeMemoryGeneration | None = None):
         self.root = Path(runtime_root) / "memory"
         self.catalog_path = self.root / "archive.sqlite3"
         self.read_only = read_only
+        self.catalogue_initializer = catalogue_initializer
+        self.generation_owner = generation_owner
         self.deletion_source: MemoryStorage | None = None
 
-    def initialize(self) -> None:
+    def initialize(self) -> str | None:
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            return self.catalogue_initializer.initialize(self.root.parent).head
         self.root.mkdir(parents=True, exist_ok=True)
         with self.connection() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(CATALOG_SCHEMA)
+            row = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()
+            return str(row[0]) if row else None
 
     @contextmanager
     def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -114,6 +86,8 @@ class MemoryStorage:
             connection.close()
 
     def current(self) -> str:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.committed_binding(self.root.parent)[0]
         with self.connection() as connection:
             row = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()
             if row is None:
@@ -121,29 +95,54 @@ class MemoryStorage:
             return str(row[0])
 
     def is_frozen(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.FROZEN, generation_id).flag
         with self.connection() as connection:
             row = connection.execute("SELECT value FROM memory_settings WHERE key='frozen_generation'").fetchone()
         return bool(row and row[0] == generation_id)
 
     def is_retired(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.RETIRED, generation_id).flag
         with self.connection() as connection:
             row = connection.execute("SELECT retired_at FROM generations WHERE generation_id=?", (generation_id,)).fetchone()
         return bool(row and row[0])
 
     def is_published(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.PUBLISHED, generation_id).flag
         with self.connection() as connection:
             row = connection.execute("SELECT published_at FROM generations WHERE generation_id=?", (generation_id,)).fetchone()
         return bool(row and row[0])
 
+    def committed_binding(self) -> tuple[str, str]:
+        """One catalog snapshot, never a provider from a different head."""
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.committed_binding(self.root.parent)
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT h.generation_id,COALESCE(b.provider_id,'sqlite_vec_l3') "
+                "FROM memory_head h LEFT JOIN generation_bindings b ON b.generation_id=h.generation_id "
+                "WHERE h.singleton=1"
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("memory storage has not been initialized or migrated")
+        return str(row[0]), str(row[1])
+
     def active_provider_id(self) -> str:
-        return self.provider_for_generation(self.current())
+        return self.committed_binding()[1]
 
     def provider_for_generation(self, generation_id: str) -> str:
+        if self.catalogue_initializer is not None:
+            receipt = self.catalogue_initializer.query(self.root.parent, CatalogueQuery.PROVIDER, generation_id)
+            return receipt.provider if receipt.present else "sqlite_vec_l3"
         with self.connection() as connection:
             row = connection.execute("SELECT provider_id FROM generation_bindings WHERE generation_id=?", (generation_id,)).fetchone()
         return str(row[0]) if row else "sqlite_vec_l3"
 
     def generation_profile(self, generation_id: str) -> dict[str, str | None]:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.PROFILE, generation_id).profile
         with self.connection() as connection:
             row = connection.execute("SELECT profile_json FROM generation_bindings WHERE generation_id=?", (generation_id,)).fetchone()
         return json.loads(row[0]) if row else {}
@@ -151,6 +150,11 @@ class MemoryStorage:
     def claim_generation_profile(self, generation_id: str, provider_id: str,
                                  profile: dict[str, str | None]) -> dict[str, str | None] | None:
         """Record a proven local space once; private candidates stay unpublished."""
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            receipt = self.catalogue_initializer.claim_profile(self.root.parent, generation_id, provider_id, profile)
+            return receipt.profile if receipt.present else None
         with self.connection(write=True) as connection:
             row = connection.execute("SELECT provider_id,profile_json FROM generation_bindings WHERE generation_id=?", (generation_id,)).fetchone()
             if row is None:
@@ -170,6 +174,8 @@ class MemoryStorage:
             generation_id, row[0] if row else "sqlite_vec_l3", row[1] if row else "{}"))
 
     def indexing_pending(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.INDEXING, generation_id).flag
         with self.connection() as connection:
             if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='memory_swap_jobs'").fetchone():
                 return False
@@ -189,6 +195,9 @@ class MemoryStorage:
         return handle
 
     def recover_abandoned_fence(self):
+        if self.catalogue_initializer is not None:
+            self.catalogue_initializer.recovery.recover(self.root.parent)
+            return
         with self.connection() as connection:
             row = connection.execute("SELECT value FROM memory_settings WHERE key='frozen_generation'").fetchone()
         generation = str(row[0]) if row else self.current()
@@ -237,12 +246,14 @@ class MemoryStorage:
 
     @serialized_initialization
     def create_initial(self) -> str:
-        self.initialize()
-        with self.connection() as connection:
-            if connection.execute("SELECT 1 FROM memory_head").fetchone():
-                return self.current()
+        head = self.initialize()
+        if head is not None:
+            return head
         generation = "initial"
         repo = self.open(generation)
+        if self.generation_owner is not None:
+            repo.close()
+            return self.generation_owner.publish_initial(self.root.parent, generation)
         try:
             self.seal(repo)
         finally:
@@ -256,13 +267,17 @@ class MemoryStorage:
     @serialized_initialization
     def migrate(self, legacy_path: Path) -> str:
         """Offline, restartable migration; the legacy database is never rebound."""
-        self.initialize()
-        with self.connection() as connection:
-            row = connection.execute("SELECT generation_id FROM memory_head").fetchone()
-        if row:
-            return str(row[0])
+        head = self.initialize()
+        if head is not None:
+            return head
         generation = "migrated"
         destination = self.open(generation)
+        if self.generation_owner is not None:
+            destination.close()
+            self.generation_owner.import_legacy(self.root.parent, legacy_path)
+            with closing(self.open(generation)) as destination:
+                destination.rebuild_fts_indexes()
+            return self.generation_owner.publish_initial(self.root.parent, generation, legacy_path)
         source = sqlite3.connect(f"file:{Path(legacy_path)}?mode=ro", uri=True)
         try:
             with destination.database.atomic():
@@ -329,7 +344,27 @@ class MemoryStorage:
             connection.execute("INSERT OR REPLACE INTO memory_settings VALUES ('migration_source',?)", (str(legacy_path),))
         return generation
 
+    def native_repository_identity(self, repo: MemoryDurableRepository, expected: str | None = None) -> str:
+        if (repo.catalog is None or repo.catalog.catalog_path.resolve() != self.catalog_path.resolve()
+                or not repo.generation_id or (expected is not None and repo.generation_id != expected)
+                or repo.database.in_transaction()):
+            raise RuntimeError("Native generation operation requires the exact committed repository identity")
+        return repo.generation_id
+
     def snapshot(self, source: MemoryDurableRepository, destination: Path) -> None:
+        if self.catalogue_initializer is not None:
+            identity = self.native_repository_identity(source)
+            generation = destination.parent.name
+            if destination == self.path(generation):
+                self.catalogue_initializer.data_owner.snapshot(self.root.parent, identity, generation)
+            elif destination.name == "source.sqlite3":
+                # Dreaming's same-run recapture and offline dry-run export
+                # use a private database, not a registered generation.
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                self.catalogue_initializer.data_owner.workspace_snapshot(self.root.parent, identity, destination)
+            else:
+                raise RuntimeError("Native snapshot requires a generation or private source.sqlite3 destination")
+            return
         destination.parent.mkdir(parents=True, exist_ok=True)
         # A backup yields one consistent committed view, including WAL data.
         with source.write_lock:
@@ -341,6 +376,12 @@ class MemoryStorage:
 
     def candidate(self, source: MemoryDurableRepository) -> MemoryDurableRepository:
         generation = f"gen_{uuid4().hex}"
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            identity = self.native_repository_identity(source)
+            self.catalogue_initializer.data_owner.snapshot(self.root.parent, identity, generation, reserve=True)
+            return self.open(generation)
         # Reserve ownership before writing files so interrupted construction
         # remains visible to retention/collection instead of orphaning a copy.
         with self.connection(write=True) as connection:
@@ -353,6 +394,16 @@ class MemoryStorage:
 
     @staticmethod
     def seal(repo: MemoryDurableRepository) -> None:
+        if repo.catalog is not None and repo.catalog.catalogue_initializer is not None:
+            catalog = repo.catalog
+            identity = catalog.native_repository_identity(repo)
+            if repo.owns_write_fence:
+                raise RuntimeError("cannot seal an owned write fence")
+            # A fresh native connection holds exclusive candidate reader
+            # and writer leases through the verification/durability receipt.
+            repo.close()
+            catalog.catalogue_initializer.lifecycle.seal(catalog.root.parent, identity)
+            return
         if repo.catalog is not None:
             with repo.catalog.connection() as connection:
                 head = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()
@@ -382,6 +433,10 @@ class MemoryStorage:
     def pin(self, workflow_id: str, *, managed: bool = False) -> str:
         if not workflow_id:
             raise ValueError("workflow identity is required for a generation pin")
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            return self.catalogue_initializer.retention.pin(self.root.parent, workflow_id, managed=managed)
         with self.connection(write=True) as connection:
             if managed:
                 connection.execute("INSERT OR IGNORE INTO workflow_memory_owners VALUES (?)", (workflow_id,))
@@ -396,10 +451,17 @@ class MemoryStorage:
 
     def release(self, workflow_id: str) -> None:
         """Caller must have permanently retired the workflow and its readers."""
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            self.catalogue_initializer.retention.release(self.root.parent, workflow_id)
+            return
         with self.connection(write=True) as connection:
             connection.execute("UPDATE workflow_pins SET released=1 WHERE workflow_id=?", (workflow_id,))
 
     def pinned(self, workflow_id: str) -> str:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.retention.pinned(self.root.parent, workflow_id)
         with self.connection() as connection:
             row = connection.execute("SELECT generation_id FROM workflow_pins WHERE workflow_id=? AND released=0", (workflow_id,)).fetchone()
         if row is None:
@@ -417,6 +479,13 @@ class MemoryStorage:
         """
         if self.read_only:
             raise PermissionError("worker memory read leases require host storage")
+        if self.catalogue_initializer is not None:
+            token = self.catalogue_initializer.retention.lease(self.root.parent, workflow_id)
+            try:
+                yield
+            finally:
+                token.release()
+            return
         with ExitStack() as resources:
             def retain(path):
                 connection = resources.enter_context(closing(sqlite3.connect(
@@ -443,20 +512,31 @@ class MemoryStorage:
             yield
 
     def deleted_refs(self) -> set[str]:
-        with self.connection() as connection:
-            refs = {str(row[0]) for row in connection.execute("SELECT document_id FROM deleted_memories")}
+        if self.catalogue_initializer is not None:
+            refs = self.catalogue_initializer.archive.deleted_refs(self.root.parent)
+        else:
+            with self.connection() as connection:
+                refs = {str(row[0]) for row in connection.execute("SELECT document_id FROM deleted_memories")}
         if self.deletion_source is not None:
             refs.update(self.deletion_source.deleted_refs())
         return refs
 
     def inherit_deletions(self, source) -> None:
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            self.catalogue_initializer.archive.inherit(self.root.parent, source.deleted_refs())
+            return
         with self.connection(write=True) as connection:
             for ref in source.deleted_refs():
                 connection.execute("INSERT OR IGNORE INTO deleted_memories VALUES (?,?)", (ref, utc_now()))
 
     def is_deleted(self, ref: str) -> bool:
-        with self.connection() as connection:
-            deleted = connection.execute("SELECT 1 FROM deleted_memories WHERE document_id=?", (ref,)).fetchone() is not None
+        if self.catalogue_initializer is not None:
+            deleted = self.catalogue_initializer.archive.is_deleted(self.root.parent, ref)
+        else:
+            with self.connection() as connection:
+                deleted = connection.execute("SELECT 1 FROM deleted_memories WHERE document_id=?", (ref,)).fetchone() is not None
         return deleted or bool(self.deletion_source is not None and self.deletion_source.is_deleted(ref))
 
     @staticmethod
@@ -479,6 +559,11 @@ class MemoryStorage:
         a source ``archived=0`` is only a historical hint, not proof that its
         catalog projection is absent. Publication follows the same rule.
         """
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            self.catalogue_initializer.archive.flush(self.root.parent, self.native_repository_identity(repo))
+            return
         rows = repo.database.execute_sql("SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()
         with self.connection(write=True) as connection:
             self._archive_rows(connection, rows)
@@ -492,6 +577,15 @@ class MemoryStorage:
         generation = repo.generation_id
         if generation == source_generation:
             raise ValueError("Embedding publication requires a distinct candidate")
+        if self.catalogue_initializer is not None:
+            if self.read_only or repo.read_only:
+                raise PermissionError("memory generation is read-only")
+            identity = self.native_repository_identity(repo)
+            if repo.owns_write_fence:
+                raise RuntimeError("cannot publish an owned write fence")
+            repo.close()
+            self.catalogue_initializer.reindex.publish(self.root.parent, source_generation, identity, profile)
+            return
         space = read_space(repo.database.connection())
         if space is None or space.profile != profile:
             raise RuntimeError("Embedding publication profile differs from the candidate database")
@@ -511,6 +605,10 @@ class MemoryStorage:
             connection.execute("UPDATE generation_bindings SET profile_json=? WHERE generation_id=?", (json.dumps(profile, sort_keys=True), generation))
 
     def history(self, ref: str, *, repo=None) -> list[dict]:
+        if self.catalogue_initializer is not None:
+            identity = self.native_repository_identity(repo) if repo is not None else ""
+            external = self.deletion_source.deleted_refs() if self.deletion_source is not None else set()
+            return self.catalogue_initializer.archive.history(self.root.parent, identity, ref, external)
         if self.is_deleted(ref):
             return []
         with self.connection() as connection:
@@ -538,6 +636,10 @@ class MemoryStorage:
                 "successors": json.loads(row["successors_json"]), "reason": row["reason"]}
 
     def search_archive(self, query: str, *, limit=8, repo=None) -> list[dict]:
+        if self.catalogue_initializer is not None:
+            identity = self.native_repository_identity(repo) if repo is not None else ""
+            external = self.deletion_source.deleted_refs() if self.deletion_source is not None else set()
+            return self.catalogue_initializer.archive.search(self.root.parent, identity, query, limit, external)
         from pal.shared.text_search import compile_jieba_fts_queries, jieba_search_terms
         hits = {}
         with self.connection() as connection:
@@ -560,6 +662,10 @@ class MemoryStorage:
 
     def forget(self, repo: MemoryDurableRepository, ref: str) -> set[str]:
         # Only replacement ancestry, never topics or generic related links.
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            return self.catalogue_initializer.archive.forget(self.root.parent, self.native_repository_identity(repo), ref)
         pending = repo.database.execute_sql("SELECT document_id,successors_json FROM memory_revisions").fetchall()
         with self.connection(write=True) as connection:
             links = [*pending, *connection.execute("SELECT document_id,successors_json FROM archive_records").fetchall()]
@@ -612,6 +718,15 @@ class MemoryStorage:
 
     def collect(self, *, now=None, retention_days=7) -> list[str]:
         now = now or datetime.now(timezone.utc)
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            if now.utcoffset() is None:
+                raise ValueError("memory generation retention requires an aware timestamp")
+            cutoff = now.astimezone(timezone.utc) - timedelta(days=retention_days)
+            delta = cutoff - datetime(1970, 1, 1, tzinfo=timezone.utc)
+            micros = (delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds
+            return self.catalogue_initializer.retention.collect(self.root.parent, micros)
         collected = []
         with self.connection(write=True) as connection:
             migrating = set()

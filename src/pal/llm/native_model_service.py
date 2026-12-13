@@ -13,21 +13,28 @@ import json
 from pathlib import Path
 import re
 import weakref
-from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple, NewType, ParamSpec, Protocol, TypeVar, cast
 
+from pal.foundation import utc_now
+from pal.foundation.native_contracts import bind_native_factory
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
-from pal.llm.compaction import native_origin
+from pal.llm.native_route_identity import NativeRouteIdentity
+from pal.llm.native_replay_catalogue import NativeReplayCatalogueCompiler, ReplayAssemblyFacts
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
+from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, SettingsSnapshotCommand, SettingsSnapshotReceipt, CacheConfigurationCommand, CacheConfigurationReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
+from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
+from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
+from pal.llm.output_recovery import RecoveryPolicyInput, RecoveryIntent, RecoveryRules, OutputRecoverySettings
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
-from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput, NativeUsagePrefix
-from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_from_payload, request_envelope, response_from_native_facts, response_from_payload
+from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, NativeBudgetAdvice
+from pal.llm.serde import message_from_payload, semantic_message_to_payload, part_from_payload, request_from_payload, semantic_request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement, NativeKeepaliveToken
+from pal.shared.native_text_endpoint import PUBLIC_INSTRUCTION_FACTS, decode_public_metadata
 from pal.shared.tool_protocol import NativeFrozenTools, ToolCallIR
 
 
@@ -109,6 +116,9 @@ class BudgetCode(IntEnum):
     WINDOW_ORIGIN = 9
     OPAQUE_BINDING = 10
     REPLAY_PAYLOAD = 11
+    HISTORY_FEATURE = 12
+    REQUEST_FEATURE = 13
+    STALE_CATALOG = 14
 
 
 class NativeCompactAdmissionError(LLMTransportError):
@@ -119,6 +129,26 @@ class NativeBudgetError(LLMTransportError):
     def __init__(self, code: BudgetCode, diagnostic: str):
         self.code, self.diagnostic = code, diagnostic
         super().__init__(f"native budget {code.name.lower()}")
+
+
+class SwitchAssessmentStage(IntEnum):
+    NONE = 0
+    HISTORY = 1
+    FIXED = 2
+
+
+class NativeSwitchAdviceError(NativeBudgetError):
+    def __init__(self, code: BudgetCode, diagnostic: str, stage: int):
+        super().__init__(code, diagnostic)
+        self.stage = SwitchAssessmentStage(stage)
+
+
+class NativeSwitchAssessment(NamedTuple):
+    compact_required: bool
+    history_budget: int
+    reserved_output: int
+    history_prepared: int
+    fixed_prepared: int
 
 
 class NativeBudgetLimits(NamedTuple):
@@ -133,10 +163,37 @@ class NativeBudgetLimits(NamedTuple):
     compact: bool
 
 
+class NativeCatalogueBudgetLimits(NamedTuple):
+    safety_margin: int
+    verify: bool
+    compact: bool
+
+
+BudgetLimits = NativeBudgetLimits | NativeCatalogueBudgetLimits
+
+
 ReplayPinValue = NewType("ReplayPinValue", object)
 ReplayBindings = tuple[tuple[str, str, str], ...]
 ReplayPolicyValue = tuple[str, str, str, str, ReplayBindings, tuple[str, ...], tuple[str, ...], bool]
-ReplayGuardWire = str | tuple[ReplayPinValue, bool, bool]
+HistoryAdmissionValue = tuple[bool, bool, bool, bool, bool, bool, bool, bool]
+
+
+class NativeHistoryAdmission(NamedTuple):
+    vision: bool
+    scoped: bool
+    effort: bool
+    unbound_reasoning: bool
+    private_recovery: bool
+    root_instructions: bool
+    manual_budget: bool
+    reasoning_context: bool
+
+    def wire(self) -> HistoryAdmissionValue:
+        return (self.vision, self.scoped, self.effort, self.unbound_reasoning, self.private_recovery,
+                self.root_instructions, self.manual_budget, self.reasoning_context)
+
+
+ReplayGuardWire = str | tuple[ReplayPinValue, bool, bool] | tuple[ReplayPinValue, bool, bool, bool | HistoryAdmissionValue]
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +201,8 @@ class NativeReplayGuard:
     pin: ReplayPinValue = field(repr=False)
     check_route: bool
     check_payload: bool = True
+    history: NativeHistoryAdmission | None = None
+    catalogue_history: bool = False
 
 
 ReplayGuard = Mapping[str, Any] | NativeReplayGuard
@@ -172,10 +231,10 @@ class NativeCompactSuccessorContext:
     scope: str
     boundary: NativeBoundaryValue
     guard: ReplayGuard
-    limits: NativeBudgetLimits
+    limits: BudgetLimits
 
 
-OwnedSuccessorQuery = tuple[int, NativeCompactSuccessorContext]
+OwnedSuccessorQuery = tuple[int, NativeCompactSuccessorContext | None]
 
 
 class BudgetCountAction(IntEnum):
@@ -192,6 +251,7 @@ class NativeBudgetPlan:
     premium: bool
     terms: object | None = field(repr=False)
     source: weakref.ReferenceType[LLMRequestIR] | None = field(default=None, repr=False, compare=False)
+    advice: NativeBudgetAdvice | None = field(default=None, repr=False, compare=False)
 
 
 class NativeBudgetDecision(NamedTuple):
@@ -308,6 +368,233 @@ class NativeFailure:
     access: NativeAccessEvidence | None = None
 
 
+GenerationCallCommandValue = (
+    tuple[int, int, str | None, bool, bool]
+    | tuple[int, int, tuple[int, int, int, int, int, bool, bool, bool, int, int, int], bool, tuple[str, str, str] | None]
+    | tuple[int, int, int] | tuple[int, int]
+)
+
+
+class GenerationCallCode(IntEnum):
+    OK = 0
+    NO_ENDPOINT = 1
+    STALE = 2
+    INVALID = 3
+    CAPACITY = 4
+    ACCOUNTING = 5
+    CLOSED = 6
+    BUSY = 7
+
+
+class GenerationCallAction(IntEnum):
+    NONE = 0
+    ADMITTED = 1
+    REFRESH = 2
+    FAILED = 3
+    RETIRED = 4
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGenerationCall:
+    code: GenerationCallCode
+    action: GenerationCallAction
+    identity: int
+    endpoint: str
+    reason: int
+    provider_started: bool
+
+
+class NativeCatalogCode(IntEnum):
+    OK = 0
+    INVALID = 1
+    STALE = 2
+    REPLAY_CONFLICT = 3
+    BUSY = 4
+    EFFECT = 5
+    CLOSED = 6
+    COMPILE = 7
+    COMPILE_DIGEST = 8
+
+
+CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
+CatalogBudgetRules = tuple[int, int, int, int, bool]
+CatalogueCacheDeclaration = tuple[str, str, str] | tuple[str, str, str, str, str]
+CatalogueMetadataDeclaration = (
+    tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings, str]
+    | tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings]
+)
+CatalogEndpointFacts = (
+    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, CatalogueCacheDeclaration, CatalogueMetadataDeclaration]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, CatalogueCacheDeclaration]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool]
+)
+CatalogueRouteQuery = tuple[int, str | None, bool]
+CatalogueRouteReceipt = tuple[int, str | None]
+CatalogueViewEntry = tuple[str, str, str]
+CatalogueViewWireEntry = tuple[str, str, str, str | None]
+CatalogueViewReceipt = tuple[int, int, str | None, str | None, tuple[CatalogueViewWireEntry, ...]]
+CatalogueCacheReceipt = tuple[int, int, str]
+CatalogueMetadataReceipt = tuple[int, int, str | None, str | None]
+def decode_catalogue_cache_snapshot(payload: str, generation: int) -> dict[str, Any]:
+    """Convert only the already committed owner receipt to a value DTO."""
+    try:
+        value = json.loads(payload)
+    except (TypeError, ValueError) as error:
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache snapshot receipt") from error
+    if not isinstance(value, dict):
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache snapshot receipt")
+    for identity, entry in value.items():
+        if (type(identity) is not str or not identity or not isinstance(entry, dict)
+                or not isinstance(entry.get("policy"), dict)
+                or entry["policy"].get("generation") != str(generation)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache snapshot generation")
+    return value
+
+
+
+@dataclass(frozen=True, slots=True)
+class NativeEndpointPresentation:
+    """Public model inventory only; not a usable endpoint/credential binding."""
+
+    endpoint_id: str
+    model_id: str
+    wire_shape: str
+    display_name: str | None
+    provider: str
+    priority: int
+    enabled: bool
+    transport: str
+    context_window: int | None
+    max_output_tokens: int | None
+    thinking_levels_blob: tuple[str, ...]
+    default_thinking_level: str | None
+    supports_streaming: bool
+    supports_tools: bool
+    supports_vision: bool
+
+
+def decode_catalogue_presentation(entry: CatalogueViewWireEntry) -> NativeEndpointPresentation:
+    endpoint, model, shape, payload = entry
+    try:
+        facts = json.loads(payload) if payload is not None else None
+    except (TypeError, ValueError) as error:
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation") from error
+    expected = {"endpoint_id", "model_id", "wire_shape", "display_name", "provider", "priority",
+                "enabled", "transport", "context_window", "max_output_tokens", "thinking_levels",
+                "default_thinking_level", "supports_streaming", "supports_tools", "supports_vision"}
+    if (not isinstance(facts, dict) or set(facts) != expected
+            or (facts["endpoint_id"], facts["model_id"], facts["wire_shape"]) != (endpoint, model, shape)
+            or type(facts["provider"]) is not str or not facts["provider"]
+            or facts["transport"] not in ("http", "websocket")
+            or any(facts[field] is not None and type(facts[field]) is not str
+                   for field in ("display_name", "default_thinking_level"))
+            or any(type(facts[field]) is not bool for field in ("enabled", "supports_streaming", "supports_tools", "supports_vision"))
+            or not isinstance(facts["thinking_levels"], list)
+            or any(type(level) is not str for level in facts["thinking_levels"])):
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation")
+    def decimal(field: str, *, signed: bool = False) -> int | None:
+        raw = facts[field]
+        if raw is None and not signed:
+            return None
+        if type(raw) is not str or not raw:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number")
+        digits = raw[1:] if signed and raw.startswith("-") else raw
+        if not digits or not digits.isascii() or not digits.isdecimal():
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number")
+        try:
+            value = int(raw)
+        except ValueError as error:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number") from error
+        if not signed and value <= 0:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number")
+        return value
+    priority = decimal("priority", signed=True)
+    if priority is None:
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation priority")
+    return NativeEndpointPresentation(endpoint, model, shape, facts["display_name"], facts["provider"], priority,
+        facts["enabled"], facts["transport"], decimal("context_window"), decimal("max_output_tokens"),
+        tuple(facts["thinking_levels"]), facts["default_thinking_level"],
+        facts["supports_streaming"], facts["supports_tools"], facts["supports_vision"])
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCatalogueView:
+    generation: int
+    selected: str | None
+    effective: str | None
+    entries: tuple[CatalogueViewEntry, ...]
+    presentations: tuple[NativeEndpointPresentation, ...]
+
+CatalogueOutputQuery = tuple[int, str | None, int | None, int]
+CatalogueOutputReceipt = tuple[int, int | None, int]
+CatalogReplayQuery = tuple[str, str, int, bool | None]
+CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
+CatalogReceiptValue = tuple[int, int, int, int, tuple[str, ...], tuple[str, ...], str, bool, bool, tuple[Any, ...] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCatalogReceipt:
+    code: NativeCatalogCode
+    generation: int
+    before: int
+    count: int
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+    refused: str
+    keepalive_cleared: bool
+    transports_retired: bool
+    failure: NativeFailure | None
+
+    @classmethod
+    def from_value(cls, value: CatalogReceiptValue) -> NativeCatalogReceipt:
+        code, generation, before, count, added, removed, refused, cleared, retired, failure = value
+        return cls(NativeCatalogCode(code), generation, before, count, added, removed, refused,
+                   cleared, retired, _failure(failure) if failure is not None else None)
+
+
+class NativeSelectionCode(IntEnum):
+    OK = 0
+    BUSY = 1
+    INVALID = 2
+    CONFLICT = 3
+    STORAGE = 4
+    EFFECT = 5
+    CLOSED = 6
+
+
+ColdAccessValue = tuple[str, str, str, str, str, str, str, str, str]
+SelectionPrepareValue = tuple[ColdAccessValue, str | None, str, str, int]
+SelectionCommitValue = tuple[SelectionPrepareValue, str]
+SelectionFinishValue = tuple[int, str, str, int, bool]
+SelectionTransactionValue = tuple[int, int, bool, bool, bool, bool, bool, bool, SelectionReceipt, tuple[Any, ...] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeSelectionTransaction:
+    code: NativeSelectionCode
+    ticket: int
+    access_settled: bool
+    access_rearmed: bool
+    keepalive_cleared: bool
+    transport_retired: bool
+    settings_committed: bool
+    published: bool
+    setting: SelectionReceipt
+    failure: NativeFailure | None
+
+    @classmethod
+    def from_value(cls, value: SelectionTransactionValue) -> NativeSelectionTransaction:
+        code, ticket, accessed, rearmed, cleared, retired, committed, published, setting, failure = value
+        return cls(NativeSelectionCode(code), ticket, accessed, rearmed, cleared, retired, committed, published,
+                   setting, _failure(failure) if failure is not None else None)
+
+
 class NativeModelError(LLMTransportError):
     def __init__(self, failure: NativeFailure):
         self.failure = failure
@@ -383,6 +670,7 @@ class NativeEndpointConfig:
     direct: bool = False
     model_assembly: str = "default_assembly"
     common_strategy: str = "common_strategies"
+    options_wire: str | None = field(default=None, repr=False)
 
 
 MountPinValue = NewType("MountPinValue", object)
@@ -427,6 +715,7 @@ class NativeBudgetCounted(NativeCounted):
     target: int
     premium: bool
     count_failure: NativeFailure | None = None
+    advice: NativeBudgetAdvice | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -829,7 +1118,7 @@ NativeObservation = NativeAttemptRejected | NativeAttemptOpened | NativeActivity
 
 MessageSlot = tuple[int, str, object]
 InlineEnvelope = str | tuple[str, tuple[MessageSlot, ...]] | tuple[str, tuple[MessageSlot, ...], object]
-BudgetSurfaceWire = tuple[str, tuple[MessageSlot, ...], object, float | None, str, str | None, str, str]
+BudgetSurfaceWire = tuple[str, tuple[MessageSlot, ...], object | None, float | None, str, str | None, str, str]
 BudgetEnvelope = InlineEnvelope | BudgetSurfaceWire
 RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
@@ -837,7 +1126,13 @@ BudgetValue = (tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], Bud
                | tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object]
                | tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
-BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
+SwitchAdviceFacts = tuple[str, str, bool, bool, bool, bool, int, int, int]
+SwitchAssessmentValue = tuple[BudgetValue, BudgetValue, SwitchAdviceFacts]
+SwitchAssessmentReceipt = tuple[int, str, int, tuple[bool, bool, int, int], int, int]
+
+BudgetAdviceValue = tuple[bool, int, int]
+BudgetPlanValue = (tuple[BudgetReceiptValue, int, int, int, bool, object | None]
+                   | tuple[BudgetReceiptValue, int, int, int, bool, object | None, BudgetAdviceValue | None])
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool, str, str]
 MountWireValue = MountValue | MountPinValue
 
@@ -890,6 +1185,37 @@ class NativeRecoveryBudgetReceipt:
     instruction_id: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class NativeRecoveryProposal:
+    attempt: int
+    upper: int
+    instruction_id: str
+    permit: object
+    previous: LLMResponseIR | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeTerminalUsage:
+    code: BudgetCode
+    published: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGenerationSettled:
+    accepted: bool
+    usage: NativeTerminalUsage
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRecoveryFinished:
+    response: LLMResponseIR | None
+    event: int
+    escalated: bool
+    attempt: int
+    upper: int
+    usage: NativeTerminalUsage
+
+
 RecoveryStep = tuple[int, int, int, int]
 RecoveryFragmentValue = tuple[object, tuple[str, ...]]
 RecoveryOptionsWire = tuple[bool, object | None]
@@ -912,11 +1238,26 @@ KeepaliveTermsValue = tuple[float, float, float, float, int, int]
 KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
 KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str] | tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str, int]
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
-BindingPolicyCommand = tuple[str, str, str, str, str, str, int, int, str, str, int]
+ColdBindingValue = tuple[str, tuple[str, ...], bool, bool, int]
+BindingPolicyCommand = (tuple[str, str, str, str, str, str, int, int, str, str, int]
+                        | tuple[str, str, str, str, str, str, int, int, str, str, int, bool, str]
+                        | tuple[str, str, str, str, str, str, int, int, str, str, int, bool, str, ColdBindingValue])
 BindingMarkerValue = tuple[bool, int]
 BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
 BindingRouteValue = tuple[str, str, int, int, int]
 BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
+ColdBindingPolicyValue = tuple[str, str, str, HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int], str, bool]
+TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str, ColdBindingPolicyValue | None]
+BoundBindingPolicyKey = tuple[int, str, int, int, str | None, bool, tuple[bool, int] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundBindingPolicyCommand:
+    # Strong ownership prevents the identity key from being reused for a
+    # different spec. The spec is the existing sealed immutable value.
+    spec: LLMEndpointSpec
+    command: BindingPolicyCommand
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -926,6 +1267,16 @@ class NativeRoutePolicy:
     physical_window: int
     max_input: int | None
     standard_input: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeColdBindingPolicy:
+    history: NativeHistoryAdmission
+    instructions: tuple[bool, bool, bool, bool, bool]
+    reasoning_context: int
+    recovery: tuple[bool, int, int]
+    mount_options: str
+    compact_scope: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -942,16 +1293,52 @@ class NativeBindingPolicy:
     route: NativeRoutePolicy
     effort_append_from: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     effort_allowed_levels: tuple[str, ...] | None = None
+    replay_assembly: ReplayAssemblyFacts | None = None
+    cold: NativeColdBindingPolicy | None = None
 
     @property
     def supports_effort_updates(self) -> bool:
         return bool(self.effort_append_from)
+
+    def instruction_facts(self, shape: WireShape | str) -> dict[str, bool]:
+        """Project the selected assembly's effective codec flags, not model presets."""
+        if self.cold is not None:
+            return dict(zip(PUBLIC_INSTRUCTION_FACTS, self.cold.instructions))
+        def flag(name: str) -> bool:
+            value = self.wire_options.get(name, False)
+            if type(value) is not bool:
+                raise LLMTransportError(f"invalid native instruction policy receipt: {name}")
+            return value
+
+        instructions = flag("instructions")
+        responses = shape == WireShape.OPENAI_RESPONSE
+        return {
+            "supports_request_instructions": instructions,
+            "supports_response_instructions": responses and instructions,
+            "supports_suffix_instructions": responses and instructions and flag("instructions_are_suffix"),
+            "supports_turn_scoped_instructions": shape == WireShape.ANTHROPIC_MESSAGES and flag("turn_scoped_instructions"),
+            "supports_interaction_instructions": shape == WireShape.GEMINI_INTERACTIONS and instructions,
+        }
+
+_SelectedCatalogueCommand = tuple[
+    dict[str, Any], str, str, str, bool,
+    tuple[str, str, ReplayBindings, tuple[str, ...]],
+    tuple[tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...] | None, BindingRouteValue, str,
+          HistoryAdmissionValue, tuple[bool, bool, bool, bool, bool], int, tuple[bool, int, int]],
+]
+_SelectedCatalogueCompiler = Callable[[_SelectedCatalogueCommand], tuple[int, CatalogEndpointFacts | None]]
+_MountOptionsCommand = tuple[str, tuple[str, str, str], str, ReplayBindings, tuple[tuple[str, str], ...], str, bool, bool]
+_MountOptionsCompiler = Callable[[_MountOptionsCommand], tuple[int, str]]
+SelectedCatalogueRow = tuple[Literal["native-cold.v1"], _SelectedCatalogueCommand]
+CatalogueCandidateRow = SelectedCatalogueRow | CatalogEndpointFacts
+CatalogueCandidateUpdate = tuple[int, tuple[CatalogueCandidateRow, ...]]
 
 
 CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
 CacheLifetimeValue = tuple[int, int, int, int, KeepaliveTermsValue | None]
 CacheReminderCommand = tuple[int, str, str, str, str, str, str, str, int, int, float, float, str, bool, int, int]
 CacheReminderValue = tuple[int, bool, bool, bool, str, str, str, str, int, str, int, float, str]
+CatalogueReminderReceipt = tuple[int, int, int, CacheReminderValue]
 
 
 @dataclass(frozen=True, slots=True)
@@ -967,9 +1354,36 @@ class NativeCarrierSettlement:
 
 
 class NativeModelBinding(Protocol):
+    def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt: ...
+    def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
+    def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
+    def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt: ...
+    def cache_configuration(self, value: CacheConfigurationCommand) -> CacheConfigurationReceipt: ...
+    def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
+    def configure_catalog(self, value: CatalogueCandidateUpdate) -> CatalogReceiptValue: ...
+    def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
+    def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
+    def read_catalogue_view(self, generation: int) -> CatalogueViewReceipt: ...
+    def read_catalogue_cache_snapshot(self, generation: int) -> CatalogueCacheReceipt: ...
+    def read_catalogue_reminder(self, value: tuple[int, float]) -> CatalogueReminderReceipt: ...
+    def read_catalogue_metadata(self, value: CatalogueRouteQuery) -> CatalogueMetadataReceipt: ...
+    def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
+    def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
+    def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
+    def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
+    def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
+    def assess_catalogue_switch(self, value: CatalogueSwitchQuery) -> CatalogueSwitchReceipt: ...
+    def prepare_catalogue_request(self, value: CataloguePreparationValue) -> CataloguePreparedValue: ...
+    def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
+    def commit_selection(self, value: SelectionCommitValue) -> SelectionTransactionValue: ...
+    def finish_selection(self, value: SelectionFinishValue) -> SelectionTransactionValue: ...
+    def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
+    def read_endpoint_catalog_revision(self, query: EndpointRevisionQuery) -> EndpointRevisionReceipt: ...
+    def apply_usage(self, value: UsageCommand) -> UsageReceipt: ...
     def status(self) -> tuple[int, int]: ...
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
     def binding_policy(self, command: BindingPolicyCommand) -> BindingPolicyValue: ...
+    def typed_binding_policy(self, command: BindingPolicyCommand) -> TypedBindingPolicyValue: ...
     def cache_lifetime(self, command: CacheLifetimeCommand) -> CacheLifetimeValue: ...
     def cache_reminder(self, command: CacheReminderCommand) -> CacheReminderValue: ...
     def cache_anchor(self, query: tuple[str, str, bool]) -> Tagged: ...
@@ -977,21 +1391,30 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def recover_transform(self, value: object) -> Tagged: ...
+    def generation_call(self, value: GenerationCallCommandValue) -> tuple[int, int, int, str, int, bool]: ...
+    def finish_catalogue_generation(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool, int]) -> Tagged: ...
+    def start_recovery_program(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool]) -> Tagged: ...
+    def advance_recovery_program(self, value: tuple[int, int, bool, bool, RecoveryFragmentValue | None]) -> Tagged: ...
+    def abort_recovery_program(self, value: int) -> Tagged: ...
     def prepare_recovery_budget(self, value: tuple[object, int, bool]) -> Tagged: ...
     def finish_recovery_budget(self, value: tuple[object, bool]) -> Tagged: ...
     def generate_recovery(self, value: tuple[RecoveryOptionsWire, str, bool, int, bool, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int], RecoveryOptionsWire]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
-    def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
-    def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
-                                   tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool, tuple[str, str, str]]) -> Tagged: ...
+    def prepare_generation(self, value: tuple[tuple[BudgetValue, BudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
+    def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, BudgetLimits], bool, bool] |
+                                   tuple[tuple[BudgetValue, BudgetLimits], bool, bool, tuple[str, str, str]]) -> Tagged: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
+    def advance_compact_program(self, value: tuple[int, OpeningValue | None, int, bool, bool, bool]) -> Tagged: ...
+    def describe_owned_compact_pair(self, value: tuple[OpeningValue, OpeningValue | None, int]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
-    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, NativeBudgetLimits], int, bool]) -> Tagged: ...
+    def open_catalogue_successor(self, value: tuple[int, MountWireValue, int, bool]) -> Tagged: ...
+    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, BudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
-    def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
+    def finalize_catalogue_compact(self, value: int) -> Tagged: ...
+    def complete_compact_replay(self, value: tuple[int, bool | None]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
@@ -1001,9 +1424,10 @@ class NativeModelBinding(Protocol):
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str | tuple[str, tuple[MessageSlot, ...]]]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
-    def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
-    def plan_count_request(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
-    def plan_generation_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
+    def measure_switch_advice(self, value: SwitchAssessmentValue) -> SwitchAssessmentReceipt: ...
+    def plan_budget(self, value: tuple[BudgetValue, BudgetLimits]) -> BudgetPlanValue: ...
+    def plan_count_request(self, value: tuple[BudgetValue, BudgetLimits]) -> BudgetPlanValue: ...
+    def plan_generation_budget(self, value: tuple[BudgetValue, BudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
     def remember_usage(self, value: tuple[object, object, int, NativeBoundaryValue]) -> BudgetReceiptValue: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
@@ -1044,6 +1468,17 @@ class RequestPolicyCode(IntEnum):
 RequestPolicyValue = tuple[int, int, bool, bool, int, int, int, int, int, bool, int, int]
 RequestPolicyDecision = tuple[int, int, int, int, int]
 RetainedPolicyDecision = tuple[int, int, int, int, int, object | None]
+CatalogPolicyRequest = tuple[int, int, int, int, bool, int, int]
+CatalogPolicyQuery = tuple[str, str, int, CatalogPolicyRequest, int | None, bool, str, bool | None]
+CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision, ReplayPinValue | None]
+PreparedBudgetValue = tuple[tuple[BudgetPlanValue, object | None], object | None]
+CataloguePreparationValue = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], bool, bool, bool, bool, tuple[bool, bool, tuple[str, str, str] | None] | None, int]
+CataloguePreparedValue = tuple[CatalogPolicyReceipt, PreparedBudgetValue | None, int, tuple[Any, ...] | None]
+CatalogueSwitchQuery = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], BudgetValue | None, bool, bool]
+CatalogueSwitchReceipt = tuple[CatalogPolicyReceipt, SwitchAssessmentReceipt | None]
+EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
+EffortSettingDecision = tuple[int, str | None, bool]
+
 
 
 class CompactAction(IntEnum):
@@ -1078,6 +1513,24 @@ class NativeCompactAdmission(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_SELECTION_SETTINGS_ENABLED: int
+    MODEL_SELECTION_TRANSACTION_ENABLED: int
+    MODEL_ENDPOINT_CONFIGURATION_ENABLED: int
+    MODEL_SETTINGS_STORE_ENABLED: int
+    MODEL_SETTINGS_SNAPSHOT_ENABLED: int
+    MODEL_CACHE_CONFIGURATION_ENABLED: int
+    MODEL_EFFORT_SETTINGS_OWNER_ENABLED: int
+    MODEL_EFFORT_SETTINGS_BATCH_ENABLED: int
+    MODEL_ENDPOINT_CATALOG_ENABLED: int
+    MODEL_CATALOGUE_VIEW_ENABLED: int
+    MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED: int
+    MODEL_CATALOGUE_REMINDER_ENABLED: int
+    MODEL_CATALOGUE_METADATA_ENABLED: int
+    MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
+    MODEL_USAGE_LEDGER_ENABLED: int
+    MODEL_SWITCH_ASSESSMENT_ENABLED: int
+    MODEL_BINDING_POLICY_ENABLED: int
+    MODEL_CACHE_LIFETIME_ENABLED: int
     def compile_model_retry_policy(self, value: tuple[int, int, int, int, int, bool, bool, bool, int, int, int]) -> tuple[int, bool, bool, int]: ...
     MODEL_RETRY_POLICY_ENABLED: int
     def compile_model_recovery_policy(self, value: RecoveryPolicyInput) -> tuple[bool, int, int]: ...
@@ -1089,7 +1542,9 @@ class NativeModelModule(Protocol):
     MODEL_RECOVERY_BINDING_ENABLED: int
     MODEL_RECOVERY_REQUEST_ENABLED: int
     MODEL_RECOVERY_BUDGET_ENABLED: int
-    def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
+    MODEL_RECOVERY_PROGRAM_ENABLED: int
+    def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput | RecoveryIntent, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
+    def resolve_effort_setting(self, value: EffortSettingInput) -> EffortSettingDecision: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
@@ -1131,6 +1586,13 @@ class NativeModelModule(Protocol):
     def compact_conversation_ids(self, pin: object) -> tuple[int, str, int, tuple[str, ...]]: ...
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
+    MODEL_ROUTE_ORIGIN_ENABLED: int
+    MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED: int
+    MODEL_CATALOGUE_FACTS_ENABLED: int
+    MODEL_MOUNT_OPTIONS_ENABLED: int
+    def compile_model_mount_options(self, value: _MountOptionsCommand) -> tuple[int, str]: ...
+    def compile_model_catalogue_facts(self, value: _SelectedCatalogueCommand) -> tuple[int, CatalogEndpointFacts | None]: ...
+    MODEL_TYPED_BINDING_POLICY_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
     MODEL_SHAPE_POLICY_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_ENABLED: int
@@ -1181,16 +1643,231 @@ def _tagged(value: Tagged) -> Any:
     raise LLMTransportError("invalid native model receipt tag")
 
 
+CompactDescriptionInput = tuple[LLMRequestIR, NativeGenerationInput, EndpointConfiguration, NativeLeftToken | None, NativeInputLayout]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactNeedPending:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactSubmitReady:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactFinished:
+    result: tuple[ReplayEnvelope, int, dict[str, Any]]
+
+
+NativeCompactProgramResult = NativeStreamReceipt | NativeCompactNeedPending | NativeCompactSubmitReady | NativeCompactFinished
+
+
+_AnchorRanges = tuple[tuple[object, object, int, int, None], ...]
+_AnchorRangeReceipt = tuple[int, str, tuple[str, ...], object, object,
+                            tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...], bool]]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAnchorSourceContract:
+    compose: Callable[[_AnchorRanges], _AnchorRangeReceipt]
+    read: Callable[[object], tuple[int, str, str]]
+    conversation_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
+
+
+_ModelOperationParams = ParamSpec("_ModelOperationParams")
+_ModelOperationResult = TypeVar("_ModelOperationResult")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeModelDataContract:
+    """Cold model data declarations; no endpoint, access or transport is opened."""
+
+    module: NativeModelModule
+    constructor: Callable[[int], NativeModelBinding]
+    required: bool
+    settings_store: bool
+    settings_snapshot: bool
+    cache_configuration: bool
+    effort_resolution: bool
+    effort_batch: bool
+    selection_settings: bool
+    selection_transaction: bool
+    endpoint_configuration: bool
+    endpoint_catalog: bool
+    endpoint_catalog_revision: bool
+    usage_ledger: bool
+    catalogue_view: bool
+    catalogue_cache_snapshot: bool
+    catalogue_reminder: bool
+    catalogue_metadata: bool
+    route_identity: NativeRouteIdentity | None
+    typed_binding_policy: bool
+    replay_catalogue: NativeReplayCatalogueCompiler | None
+    catalogue_facts: _SelectedCatalogueCompiler | None
+    mount_options: _MountOptionsCompiler | None
+    binding_policy: bool
+    switch_assessment: bool
+    anchor_source: NativeAnchorSourceContract | None
+    cache_lifetime: bool
+    budget_policy: bool
+    budget_count: bool
+    initial_count_settlement: bool
+    count_input: bool
+    mount_pin: Callable[[MountValue], MountPinValue] | None
+    effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
+    count_settlement: Callable[[tuple[object, int | None]], tuple[int, int, int, int, bool]] | None
+
+    @classmethod
+    def bind(cls, module: object, *, required: bool = False) -> NativeModelDataContract:
+        native = cast(NativeModelModule, module)
+        factory = bind_native_factory(lambda: ((native.MODEL_SERVICE_ENABLED,), native.ModelHost),
+                                      (1,), "native model service requires a model-enabled extension")
+
+        def declared(read: Callable[[], int], version: int, name: str) -> bool:
+            try:
+                available = read() == version
+            except AttributeError:
+                available = False
+            if required and not available:
+                raise RuntimeError(f"native model data contract unavailable: {name}")
+            return available
+
+        def operation(read: Callable[[], Callable[_ModelOperationParams, _ModelOperationResult]],
+                      name: str) -> Callable[_ModelOperationParams, _ModelOperationResult] | None:
+            method: Callable[_ModelOperationParams, _ModelOperationResult] | None
+            try:
+                method = read()
+            except AttributeError:
+                method = None
+            if callable(method):
+                return method
+            if required:
+                raise RuntimeError(f"native model data contract unavailable: {name}")
+            return None
+
+        def anchor_contract() -> NativeAnchorSourceContract | None:
+            if not (declared(lambda: native.MODEL_ANCHOR_SOURCE_ENABLED, 1, "anchor_source")
+                    and declared(lambda: native.HISTORY_RANGE_COMPOSITION_ENABLED, 1, "anchor_history_ranges")
+                    and declared(lambda: native.HISTORY_COMPACT_PROJECTION_FACTS_ENABLED, 1, "anchor_projection_facts")):
+                return None
+            compose = operation(lambda: native.compose_history_ranges, "anchor_compose")
+            read = operation(lambda: native.read_compact_input, "anchor_read")
+            identities = operation(lambda: native.compact_conversation_ids, "anchor_conversation_ids")
+            if compose is None or read is None or identities is None:
+                return None
+            return NativeAnchorSourceContract(compose, read, identities)
+
+        return cls(native, factory, required,
+                   settings_store=declared(lambda: native.MODEL_SETTINGS_STORE_ENABLED, 1, "settings_store"),
+                   settings_snapshot=declared(lambda: native.MODEL_SETTINGS_SNAPSHOT_ENABLED, 1, "settings_snapshot"),
+                   cache_configuration=declared(lambda: native.MODEL_CACHE_CONFIGURATION_ENABLED, 1, "cache_configuration"),
+                   effort_resolution=declared(lambda: native.MODEL_EFFORT_SETTINGS_OWNER_ENABLED, 1, "effort_resolution"),
+                   effort_batch=declared(lambda: native.MODEL_EFFORT_SETTINGS_BATCH_ENABLED, 1, "effort_batch"),
+                   selection_settings=declared(lambda: native.MODEL_SELECTION_SETTINGS_ENABLED, 1, "selection_settings"),
+                   selection_transaction=declared(lambda: native.MODEL_SELECTION_TRANSACTION_ENABLED, 1, "selection_transaction"),
+                   endpoint_configuration=declared(lambda: native.MODEL_ENDPOINT_CONFIGURATION_ENABLED, 1, "endpoint_configuration"),
+                   endpoint_catalog=declared(lambda: native.MODEL_ENDPOINT_CATALOG_ENABLED, 1, "endpoint_catalog"),
+                   endpoint_catalog_revision=declared(lambda: native.MODEL_ENDPOINT_CATALOG_REVISION_ENABLED, 1, "endpoint_catalog_revision"),
+                   usage_ledger=declared(lambda: native.MODEL_USAGE_LEDGER_ENABLED, 1, "usage_ledger"),
+                   catalogue_view=declared(lambda: native.MODEL_CATALOGUE_VIEW_ENABLED, 2, "catalogue_view"),
+                   catalogue_cache_snapshot=declared(lambda: native.MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED, 1, "catalogue_cache_snapshot"),
+                   catalogue_reminder=declared(lambda: native.MODEL_CATALOGUE_REMINDER_ENABLED, 1, "catalogue_reminder"),
+                   catalogue_metadata=declared(lambda: native.MODEL_CATALOGUE_METADATA_ENABLED, 3, "catalogue_metadata"),
+                   route_identity=NativeRouteIdentity(module) if declared(lambda: native.MODEL_ROUTE_ORIGIN_ENABLED, 1, "route_origin") else None,
+                   typed_binding_policy=declared(lambda: native.MODEL_TYPED_BINDING_POLICY_ENABLED, 4, "typed_binding_policy"),
+                   replay_catalogue=NativeReplayCatalogueCompiler(module) if declared(lambda: native.MODEL_REPLAY_COMPATIBILITY_VIEW_ENABLED, 1, "replay_catalogue") else None,
+                   catalogue_facts=bind_native_factory(lambda: ((native.MODEL_CATALOGUE_FACTS_ENABLED,), native.compile_model_catalogue_facts),
+                                                       (2,), "native model catalogue facts unavailable")
+                   if declared(lambda: native.MODEL_CATALOGUE_FACTS_ENABLED, 2, "catalogue_facts") else None,
+                   mount_options=bind_native_factory(lambda: ((native.MODEL_MOUNT_OPTIONS_ENABLED,), native.compile_model_mount_options),
+                                                      (1,), "native model mount options unavailable")
+                   if declared(lambda: native.MODEL_MOUNT_OPTIONS_ENABLED, 1, "mount_options") else None,
+                   binding_policy=declared(lambda: native.MODEL_BINDING_POLICY_ENABLED, 1, "binding_policy"),
+                   switch_assessment=declared(lambda: native.MODEL_SWITCH_ASSESSMENT_ENABLED, 1, "switch_assessment"),
+                   anchor_source=anchor_contract(),
+                   cache_lifetime=declared(lambda: native.MODEL_CACHE_LIFETIME_ENABLED, 1, "cache_lifetime"),
+                   budget_policy=(budget := declared(lambda: native.MODEL_BUDGET_POLICY_ENABLED, 1, "budget_policy")),
+                   budget_count=declared(lambda: native.MODEL_BUDGET_COUNT_ENABLED, 1, "budget_count"),
+                   initial_count_settlement=declared(lambda: native.MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED, 1, "initial_count_settlement"),
+                   count_input=declared(lambda: native.MODEL_COUNT_INPUT_ENABLED, 1, "count_input"),
+                   mount_pin=operation(lambda: native.prepare_model_mount, "mount_pin")
+                   if declared(lambda: native.MODEL_MOUNT_PIN_ENABLED, 1, "mount_pin") else None,
+                   effort_setting=operation(lambda: native.resolve_effort_setting, "effort_setting"),
+                   count_settlement=operation(lambda: native.settle_budget_count, "count_settlement") if budget else None)
+
+    @staticmethod
+    def _callable(read: Callable[[], object]) -> bool:
+        try:
+            return callable(read())
+        except AttributeError:
+            return False
+
+    def validate(self, binding: NativeModelBinding) -> None:
+        if not self.required:
+            return
+        for name, read in (
+            ("apply_settings", lambda: binding.apply_settings),
+            ("snapshot_settings", lambda: binding.snapshot_settings),
+            ("cache_configuration", lambda: binding.cache_configuration),
+            ("resolve_configured_effort", lambda: binding.resolve_configured_effort),
+            ("resolve_configured_effort_batch", lambda: binding.resolve_configured_effort_batch),
+            ("selection_settings", lambda: binding.selection_settings),
+            ("prepare_selection", lambda: binding.prepare_selection),
+            ("commit_selection", lambda: binding.commit_selection),
+            ("configure_catalog", lambda: binding.configure_catalog),
+            ("catalog_replay_policy", lambda: binding.catalog_replay_policy),
+            ("read_endpoint_catalog", lambda: binding.read_endpoint_catalog),
+            ("read_endpoint_catalog_revision", lambda: binding.read_endpoint_catalog_revision),
+            ("apply_usage", lambda: binding.apply_usage),
+            ("read_catalogue_view", lambda: binding.read_catalogue_view),
+            ("read_catalogue_cache_snapshot", lambda: binding.read_catalogue_cache_snapshot),
+            ("read_catalogue_reminder", lambda: binding.read_catalogue_reminder),
+            ("read_catalogue_metadata", lambda: binding.read_catalogue_metadata),
+            ("write_catalogue_effort", lambda: binding.write_catalogue_effort),
+            ("read_catalogue_effort", lambda: binding.read_catalogue_effort),
+            ("read_catalogue_output", lambda: binding.read_catalogue_output),
+            ("capture_catalogue_settings", lambda: binding.capture_catalogue_settings),
+            ("assess_catalogue_switch", lambda: binding.assess_catalogue_switch),
+            ("finish_selection", lambda: binding.finish_selection),
+            ("select_catalogue_route", lambda: binding.select_catalogue_route),
+            ("compile_catalog_policy", lambda: binding.compile_catalog_policy),
+            ("typed_binding_policy", lambda: binding.typed_binding_policy),
+            ("cache_lifetime", lambda: binding.cache_lifetime),
+            ("cache_reminder", lambda: binding.cache_reminder),
+            ("cache_anchor", lambda: binding.cache_anchor),
+            ("measure_switch_advice", lambda: binding.measure_switch_advice),
+            ("plan_budget", lambda: binding.plan_budget),
+            ("plan_count_request", lambda: binding.plan_count_request),
+        ):
+            if not self._callable(read):
+                raise RuntimeError(f"native model data method unavailable: {name}")
+
+    def supports(self, read: Callable[[], object]) -> bool:
+        return self.required or self._callable(read)
+
+
 class NativeModelHost:
-    def __init__(self, module: object, *, capacity: int = 16, image_root: Path | None = None):
+    def __init__(self, module: object, *, capacity: int = 16, image_root: Path | None = None,
+                 data_contract: NativeModelDataContract | None = None):
         binding_module = cast(NativeModelModule, module)
         self._binding_module = binding_module
-        try:
-            enabled = binding_module.MODEL_SERVICE_ENABLED
-        except AttributeError as exc:
-            raise RuntimeError("native model service requires a model-enabled extension") from exc
-        if enabled != 1:
-            raise RuntimeError("native model service requires a model-enabled extension")
+        contract = data_contract if data_contract is not None else NativeModelDataContract.bind(module)
+        if contract.module is not binding_module:
+            raise RuntimeError("native model data contract belongs to another extension")
+        if contract.route_identity is None:
+            raise RuntimeError("native model route origin unavailable")
+        self.route_identity = contract.route_identity
+        if contract.replay_catalogue is None or not contract.typed_binding_policy:
+            raise RuntimeError("native model replay catalogue unavailable")
+        self.replay_catalogue = contract.replay_catalogue
+        if contract.catalogue_facts is None:
+            raise RuntimeError("native model catalogue facts unavailable")
+        self._catalogue_facts = contract.catalogue_facts
+        if contract.mount_options is None:
+            raise RuntimeError("native model mount options unavailable")
+        self._mount_options = contract.mount_options
         try:
             self.supports_root_instructions = binding_module.MODEL_ROOT_INSTRUCTIONS_ENABLED == 1
         except AttributeError:
@@ -1300,10 +1977,24 @@ class NativeModelHost:
         except AttributeError:
             self.shares_marker_aux_mount = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
-        self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
+        native_binding = contract.constructor(capacity)
+        try:
+            contract.validate(native_binding)
+        except BaseException as primary:
+            # No endpoint or settings transaction has started. Join the
+            # constructed lane on ABI refusal before returning the error.
+            try:
+                code, system, joined = native_binding.shutdown()
+                if code != RegistryCode.OK or not joined:
+                    raise NativeModelMountError(RegistryCode(code) if code != RegistryCode.OK else RegistryCode.BOUND_WITH_WORK, system)
+            except BaseException as cleanup:
+                primary.add_note(f"native model data admission cleanup failed: {cleanup}")
+            raise
+        self._binding: NativeModelBinding | None = native_binding
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
         self._cache_lifetimes: dict[CacheLifetimeCommand, NativeCacheLifetime] = {}
         self._binding_policies: dict[BindingPolicyCommand, NativeBindingPolicy] = {}
+        self._bound_binding_commands: dict[BoundBindingPolicyKey, _BoundBindingPolicyCommand] = {}
         self._replay_policies: dict[str, _ReplayPolicyCache] = {}
         try:
             self._prepare_replay_policy = binding_module.prepare_replay_policy if binding_module.MODEL_REPLAY_GUARD_PIN_ENABLED == 1 else None
@@ -1331,27 +2022,12 @@ class NativeModelHost:
         except AttributeError:
             self.filters_presentation_activity = False
         self._endpoint_plan_limit = max(1, capacity)
-        try:
-            self._prepare_model_mount = binding_module.prepare_model_mount if binding_module.MODEL_MOUNT_PIN_ENABLED == 1 else None
-        except AttributeError:
-            self._prepare_model_mount = None
+        self._prepare_model_mount = contract.mount_pin
         self.retains_mount_plan = self._prepare_model_mount is not None
-        try:
-            self.plans_budget = binding_module.MODEL_BUDGET_POLICY_ENABLED == 1
-        except AttributeError:  # Earlier model images expose measurement only.
-            self.plans_budget = False
-        try:
-            self.joins_budget_count = binding_module.MODEL_BUDGET_COUNT_ENABLED == 1
-        except AttributeError:  # Earlier images settle counts separately.
-            self.joins_budget_count = False
-        try:
-            self.owns_initial_count_settlement = binding_module.MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED == 1
-        except AttributeError:
-            self.owns_initial_count_settlement = False
-        try:
-            self.retains_count_input = binding_module.MODEL_COUNT_INPUT_ENABLED == 1
-        except AttributeError:
-            self.retains_count_input = False
+        self.plans_budget = contract.budget_policy
+        self.joins_budget_count = contract.budget_count
+        self.owns_initial_count_settlement = contract.initial_count_settlement
+        self.retains_count_input = contract.count_input
         try:
             self.retains_usage_prefix = binding_module.MODEL_USAGE_PREFIX_ENABLED == 1
         except AttributeError:
@@ -1384,20 +2060,36 @@ class NativeModelHost:
             self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
         except AttributeError:
             self.compile_retry_policy = None
-        try:
-            self.owns_binding_policy = binding_module.MODEL_BINDING_POLICY_ENABLED == 1
-        except AttributeError:
-            self.owns_binding_policy = False
-        try:
-            self.owns_anchor_source = (binding_module.MODEL_ANCHOR_SOURCE_ENABLED == 1
-                                       and binding_module.HISTORY_RANGE_COMPOSITION_ENABLED == 1
-                                       and binding_module.HISTORY_COMPACT_PROJECTION_FACTS_ENABLED == 1)
-        except AttributeError:
-            self.owns_anchor_source = False
-        try:
-            self.owns_cache_lifetime = binding_module.MODEL_CACHE_LIFETIME_ENABLED == 1
-        except AttributeError:
-            self.owns_cache_lifetime = False
+        self.owns_settings_store = contract.settings_store
+        self.owns_settings_snapshot = contract.settings_snapshot
+        self.owns_cache_configuration = contract.cache_configuration
+        self.owns_effort_resolution = contract.effort_resolution
+        self.owns_effort_batch = contract.effort_batch
+        self.owns_selection_settings = contract.selection_settings
+        self.owns_selection_transaction = contract.selection_transaction
+        self.owns_terminal_selection = (self.owns_selection_transaction
+            and contract.supports(lambda: native_binding.commit_selection))
+        self.owns_catalogue_effort = self.owns_selection_settings and contract.supports(lambda: native_binding.write_catalogue_effort)
+        self.owns_catalogue_effort_read = self.owns_selection_settings and contract.supports(lambda: native_binding.read_catalogue_effort)
+        self.owns_catalogue_output = self.owns_selection_settings and contract.supports(lambda: native_binding.read_catalogue_output)
+        self.owns_catalogue_settings = self.owns_selection_settings and contract.supports(lambda: native_binding.capture_catalogue_settings)
+        self.owns_catalogue_view = (contract.catalogue_view and contract.supports(lambda: native_binding.read_catalogue_view))
+        self.owns_catalogue_cache_snapshot = (contract.catalogue_cache_snapshot
+            and contract.supports(lambda: native_binding.read_catalogue_cache_snapshot))
+        self.owns_catalogue_reminder = (contract.catalogue_reminder
+            and contract.supports(lambda: native_binding.read_catalogue_reminder))
+        self.owns_catalogue_metadata = (contract.catalogue_metadata
+            and contract.supports(lambda: native_binding.read_catalogue_metadata))
+        self.owns_catalogue_switch = self.owns_selection_settings and contract.supports(lambda: native_binding.assess_catalogue_switch)
+        self.owns_endpoint_configuration = contract.endpoint_configuration
+        self.owns_endpoint_catalog = contract.endpoint_catalog
+        self.owns_endpoint_catalog_revision = contract.endpoint_catalog_revision
+        self.owns_usage_ledger = contract.usage_ledger
+        self.owns_switch_assessment = contract.switch_assessment
+        self.owns_binding_policy = contract.binding_policy and contract.typed_binding_policy
+        self._anchor_source = contract.anchor_source
+        self.owns_anchor_source = self._anchor_source is not None
+        self.owns_cache_lifetime = contract.cache_lifetime
         try:
             self.supports_retained_marker_keepalive = binding_module.MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED == 1
         except AttributeError:
@@ -1436,6 +2128,16 @@ class NativeModelHost:
             self.owns_recovery_budget = self.owns_recovery_requests and binding_module.MODEL_RECOVERY_BUDGET_ENABLED == 1
         except AttributeError:
             self.owns_recovery_budget = False
+        try:
+            self.owns_recovery_program = self.owns_recovery_budget and binding_module.MODEL_RECOVERY_PROGRAM_ENABLED == 1
+        except AttributeError:
+            self.owns_recovery_program = False
+        self.owns_generation_terminal = (self.owns_recovery_program
+            and getattr(binding_module, "MODEL_GENERATION_USAGE_OWNER_ENABLED", 0) == 1
+            and getattr(binding_module, "MODEL_GENERATION_LOGICAL_LEDGER_ENABLED", 0) == 1
+            and getattr(binding_module, "MODEL_GENERATION_CALL_ENABLED", 0) == 1
+            and callable(getattr(self._binding, "finish_catalogue_generation", None)))
+        self.resolve_effort_setting = contract.effort_setting
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -1471,6 +2173,7 @@ class NativeModelHost:
             self.owns_compact_replay = binding_module.MODEL_COMPACT_REPLAY_OWNER_ENABLED == 1
         except AttributeError:
             self.owns_compact_replay = False
+        self.owns_compact_program = self.owns_compact_replay and callable(getattr(self._binding, "advance_compact_program", None))
         try:
             self.seals_compact_marker = binding_module.MODEL_COMPACT_MARKER_ENABLED == 1
         except AttributeError:
@@ -1480,7 +2183,7 @@ class NativeModelHost:
             self._bound_compact_marker = binding_module.bound_compact_marker
             self._read_compact_marker_fields = binding_module.read_compact_marker_fields
             self._read_compact_marker_prefix = binding_module.read_compact_marker_prefix
-        self._settle_count = binding_module.settle_budget_count if self.plans_budget else None
+        self._settle_count = contract.count_settlement
         code, system = self._binding.status()
         if code != 0:
             raise NativeModelMountError(RegistryCode.BIND_REFUSED, system=system, pool_code=code)
@@ -1511,9 +2214,12 @@ class NativeModelHost:
         return image
 
     def _encode_mount_config(self, config: NativeEndpointConfig) -> MountValue:
+        if config.options_wire is not None and config.options:
+            raise LLMTransportError("native endpoint configuration has competing mount option sources")
+        options = config.options_wire if config.options_wire is not None else json.dumps(dict(config.options), allow_nan=False, separators=(",", ":"))
         return (
             str(self._image(config.shape)), config.endpoint_id, config.model_id, config.base_url,
-            config.shape, config.connection_scope, json.dumps(dict(config.options), allow_nan=False, separators=(",", ":")),
+            config.shape, config.connection_scope, options,
             config.ca_bundle, config.headers, config.direct, str(self._image(config.model_assembly)), str(self._image(config.common_strategy)),
         )
 
@@ -1561,6 +2267,47 @@ class NativeModelHost:
         self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan, cache_affinity)
         return plan
 
+    def compile_catalog_policy(self, endpoint: str, digest: str, generation: int, request: CatalogPolicyRequest, *,
+                               authorized_output_ceiling: int | None, persist: bool) -> RetainedPolicyDecision:
+        decision, _ = self.compile_catalog_admission(endpoint, digest, generation, request,
+            authorized_output_ceiling=authorized_output_ceiling, persist=persist, check_route=False)
+        return decision
+
+    def compile_catalog_admission(self, endpoint: str, digest: str, generation: int, request: CatalogPolicyRequest, *,
+                                   authorized_output_ceiling: int | None, persist: bool, check_route: bool,
+                                   check_history: bool = False, effort_updates: bool | None = None
+                                   ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None]:
+        result = self._require().compile_catalog_policy(
+            (endpoint, digest, generation, request, authorized_output_ceiling, persist, utc_now() if persist else "", effort_updates))
+        return self._catalogue_admission_receipt(result, persist=persist, check_route=check_route, check_history=check_history)
+
+    @staticmethod
+    def _catalogue_admission_receipt(result: CatalogPolicyReceipt, *, persist: bool, check_route: bool, check_history: bool
+                                     ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None]:
+        code, storage, decision, pin = result
+        if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
+        if code != NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue generation policy {NativeCatalogCode(code).name.lower()}")
+        status, sqlite_code, cleanup, extent, _ = storage
+        if status != SettingsCode.OK:
+            raise NativeSettingsError(SettingsCode(status), sqlite_code, cleanup, SettingsExtent(extent))
+        if extent != SettingsExtent.NOT_APPLIED and (not persist or extent != SettingsExtent.COMMITTED):
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, SettingsExtent(extent))
+        if (decision[0] == RequestPolicyCode.OK) != (pin is not None):
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue policy and replay receipt disagree")
+        return decision, NativeReplayGuard(pin, check_route, catalogue_history=check_history) if pin is not None else None
+
+    def prepare_catalog_replay_guard(self, endpoint: str, digest: str, generation: int, *,
+                                     check_route: bool, effort_updates: bool | None = None,
+                                     check_history: bool = False) -> NativeReplayGuard:
+        code, pin = self._require().catalog_replay_policy((endpoint, digest, generation, effort_updates))
+        if code == NativeCatalogCode.OK and pin is not None:
+            return NativeReplayGuard(pin, check_route, catalogue_history=check_history)
+        if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
+        raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue replay policy {NativeCatalogCode(code).name.lower()}")
+
     def prepare_replay_guard(self, spec: LLMEndpointSpec, bindings: ReplayBindings, *, check_route: bool,
                              effort_updates: bool | None = None) -> NativeReplayGuard:
         if self._prepare_replay_policy is None:
@@ -1577,7 +2324,7 @@ class NativeModelHost:
         if cached is not None and (cached.spec is spec or cached.spec == spec) and cached.bindings == bindings and cached.effort_updates==effort_updates:
             return NativeReplayGuard(cached.pin, check_route)
         from pal.llm.cache_capabilities import supports_effort_updates
-        origin = native_origin(spec)
+        origin = self.route_identity(spec)
         aliases = tuple(alias for alias, fingerprint in spec.capabilities_blob.get("replay_endpoint_aliases", {}).items()
                         if fingerprint == origin)
         value: ReplayPolicyValue = (
@@ -1598,6 +2345,12 @@ class NativeModelHost:
         if policy is None:
             return ""
         if isinstance(policy, NativeReplayGuard):
+            if policy.catalogue_history:
+                if policy.history is not None:
+                    raise NativeBudgetError(BudgetCode.INVALID, "catalogue history cannot substitute detached facts")
+                return policy.pin, policy.check_route, policy.check_payload, True
+            if policy.history is not None:
+                return policy.pin, policy.check_route, policy.check_payload, policy.history.wire()
             return policy.pin, policy.check_route, policy.check_payload
         return json.dumps(dict(policy), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -1607,6 +2360,7 @@ class NativeModelHost:
         self._replay_policies.clear()
         self._cache_lifetimes.clear()
         self._binding_policies.clear()
+        self._bound_binding_commands.clear()
 
     @staticmethod
     def _mount_receipt(receipt: tuple[int, int, int, int]) -> None:
@@ -1623,6 +2377,8 @@ class NativeModelHost:
             raise NativeModelMountError(RegistryCode(code), system)
         self._endpoint_plans.pop(endpoint, None)
         self._replay_policies.pop(endpoint, None)
+        self._bound_binding_commands = {key: value for key, value in self._bound_binding_commands.items()
+                                        if value.spec.endpoint_id != endpoint}
 
     def retain_endpoints(self, endpoints: tuple[str, ...]) -> None:
         code, system = self._require().retain(endpoints)
@@ -1631,6 +2387,8 @@ class NativeModelHost:
         retained = frozenset(endpoints)
         self._endpoint_plans = {key: value for key, value in self._endpoint_plans.items() if key in retained}
         self._replay_policies = {key: value for key, value in self._replay_policies.items() if key in retained}
+        self._bound_binding_commands = {key: value for key, value in self._bound_binding_commands.items()
+                                        if value.spec.endpoint_id in retained}
 
     def _request(self, endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
         if not 0 < timeout_ms <= 0xFFFFFFFF:
@@ -1664,16 +2422,17 @@ class NativeModelHost:
             yield message
 
     def _encode_budget_surface(self, request: LLMRequestIR,
-                               messages: tuple[LLMMessageIR, ...] | NativeRightMessages | NativeProjectedMessages
+                               messages: tuple[LLMMessageIR, ...] | NativeRightMessages | NativeProjectedMessages,
+                               *, defer_policy: bool = False
                                ) -> tuple[BudgetEnvelope, object | None, object | None]:
         policy = request.policy
         frozen = request.native_tools
-        # The typed budget surface has no inline tool definitions or
-        # extension metadata. Unported surfaces keep the full legacy codec.
-        if (not self.retains_budget_surface or not self.retains_policy or policy.native_policy_pin is None
-                or (frozen is None and request.tools) or not NATIVE_LOCAL_REQUEST_FIELDS.issuperset(request.metadata)):
-            return self._encode_right(request if messages is request.messages else replace(
-                request, messages=messages, native_history_projection=None))
+        # The retained budget surface requires a policy pin and frozen tools.
+        # Owner data never participates in the shape or envelope selection.
+        if (not self.retains_budget_surface or not self.retains_policy or (policy.native_policy_pin is None and not defer_policy)
+                or (frozen is None and request.tools)):
+            detached = request if messages is request.messages else replace(request, messages=messages, native_history_projection=None)
+            return self._encode_right(detached, defer_policy=True) if defer_policy else self._encode_right(detached)
         right = None
         if isinstance(messages, NativeRightMessages):
             right = messages.batch.handle
@@ -1682,15 +2441,15 @@ class NativeModelHost:
         suffix = ""
         if messages:
             authored = self._inline_messages(messages, slots) if self._compact_slots else messages
-            suffix = json.dumps([message_to_payload(message) for message in authored],
+            suffix = json.dumps([semantic_message_to_payload(message) for message in authored],
                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         value: BudgetSurfaceWire = (
-            suffix, tuple(slots), policy.native_policy_pin, policy.temperature, policy.tool_choice,
+            suffix, tuple(slots), None if defer_policy else policy.native_policy_pin, policy.temperature, policy.tool_choice,
             request.model_hint, request.logical_scope_id, request.request_instructions,
         )
         return value, right, frozen.handle if frozen is not None else None
 
-    def _encode_right(self, request: LLMRequestIR) -> tuple[InlineEnvelope, object | None, object | None]:
+    def _encode_right(self, request: LLMRequestIR, *, defer_policy: bool = False) -> tuple[InlineEnvelope, object | None, object | None]:
         messages = request.messages
         frozen = request.native_tools
         right = None
@@ -1699,9 +2458,9 @@ class NativeModelHost:
             messages = messages.tail
         slots: list[MessageSlot] = []
 
-        policy_pin = request.policy.native_policy_pin if self.retains_policy else None
-        envelope = request_envelope(request, self._inline_messages(messages, slots) if self._compact_slots else messages,
-                                    () if frozen is not None else request.tools, retained_policy=policy_pin is not None)
+        policy_pin = request.policy.native_policy_pin if self.retains_policy and not defer_policy else None
+        envelope = semantic_request_envelope(request, self._inline_messages(messages, slots) if self._compact_slots else messages,
+                                    () if frozen is not None else request.tools, retained_policy=defer_policy or policy_pin is not None)
         payload = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         encoded: InlineEnvelope = (payload, tuple(slots)) if slots else payload
         if policy_pin is not None:
@@ -1718,7 +2477,7 @@ class NativeModelHost:
         slots: list[MessageSlot] = []
         authored = self._inline_messages(segment, slots) if self.supports_pinned_message_slots else segment
         try:
-            payload = json.dumps([message_to_payload(message) for message in authored],
+            payload = json.dumps([semantic_message_to_payload(message) for message in authored],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         except NativeModelError as exc:
             raise NativeLeftError(LeftCode.SCHEMA, exc.failure.diagnostic) from exc
@@ -1755,7 +2514,7 @@ class NativeModelHost:
             payload = "[]"
             prefix = (preamble.wire_handle,)
         else:
-            payload = json.dumps([message_to_payload(message) for message in preamble],
+            payload = json.dumps([semantic_message_to_payload(message) for message in preamble],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         pins = self.stable_pins(batches, recipe=recipe, prefix=prefix, raw=False)
         code, diagnostic, token, count = self._require().synchronize_left((access, payload, pins))
@@ -1766,7 +2525,7 @@ class NativeModelHost:
         return NativeLeftToken(endpoint, scope, token, count)
 
     def _budget_value(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
-                      replay_policy: ReplayGuard | None = None, *, typed_surface: bool = False) -> BudgetValue:
+                      replay_policy: ReplayGuard | None = None, *, typed_surface: bool = False, defer_policy: bool = False) -> BudgetValue:
         recipe = request.native_history_projection
         if recipe is None:
             preamble = ()
@@ -1783,13 +2542,15 @@ class NativeModelHost:
         else:
             if recipe is not None:
                 pins = self.stable_pins(recipe.batches, recipe=recipe, raw=True)
-            payload = (json.dumps([message_to_payload(message) for message in preamble],
+            payload = (json.dumps([semantic_message_to_payload(message) for message in preamble],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":")) if preamble else "[]")
         if typed_surface:
-            right_payload, right_pin, tools = self._encode_budget_surface(request, right)
+            right_payload, right_pin, tools = (self._encode_budget_surface(request, right, defer_policy=True)
+                                               if defer_policy else self._encode_budget_surface(request, right))
         else:
-            right_payload, right_pin, tools = self._encode_right(request if right is request.messages else replace(
-                request, messages=right, native_history_projection=None))
+            detached = request if right is request.messages else replace(request, messages=right, native_history_projection=None)
+            right_payload, right_pin, tools = (self._encode_right(detached, defer_policy=True)
+                                               if defer_policy else self._encode_right(detached))
         if isinstance(right, NativeRightMessages) and isinstance(right.batch, NativeCompactBatch):
             right_pin = right.batch.raw_handle
         guard = self._guard_value(replay_policy)
@@ -1810,15 +2571,85 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
         return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix, generation_input)
 
+    def prepare_catalogue_request(self, endpoint: str, digest: str, generation: int, scope: str,
+                                  boundary: NativeBoundaryValue, request: LLMRequestIR,
+                                  policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits, *,
+                                  authorized_output_ceiling: int | None, persist: bool, check_route: bool,
+                                  check_history: bool, effort_updates: bool | None,
+                                  retain_usage: bool, retain_generate: bool,
+                                  compact_preparation: NativeCompactPreparation | None, generation_call: int = 0,
+                                  ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None, PreparedBudgetValue | None]:
+        if type(limits.safety_margin) is not int or not 0 <= limits.safety_margin < 2**64:
+            raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
+        if not self.retains_generate_input or not self.retains_count_input or not self.retains_policy:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue request preparation unavailable")
+        need_usage = bool(retain_usage and self.retains_usage_prefix and boundary)
+        intent = None
+        if compact_preparation is not None:
+            if not self.prepares_compact or limits.verify or not retain_generate or retain_usage:
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid native compact source preparation")
+            if compact_preparation.route is not None and not self.owns_compact_replay:
+                raise NativeBudgetError(BudgetCode.INVALID, "native compact replay owner unavailable")
+            intent = (compact_preparation.pending, compact_preparation.tail, compact_preparation.route)
+        value = self._budget_value(endpoint, scope, boundary, request, typed_surface=self.retains_budget_surface, defer_policy=True)
+        query: CatalogPolicyQuery = (endpoint, digest, generation, policy, authorized_output_ceiling, persist,
+                                     utc_now() if persist else "", effort_updates)
+        admission, prepared, attempt, failure = self._require().prepare_catalogue_request(
+            (query, (value, limits), need_usage, retain_generate, check_route, check_history, intent, generation_call))
+        if type(attempt) is not int or attempt < 0 or (attempt and compact_preparation is None):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue compact attempt")
+        if attempt:
+            assert compact_preparation is not None
+            compact_preparation.started(attempt)
+        if failure is not None:
+            raise NativeModelError(_failure(failure))
+        decision, guard = self._catalogue_admission_receipt(admission, persist=persist, check_route=check_route, check_history=check_history)
+        if (guard is None) != (prepared is None):
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue request preparation receipt incomplete")
+        if prepared is not None and compact_preparation is not None and not attempt and prepared[0][0][0][0] == BudgetCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, "native compact preparation omitted its attempt")
+        return decision, guard, prepared
+
+    @staticmethod
+    def _budget_advice(value: Any) -> NativeBudgetAdvice | None:
+        if value is None:
+            return None
+        if (type(value) is not tuple or len(value) != 3 or type(value[0]) is not bool
+                or any(type(n) is not int or n < 0 for n in value[1:])):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget admission advice")
+        return NativeBudgetAdvice(*value)
+
+    def catalogue_budget_receipt(self, endpoint: str, scope: str, boundary: NativeBoundaryValue,
+                                 request: LLMRequestIR, value: PreparedBudgetValue, *,
+                                 retain_usage: bool, retain_generate: bool) -> NativeBudgetReceipt:
+        (planned, usage), seed = value
+        measured, physical, target, count, premium, terms = planned[:6]
+        advice = self._budget_advice(planned[6]) if len(planned) == 7 else None
+        # Reject the typed measurement before interpreting any successful input.
+        if measured[0] != BudgetCode.OK:
+            return self._budget_receipt(measured)
+        # Catalogue generation keeps the measured prefix on its native owner.
+        need_usage = bool(retain_usage and self.retains_usage_prefix and boundary and not self.owns_generation_terminal)
+        if (usage is not None) != need_usage or (seed is not None) != retain_generate:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue preparation omitted or added retained input")
+        action = BudgetCountAction(count)
+        if ((action is BudgetCountAction.LOCAL) != (terms is None)
+                or (action is BudgetCountAction.LOCAL) != (advice is not None)):
+            raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native catalogue count plan")
+        prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), usage) if usage is not None else None
+        generation = NativeGenerationInput(weakref.ref(request), endpoint, seed) if seed is not None else None
+        source = weakref.ref(request) if terms is not None else None
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source, advice), prefix, generation)
+
     def measure_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
-                       *, replay_policy: ReplayGuard | None = None, limits: NativeBudgetLimits | None = None,
+                       *, replay_policy: ReplayGuard | None = None, limits: BudgetLimits | None = None,
                        retain_usage: bool = False, retain_generate: bool = False,
                        compact_preparation: NativeCompactPreparation | None = None) -> NativeBudgetReceipt:
         binding = self._require()
         if limits is not None:
             if not self.plans_budget:
                 raise NativeBudgetError(BudgetCode.INVALID, "model image does not provide budget planning")
-            if any(type(n) is not int or not 0 <= n < 2**64 for n in limits[:6]):
+            if any(type(n) is not int or not 0 <= n < 2**64 for n in (limits[:1] if isinstance(limits, NativeCatalogueBudgetLimits) else limits[:6])):
                 raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
         if compact_preparation is not None and (
             not self.prepares_compact or not self.retains_generate_input or limits is None
@@ -1864,12 +2695,13 @@ class NativeModelHost:
             if handle is None:
                 raise NativeBudgetError(BudgetCode.INVALID, "native budget omitted its usage prefix")
             prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), handle)
-        measured, physical, target, count, premium, terms = planned
+        measured, physical, target, count, premium, terms = planned[:6]
+        advice = self._budget_advice(planned[6]) if len(planned) == 7 else None
         action = BudgetCountAction(count)
         if (action is BudgetCountAction.LOCAL) != (terms is None):
             raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native budget count plan")
         source = weakref.ref(request) if self.retains_count_input and terms is not None else None
-        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source), prefix, generation)
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source, advice), prefix, generation)
 
     def settle_budget(self, plan: NativeBudgetPlan, count: int | None) -> NativeBudgetDecision:
         if plan.terms is None or self._settle_count is None:
@@ -1888,7 +2720,7 @@ class NativeModelHost:
         pin = response.native_response_pin
         value = pin.handle if pin is not None else None
         if value is None:
-            value = json.dumps(message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            value = json.dumps(semantic_message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         binding = self._require()
         if usage_prefix is not None:
             if usage_prefix.source() is not request or usage_prefix.binding != (endpoint, scope):
@@ -1934,7 +2766,7 @@ class NativeModelHost:
             raise LLMTransportError("native recovery requires an immutable response pin")
         return pin.handle, response.attempt_ids
 
-    def recovery_transaction(self, endpoint: str, policy: RecoveryPolicyInput, first: LLMResponseIR, *,
+    def recovery_transaction(self, endpoint: str, policy: RecoveryPolicyInput | RecoveryIntent, first: LLMResponseIR, *,
                              allow_discarded_retry: bool) -> NativeRecoveryTransaction:
         if not self.owns_recovery_transaction:
             raise LLMTransportError("native recovery transaction unavailable")
@@ -1972,61 +2804,116 @@ class NativeModelHost:
         return NativeRecoveryBudgetReceipt(ticket, admitted, estimate, target, high, premium,
             RecoveryBudgetSource(source), _failure(failure) if failure is not None else None, instruction_id)
 
+    @staticmethod
+    def _policy_json(value: Mapping[str, Any]) -> str:
+        from pal.shared.json_values import thaw_json
+        return json.dumps(thaw_json(value), ensure_ascii=False, sort_keys=True,
+                          allow_nan=False, separators=(",", ":"))
+
+    def _binding_policy_command(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
+                                capabilities: Mapping[str, Any], minimum: int, threshold: int,
+                                auth: str, transport: str, context_window: int,
+                                strict_endpoint: bool = False, credential_ref: str = "", cold: ColdBindingValue | None = None) -> BindingPolicyCommand:
+        base = (str(self._image(assembly)), provider, model, shape, url,
+                self._policy_json(capabilities), minimum, threshold, auth, transport, context_window)
+        if cold is not None:
+            if not strict_endpoint:
+                raise ValueError("cold policy observation requires a strict model binding")
+            return (*base, True, credential_ref, cold)
+        return (*base, True, credential_ref) if strict_endpoint else base
+
     def binding_policy(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
                        capabilities: Mapping[str, Any], minimum: int, threshold: int,
-                       auth: str = "api_key_ref", transport: str = "http", context_window: int = 0) -> NativeBindingPolicy:
-        from pal.shared.json_values import freeze_json_mapping, thaw_json
-        from pal.llm.cache_policy import CacheProfileError
+                       auth: str = "api_key_ref", transport: str = "http", context_window: int = 0,
+                       strict_endpoint: bool = False, credential_ref: str = "") -> NativeBindingPolicy:
         if not self.owns_binding_policy:
             raise RuntimeError("native model endpoint binding policy unavailable")
-        key: BindingPolicyCommand = (str(self._image(assembly)), provider, model, shape, url,
-            json.dumps(thaw_json(capabilities), ensure_ascii=False, sort_keys=True,
-                       allow_nan=False, separators=(",", ":")), minimum, threshold, auth, transport, context_window)
+        key = self._binding_policy_command(assembly, provider=provider, model=model, shape=shape,
+            url=url, capabilities=capabilities, minimum=minimum, threshold=threshold,
+            auth=auth, transport=transport, context_window=context_window, strict_endpoint=strict_endpoint,
+            credential_ref=credential_ref)
+        return self._binding_policy_for_command(key)
+
+    def bound_binding_policy(self, spec: LLMEndpointSpec, assembly: str, *,
+                             selection: Mapping[str, Any] | None, minimum: int, threshold: int,
+                             strict_endpoint: bool = False, observe_cold: bool = False,
+                             default_recovery_attempts: int = 3) -> NativeBindingPolicy:
+        if not self.owns_binding_policy:
+            raise RuntimeError("native model endpoint binding policy unavailable")
+        if type(spec) is not LLMEndpointSpec or not spec._validated:
+            raise ValueError("native model policy requires a sealed endpoint spec")
+        # Only an explicitly selected overlay varies between requests. Do
+        # not recreate or serialize the entire sealed capability map on a
+        # warm lookup. An overlay is compared by canonical bytes, never by
+        # its mutable Python identity.
+        overlay = self._policy_json(selection) if selection is not None else None
+        cold_scope = (self.secret_store_configured, default_recovery_attempts) if observe_cold and strict_endpoint else None
+        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay, strict_endpoint, cold_scope)
+        existing = self._bound_binding_commands.get(lookup)
+        if existing is not None and existing.spec is spec:
+            return self._binding_policy_for_command(existing.command)
+        # The retained sealed spec fixes all other cold inputs. Resolve the
+        # route identity only on a miss, not for every warm observation.
+        cold: ColdBindingValue | None = (self.route_identity(spec), spec.thinking_levels_blob,
+                                         spec.supports_vision, *cold_scope) if cold_scope is not None else None
+        capabilities = spec.request_capabilities
+        if overlay is not None:
+            # Use the same detached overlay that formed the key. A live
+            # caller mapping may change after serialization.
+            capabilities = {**capabilities, "prompt_cache": json.loads(overlay)}
+        command = self._binding_policy_command(assembly, provider=spec.provider, model=spec.model_id,
+            shape=spec.wire_shape, url=spec.base_url, capabilities=capabilities,
+            minimum=minimum, threshold=threshold, auth=spec.auth_kind,
+            transport=spec.transport, context_window=spec.context_window or 0, strict_endpoint=strict_endpoint,
+            credential_ref=spec.credential_ref, cold=cold)
+        value = self._binding_policy_for_command(command)
+        # One authoritative DTO cache; this second map retains only the
+        # precomputed command key, not another policy implementation.
+        if len(self._bound_binding_commands) >= 256:
+            self._bound_binding_commands.clear()
+        self._bound_binding_commands[lookup] = _BoundBindingPolicyCommand(spec, command)
+        return value
+
+    def _binding_policy_for_command(self, key: BindingPolicyCommand) -> NativeBindingPolicy:
+        from pal.shared.json_values import freeze_json_mapping
+        from pal.llm.cache_policy import CacheProfileError
         cached = self._binding_policies.get(key)
         if cached is not None:
             return cached
-        code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options, route = self._require().binding_policy(key)
+        raw, allowed, append, descriptor_error, replay = self._require().typed_binding_policy(key)
+        code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options, route = raw
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
         if not valid:
             raise CacheProfileError(why)
+        if descriptor_error:
+            raise LLMTransportError(descriptor_error)
+        # The owner has validated the descriptor and extracted typed effort
+        # fields. This adapter only constructs the immutable public DTO.
         wire = json.loads(options)
-        if not isinstance(wire, dict) or mode not in {"disabled", "implicit", "hybrid", "explicit"}:
-            raise LLMTransportError("invalid native model endpoint policy")
-        from pal.llm.ir import ThinkingLevel
-        # An image that declares chronological effort support must publish its
-        # transition relation. No Python/provider guess is allowed at runtime.
-        raw_append = wire.pop("effort_append_from", {})
-        raw_allowed = wire.pop("effort_allowed_levels", None)
-        levels = {level.value for level in ThinkingLevel}
-        if raw_allowed is not None and (not isinstance(raw_allowed, list) or not raw_allowed
-                or any(not isinstance(level, str) or level not in levels for level in raw_allowed)
-                or len(set(raw_allowed)) != len(raw_allowed)):
-            raise LLMTransportError("invalid native model effort vocabulary")
-        allowed = tuple(raw_allowed) if raw_allowed is not None else None
-        declared = wire.get("effort_updates", False)
-        if (type(declared) is not bool or not isinstance(raw_append, dict)
-                or any(desired not in levels or not isinstance(bases, list)
-                       or any(not isinstance(base, str) or base not in levels for base in bases)
-                       or len(set(bases)) != len(bases) for desired, bases in raw_append.items())
-                or bool(raw_append) != declared
-                or (allowed is not None and any(desired not in allowed or any(base not in allowed for base in bases)
-                                               for desired, bases in raw_append.items()))):
-            raise LLMTransportError("invalid native model effort transition policy")
-        append_from = freeze_json_mapping({desired: tuple(bases) for desired, bases in raw_append.items()})
+        if not isinstance(wire, dict):
+            raise LLMTransportError("invalid native model endpoint policy receipt")
+        append_from = freeze_json_mapping(dict(append))
         counter, compact, physical_window, max_input, standard_input = route
-        if (counter and counter != shape or compact not in {"semantic_checkpoint", "openai_responses"}
-                or any(type(n) is not int or n < 0 for n in (physical_window, max_input, standard_input))):
-            raise LLMTransportError("invalid native auxiliary route descriptor")
+        # An image without a cold replay descriptor declares no family.
+        # Retain exact assembly identity only, never infer peer permission.
+        replay_facts = ReplayAssemblyFacts(key[0], *(replay[:3] if replay is not None else ("", "", "")))
+        cold = None if replay is None else NativeColdBindingPolicy(NativeHistoryAdmission(*replay[3]), replay[4], replay[5], replay[6], replay[7], replay[8])
         value = NativeBindingPolicy(mode, dialect, profile, strategy, affinity, affinity_profile,
                                     marker, economic, freeze_json_mapping(wire),
                                     NativeRoutePolicy(WireShape(counter) if counter else None, compact,
                                                       physical_window, max_input or None, standard_input or None),
-                                    append_from, allowed)
+                                    append_from, allowed, replay_facts, cold)
         if len(self._binding_policies) >= 256:
             self._binding_policies.clear()
         self._binding_policies[key] = value
         return value
+
+    def compile_mount_options(self, command: _MountOptionsCommand) -> str:
+        code, wire = self._mount_options(command)
+        if code != 0 or not wire:
+            raise LLMTransportError("native mount replay policy conflict" if code == 2 else "native mount options refused")
+        return wire
 
     def cache_lifetime(self, assembly: str, *, provider: str, model: str, shape: str, url: str, auth: str,
                        transport: str, requested_ttls: tuple[str, ...], reminder_ttl: int | None, general: bool) -> NativeCacheLifetime:
@@ -2057,7 +2944,8 @@ class NativeModelHost:
         return value
 
     def cache_anchor_source(self, *, logical_scope_id: str, endpoint_id: str, confirmed_only: bool) -> dict[str, Any]:
-        if not self.owns_anchor_source:
+        anchor = self._anchor_source
+        if anchor is None:
             raise LLMTransportError("native cache source owner unavailable")
         value = _tagged(self._require().cache_anchor((logical_scope_id, endpoint_id, confirmed_only)))
         if value is None:
@@ -2069,19 +2957,18 @@ class NativeModelHost:
         request = request_from_payload(json.loads(shell))
         if request.messages or request.request_instructions:
             raise LLMTransportError("native anchor shell contains request body")
-        module = self._binding_module
-        code, detail, ids, wire, raw, facts = module.compose_history_ranges(((prefix, prefix, 0, count, None),))
+        code, detail, ids, wire, raw, facts = anchor.compose(((prefix, prefix, 0, count, None),))
         if code or wire is None or raw is None or len(ids) != count or ids[-1] != message_id:
             raise LLMTransportError("native anchor prefix receipt disagrees with its boundary")
 
         def read_messages() -> tuple[LLMMessageIR, ...]:
-            status, diagnostic, body = module.read_compact_input(raw)
+            status, diagnostic, body = anchor.read(raw)
             if status:
                 raise LLMTransportError("native anchor prefix read refused")
             return tuple(message_from_payload(message) for message in json.loads(body))
 
         def conversation_ids(pin: object) -> tuple[str, ...]:
-            status, diagnostic, extent, selected = module.compact_conversation_ids(pin)
+            status, diagnostic, extent, selected = anchor.conversation_ids(pin)
             if status or extent != len(selected):
                 raise LLMTransportError("native anchor conversation identity changed")
             return selected
@@ -2101,6 +2988,85 @@ class NativeModelHost:
         if value[0] != 0:
             raise RuntimeError(f"native keepalive account refused: {value[0]}")
         return value
+
+    @staticmethod
+    def _terminal_usage_receipt(value: tuple[BudgetReceiptValue, bool]) -> NativeTerminalUsage:
+        reply, published = value
+        code = BudgetCode(reply[0])
+        if type(published) is not bool or (published and code != BudgetCode.OK):
+            raise LLMTransportError("invalid native terminal usage receipt")
+        return NativeTerminalUsage(code, published)
+
+    def generation_call(self, command: GenerationCallCommandValue) -> NativeGenerationCall:
+        if not self.owns_generation_terminal:
+            raise LLMTransportError("native catalogue generation call owner unavailable")
+        code, action, identity, endpoint, reason, started = self._require().generation_call(command)
+        result = NativeGenerationCall(GenerationCallCode(code), GenerationCallAction(action), identity, endpoint, reason, started)
+        if (type(identity) is not int or identity < 0 or type(endpoint) is not str or type(started) is not bool
+                or type(reason) is not int or not 0 <= reason <= 16):
+            raise LLMTransportError("invalid native generation call receipt")
+        if result.code is GenerationCallCode.OK:
+            if result.action in (GenerationCallAction.ADMITTED, GenerationCallAction.REFRESH) and (identity == 0 or not endpoint):
+                raise LLMTransportError("native generation call omitted its authority")
+            if result.action is GenerationCallAction.FAILED and (identity or not endpoint):
+                raise LLMTransportError("native generation failure omitted its endpoint")
+            if result.action is GenerationCallAction.RETIRED and (identity or endpoint):
+                raise LLMTransportError("native generation retirement retained its authority")
+        return result
+
+    def finish_catalogue_generation(self, first: LLMResponseIR, intent: RecoveryIntent, *,
+                                    allow_discarded_retry: bool, generation_call: int = 0) -> NativeGenerationSettled | int:
+        if not self.owns_generation_terminal or first.native_generation_terminal is None:
+            raise LLMTransportError("native joined generation terminal unavailable")
+        tag, value = self._require().finish_catalogue_generation((first.native_generation_terminal.handle, intent,
+            self.recovery_fragment(first), allow_discarded_retry, generation_call))
+        if tag == 0 and type(value) is tuple and len(value) == 2 and type(value[0]) is bool:
+            return NativeGenerationSettled(value[0], self._terminal_usage_receipt(value[1]))
+        if tag == 2 and type(value) is int and value > 0:
+            return value
+        _tagged((tag, value))
+        raise LLMTransportError("invalid native generation settlement receipt")
+
+    def start_recovery_program(self, first: LLMResponseIR, intent: RecoveryIntent, *, allow_discarded_retry: bool) -> int:
+        pin = first.native_recovery_binding or first.native_generation_terminal
+        if not self.owns_recovery_program or pin is None:
+            raise LLMTransportError("native recovery program unavailable")
+        result = _tagged(self._require().start_recovery_program((pin.handle, intent,
+            self.recovery_fragment(first), allow_discarded_retry)))
+        if type(result) is not int or result <= 0:
+            raise LLMTransportError("invalid native recovery program identity")
+        return result
+
+    def advance_recovery_program(self, identity: int, *, timeout_ms: int, poll: bool,
+                                 submitted: LLMResponseIR | None = None, cancelled: bool = False
+                                 ) -> NativeRecoveryProposal | NativeRecoveryFinished | NativeStreamReceipt:
+        tag, value = self._require().advance_recovery_program((identity, timeout_ms, poll, cancelled,
+            self.recovery_fragment(submitted) if submitted is not None else None))
+        if tag == 2:
+            return self._opened_receipt(value, poll)
+
+        def response(raw: Tagged | None) -> LLMResponseIR | None:
+            if raw is None:
+                return None
+            complete = self._observation(raw)
+            if not isinstance(complete, NativeComplete):
+                raise LLMTransportError("native recovery omitted semantic response")
+            return complete.response
+
+        if tag == 3:
+            attempt, upper, instruction, permit, previous = value
+            if permit is None or (attempt != 0 and (not instruction or previous is None)):
+                raise LLMTransportError("native recovery omitted observer facts")
+            return NativeRecoveryProposal(attempt, upper, instruction, permit, response(previous))
+        if tag == 4:
+            raw, event, escalated, attempt, upper, usage = value
+            return NativeRecoveryFinished(response(raw), event, escalated, attempt, upper, self._terminal_usage_receipt(usage))
+        _tagged((tag, value))
+        raise LLMTransportError("invalid native recovery program receipt")
+
+    def abort_recovery_program(self, identity: int) -> None:
+        if _tagged(self._require().abort_recovery_program(identity)) != identity:
+            raise LLMTransportError("native recovery program abort refused")
 
     def prepare_recovery_budget(self, command: object | None, *, timeout_ms: int, poll: bool) -> NativeRecoveryBudgetReceipt | NativeStreamReceipt:
         if not self.owns_recovery_budget or command is None or type(timeout_ms) is not int or not 0 < timeout_ms <= 0xffffffff:
@@ -2267,14 +3233,15 @@ class NativeModelHost:
             raise LLMTransportError("invalid native budget count receipt")
         if len(value) == 3:  # Test-only older native ABI.
             return NativeBudgetCounted(*value)
-        if len(value) != 5:
+        if len(value) not in (5, 6):
             raise LLMTransportError("invalid native budget count receipt")
-        estimate, target, premium, high, failure = value
+        estimate, target, premium, high, failure = value[:5]
+        advice = NativeModelHost._budget_advice(value[5]) if len(value) == 6 else None
         if (any(type(n) is not int or n < 0 for n in (estimate, target, high)) or type(premium) is not bool
                 or high and failure is None):
             raise LLMTransportError("invalid native budget count settlement")
         return NativeBudgetCounted((high << 64) | estimate, target, premium,
-                                   _failure(failure) if failure is not None else None)
+                                   _failure(failure) if failure is not None else None, advice)
 
     def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: EndpointConfiguration, *,
                             timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,
@@ -2297,15 +3264,20 @@ class NativeModelHost:
             raise LLMTransportError("native compact marker omitted its pin")
         return NativeSealedCompactMarker(handle, endpoint, model, self._read_compact_marker_fields, self._read_compact_marker_prefix)
 
-    def open_owned_successor(self, attempt: int, context: NativeCompactSuccessorContext,
+    def open_owned_successor(self, attempt: int, context: NativeCompactSuccessorContext | None,
                              config: EndpointConfiguration, *, timeout_ms: int, poll: bool) -> NativeStreamReceipt | NativeCompactCount:
-        if not self.reuses_compact_successor or context.limits.verify or not 0 < timeout_ms <= 0xFFFFFFFF:
+        if not self.reuses_compact_successor or not 0 < timeout_ms <= 0xFFFFFFFF:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
-        if any(type(n) is not int or not 0 <= n < 2**64 for n in context.limits[:6]):
-            raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
-        guard = self._guard_value(context.guard)
-        tagged = self._require().open_owned_successor((attempt, self._mount_value(config),
-            (context.scope, context.boundary, guard, context.limits), timeout_ms, poll))
+        if context is None:
+            tagged = self._require().open_catalogue_successor((attempt, self._mount_value(config), timeout_ms, poll))
+        else:
+            if context.limits.verify:
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
+            if any(type(n) is not int or not 0 <= n < 2**64 for n in (context.limits[:1] if isinstance(context.limits, NativeCatalogueBudgetLimits) else context.limits[:6])):
+                raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
+            guard = self._guard_value(context.guard)
+            tagged = self._require().open_owned_successor((attempt, self._mount_value(config),
+                (context.scope, context.boundary, guard, context.limits), timeout_ms, poll))
         if tagged[0] == 10:
             self._budget_receipt(tagged[1])
             raise LLMTransportError("invalid native successor budget refusal")
@@ -2316,13 +3288,74 @@ class NativeModelHost:
             raise LLMTransportError("invalid native successor mount refusal")
         return self._stream_receipt(_tagged(tagged), poll)
 
-    def complete_compact_replay(self, attempt: int, *, same_adapter: bool) -> object:
+    def advance_compact_program(self, attempt: int, measured: CompactDescriptionInput | None = None, *,
+                                timeout_ms: int = 0, start: bool = False, submit: bool = False,
+                                poll: bool = True) -> NativeCompactProgramResult:
+        opening = None
+        if measured is not None:
+            request, seed, config, left, layout = measured
+            opening = self._measured_opening(seed.endpoint, request, seed, config, 180000, poll, left, layout)
+        tag, value = self._require().advance_compact_program((attempt, opening, timeout_ms, start, submit, poll))
+        if tag == 3:
+            return NativeCompactNeedPending()
+        if tag == 4:
+            return NativeCompactSubmitReady()
+        if tag == 5:
+            receipt = self._opened_receipt(value[:3], poll)
+            markers = value[3]
+            if markers is None or (submit and type(markers) is int and markers >= 0):
+                return replace(receipt, compact_marker_count=markers)
+            if poll:
+                self.close_poll(receipt.stream_id)
+            self.close_stream(receipt.stream_id)
+            raise LLMTransportError("invalid compact program carrier receipt")
+        if tag == 6:
+            self._mount_receipt(value)
+            raise LLMTransportError("invalid compact program mount refusal")
+        if tag == 7:
+            self._budget_receipt(value)
+            raise LLMTransportError("invalid compact program budget refusal")
+        return NativeCompactFinished(self._catalogue_compact_result((tag, value)))
+
+    def finalize_catalogue_compact(self, attempt: int) -> tuple[ReplayEnvelope, int, dict[str, Any]]:
+        return self._catalogue_compact_result(self._require().finalize_catalogue_compact(attempt))
+
+    def _catalogue_compact_result(self, tagged: Tagged) -> tuple[ReplayEnvelope, int, dict[str, Any]]:
+        if tagged[0] == 2:
+            if tagged[1][0] != CompactAction.REFUSED:
+                raise LLMTransportError("invalid native compact completion refusal")
+            raise NativeCompactAdmissionError(tagged[1][2])
+        output, marker, tokens, endpoint, model, raw_usage = _tagged(tagged)
+        usage = json.loads(raw_usage)
+        if not isinstance(usage, dict) or type(tokens) is not int or tokens < 0 or not endpoint or not model:
+            raise LLMTransportError("invalid native compact completion facts")
+        body = NativeCompactOutput(NativeIRPin(NativeIRPinKind.COMPACT_OUTPUT, output))
+        bound = self.compact_marker_from_pin(marker, endpoint, model)
+        return ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint, model, NativeCompactPayload(body, bound)), tokens, usage
+
+    def complete_compact_replay(self, attempt: int, *, same_adapter: bool | None = None) -> object:
         tagged = self._require().complete_compact_replay((attempt, same_adapter))
         if tagged[0] == 2:
             if tagged[1][0] != CompactAction.REFUSED:
                 raise LLMTransportError("invalid native compact completion refusal")
             raise NativeCompactAdmissionError(tagged[1][2])
         return _tagged(tagged)
+
+    def describe_compact_pair(self, attempt: int, source: CompactDescriptionInput, pending: CompactDescriptionInput | None) -> None:
+        def opening(input: CompactDescriptionInput) -> OpeningValue:
+            request, seed, config, left, layout = input
+            return self._measured_opening(seed.endpoint, request, seed, config, 180000, False, left, layout)
+        tag, value = self._require().describe_owned_compact_pair((opening(source), opening(pending) if pending is not None else None, attempt))
+        if tag == 9:
+            if value[0] == CompactAction.REFUSED:
+                raise NativeCompactAdmissionError(value[2])
+            if value[0] == CompactAction.SUBMIT:
+                return
+        elif tag == 2:
+            self._mount_receipt(value)
+        elif tag == 1:
+            _tagged((tag, value))
+        raise LLMTransportError("invalid native compact description receipt")
 
     def seal_compact_marker(self, source: NativeCompactionEvidence, successor: NativeCompactionEvidence | None,
                             *, endpoint: str, model: str, origin: str, adapter: str, base: str | None) -> NativeSealedCompactMarker:
@@ -2479,13 +3512,18 @@ class NativeModelHost:
     @staticmethod
     def _observation(value: Tagged) -> NativeObservation:
         kind, payload = value
-        if kind == 25:
+        if kind in (25, 26):
             if type(payload) is not tuple or len(payload) != 2 or payload[1] is None:
                 raise LLMTransportError("invalid native recovery binding receipt")
             result = NativeModelHost._observation(payload[0])
-            if not isinstance(result, NativeComplete) or result.response.finish_reason.value != "length":
+            if not isinstance(result, NativeComplete):
+                raise LLMTransportError("native generation binding does not name a terminal response")
+            pin = NativeRecoveryBindingPin(payload[1])
+            if kind == 26:
+                return replace(result, response=replace(result.response, native_generation_terminal=pin))
+            if result.response.finish_reason.value != "length":
                 raise LLMTransportError("native recovery binding does not name a length response")
-            return replace(result, response=replace(result.response, native_recovery_binding=NativeRecoveryBindingPin(payload[1])))
+            return replace(result, response=replace(result.response, native_recovery_binding=pin))
         if kind == 23:
             if type(payload) is not tuple or len(payload) != 5:
                 raise LLMTransportError("invalid rejected attempt receipt")
@@ -2727,6 +3765,97 @@ class NativeModelHost:
             raise LLMTransportError("native keepalive host unavailable")
         _tagged(self._require().drop_keepalive(token))
 
+    def apply_usage(self, value: UsageCommand) -> UsageReceipt:
+        if not self.owns_usage_ledger:
+            raise LLMTransportError("native usage accounting unavailable")
+        return self._require().apply_usage(value)
+
+    def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt:
+        if not self.owns_endpoint_catalog:
+            raise LLMTransportError("native endpoint catalogue unavailable")
+        return self._require().read_endpoint_catalog(enabled_only)
+
+    def read_endpoint_catalog_revision(self, query: EndpointRevisionQuery) -> EndpointRevisionReceipt:
+        if not self.owns_endpoint_catalog_revision:
+            raise LLMTransportError("native endpoint catalogue revision unavailable")
+        return self._require().read_endpoint_catalog_revision(query)
+
+    def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt:
+        if not self.owns_effort_batch:
+            raise LLMTransportError("native effort settings batch unavailable")
+        return self._require().resolve_configured_effort_batch(value)
+
+    def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt:
+        if not self.owns_effort_resolution:
+            raise LLMTransportError("native effort settings owner unavailable")
+        return self._require().resolve_configured_effort(value)
+
+    def selection_settings(self, value: SelectionCommand) -> SelectionReceipt:
+        if not self.owns_selection_settings:
+            raise LLMTransportError("native selection service unavailable")
+        return self._require().selection_settings(value)
+
+    def apply_settings(self, value: SettingsCommand) -> SettingsReceipt:
+        if not self.owns_settings_store:
+            raise LLMTransportError("native model settings store unavailable")
+        return self._require().apply_settings(value)
+
+    def snapshot_settings(self, value: SettingsSnapshotCommand) -> SettingsSnapshotReceipt:
+        if not self.owns_settings_snapshot:
+            raise LLMTransportError("native model settings snapshot unavailable")
+        return self._require().snapshot_settings(value)
+
+    def cache_configuration(self, value: CacheConfigurationCommand) -> CacheConfigurationReceipt:
+        if not self.owns_cache_configuration:
+            raise LLMTransportError("native cache configuration unavailable")
+        return self._require().cache_configuration(value)
+
+    def assess_catalogue_switch(self, endpoint: str, digest: str, generation: int, history: LLMRequestIR,
+                                fixed: LLMRequestIR | None, policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits,
+                                *, handoff: bool, incompatible: bool, effort_updates: bool | None
+                                ) -> tuple[RetainedPolicyDecision, NativeSwitchAssessment | None]:
+        if not self.owns_catalogue_switch:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue switch owner unavailable")
+        if limits.verify or type(limits.safety_margin) is not int or not 0 <= limits.safety_margin < 2**64:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid read-only catalogue switch budget")
+        query: CatalogPolicyQuery = (endpoint, digest, generation, policy, None, False, "", effort_updates)
+        history_value = self._budget_value(endpoint, "", "", history, typed_surface=self.retains_budget_surface, defer_policy=True)
+        fixed_value = (self._budget_value(endpoint, "", "", fixed, typed_surface=self.retains_budget_surface, defer_policy=True)
+                       if fixed is not None else None)
+        admission, result = self._require().assess_catalogue_switch((query, (history_value, limits), fixed_value, handoff, incompatible))
+        decision, guard = self._catalogue_admission_receipt(admission, persist=False, check_route=False, check_history=False)
+        if guard is None:
+            if result is not None:
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue switch refusal")
+            return decision, None
+        if result is None:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue switch omitted its assessment")
+        code, diagnostic, stage, advice, history_prepared, fixed_prepared = result
+        if code != BudgetCode.OK:
+            raise NativeSwitchAdviceError(BudgetCode(code), diagnostic, stage)
+        fits, compact, available, output = advice
+        if not fits:
+            raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
+        return decision, NativeSwitchAssessment(compact, available, output, history_prepared, fixed_prepared)
+
+    def assess_switch_advice(self, endpoint: str, history: LLMRequestIR, fixed: LLMRequestIR, *,
+                             guard: ReplayGuard, source_model: str | None, target_model: str,
+                             handoff: bool, incompatible: bool, budget_compact: bool,
+                             target_budget: int, reserved_output: int) -> NativeSwitchAssessment:
+        facts: SwitchAdviceFacts = (source_model or "", target_model, source_model is not None,
+                                   handoff, incompatible, budget_compact, target_budget, 0, reserved_output)
+        history_value = self._budget_value(endpoint, "", "", history, guard, typed_surface=self.retains_budget_surface)
+        fixed_guard = replace(guard, check_route=False, check_payload=False) if isinstance(guard, NativeReplayGuard) and (guard.history is not None or guard.catalogue_history) else None
+        fixed_value = self._budget_value(endpoint, "", "", fixed, fixed_guard, typed_surface=self.retains_budget_surface)
+        code, diagnostic, stage, advice, history_prepared, fixed_prepared = self._require().measure_switch_advice(
+            (history_value, fixed_value, facts))
+        if code != BudgetCode.OK:
+            raise NativeSwitchAdviceError(BudgetCode(code), diagnostic, stage)
+        fits, compact, available, output = advice
+        if not fits:
+            raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
+        return NativeSwitchAssessment(compact, available, output, history_prepared, fixed_prepared)
+
     def switch_advice(self, source_model: str | None, target_model: str, handoff: bool,
                       incompatible: bool, budget_compact: bool, target_budget: int, fixed_tokens: int,
                       reserved_output: int) -> tuple[bool, int, int]:
@@ -2737,15 +3866,183 @@ class NativeModelHost:
                          digest: str, generation: int) -> NativeSelectionCommit:
         return NativeSelectionCommit(self._binding_module, source, target, level, digest, generation)
 
+    def _cold_access_value(self, assembly: str, spec: LLMEndpointSpec) -> ColdAccessValue:
+        profile = spec.capabilities_blob.get("access_profile") or ""
+        if not isinstance(profile, str):
+            raise LLMTransportError("invalid cold endpoint access profile")
+        return (str(self._image(assembly)), spec.endpoint_id, spec.model_id, spec.base_url,
+                spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)
+
+    def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt:
+        if not self.owns_catalogue_settings:
+            raise LLMTransportError("native catalogue settings capture unavailable")
+        return self._require().capture_catalogue_settings(value)
+
+    def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt:
+        if not self.owns_catalogue_output:
+            raise LLMTransportError("native catalogue output owner unavailable")
+        return self._require().read_catalogue_output(value)
+
+    def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt:
+        if not self.owns_catalogue_effort_read:
+            raise LLMTransportError("native catalogue effort read unavailable")
+        return self._require().read_catalogue_effort(value)
+
+    def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt:
+        if not self.owns_catalogue_effort:
+            raise LLMTransportError("native catalogue effort owner unavailable")
+        return self._require().write_catalogue_effort(value)
+
+    def select_catalogue_route(self, generation: int, preferred: str | None, *, requires_vision: bool) -> str | None:
+        code, endpoint = self._require().select_catalogue_route((generation, preferred, requires_vision))
+        if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
+        if code != NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue route {NativeCatalogCode(code).name.lower()}")
+        if endpoint is not None and (type(endpoint) is not str or not endpoint):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue route receipt")
+        return endpoint
+
+    def read_catalogue_view(self, generation: int) -> NativeCatalogueView:
+        if not self.owns_catalogue_view:
+            raise LLMTransportError("native committed catalogue view unavailable")
+        code, observed, selected, effective, entries = self._require().read_catalogue_view(generation)
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native catalogue view {status.name.lower()}")
+        if status is not NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue view {status.name.lower()}")
+        if any(type(entry) is not tuple or len(entry) != 4
+               or any(type(item) is not str or not item for item in entry[:3])
+               or type(entry[3]) is not str or not entry[3] for entry in entries):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue entry")
+        identities = {entry[0] for entry in entries}
+        if (observed != generation or len(identities) != len(entries)
+                or any(value is not None and (type(value) is not str or not value) for value in (selected, effective))
+                or effective != (selected if selected in identities else None)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed catalogue view")
+        presentations = tuple(decode_catalogue_presentation(entry) for entry in entries)
+        return NativeCatalogueView(observed, selected, effective,
+                                   tuple((entry[0], entry[1], entry[2]) for entry in entries), presentations)
+
+    def read_catalogue_cache_snapshot(self, generation: int) -> dict[str, Any]:
+        if not self.owns_catalogue_cache_snapshot:
+            raise LLMTransportError("native committed cache snapshot unavailable")
+        code, observed, payload = self._require().read_catalogue_cache_snapshot(generation)
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native cache snapshot {status.name.lower()}")
+        if status is not NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native cache snapshot {status.name.lower()}")
+        if observed != generation:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed cache receipt")
+        return decode_catalogue_cache_snapshot(payload, generation)
+
+    def read_catalogue_reminder(self, generation: int, *, now: float) -> dict[str, Any]:
+        from pal.llm.cache_reminder import decode_native_reminder
+        if not self.owns_catalogue_reminder:
+            raise LLMTransportError("native committed cache reminder unavailable")
+        code, observed, reason, value = self._require().read_catalogue_reminder((generation, now))
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native cache reminder {status.name.lower()}")
+        if status is not NativeCatalogCode.OK or observed != generation:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native cache reminder {status.name.lower()}")
+        if reason == 1:
+            return {"eligible": False, "estimated": True, "reason": "no_active_endpoint"}
+        if reason == 2:
+            return {"eligible": False, "estimated": True, "reason": "cache_disabled"}
+        if reason != 0:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache reminder receipt")
+        return decode_native_reminder(value)
+
+    def read_catalogue_metadata(self, generation: int, preferred: str | None) -> tuple[str | None, dict[str, Any] | None]:
+        if not self.owns_catalogue_metadata:
+            raise LLMTransportError("native committed model metadata unavailable")
+        code, observed, selected, payload = self._require().read_catalogue_metadata((generation, preferred, False))
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native model metadata {status.name.lower()}")
+        if status is not NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native model metadata {status.name.lower()}")
+        if observed != generation or (selected is not None and (type(selected) is not str or not selected)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata generation")
+        if payload is None:
+            return selected, None
+        try:
+            return selected, decode_public_metadata(payload, preferred or selected)
+        except ValueError as error:
+            raise NativeBudgetError(BudgetCode.INVALID, str(error)) from error
+
+    def catalogue_facts_input(self, spec: LLMEndpointSpec, policy: NativeBindingPolicy, *,
+                                digest: str, origin: str, bindings: ReplayBindings, aliases: tuple[str, ...],
+                                direct: bool) -> SelectedCatalogueRow:
+        if not spec._validated or policy.cold is None:
+            raise LLMTransportError("native catalogue requires a sealed endpoint and cold policy")
+        from pal.shared.json_values import thaw_json
+        payload = spec.to_payload()
+        capabilities = payload["capabilities_blob"]
+        route, cold = policy.route, policy.cold
+        command: _SelectedCatalogueCommand = (
+            payload, spec.provider.lower(),
+            json.dumps(capabilities, separators=(",", ":")),
+            json.dumps(thaw_json(capabilities.get("prompt_cache") or {}), ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+            direct, (digest, origin, bindings, aliases),
+            (tuple(policy.effort_append_from.items()), policy.effort_allowed_levels,
+             (str(route.counter) if route.counter is not None else "", route.compact, route.physical_window,
+              route.max_input or 0, route.standard_input or 0), policy.mode,
+             cold.history.wire(), cold.instructions, cold.reasoning_context, cold.recovery),
+        )
+        return ("native-cold.v1", command)
+
+    def inspect_catalogue_row(self, value: CatalogueCandidateRow) -> CatalogEndpointFacts:
+        """Detached diagnostic receipt; never used for catalogue publication."""
+        if len(value) != 2:
+            return cast(CatalogEndpointFacts, value)
+        _, command = value
+        code, result = self._catalogue_facts(command)
+        identity = command[5]
+        if code != 0 or result is None or result[:3] != (command[0]["endpoint_id"], identity[0], identity[1]):
+            raise LLMTransportError("native catalogue facts refused")
+        return result
+
+    def compile_catalogue_facts(self, spec: LLMEndpointSpec, policy: NativeBindingPolicy, *,
+                                digest: str, origin: str, bindings: ReplayBindings, aliases: tuple[str, ...],
+                                direct: bool) -> CatalogEndpointFacts:
+        return self.inspect_catalogue_row(self.catalogue_facts_input(spec, policy, digest=digest, origin=origin,
+                                                                   bindings=bindings, aliases=aliases, direct=direct))
+
+    def configure_catalog(self, expected_generation: int, entries: tuple[CatalogueCandidateRow, ...]) -> NativeCatalogReceipt:
+        if not self.owns_endpoint_configuration:
+            raise LLMTransportError("native endpoint configuration service unavailable")
+        return NativeCatalogReceipt.from_value(self._require().configure_catalog((expected_generation, entries)))
+
+    def prepare_selection(self, assembly: str, spec: LLMEndpointSpec, observed: str | None,
+                          level: str, digest: str, generation: int) -> NativeSelectionTransaction:
+        if not self.owns_selection_transaction:
+            raise LLMTransportError("native model selection transaction unavailable")
+        return NativeSelectionTransaction.from_value(self._require().prepare_selection(
+            (self._cold_access_value(assembly, spec), observed, level, digest, generation)))
+
+    def commit_selection(self, assembly: str, spec: LLMEndpointSpec, observed: str | None,
+                         level: str, digest: str, generation: int) -> NativeSelectionTransaction:
+        binding = self._require()
+        if not self.owns_terminal_selection:
+            raise LLMTransportError("native terminal model selection unavailable")
+        return NativeSelectionTransaction.from_value(binding.commit_selection(
+            ((self._cold_access_value(assembly, spec), observed, level, digest, generation), utc_now())))
+
+    def finish_selection(self, ticket: int, digest: str, generation: int, *, abort: bool = False) -> NativeSelectionTransaction:
+        if not self.owns_selection_transaction:
+            raise LLMTransportError("native model selection transaction unavailable")
+        return NativeSelectionTransaction.from_value(self._require().finish_selection(
+            (ticket, digest, utc_now(), generation, abort)))
+
     def user_selected(self, assembly: str, spec: LLMEndpointSpec) -> str:
         """Explicit user selection through the model image, without generation admission."""
         if not self.supports_user_selection:
             raise LLMTransportError("native model user-selection contract unavailable")
-        profile = spec.capabilities_blob.get("access_profile") or ""
-        if not isinstance(profile, str):
-            raise LLMTransportError("invalid cold endpoint access profile")
-        value = _tagged(self._require().user_selected((str(self._image(assembly)), spec.endpoint_id, spec.model_id,
-            spec.base_url, spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)))
+        value = _tagged(self._require().user_selected(self._cold_access_value(assembly, spec)))
         if type(value) is not int or value not in (0, 1, 2):
             raise LLMTransportError("invalid native access selection receipt")
         return ("not_applicable", "no_change", "rearmed")[value]

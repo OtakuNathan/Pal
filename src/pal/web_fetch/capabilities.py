@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from uuid import uuid4
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, ClassVar
 
-from pal.skill.decorators import skill
+from pal.skill.decorators import SkillBlueprint, skill
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from pal.web_fetch.tool_models import (
     BrowserActionOutput,
@@ -38,6 +38,8 @@ from pal.execution.tool_facade import (
     ToolRejectedError,
 )
 from pal.execution.contracts import CapabilityResult
+from pal.shared.result_snapshot import ResultSnapshotRef
+from pal.shared.tool_protocol import ToolCallIR
 from pal.execution.tool_semantics import (
     DIRECT_EXTERNAL_READ,
     INDIRECT_CONTROL,
@@ -158,6 +160,7 @@ class WebFetchModuleSnapshot:
 )
 @dataclass
 class WebFetchIntrospectionProvider:
+    __skill_blueprints__: ClassVar[list[SkillBlueprint]]
     service: WebFetchService
     read_delegate: Callable[[dict[str, object]], IntrospectionResult] | None = None
     module_id: str = "web_fetch"
@@ -352,13 +355,16 @@ class WebFetchIntrospectionProvider:
         except ValueError as exc:
             raise ToolRejectedError(str(exc), error_code="missing_execution_scope",
                 recovery_hint="Use browser tools within a conversation execution scope.") from exc
-        return await BrowserScreenshotTool(self.service).ainvoke(
+        return await self._screenshot_tool(call).ainvoke(
             dict(call.args),
             session_key=key,
             persistent=persistent,
             runtime=call.meta.get("execution_runtime"),
             turn_id=str(call.meta.get("turn_id") or "manual"),
         )
+
+    def _screenshot_tool(self, call: IntrospectionCall) -> BrowserScreenshotTool:
+        return BrowserScreenshotTool(self.service)
 
     def extensions(self, call: IntrospectionCall) -> IntrospectionResult:
         return self._action(call, "extensions", "Browser extensions")
@@ -452,15 +458,9 @@ class WebFetchIntrospectionProvider:
         if not files:
             return replace(result, llm_text=render_titled_structured_for_llm(result.text, public_browser_payload(payload)))
         refs = []
-        runtime = call.meta.get("execution_runtime")
         for label, text in files.items():
             try:
-                if runtime is None:
-                    raise RuntimeError("Output storage is unavailable for this caller")
-                call_id = getattr(call.meta.get("tool_call"), "call_id", None) or uuid4().hex
-                lifetime = runtime.logical_context_for_turn(call.meta.get("turn_id") or call_id).execution_lifetime_id
-                ref = runtime.result_snapshots.capture(text, call_id=call_id, lifetime=lifetime,
-                    coverage=f"captured {label.removesuffix('_file')} content")
+                ref = self._capture(call, label, text)
                 refs.append(ref)
                 document[label] = {"file_path": ref.path, "size_bytes": ref.size_bytes,
                                   "sha256": ref.digest, "read_only": True}
@@ -481,8 +481,17 @@ class WebFetchIntrospectionProvider:
         return CapabilityResult(status=result.status, text=result.text, structured=payload,
                        llm_text=render_titled_structured_for_llm(result.text, public_browser_payload(payload)), snapshot_refs=tuple(refs))
 
-    @staticmethod
-    def _scope(call: IntrospectionCall) -> tuple[str, bool]:
+    def _capture(self, call: IntrospectionCall, label: str, text: str) -> ResultSnapshotRef:
+        runtime = call.meta.get("execution_runtime")
+        if runtime is None:
+            raise RuntimeError("Output storage is unavailable for this caller")
+        tool_call = call.meta.get("tool_call")
+        call_id = tool_call.call_id if isinstance(tool_call, ToolCallIR) else uuid4().hex
+        lifetime = runtime.logical_context_for_turn(call.meta.get("turn_id") or call_id).execution_lifetime_id
+        return runtime.result_snapshots.capture(text, call_id=call_id, lifetime=lifetime,
+            coverage=f"captured {label.removesuffix('_file')} content")
+
+    def _scope(self, call: IntrospectionCall) -> tuple[str, bool]:
         broker_run_id = str(call.meta.get("broker_run_id") or "").strip()
         if broker_run_id:
             return browser_session_key(f"bunshin:{broker_run_id}"), False

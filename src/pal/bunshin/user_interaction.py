@@ -52,13 +52,31 @@ class BunshinUserInteractionPort:
             "args_summary": dict(args_summary),
             "metadata": event_metadata,
         }
+        response: dict[str, Any] | None
         if self.exchange:
             response = await self.exchange("approval", request)
-            approval_id = str(response["decision"]["approval_id"])
         else:
             await self.emit_event("approval_requested", request)
             response = await self.read_response(None)
-        decision = str(((response or {}).get("decision") or {}).get("decision") or "").strip().lower()
+        receipt = response.get("decision") if isinstance(response, dict) else None
+        if response is None:
+            decision = ""
+        elif not isinstance(receipt, dict):
+            decision = "invalid"
+        else:
+            identity, value = receipt.get("approval_id"), receipt.get("decision")
+            # The suspended interaction exchange already owns its canonical
+            # wait identity; the direct channel must match this exact request.
+            if (type(identity) is not str or not identity
+                    or (self.exchange is None and identity != approval_id)
+                    or type(value) is not str):
+                decision = "invalid"
+            else:
+                if self.exchange:
+                    approval_id = identity
+                decision = value.strip().lower()
+                if decision not in {"accept", "accept_all", "reject", "cancelled", "timeout"}:
+                    decision = "invalid"
         if decision == "accept_all":
             self.auto_accept_approvals = True
         await self.emit_event("decision_received", {"approval_id": approval_id, "decision": decision or "cancelled"})
@@ -88,6 +106,7 @@ class BunshinUserInteractionPort:
                 },
             )
             return {}
+        response: dict[str, Any] | None
         if self.exchange:
             response = await self.exchange("clarification", payload)
             clarification_id = str(response["clarification"]["clarification_id"])

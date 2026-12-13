@@ -1,9 +1,223 @@
 # Common native model service and external shape images
 
+> Historical pilot flag names in this document refer to explicit differential
+> test inputs. Default Native startup rejects ambient pilot overrides;
+> they are not runtime configuration switches.
+
 **Current architecture and secondary-development guide:** [Native Model module: design, extension and acceptance](../../../docs/native_model_development.md). It describes the ABI 79 / IR 21 baseline, composition, type erasure, projection/DFA, Jacquard, hot replacement and test gates. The remaining sections of this README record the historical migration and earlier ABI milestones; use the guide and current code for new work.
 
 The four shape images and their offline codec/image regressions can be built
 and tested independently of the resident. See [standalone shape module](shapes/README.md).
+
+### Passive inspection in an installed dialogue
+
+Model Host SOVERSION 169 adds ordered public endpoint summaries to the
+successful catalogue commit receipt. Rebuild the host and its consumers
+together. No endpoint image API changed. The candidate owns the summaries
+until publication. A refused refresh leaves the prior observation intact.
+Older explicit fixture declarations with no public presentation leave the
+field absent. A missing field cannot stand for an empty inventory.
+
+The resident serves `inspect_llm` through indirect tool dispatch. Dialogue
+checks the current generation before joining the public summaries with
+its observed selection, effort and committed usage. The requested level
+comes from the settings receipt, the applied level from the latest
+matching history pin and the root from the active generation projection.
+Only inspection projection in `inspection.hpp` defines the returned model
+fields. The tool never launches a model request, probes an endpoint or
+opens the settings database. A newly enabled endpoint with no committed
+usage reports `not_recorded`. Missing usage is reported as unavailable.
+
+### Independent ModelHostPort consumer
+
+With `PAL_NATIVE_BUILD_IR=ON` and `PAL_NATIVE_BUILD_HTTP=ON`, the
+actual `pal_native_model_host` service is available without
+`PAL_NATIVE_BUILD_LIVE` or the CPython extension. Its public native
+consumer contract is `pal_native/model_host_port.hpp`; the method
+inventory remains the single `model_host_port.def`. The host library
+publishes the same IR dependency and ABI to independent callers. The
+Python edge, when enabled, links this exact shared target rather than
+selecting a different implementation.
+
+The standalone `native_model_host_driver` also consumes that actual
+port, and no longer compiles a second ModelHostLane or request-policy
+translation units. Its synthetic provider fixture prepares a committed
+catalogue generation, seals a native ActiveInput, obtains a typed
+catalogue budget/retained request, and opens the existing shape using
+the exact retained input identity. A stale catalogue or missing
+measured active pin refuses before provider submission. The wire fixture
+verifies the exact user text and output token policy and the terminal
+response identity. It exercises an ordinary model-only turn with no
+tool execution, provider credentials, Python model runtime or JSON
+request construction on the native caller side.
+
+The native port also exposes `begin_native_async(ModelAsyncInput)` /
+`take_native_async(ModelAsyncTicket)` for consumer-lane operations:
+catalogue preparation, retained generation, typed observation, cancel,
+close and qualified acceptance. The blocking compatibility entry points
+and native asynchronous entry points use the same preparation,
+measured-prefix/catalogue admission and shape operations. The native
+consumer does not enter BlockingReplies for these calls. Its owner
+awaits the wake descriptor on the existing libuv/FF lane and consumes
+the exact host-incarnation/slot/ticket receipt. For an opening using the
+logical poll mode, the native observer supplies that same mode; no
+Python per-stream poll descriptor is created.
+
+Channels are lazily provisioned up to the host's configured capacity and
+reused only after both the consumer take and the producer's final-access
+release. Each uses the existing generated ModelObservationSlot relation,
+one SPSC receipt and wake pipe. Queue refusal creates no operation and
+no later receipt. Semantic failures retain their typed outcome and
+submission extent. A foreign owner or stale/foreign ticket cannot take
+another operation's result; shutdown reports outstanding unjoined
+receipts rather than claim success. Destruction reports an abandoned
+receipt only after the physical producer join.
+
+The native libuv consumer exercises ordinary and SSE generation,
+capacity, stale catalogue and measured input refusal, cancellation,
+terminal join and explicit lost-consumer disposition. The companion
+NativeOperationReceiptSafety model checks bounded reissue and the
+shutdown guard using the generated slot relation, including a mutant
+that admits a new ticket before producer release.
+
+The asynchronous port also carries a typed ModelControlInput/Result
+variant for actual settings/configuration, effort, read-only catalogue
+switch assessment and confirmed selection. These operations share the
+same implementation and physical receipt contract as the existing
+compatibility entry points. A retained catalogue preparation may require
+the admitted active route. The host SONAME 130 introduced control and retained preparation layout
+changes. SONAME 131 adds the cold catalogue source and bound retained
+opening. SONAME 132 binds the selection access source and adds the
+exact bound selection command. SONAME 133 adds typed cold endpoint
+declaration inventory from the actual model SQLite owner. SONAME 134
+adds the compiled native cold policy inventory. SONAME 135 adds
+persisted catalogue publication and exact bound route lookup. Image ABI
+93 adds the optional typed cold binding plan from the selected assembly;
+IR SONAME 32 and semantic IR layout are unchanged.
+
+For a catalogue-bound mount, the exact catalogue owner/generation/digest
+and immutable mount source identify an idempotent binding. The host
+derives the converter's accepted same-shape replay identities and eligible
+aliases from the committed catalogue policy, the same source used by
+switch advice. Conflicting authored replay options refuse before mount
+publication or submission. Identical warm mounts reuse the existing
+generation, rather than decoding the cold configuration again. Legacy
+explicit mounts without a catalogue retain their existing contract.
+
+An independent catalogue consumer requires a bound immutable mount source
+per entry. The candidate checks source endpoint/model/shape, structural
+fields and replay options before committing the catalogue. Native
+ordinary retained generation carries only the measured seed and projection;
+the exact current catalogue pin supplies its mount on the Model lane.
+External explicit mount requests carrying the same catalogue identity
+must match that source. This shares the ordinary retained generation
+path and existing lazy SO publication rather than creating a second
+transport/shape entry. Actual image admission is still the registry's
+responsibility. Persisted catalogue compilation also checks the actual
+shape/common strategy descriptor identities before publication. The old explicit unbound fixture/edge contracts remain.
+
+A fully bound candidate also carries the existing cold access source.
+It must refer to the same assembly, endpoint, model, URL and shape as
+the mount. The bound selection command carries a catalogue binding,
+expected active route, desired level and timestamp only; the Model
+lane looks up the actual source and invokes the same SO access and
+SQLite selection transaction as the compatibility path. An explicit
+access descriptor on an already bound row must match exactly. The host
+does not resolve credentials in the catalogue or interpret access
+profiles. Actual access behavior remains the image's contract.
+
+The native cold `read_endpoint_declarations` port uses the existing
+SQLite settings owner and ordered row contract. It returns a complete
+typed inventory or a field-specific refusal, never a partial candidate.
+Identity, declared capacities, normalized level/modality arrays and
+the data-only image/replay-alias declarations are validated. The raw
+persisted row remains exact; public catalogue/discovery-only members
+are not converted into wire JSON or allowed to affect request policy.
+All other capability members are parsed intact for the actual selected
+image. Out-of-range active policy numbers refuse; opaque discovery
+numbers are retained lexically, including values outside double range.
+Invalid grammar and duplicate top-level capability keys still refuse.
+The operation performs no provider access, credentials resolution,
+settings write, mount or catalogue publication. Image-specific strategy,
+access, transport/shape constraints and physical budget policy remain
+the actual image/assembly contract. The next composition step consumes
+these declarations to construct the bound native catalogue.
+
+The actual `read_endpoint_policies` port consumes those declarations
+on the Model lane. The cold deployment supplies explicit registered
+shape/assembly/common-strategy artifacts (logical identity, trusted path
+and revision). Host SO ABI 140 additionally admits the explicitly
+declaration-authoritative query mode: the trusted deployment supplies
+one CA/direct transport policy and no endpoint selections. Every enabled
+row must contain an explicit logical image declaration, and the shape,
+assembly and strategy identities must be present in those registries.
+In the original explicit-selection mode, a persisted image declaration
+must agree with the selected registration. The modes cannot be mixed.
+No DB-derived path or implicit assembly fallback is used. Both forms
+compile to exactly the same policy/replay digest for equivalent input. The actual selected assembly's existing
+strict `describe_binding` and typed descriptor validation produce
+the policy. The loaded image descriptor's identity must equal the
+registered logical assembly identity before construction. Its real route capacity and effort vocabulary are checked
+against the declaration. A missing registration, image ABI/entry
+refusal or invalid policy returns no partial inventory. This read opens
+only the declared trusted image descriptors, not an endpoint transport
+or access stream. The actual composed registry binding still validates
+the executable images and service construction again.
+
+The durable replay origin uses the legacy exact Python JSON/ASCII/SHA256
+encoding, including the later explicit image replay contract when
+present. The native policy stamp binds the effective typed endpoint
+data, selected artifact identities/revisions and actual descriptor.
+The separate exact declaration stamp detects raw DB changes, including
+opaque discovery and display data, without invalidating semantic policy
+identity. The published catalogue stamp additionally includes the exact accepted
+replay binding inventory and aliases. Both actual SO policy and the
+complete declaration are frozen before the existing publication effects.
+
+For persisted native startup, the selected assembly's strict
+`BindingPolicy` contains an optional typed `BindingColdPolicy`, including
+mount options, access source, instruction/history capabilities, recovery
+settings and any reviewed cross-model replay family. Built-in model
+strategies construct the existing access-reference and cache options
+inside the image; actual secret resolution and transport remain the
+existing service behavior. No model-name or provider branch is added to
+the common catalogue compiler. The native compiler combines exact
+same-service/model replay identities and signed-off image families
+with matching access and contract identity; registered endpoint IDs
+take precedence over historical aliases. The common compiler creates
+the typed budget, generation, cache, recovery and public metadata facts
+and mount/access source. It uses the same existing catalogue prepare,
+retire and commit mechanism; stale generation or any incomplete image
+or policy candidate refuses without partial publication.
+
+`configure_persisted_catalogue` is an actual cold Model host operation.
+It admits only enabled DB rows. `read_catalogue_binding` returns the exact
+committed owner/generation/endpoint/digest to a native consumer without
+exposing image paths, credentials or reconstructing request JSON. The
+private independent Dialogue owner configures its existing secret
+store, reads the persisted catalogue, captures settings and consumes
+this binding. Actual ordinary text generation, explicit model/effort
+controls and encrypted restart are exercised without Python.
+The old explicit mount/edge entry points remain for the separately
+existing compatibility composition; startup of the full production
+Resident remains a separate gate.
+
+Model-host ABI 145 adds `SnapshotCommand` / `SnapshotReceipt` to the
+typed host port. The existing settings Store validates a unique nonempty
+key set and an optional unique subset of writes before opening SQLite.
+A read observes a single transaction. A patch captures the original
+values, applies all writes, reads the actual resulting values (including
+trigger effects) and settles the commit before returning either snapshot.
+It refuses invalid storage text before committing; errors expose the
+existing rollback/cleanup extent and no successful partial snapshot.
+The same FF lane and Portal conversion serve the Python plugin facade.
+The command is generic literal settings storage, not a model, tool or
+plugin-specific policy. No independent transaction can escape from a
+staged compatibility batch.
+
+The remaining outer model and resident startup/turn composition is
+still separate migration work. A successful native port fixture is
+not evidence of the full independent resident graph.
 
 The one schema is `include/pal_native/model_service.def`; `model_import.inc`
 is a projection adapter for Portal's import generator, not a second set of
@@ -1650,3 +1864,208 @@ erased control operation; unsupported model services refuse it. The
 failure receipt carries typed access evidence, including pause
 persistence status. An actual first WebSocket payload has a separate
 activity receipt, preserving timing without fabricating HTTP status.
+
+
+### Explicit portable handoff (host SO 138)
+
+A semantic compact request may carry a typed target catalogue binding
+and measured target history budget. This is distinct from the selected
+assembly's ordinary compact mode: an explicit human-confirmed portable
+checkpoint may use semantic continuity on an opaque-mode source, without
+changing that endpoint's normal compact policy. The native host checks
+current owner/generation, distinct endpoint, committed target route and
+mount at preparation and bound generation. The unchanged source
+catalogue/active-route and exact detached compact seal remain required.
+The resulting seed is semantic generation authority only, not an opaque
+compact attempt or a model selection token. The ordinary model policy,
+shape SO and access mechanisms continue to supply the actual request.
+The Dialogue owner alone composes the durable compact receipt and fresh
+target assessment before the original selection CAS. Image ABI is unchanged.
+
+### Fixed successor seal for native opaque Compact (host SO 139)
+
+Catalogue preparation for the standalone bound no-pending-R program
+requires a second exact frozen input containing only persistent
+system/developer text. The attempt retains that seal independently
+of the original source. The retained seed, source-count and description/
+submission guards check both identities. The bound program owns the
+attempt from catalogue preparation, not only after its start; legacy
+direct compact effects and public manual begin cannot drive that route.
+The existing authorized Compact admission and carrier state machines
+do not change.
+
+The model-side successor builder uses the retained fixed range and
+the actual validated opaque result. The Responses shape compares the
+marker-covered source preamble with that range: unchanged items are
+suppressed, changed items retained. No second JSON codec or provider
+logic is introduced outside the shape. The measured successor's exact
+request pin and joined count still determine the finalized bound. Legacy
+pending-R and detached replay comparison remain distinct. Image/IR ABI
+are unchanged.
+
+### Estimated reminder deadline (host SO 158)
+
+The Model lane's coherent cache configuration/observation receipt now
+contains a typed optional deadline outcome. The settings snapshot and
+the observer are read on the same lane; the actual monotonic sample
+used for that observer determines the absolute notice/expiry instants.
+A delayed consumer or a configuration read cannot renew the anchor.
+Only an exact, valid, eligible, sufficiently large observed context
+can produce a deadline plan. Arbitrary-width setting decimals are
+compared without narrowing; a very large lead schedules immediately,
+while a very large context minimum cannot cause integer wraparound.
+
+The detached key records the catalogue generation, scope, binding,
+epoch and endpoint. An expiry/notice consumer must compare a fresh
+observation against that exact key and the selected mode and must
+honor the original absolute expiry. Initial scheduling admits at
+least a whole second, as the legacy estimated scheduler does; a due
+callback can recheck a positive fractional second remaining. This
+outcome is evidence for an estimated human notice, not a cache hit or
+a keep-alive/Compact authorization. The separate economic keep-alive
+owner remains authoritative for paid actions. Scheduling, physical
+notice/card delivery and retirement belong to the installed Native
+Reminder owner, separate from this Model lane projection.
+
+### Shared replay compatibility catalogue (Portal replay view 1)
+
+The persisted standalone endpoint compiler and the strict selected Model
+service use one native value compiler for replay compatibility. A cold
+read-only binding observation obtains the resolved URL, access profile and
+replay family from the actual mounted image; an image without a declared
+cold replay plan gets exact-origin/assembly compatibility only. Matching
+families additionally require the exact shape, normalized URL, auth,
+credential reference, access profile and declared image replay contract.
+Former endpoint aliases require the current origin digest and cannot shadow
+an actual current endpoint. Duplicate endpoint/alias identities are explicit
+refusals.
+
+The selected service compiles the immutable compatibility view when composing
+or refreshing the catalogue, and publishes it only with an accepted catalogue
+receipt. Subsequent request, switch, metadata and cache projections consume
+that view, not a second provider-family heuristic. The typed binding policy
+Portal receipt is version 2: it includes the optional cold SO descriptor.
+The replay view contract is version 1. The selected Role without a local
+model host keeps portable metadata hints; it does not acquire local replay
+or provider authority. Manager admission remains authoritative. Legacy
+Python comparison stays independent for parity, not strict-path fallback.
+
+### Published selected catalogue configuration identity (Portal contract 1)
+
+The selected strict Model facade now obtains the endpoint configuration
+stamp while constructing its detached replay catalogue candidate. The
+native codec projects the fixed configuration fields from a validated
+endpoint DTO, the exact adapter identity and ordered replay bindings.
+It preserves the historical sorted ASCII JSON digest, including the
+spacing, Unicode escapes, arbitrary-width integers and signed floating
+zero. The open capability object is consumed only by the cold converter;
+no Python object or borrow survives that call. The strict binding retains
+one stamp per published endpoint. Switch, policy, replay and budget
+consumers reuse it; an endpoint/adapter outside the published snapshot is
+stale, not grounds for recomputing an unpublished identity. The legacy
+configuration digest remains independent for parity. The standalone
+persisted catalogue retains its own native source-stamp representation.
+
+### Selected strict cold binding declaration (typed Portal policy 3)
+
+At catalogue composition the selected strict real endpoint must return
+its actual cold SO descriptor. In addition to service/replay identity,
+this receipt carries typed history admission, the five public instruction
+capabilities, reasoning-context policy and output-recovery declaration.
+The selected facade retains it with the exact adapter and uses these
+facts for the common Model catalogue publication; it does not reconstruct
+history permission from shape and hook names, parse recovery settings a
+second time, or re-query the SO for warm public metadata. An absent cold
+descriptor refuses candidate publication. The only explicit exception is
+the existing local stub fixture; portable nonresident inspection can
+still use the old non-cold binding query.
+
+The default recovery attempt count is supplied from the actual runtime
+configuration on cold observation. Nested recovery declarations override
+the outer value even when explicitly null; invalid attempt values use the
+configured default. The standalone persisted catalogue uses the same
+builtin SO cold compiler. This extends the detached descriptor receipt,
+not the provider submission or access contract. Dynamic request overlay
+policy remains a separate observation when needed by detached clients.
+
+### Shared catalogue row compiler (Portal facts contract 2 / Host SO 166)
+
+`catalogue_facts.hpp` is the single value compiler for the common
+`HostEndpointFacts` projection. The independently compiled persisted
+catalogue constructs a typed declaration from its validated storage
+inventory and attached image plan; the selected strict Portal facade
+submits a sealed endpoint DTO, its already bound SO facts, and the
+published replay/digest values. The same C++ implementation creates the
+replay, effort, generation, budget, recovery, cache and presentation
+facts. It preserves ordered replay bindings, exact configured decimal
+presentation, and the opaque open capability JSON document. Native
+reminder identity is compiled from the same five canonical values; the
+selected edge passes the historical Unicode-lowered provider spelling.
+A missing/malformed receipt refuses the candidate before publication.
+
+The selected facade now submits tagged cold declarations directly in
+the existing catalogue update command. Portal compiles them into owning
+HostEndpointFacts before transferring the batch to the FF Model owner.
+There is no C++ -> Python -> C++ row roundtrip in real catalogue
+publication. The detached row exporter remains a diagnostic/low-level
+fixture operation. Invalid or digest-refused compilation carries a
+typed compile refusal on HostCatalogUpdate; the existing owner checks
+the exact generation first, then returns the current catalogue count
+and refuses before any retirement or publication. The independent
+C++ path consumes the same owning value and additionally attaches its
+bound mount/access source. Neither compiler grants provider execution
+authority. The explicit local stub fixture retains its legacy projection.
+The Host SO 166 layout and facts contract 2 require matching artifacts;
+model-image ABI is unchanged. The selected outer Python composition
+remains a separate integration obligation.
+
+### Bound mount options (Portal binding receipt 4 / mount options contract 1)
+
+The selected strict binding consumes the actual cold mount options declared
+by its model assembly. Model-specific static options (cache, effort, access
+descriptor and image options) no longer have a second Python constructor.
+The facade retains its existing access admission and connection identity
+boundaries; it does not resolve credentials or build shape-specific access
+headers for a strict mount. `mount_options.hpp` compiles only detached scope
+and replay inputs, intersects already-declared optional carrier flags with
+host capabilities, and uses the same replay option binder as the independent
+catalogue. Invalid input or a conflicting preauthored replay declaration
+returns an explicit refusal instead of silently replacing it.
+
+The Portal receipt carries the opaque serialized cold options and the typed
+presence of the compact marker policy. Native returns serialized options
+directly to the mount contract; a competing options dictionary is rejected.
+Warm exact policy commands reuse the retained sealed spec and cold inputs;
+unchanged plans reuse the existing mount pin without recompilation. This
+does not alter provider wire protocol, model image ABI, Host SO 166 or
+generated state topology. Portable legacy fixtures retain their separate
+configuration path. The selected outer Python composition remains unfinished.
+
+### Cold strategy declaration admission
+
+The built-in assembly validates explicit continuation, instruction, sampling
+and reasoning-context enums as part of strict binding. An absent value
+follows the assembly default; an invalid explicit declaration is a typed
+refusal, not a default selected by the string accessor. Explicit null
+sampling/reasoning context retains its established optional meaning.
+Turn-scoped instruction admission consumes the very flags compiled by the
+selected shape/model policy; it has no duplicate vocabulary of Claude
+models or gateway addresses. Generic semantic Compact and valid
+continuation settings remain admissible on other shapes where they do
+not request an unsupported strategy; the route policy still rejects
+unavailable native Compact operations. Non-strict portable comparison
+behavior is unchanged.
+
+### Cold binding of the remaining model data declarations
+
+The selected composition checks model binding policy, switch advice, cache
+lifetime and anchor-source contracts, budget planning and count receipt
+versions, and immutable mount pin support through NativeModelDataContract
+before the mutable Memory startup. The actual value compiler callables
+(effort resolution, mount preparation, count settlement and anchor range/
+read/identity operations) are retained by the admitted contract. Native
+Host construction consumes that contract; it does not re-probe these
+module attributes. Its bound-owner method validation additionally checks
+the catalogue, policy, cache and budget data methods and joins the
+constructed lane on refusal. This is admission of the existing data
+surface, not a change to the model/transport or execution lifecycle.

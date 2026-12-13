@@ -7,16 +7,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 import threading
+import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
@@ -25,7 +29,46 @@ from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.socket_client import default_socket_path
 from pal.tty.session import SocketSession
-from pal.wizard import WizardService
+
+
+LEGACY_REVISION = "278746586f47da59a16db6e36b60e8378a3792bf"
+
+
+def resident_command(root: Path, backend: str) -> list[str]:
+    """Run the independent installed entry or a pinned out-of-tree Python oracle."""
+    args = ["run", "--runtime-root", str(root.resolve())]
+    if backend == "native":
+        from pal.native_launch import installed_executable, installed_language_location
+
+        binary = installed_executable()
+        if build := os.environ.get("PAL_NATIVE_MODEL_BUILD"):
+            binary = Path(build).resolve() / "pal-native"
+        if not binary.is_file():
+            raise RuntimeError(f"Missing native resident at {binary}")
+        python, package = installed_language_location()
+        return [str(binary), *args, "--installed-language-python", python, "--installed-language-path", package]
+    if backend != "python":
+        raise ValueError(f"Unknown resident backend {backend!r}")
+    checkout = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not checkout:
+        raise RuntimeError("Set PAL_NATIVE_CATALOGUE_LEGACY_ROOT to the independent legacy checkout")
+    legacy = Path(checkout).resolve()
+    git = ["git", "-C", str(legacy)]
+    if (subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != LEGACY_REVISION
+            or subprocess.check_output([*git, "status", "--porcelain", "--", "src"])):
+        raise RuntimeError("Independent legacy source revision or working tree changed")
+    # Ignore PYTHONPATH and verify the package before starting the private resident.
+    bootstrap = """
+from pathlib import Path
+import runpy, sys
+source = Path(sys.argv.pop(1))
+sys.path.insert(0, str(source))
+import pal
+if not Path(pal.__file__).resolve().is_relative_to(source):
+    raise RuntimeError("legacy import escaped the pinned source")
+runpy.run_module("pal.main", run_name="__main__", alter_sys=True)
+"""
+    return [sys.executable, "-I", "-c", bootstrap, str(legacy / "src"), *args]
 
 
 def process_metrics(pid: int) -> tuple[float, int, int]:
@@ -37,41 +80,216 @@ def process_metrics(pid: int) -> tuple[float, int, int]:
     return cpu_seconds, memory["Pss:"], memory["Rss:"]
 
 
-def provision(root: Path, provider_url: str | None = None) -> None:
-    provisioned = WizardService().provision_stub_runtime(root)
+def provision(root: Path, provider_url: str) -> None:
+    from pal.foundation import PalV2Database
+    from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+    from pal.llm.secret_store import EncryptedFileSecretStore, SecretRef
+    import sqlite3
+
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    binary = resident_command(root, "native")[0]
+    subprocess.run([binary, "init-storage", "--runtime-root", str(root)], check=True, stdout=subprocess.PIPE)
+    db = PalV2Database(root / "pal.sqlite3")
     try:
-        endpoint = LLMEndpointRepository().get("stub-stub-model")
-        endpoint.context_window = 200_000
-        endpoint.max_output_tokens = 8192
-        endpoint.save()
-        if provider_url is None:
-            RuntimeSettingRepository().set_active_llm_endpoint_id("stub-stub-model")
-        else:
-            LLMEndpointRepository().upsert(endpoint_id="test-loopback", provider="test", model_id="loopback",
-                display_name="Private loopback", wire_shape="openai_completion", base_url=provider_url,
-                auth_kind="api_key_ref", credential_ref="PAL_BENCHMARK_LOCAL_KEY",
-                context_window=200000, max_output_tokens=8192, thinking_levels_blob=["off"],
-                default_thinking_level="off", supports_tools=True, supports_streaming=True, supports_vision=False,
-                input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0,
-                enabled=True, capabilities_blob={})
-            RuntimeSettingRepository().set_active_llm_endpoint_id("test-loopback")
+        db.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+        LLMEndpointRepository().upsert(
+            endpoint_id="test-loopback", provider="test", model_id="loopback", display_name="Private loopback",
+            wire_shape="openai_completion", base_url=provider_url, auth_kind="api_key_ref",
+            credential_ref="PAL_BENCHMARK_LOCAL_KEY", context_window=200000, max_output_tokens=8192,
+            thinking_levels_blob=["off"], default_thinking_level="off", supports_tools=True, supports_streaming=True,
+            supports_vision=False, input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0,
+            enabled=True, capabilities_blob={"native_model": {"assembly": "default_assembly",
+                "common_strategy": "common_strategies", "replay_contract": "fixture:benchmark", "options": {}}})
+        RuntimeSettingRepository().set_active_llm_endpoint_id("test-loopback")
+        EncryptedFileSecretStore(root / "secrets.json").set_secret(SecretRef("PAL_BENCHMARK_LOCAL_KEY"), "local-only-benchmark")
     finally:
-        provisioned.database.close()
+        db.close()
+    with contextlib.closing(sqlite3.connect(root / "pal.sqlite3")) as conn, conn:
+        conn.execute(
+            "INSERT INTO channel_endpoints(endpoint_id, channel_kind, binding_key, enabled, segment_by_default, "
+            "preserve_code_blocks, supports_typing, supports_receipt_marker, supports_message_edit, binding_metadata, "
+            "send_policy_blob, created_at, updated_at) VALUES ('socket_default', 'socket', ?, 1, 0, 1, 0, 0, 0, "
+            "'{}', '{}', datetime('now'), datetime('now'))", (str(default_socket_path(root)),))
 
 
-async def measure(root: Path, backend: str, messages: int, provider_url: str | None = None) -> dict:
+def check_requests(requests: list[dict], backend: str, messages: int, workload: str,
+                   native_execution: bool, memory_tools: bool) -> None:
+    if len(requests) != (messages + 1) * (2 if workload == "read-file" else 1):
+        raise AssertionError(f"{backend} made {len(requests)} requests for {messages + 1} turns")
+    if any(row["aliases"] != requests[0]["aliases"] for row in requests):
+        raise AssertionError(f"{backend} changed the visible tools during the run")
+    if native_execution and not {"read_file", "write_file", "edit_file", "run_shell"} <= set(requests[0]["aliases"]):
+        raise AssertionError(f"{backend} is missing execution tools: {requests[0]['aliases']}")
+    if memory_tools and not {"recall_memory", "remember_memory", "update_memory", "forget_memory"} <= set(requests[0]["aliases"]):
+        raise AssertionError(f"{backend} is missing memory tools: {requests[0]['aliases']}")
+
+
+def mapped_images(pid: int) -> dict[str, str]:
+    """Identify the actual resident and native dependencies after the last turn."""
+    images = {}
+    for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6 or "x" not in fields[1] or not fields[5].startswith("/"):
+            continue
+        path = Path(fields[5])
+        name = path.name
+        if not (name == "pal-native" or name.startswith(
+            ("libpal_native_", "pal_model_", "_pal_", "libpython", "_pydantic_core.")
+        )):
+            continue
+        if str(path) in images:
+            continue
+        device = tuple(int(part, 16) for part in fields[3].split(":"))
+        with path.open("rb") as stream:
+            actual = os.fstat(stream.fileno())
+            if (actual.st_ino != int(fields[4]) or device != (os.major(actual.st_dev), os.minor(actual.st_dev))):
+                raise RuntimeError(f"Mapped image was replaced: {path}")
+            images[str(path)] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return images
+
+
+def verify_images(images: dict[str, str], binary: Path, tools: bool) -> None:
+    binary = binary.resolve()
+    names = {Path(path).name for path in images}
+    if str(binary) not in images:
+        raise AssertionError("Expected resident executable is not mapped")
+    if any(name.startswith("_pal_native_resident.") for name in names):
+        raise AssertionError("Transitional extension loaded in independent resident")
+    if not tools and any(name.startswith(("libpython", "_pydantic_core.", "libpal_native_python_channel_image.")) for name in names):
+        raise AssertionError("Unexpected Python image in standalone text workload")
+    library = binary.parent.parent / "lib/pal-native" if binary.parent.name == "bin" else binary.parent
+    for path in map(Path, images):
+        if path.name.startswith(("libpal_native_", "pal_model_")) and path.parent != library:
+            raise AssertionError(f"Resident mapped a foreign library: {path}")
+    expected = {"pal_model_openai_completion.so", "pal_model_default_assembly.so", "pal_model_common_strategies.so"}
+    if tools:
+        expected.add("libpal_native_python_channel_image.so")
+    if missing := expected - names:
+        raise AssertionError(f"Missing loopback images: {sorted(missing)}")
+    for prefix in ("libpal_native_model_host.so", "libpal_native_ir.so"):
+        if sum(name == prefix or name.startswith(prefix + ".") for name in names) != 1:
+            raise AssertionError(f"Expected exactly one mapped {prefix}")
+
+
+def memcheck_command(report: Path) -> list[str]:
+    return [
+        "valgrind", "--tool=memcheck", "--leak-check=full", "--show-leak-kinds=all",
+        "--errors-for-leak-kinds=definite,indirect,possible", "--error-exitcode=91",
+        "--track-origins=yes", "--default-suppressions=no", "--num-callers=32",
+        f"--log-file={report}",
+    ]
+
+
+def memcheck_summary(report: str) -> dict[str, int]:
+    """Require a complete single-process result, even on a clean exit."""
+    def number(pattern: str) -> int:
+        matches = re.findall(pattern, report, re.MULTILINE)
+        if len(matches) != 1:
+            raise ValueError(f"Missing or ambiguous Memcheck field: {pattern}")
+        return int(matches[0].replace(",", ""))
+
+    freed = "All heap blocks were freed -- no leaks are possible" in report and "LEAK SUMMARY:" not in report
+    totals = {kind: 0 if freed else number(r"^==\d+==\s+" + kind + r": ([\d,]+) bytes in ")
+              for kind in ("definitely lost", "indirectly lost", "possibly lost", "still reachable", "suppressed")}
+    totals["errors"] = number(r"^==\d+== ERROR SUMMARY: ([\d,]+) errors from ")
+    totals["suppressed_errors"] = number(r"^==\d+== ERROR SUMMARY: .*\(suppressed: ([\d,]+) from ")
+    return totals
+
+
+def extension_losses(report: str, image: str) -> Counter:
+    """Match allocation stacks starting inside this exact extension, including multiplicity."""
+    records = Counter()
+    lines = report.splitlines()
+    for index, line in enumerate(lines):
+        loss = re.fullmatch(r"==\d+== ([\d,]+) bytes in ([\d,]+) blocks are "
+                            r"(definitely|indirectly|possibly) lost in loss record .*", line)
+        if not loss or index + 2 >= len(lines):
+            continue
+        allocator = re.match(r"==\d+==\s+at 0x[\da-fA-F]+: (\w+) \(vg_replace_malloc\.c:", lines[index + 1])
+        if not allocator:
+            continue
+        addresses = []
+        for frame in lines[index + 2:index + 33]:
+            match = re.match(r"==\d+==\s+by 0x([\da-fA-F]+): ", frame)
+            if not match or not frame.endswith(f"(in {image})"):
+                break
+            addresses.append(int(match[1], 16))
+        if len(addresses) >= 2:
+            offsets = tuple(address - addresses[0] for address in addresses)
+            records[loss[3], int(loss[1].replace(",", "")), int(loss[2].replace(",", "")),
+                    allocator[1], addresses[0] % os.sysconf("SC_PAGE_SIZE"), offsets] += 1
+    return records
+
+
+def compare_pydantic(root: Path, images: dict[str, str], resident: str) -> dict:
+    """Run the dependency alone. Matching losses never change the resident verdict."""
+    image, = [path for path in images if Path(path).name.startswith("_pydantic_core.")]
+    log = root / "pydantic-memcheck.log"
+    probe = """
+import sys
+from pathlib import Path
+from pydantic import Field, create_model
+import pydantic_core._pydantic_core as extension
+if Path(extension.__file__).resolve() != Path(sys.argv[1]):
+    raise RuntimeError("Different pydantic_core extension in baseline")
+create_model("Probe", text=(str | None, Field(None, min_length=1, pattern=r"\\S")))
+if "pal" in sys.modules:
+    raise RuntimeError("Dependency baseline imported Pal")
+"""
+    child = subprocess.run([*memcheck_command(log), sys.executable, "-I", "-c", probe, image], timeout=90)
+    if child.returncode not in (0, 91):
+        raise RuntimeError(f"Standalone Pydantic probe exited {child.returncode}")
+    with Path(image).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != images[image]:
+            raise RuntimeError("Pydantic extension changed during measurement")
+    baseline = log.read_text()
+    common = extension_losses(resident, image) & extension_losses(baseline, image)
+    return dict(report=str(log), extension_sha256=images[image], summary=memcheck_summary(baseline),
+                matching_records=[dict(kind=kind, size=size, blocks=blocks, allocator=allocator,
+                                       first_page_offset=page, frame_offsets=offsets, count=count)
+                                  for (kind, size, blocks, allocator, page, offsets), count in common.items()])
+
+
+async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str,
+                  *, memcheck: bool = False, native_execution: bool = False, memory_tools: bool = False,
+                  disabled_plugins: tuple[str, ...] = ()) -> dict:
+    if memcheck and backend != "native":
+        raise ValueError("Memcheck requires the standalone resident")
     provision(root, provider_url)
+    modules = ["pal.execution.native_tools"] if native_execution else []
+    if memory_tools:
+        from importlib.resources import files
+        from pal.memory.storage import MemoryStorage
+
+        MemoryStorage(root).create_initial()
+        manifest_path = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_bytes(files("pal").joinpath("plugins_builtin/sqlite_vec_l3/plugin.toml").read_bytes())
+        modules.extend(("pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.memory.native_mutations"))
+    if modules and backend == "native":
+        manifest = root / "config/native_tool_providers.json"
+        manifest.parent.mkdir(exist_ok=True)
+        manifest.write_text(json.dumps({"expose_discovery_builtins": True,
+                                        "modules": modules}), encoding="utf-8")
+    if disabled_plugins:
+        from pal.plugins.settings import PluginSettings
+        settings = PluginSettings(root)
+        for name in disabled_plugins:
+            settings.set("plugin.enabled:" + name, False)
     socket = default_socket_path(root)
     latencies: list[float] = []
     pss_samples: list[int] = []
     rss_samples: list[int] = []
     with (root / "benchmark.log").open("w") as log:
-        flags = ["--native-core"] if backend == "native" else ["--python-core"]
-        from pal.core.native_profile import _PILOTS
-        environment = {name: value for name, value in os.environ.items() if name not in _PILOTS.values()}
+        environment = {name: value for name, value in os.environ.items()
+                       if not (name.startswith("PAL_NATIVE_") and name.endswith("_PILOT"))}
         environment.update(PAL_BENCHMARK_LOCAL_KEY="local-only-benchmark", NO_PROXY="127.0.0.1,localhost",
                            no_proxy="127.0.0.1,localhost")
-        child = subprocess.Popen([sys.executable, "-m", "pal.main", "run", *flags, "--runtime-root", str(root)],
+        command = resident_command(root, backend)
+        executable = Path(command[0])
+        if memcheck:
+            command = [*memcheck_command(root / "memcheck.log"), *command]
+        child = subprocess.Popen(command,
                                  stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
             async with asyncio.timeout(90):
@@ -94,8 +312,8 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
                             if payload.get("type") in {"done", "llm_done", "error"}:
                                 terminal = payload
                         answer = terminal.get("final_text") or "".join(chunks)
-                        expected = "stub response" if provider_url is None else "private loopback response"
-                        if terminal.get("finish_reason") not in {"stub", "stop", "fallback"} or expected not in answer:
+                        expected = "stub response" if workload == "stub" else "private loopback response"
+                        if terminal.get("finish_reason") != "stop" or expected != answer:
                             raise AssertionError(f"{backend} returned {terminal!r}, {answer!r}")
                     finally:
                         await session.aclose()
@@ -128,6 +346,12 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
                 sampler.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await sampler
+            if backend == "native":
+                images = mapped_images(child.pid)
+                (root / "loaded-images.json").write_text(json.dumps(images, indent=2))
+                verify_images(images, executable, bool(modules))
+            else:
+                images = {}
         finally:
             # Only the independently launched private child belongs to us.
             if child.poll() is None:
@@ -137,7 +361,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
                 except subprocess.TimeoutExpired:
                     child.kill()
                     await asyncio.to_thread(child.wait)
-            if child.returncode != 0:
+            if child.returncode != 0 and not (memcheck and child.returncode == 91):
                 raise RuntimeError(f"{backend} exited {child.returncode}; see {root / 'benchmark.log'}")
     store = ResidentJournalStore(root, read_only=True)
     try:
@@ -152,9 +376,31 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
              for message in turn["messages"]]) for turn in memory["l1_turns"]]
     if len(turns) != messages + 1 or any(turn["state"] != "settled" for turn in turns):
         raise AssertionError(f"{backend} did not settle every benchmark turn")
-    p95 = sorted(latencies)[max(0, (95 * len(latencies) + 99) // 100 - 1)]
-    return dict(backend=backend, messages=messages, root=str(root), workload="sse" if provider_url else "stub",
-                response_ms=latencies, median_response_ms=statistics.median(latencies), p95_response_ms=p95,
+    if workload == "read-file":
+        for index, turn in enumerate(turns, 1):
+            row = turn["messages"]
+            if [m["role"] for m in row] != ["user", "assistant", "tool", "assistant"]:
+                raise AssertionError("Missing settled tool round")
+            call, result = row[1]["parts"][0], row[2]["parts"][0]
+            if (call["name"] != "read_file" or result["name"] != call["name"] or not result["ok"]
+                    or call["call_id"] != f"read_{index}" or result["call_id"] != call["call_id"]):
+                raise AssertionError("Mismatched settled read receipt")
+    if memcheck:
+        # Instrumented process metrics are meaningless as benchmark data.
+        report = root / "memcheck.log"
+        raw = report.read_text()
+        summary = memcheck_summary(raw)
+        passed = child.returncode == 0 and all(value == 0 for key, value in summary.items() if key != "still reachable")
+        result = dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report),
+                      loaded_images=images, memcheck_passed=passed, memcheck_summary=summary)
+        if any(Path(path).name.startswith("_pydantic_core.") for path in images):
+            result["pydantic_baseline"] = compare_pydantic(root, images, raw)
+        return result
+    ordered = sorted(latencies)
+    p95 = ordered[(95 * len(ordered) + 99) // 100 - 1]
+    p99 = ordered[(99 * len(ordered) + 99) // 100 - 1]
+    return dict(backend=backend, messages=messages, root=str(root), workload=workload, loaded_images=images,
+                response_ms=latencies, median_response_ms=statistics.median(latencies), p95_response_ms=p95, p99_response_ms=p99,
                 resident_cpu_seconds=cpu_end-cpu_start, idle_pss_kib=pss_start,
                 settled_pss_kib=pss_end, sampled_peak_pss_kib=max(pss_samples),
                 idle_rss_kib=rss_start, settled_rss_kib=rss_end, sampled_peak_rss_kib=max(rss_samples),
@@ -162,15 +408,26 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str | N
 
 
 @contextlib.contextmanager
-def loopback_sse():
+def loopback_sse(workload: str = "sse", *, fixture_root: Path | None = None, requests: list[dict[str, object]] | None = None):
+    tool_calls = 0
+    tool_results = 0
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
         def log_message(self, *_):
             pass
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            assert body["model"] == "loopback" and body["stream"] is True
+            length = int(self.headers["Content-Length"])
+            body = json.loads(self.rfile.read(length))
+            if requests is not None:
+                requests.append({"bytes": length, "tools": len(body.get("tools") or []),
+                                 "aliases": sorted(tool["function"]["name"] for tool in body.get("tools") or []),
+                                 "messages": len(body["messages"])})
+            if body["model"] != "loopback" or body["stream"] is not True:
+                raise AssertionError("Incorrect loopback model or stream mode")
             base = {"id": "loopback", "model": "loopback", "object": "chat.completion.chunk"}
             frames = [
                 {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "private "}, "finish_reason": None}]},
@@ -178,6 +435,32 @@ def loopback_sse():
                 {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                 {**base, "choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}},
             ]
+            nonlocal tool_calls, tool_results
+            if workload == "read-file":
+                last = body["messages"][-1]
+                if last["role"] == "user":
+                    if tool_calls != tool_results or not any(t["function"]["name"] == "read_file" for t in body["tools"]):
+                        raise AssertionError("Missing read_file capability or unjoined tool round")
+                    tool_calls += 1
+                    call = {"index": 0, "id": f"read_{tool_calls}", "type": "function",
+                            "function": {"name": "read_file", "arguments": json.dumps({"file_path": str(target)})}}
+                    frames[0]["choices"][0]["delta"] = {"role": "assistant", "tool_calls": [call]}
+                    frames[2]["choices"][0]["finish_reason"] = "tool_calls"
+                    del frames[1]
+                else:
+                    if (tool_calls != tool_results + 1 or last["role"] != "tool"
+                            or last["tool_call_id"] != f"read_{tool_calls}"):
+                        raise AssertionError("Mismatched read_file follow-up")
+                    expected = ("PAL_PRIVATE_READ_OK" if tool_calls == 1 else
+                                "File unchanged; this line range is already available in the current context.")
+                    if expected not in str(last["content"]):
+                        raise AssertionError("Missing read receipt")
+                    tool_results += 1
+            if workload == "stub":
+                # The original in-process Python stub is unavailable to the standalone resident.
+                # Use the same single-delta HTTP fixture for both processes.
+                frames[0]["choices"][0]["delta"]["content"] = "stub response"
+                del frames[1]
             data = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n"
             wire = data.encode()
             self.send_response(200)
@@ -191,6 +474,11 @@ def loopback_sse():
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+    if workload == "read-file":
+        if fixture_root is None:
+            raise ValueError("A private file fixture is required")
+        target = fixture_root / "note.txt"
+        target.write_text("PAL_PRIVATE_READ_OK\n", encoding="utf-8")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -202,13 +490,37 @@ def loopback_sse():
         thread.join(2)
 
 
-async def run(messages: int, workload: str = "stub") -> None:
+async def run(messages: int, workload: str = "stub", *, no_builtins: bool = False, native_execution: bool = False,
+              memory_tools: bool = False) -> None:
     root = Path(tempfile.mkdtemp(prefix="p.bench."))
     results = []
-    with loopback_sse() if workload == "sse" else contextlib.nullcontext(None) as url:
-        for backend in ("python", "native"):
-            results.append(await measure(root / backend, backend, messages, url))
-    if results[0]["history_turns"] != results[1]["history_turns"]:
+    disabled = ()
+    if no_builtins:
+        legacy = Path(os.environ["PAL_NATIVE_CATALOGUE_LEGACY_ROOT"])
+        manifests = sorted((legacy / "src/pal/plugins_builtin").glob("*/plugin.toml"))
+        disabled = tuple(tomllib.loads(path.read_text(encoding="utf-8"))["plugin_id"] for path in manifests)
+        if not disabled:
+            raise RuntimeError("No pinned first-party plugin manifests found")
+    if memory_tools:
+        disabled = tuple(name for name in disabled if name != "sqlite_vec_l3")
+    for backend in ("python", "native"):
+        requests: list[dict[str, object]] = []
+        with loopback_sse(workload, fixture_root=root, requests=requests) as url:
+            result = await measure(root / backend, backend, messages, url, workload, disabled_plugins=disabled,
+                                   native_execution=native_execution, memory_tools=memory_tools)
+        check_requests(requests, backend, messages, workload, native_execution, memory_tools)
+        results.append({**result, "disabled_plugins": disabled, "provider_requests": requests})
+
+    def observable(result):
+        if workload != "read-file":
+            return result["history_turns"]
+        # Compare the model-visible result and call identity. Retain both
+        # versions of owner-local delivery/snapshot metadata in the raw report.
+        return [[(m["role"], m["parts"] if m["role"] != "tool" else [
+            {key: part[key] for key in ("kind", "name", "call_id", "ok", "status", "content", "effect")}
+            for part in m["parts"]]) for m in turn["messages"]] for turn in result["history_turns"]]
+
+    if observable(results[0]) != observable(results[1]):
         raise AssertionError("The two private workloads have different settled L1 content")
     print(json.dumps(results, indent=2))
 
@@ -216,8 +528,33 @@ async def run(messages: int, workload: str = "stub") -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--messages", type=int, default=5)
-    parser.add_argument("--workload", choices=("stub", "sse"), default="stub")
+    parser.add_argument("--workload", choices=("stub", "sse", "read-file"), default="stub")
+    parser.add_argument("--native-execution", action="store_true",
+                        help="Mount the execution facet in the private native root and require common file and shell aliases")
+    parser.add_argument("--memory-tools", action="store_true",
+                        help="Keep SQLite L3 enabled in both roots and require all four memory functions")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-builtins", action="store_true",
+                      help="Disable all pinned legacy first-party plugins via settings in both private roots")
+    mode.add_argument("--memcheck", action="store_true",
+                      help="Run only the private native resident under Valgrind without timing comparisons")
     args = parser.parse_args()
     if args.messages < 1:
         parser.error("--messages must be positive")
-    asyncio.run(run(args.messages, args.workload))
+    if args.workload == "read-file":
+        args.native_execution = True
+    if args.memcheck:
+        root = Path(tempfile.mkdtemp(prefix="p.mem."))
+        print(f"Private resident logs in {root}", file=sys.stderr)
+        captured = []
+        with loopback_sse(args.workload, fixture_root=root, requests=captured) as url:
+            result = asyncio.run(measure(root / "native", "native", args.messages, url, args.workload,
+                                         memcheck=True, native_execution=args.native_execution, memory_tools=args.memory_tools))
+        check_requests(captured, "native", args.messages, args.workload, args.native_execution, args.memory_tools)
+        result["provider_requests"] = captured
+        print(json.dumps(result), flush=True)
+        if not result["memcheck_passed"]:
+            raise SystemExit(91)
+    else:
+        asyncio.run(run(args.messages, args.workload, no_builtins=args.no_builtins,
+                        native_execution=args.native_execution, memory_tools=args.memory_tools))

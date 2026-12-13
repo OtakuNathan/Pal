@@ -17,6 +17,16 @@ class ControlRoute:
     correlation_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class CommandRegistryStatus:
+    commands: tuple[str, ...]
+    alias_count: int
+
+    def as_configuration(self) -> dict[str, Any]:
+        return {"command_count": len(self.commands), "alias_count": self.alias_count,
+                "commands": list(self.commands), "source": "resident_control_registry"}
+
+
 @dataclass(frozen=True)
 class ControlCommandInvocation:
     command_name: str
@@ -171,4 +181,7 @@ class ControlPlanePort(Protocol):
         ...
 
     def render_panel_text(self) -> str:
+        ...
+
+    def catalog_payload(self) -> dict[str, list[dict[str, str]]]:
         ...

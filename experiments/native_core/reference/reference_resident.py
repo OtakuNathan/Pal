@@ -9,6 +9,8 @@ their actual gate occurrences, and records what the resident actually did.
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 from concurrent.futures import Future
 import signal
 import threading
@@ -17,22 +19,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pal.channel.contracts import ChannelEnvelope, EndpointConfig, ResponseHandle
-from pal.core.capabilities import register_with_core as register_core_capabilities
 from pal.core.main_context import MainContext
-from pal.core.runtime import PalCore
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.runtime_state import RuntimeSnapshotCoordinator, interrupt_active_resident_turns, runtime_spec_hash
-from pal.core.scheduling import (
-    CoreTurnPhase,
-    ResidentTurnKind,
-    SchedulingEvent,
-    TurnLease,
-    reduce_scheduling,
-)
+from pal.core.runtime_state import RuntimeSnapshotCoordinator, runtime_spec_hash
+from pal.core.scheduling import ResidentTurnKind
 from pal.execution.backend import build_execution_runtime
 from pal.failure import FailureRuntime, register_with_core as register_failure
 from pal.foundation import EventEnvelope, PalV2Database
-from pal.llm import EndpointResolver, LLMRuntime, register_with_core as register_llm
+from pal.llm import EndpointResolver, LLMRuntime
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.repository import PalRuntimeSettingModel, RuntimeSettingRepository
 from pal.memory import MemoryService, register_with_core as register_memory
@@ -42,8 +36,30 @@ from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptP
 from pal.shared import EventKind, SourceKind
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
+from reference_dependency import load_dependency, verified_legacy_revision
+
+LEGACY_REVISION = verified_legacy_revision()
+if LEGACY_REVISION is not None:
+    # The child has already authenticated the legacy source. Never load
+    # the current checkout's fixture to repair a missing pinned import.
+    from pal.llm import register_with_core as register_llm
+    from pal.core.capabilities import register_with_core as register_core_capabilities
+    from pal.core.runtime import PalCore
+    from pal.core.scheduling import CoreTurnPhase, SchedulingEvent, TurnLease, reduce_scheduling
+else:
+    # The isolated demo omits the checkout root. Load only its test package here.
+    _checkout = str(Path(__file__).resolve().parents[3])
+    sys.path.insert(0, _checkout)
+    try:
+        import tests.legacy_host
+    finally:
+        sys.path.remove(_checkout)
+    from tests.legacy_host.llm_registration import register_with_core as register_llm
+    from tests.legacy_host.capabilities import register_with_core as register_core_capabilities
+    from tests.legacy_host.runtime import PalCore
+    from tests.legacy_host.scheduling import CoreTurnPhase, SchedulingEvent, TurnLease, reduce_scheduling
+
 from reference_arguments import ReferenceArguments
-from reference_dependency import load_dependency
 from reference_endpoints import (
     EndpointError,
     OfflineDeliveryEndpoint,
@@ -226,6 +242,10 @@ class ReferenceSession:
         history.protect(snapshot)
         # Existing restore normalizes an in-flight resident turn to interrupted;
         # it never resumes that continuation.
+        if LEGACY_REVISION is not None:
+            from pal.runtime_app import _interrupt_active_resident_turns as interrupt_active_resident_turns
+        else:
+            from pal.core.runtime_state import interrupt_active_resident_turns
         prepared = interrupt_active_resident_turns(snapshot)
         asyncio.run(
             RuntimeSnapshotCoordinator(self._context.module_registry).restore(prepared)

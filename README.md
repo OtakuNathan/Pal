@@ -13,6 +13,12 @@ what matters, and acts through governed tools. Everyday requests stay in the
 conversation; larger jobs can become durable Bunshin workflows with independent
 verification and explicit delivery.
 
+**`main` runs the C++20 core.** The [native source](experiments/native_core/)
+lives under `experiments/` for historical reasons. The
+[`legacy` branch](https://github.com/OtakuNathan/Pal/tree/legacy) preserves
+the previous Python runtime. If you already run Pal, read the
+[upgrade notes](#upgrading-from-the-python-runtime) before switching.
+
 ## Capabilities
 
 ### Conversation across channels
@@ -72,26 +78,92 @@ independently from one source repository.
 - **Keep one accountable agent.** Channels and workers extend Pal's reach;
   user interaction and governance remain with Pal.
 
+## Inside the native core
+
+`pal run` launches `pal-native` from the same installation. The C++ resident
+owns the event loop, conversation history, model requests, tool dispatch
+and checkpoint recovery. Python remains available for plugin registration,
+permission decorators and extension code. Sidecars keep their own processes
+and communicate through RPC.
+
+| Start here | What it owns |
+| --- | --- |
+| [Bootstrap](experiments/native_core/bootstrap/) and [kernel](experiments/native_core/kernel/) | Startup, mailbox, turn scheduling and cancellation at safe boundaries |
+| [History](experiments/native_core/history/) | Frozen conversation prefixes, active messages and incremental updates |
+| [Model service](experiments/native_core/model/) | Loadable protocol codecs, endpoint strategies and model hooks |
+| [Extension boundary](experiments/native_core/edge/) | Python plugin adapters and their contracts with the resident |
+
+Flux Foundry schedules asynchronous work. Portal defines typed service
+boundaries. Lease expresses access rights, and Jacquard generates state
+machines checked with TLA+ and TLC. See the [model development guide](docs/native_model_development.md)
+and [migration and verification record](docs/native_resident_cutover_progress.md).
+
 ## Get Started
 
-A release includes an installer and guided setup. Linux supports the full runtime
-and sandboxed Bunshin workers; macOS supports the core runtime and LaunchAgent
-registration. Windows is not currently supported.
+### New installation
 
-[Install, configure and connect](docs/getting_started.md) ·
-[What Pal is](docs/what_is_pal.md) ·
-[Documentation index](docs/README.md)
+Use a trusted native bundle that matches your operating system, CPU and
+Python ABI. It includes the CLI wheel, channel providers, the executable
+and its shared libraries. Extract the bundle and run the installer for
+guided setup.
 
-### Native resident candidate
+```bash
+tar -xzf pal_v2-install-bundle.tar.gz
+./install-pal.sh
+```
 
-An explicit native wheel builds the resident scheduling kernel in C++20 on
-Flux Foundry, with the Jacquard state topology and Portal business-effect
-contracts. It uses the same services and persisted runtime state, with sidecars
-remaining separate RPC processes. In a native wheel, `pal run` selects the
-native resident and `--python-core` selects the portable rollback path. See the
-[native build and verification guide](experiments/native_core/live/README.md)
-and [migration evidence](experiments/native_core/MIGRATION.md) before using it
-with a real runtime.
+The native release rehearsal used Linux x86-64. Sandboxed Bunshin workers
+on Linux require `bubblewrap`. Windows is unsupported. Check the
+[installation guide](docs/getting_started.md) for prerequisites and
+[connection options](docs/pal_channel_contract.md).
+
+### Upgrading from the Python runtime
+
+Keep your working installation and a complete offline backup. Rehearse
+the migration on a separate copy before connecting any live channels.
+Check endpoint bindings and retained conversation history together.
+An existing replay or thinking-level pin can prevent a model from being
+bound until the conversation has been compacted.
+
+- Follow the [first binding and checkpoint migration guide](docs/native_model_development.md#为旧端点首次绑定原生模型).
+- To return to Python after new turns, follow the
+  [offline recovery procedure](docs/native_model_development.md#离线恢复演练).
+  The original snapshot alone lacks those turns.
+
+Both `pal run` and `pal run --native-core` require the native executable.
+There is no automatic fallback. Run the Python version from a separate
+`legacy` installation.
+
+### Building a native bundle
+
+Follow the [bootstrap guide](experiments/native_core/bootstrap/README.md)
+to configure a full Release build with the resident and plugin adapters.
+From the repository root, point the packager at that build directory and
+use the same Python ABI as the build.
+
+```bash
+export PAL_NATIVE_RELEASE_BUILD="$PWD/build/native-release"
+cmake --build "$PAL_NATIVE_RELEASE_BUILD" --target pal-native-bundle
+bash scripts/build_package.sh
+```
+
+The resulting archive is `dist/pal_v2-install-bundle.tar.gz`. Its installer
+checks the component hashes, platform and ABI before replacing a virtual
+environment. For a separate CMake installation, use the
+[`NativeBootstrap` component](experiments/native_core/bootstrap/README.md#explicit-native-installation-component)
+in the CLI prefix.
+
+For a private native bundle, optionally set `PAL_NATIVE_RELEASE_WHEELS`
+to a dedicated directory containing only the reviewed dependency wheels
+for this platform. Each wheel is a required direct pip input. The bundle
+records their SHA-256 hashes, checks the complete set before stopping
+a service and verifies pip installation receipts in the new environment.
+Other dependencies still use the configured resolver. Keep private builds
+out of public releases. See the [private Memcheck recipe](docs/native_plugin_memcheck.md).
+
+Without `PAL_NATIVE_RELEASE_BUILD` the build remains wheel-only and needs a separate
+`NativeBootstrap` install. The transitional `PAL_BUILD_NATIVE=1` wheel is
+reserved for differential testing. Packaging does not activate a service.
 
 ## Explore the Documentation
 

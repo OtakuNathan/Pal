@@ -44,16 +44,15 @@ inline bool truthy(ir::Json const& value) noexcept {
     return !value.empty();
 }
 inline bool authored(ir::Message const& message) noexcept {
-    auto value = message.metadata.find("pal_authored");
-    return value != message.metadata.end() && truthy(*value);
+    return message.owner.context.truthy(ir::ContextField::authored);
 }
 inline bool visible(ir::Message const& message, bool settled,
                     std::set<std::string, std::less<>> const& excluded) noexcept {
     if (message.semantic_kind == "runtime_context_summary" || excluded.contains(message.message_id))
         return false;
     if (message.semantic_kind == "pal_prompt_context" && authored(message)) {
-        auto key = message.metadata.find("context_key");
-        if (key != message.metadata.end() &&
+        auto key = message.owner.context.text(ir::ContextField::key);
+        if (key &&
             *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary")
             return false;
         if (settled && message.role == ir::Role::developer &&
@@ -84,9 +83,8 @@ template <class Visit> Facts index(ir::Json const& metadata, bool settled, Visit
         if (!visible(message, settled, excluded))
             return;
         result.messages.push_back({message.message_id, position});
-        if (auto fact = message.metadata.find("history_fact");
-            fact != message.metadata.end() && fact->is_string())
-            result.history_facts.push_back({fact->get<std::string>(), position});
+        if (auto fact = message.owner.context.text(ir::ContextField::history_fact))
+            result.history_facts.push_back({std::string(*fact), position});
         for (auto const& part : message.parts) {
             if (auto* item = std::get_if<ir::ToolResult>(&part)) {
                 result.results.push_back({item->call_id, message.message_id});

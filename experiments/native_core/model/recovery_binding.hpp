@@ -2,6 +2,7 @@
 #include "pal_native/model_registry.hpp"
 #include "recovery_request.hpp"
 #include "recovery_budget.hpp"
+#include "recovery_policy.hpp"
 #include <atomic>
 #include <limits>
 
@@ -23,10 +24,13 @@ class RecoveryOwnerId final {
         }
         return {};
     }
+    [[nodiscard]] std::uint64_t value() const noexcept {
+        return value_;
+    }
     friend bool operator==(RecoveryOwnerId, RecoveryOwnerId) noexcept = default;
 };
 
-// Minted on the FF owner when a physical stream returns LENGTH. The
+// Minted on the FF owner for a catalogue terminal or standalone LENGTH. The
 // generation is retained independently of the retired registry's active
 // endpoint index, as are the exact initial request and semantic response.
 class RecoveryBinding final {
@@ -38,6 +42,8 @@ class RecoveryBinding final {
     mutable ir::RequestRef current_;
     std::optional<LeftAccess> original_left_;
     std::optional<budget::Limits> budget_limits_;
+    std::optional<HostRecoveryRules> policy_rules_;
+    bool catalogue_owned_;
     mutable budget::RecoveryFactsRef budget_facts_;
     mutable std::unique_ptr<recovery::BudgetAttempt> budget_attempt_;
     mutable std::uint64_t latest_probe_ = 0;
@@ -46,6 +52,7 @@ class RecoveryBinding final {
     mutable bool physically_joined_ = false, transforming_ = false;
     mutable std::uint64_t active_ticket_ = 0, latest_ticket_ = 0;
     mutable std::vector<ir::ResponseRef> recognized_;
+    mutable ir::ResponseRef settled_response_;
 
     bool recognizes(ir::ResponseRef value) const noexcept {
         return value && (value == root_ || std::find(recognized_.begin(), recognized_.end(),
@@ -61,6 +68,8 @@ class RecoveryBinding final {
           origin_(std::move(origin)), root_(std::move(root)), current_(origin_.request),
           original_left_(std::move(left)),
           budget_limits_(seed ? std::optional<budget::Limits>(seed->limits) : std::nullopt),
+          policy_rules_(seed && seed->facts ? seed->facts->rules : std::nullopt),
+          catalogue_owned_(seed && seed->facts && seed->facts->context),
           budget_facts_(seed ? std::move(seed->facts) : budget::RecoveryFactsRef{}) {}
     bool belongs(RecoveryOwnerId owner, std::string_view endpoint) const noexcept {
         return owner_ == owner && endpoint_ == endpoint && bool(service_) && bool(root_) &&
@@ -84,8 +93,35 @@ class RecoveryBinding final {
         if (budget_facts_ && budget_attempt_)
             budget_facts_ = budget_attempt_->facts();
         active_ticket_ = latest_ticket_ = ticket;
+        settled_response_ = {};
         current_ = std::move(request);
         return true;
+    }
+    std::optional<recovery_policy::Input>
+    policy(recovery_policy::Selection selection) const noexcept {
+        if (!policy_rules_) {
+            if (auto* legacy = std::get_if<recovery_policy::Input>(&selection))
+                return *legacy;
+            return {};
+        }
+        auto* intent = std::get_if<recovery_policy::Intent>(&selection);
+        if (!intent || !origin_.request)
+            return {};
+        auto rules = *policy_rules_;
+        auto requested = origin_.request->policy.max_output_tokens;
+        if (intent->authorized_ceiling) {
+            rules.endpoint_default = *intent->authorized_ceiling;
+            rules.upper =
+                std::min(rules.upper ? rules.upper : requested, *intent->authorized_ceiling);
+        }
+        return recovery_policy::Input{rules.enabled,
+                                      intent->explicit_present,
+                                      intent->explicit_truthy,
+                                      intent->explicit_true,
+                                      requested,
+                                      rules.endpoint_default,
+                                      rules.upper,
+                                      rules.continuations};
     }
     bool has_budget() const noexcept {
         return bool(budget_facts_) && bool(budget_limits_);
@@ -161,8 +197,9 @@ class RecoveryBinding final {
                                            attempt);
     }
     bool accept(std::uint64_t ticket, ir::ResponseRef value) const {
-        if (!value || !active_ticket_ || ticket != active_ticket_)
+        if (!value || !active_ticket_ || ticket != active_ticket_ || settled_response_)
             return false;
+        settled_response_ = value;
         if (!recognizes(value))
             recognized_.push_back(std::move(value));
         return true;
@@ -194,6 +231,40 @@ class RecoveryBinding final {
         if (value && !recognizes(value))
             recognized_.push_back(std::move(value));
         return true;
+    }
+    bool physical_effect_open() const noexcept {
+        return active_ticket_ != 0 || transforming_ ||
+               (budget_attempt_ &&
+                budget_attempt_->state() == recovery::BudgetAttempt::State::Counting);
+    }
+    bool pending_probe(std::uint64_t ticket) const noexcept {
+        return budget_attempt_ && budget_attempt_->ticket() == ticket &&
+               (budget_attempt_->state() == recovery::BudgetAttempt::State::Counting ||
+                budget_attempt_->state() == recovery::BudgetAttempt::State::Joined);
+    }
+    bool settled_generation(std::uint64_t ticket, ir::ResponseRef response) const noexcept {
+        return physically_joined_ && !active_ticket_ && latest_ticket_ == ticket &&
+               settled_response_ && settled_response_ == response;
+    }
+    bool catalogue_owned() const noexcept {
+        return catalogue_owned_;
+    }
+    std::uint64_t generation_call_id() const noexcept {
+        return budget_facts_ ? budget_facts_->generation_call : 0;
+    }
+    std::uint64_t catalogue_generation() const noexcept {
+        if (!budget_facts_ || !budget_facts_->context)
+            return 0;
+        auto const& policy = budget_facts_->context->guard.pin.policy().catalog;
+        return policy ? policy->generation : 0;
+    }
+    std::string catalogue_model() const {
+        return budget_facts_ && budget_facts_->context
+                   ? budget_facts_->context->guard.pin.policy().target.model
+                   : std::string{};
+    }
+    budget::UsagePrefix usage_prefix() const noexcept {
+        return budget_facts_ ? budget_facts_->usage : budget::UsagePrefix{};
     }
     bool root_matches(ir::ResponseRef value) const noexcept {
         return bool(root_) && root_ == value;

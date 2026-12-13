@@ -31,6 +31,7 @@ from pal.skill.service import SkillService
 from pal.skill.tools import SkillAssimilateTool, SkillCommitTool, SkillUpdateTool
 from pal.shared.result_rendering import render_titled_structured_for_llm
 from tests.test_memory_review import setup_review, stage, decision, ROUTE
+from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_tool_failure_affordances import runtime, invoke, metadata
 from tests.capability_fixture import mount_test_capability
 

@@ -6,4 +6,4 @@ lifecycle_protocol = "raii.v1"
 module_id = "artifact"
 requires_plugins = []
 requires_ports = []
-reload_modules = ["pal.artifact"]
+reload_modules = ["pal.artifact.capabilities", "pal.artifact.service", "pal.artifact.tools", "pal.artifact.processors", "pal.artifact.description"]

@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from pal.llm.compaction_engine import CompactionEngine, CompactionSnapshot, CompactionClockKind
 from pal.llm.resident_compaction import PalCompactionPolicy
 from pal.memory.prompt_context import CONTEXT_KIND
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.llm import generation_result_from_values
 from pal.llm.ir import (
     GenerationPolicyIR,

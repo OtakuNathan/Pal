@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.emotion import EmotionReceiver, build_emotion_handle
 from pal.execution import register_with_core
 from pal.shared.tool_protocol import new_tool_call

@@ -7,6 +7,7 @@ import time
 from pal.core.events import EventHandler, EventSource
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_reason
+from pal.proactive.dispatch import dispatch_pending_run
 from pal.proactive.runtime import ProactiveManager
 from pal.proactive.repository import ProactiveRepositoryPort
 from pal.shared import EventKind, SourceKind
@@ -77,65 +78,16 @@ class BackgroundScheduleHandler(EventHandler):
         backend = context.port_registry.optional(BACKGROUND_WORKFLOWS)
         if backend is None:
             return []
-        runs = self.repository.pending_background_runs()
-        if not runs:
-            return []
-        # Previously admitted work wins over queued occurrences.
-        run = next((r for r in runs if r.status != "queued"), runs[0])
-        try:
-            if run.status == "dispatched":
-                workflow_id = str(run.trigger_metadata["workflow_id"])
-                status = (await backend.scheduled_run_status(workflow_id)).get("workflow") or {}
-                state = str(status.get("workflow_state") or "").lower()
-                if state in {"completed", "cancelled", "rejected"}:
-                    delivery = status.get("delivery") or {}
-                    self.repository.set_background_state(run.proactive_run_id, state,
-                        result=str(delivery.get("result_text") or state), error="")
-                return []
-            dispatch = run.trigger_metadata.get("dispatch_request")
-            if dispatch is None:
-                definition = dict(run.trigger_metadata["definition"])
-                route = {}
-                channel_id = definition.get("out_channel_id")
-                if channel_id and channel_id != "null":
-                    # Resolve once, before dispatch. Never silently drop a
-                    # configured destination or change it after an ambiguous ACK.
-                    channel = context.port_registry.get("channel:channel")
-                    try:
-                        if channel is None:
-                            raise ValueError("Channel runtime is unavailable")
-                        target = channel.resolve_output_destination(
-                            endpoint_id=channel_id,
-                            reply_target=definition.get("out_reply_target") or None,
-                        )
-                        endpoint = channel.get_endpoint(channel_id)
-                        route = {**target, "channel_kind": endpoint.endpoint.channel_kind}
-                    except Exception as exc:
-                        self.repository.set_background_state(
-                            run.proactive_run_id, "failed",
-                            error=f"Proactive output channel {channel_id!r}: {exception_reason(exc)}",
-                        )
-                        return []
-                dispatch = {
-                    "run_id": run.proactive_run_id, "task_name": run.proactive_id,
-                    "goal": definition["goal"], "method": definition.get("method", ""),
-                    "skill_refs": definition.get("skill_refs", []),
-                    "delivery_binding": route, "discard_output": channel_id == "null",
-                }
-            dispatch = dict(dispatch)
-            self.repository.set_background_state(run.proactive_run_id, "submitting", dispatch_request=dispatch)
-            response = await backend.start_scheduled_run(dispatch)
-            if response.get("status") == "busy":
-                return []
-            if response.get("status") == "rejected":
-                self.repository.set_background_state(run.proactive_run_id, "failed", error=str(response.get("error") or "workflow admission rejected"))
-                return []
 
-            self.repository.set_background_state(run.proactive_run_id, "dispatched",
-                                                  workflow_id=response["workflow_id"], error="")
-        except Exception as exc:
-            self.repository.set_background_state(run.proactive_run_id, "submitting" if run.status != "dispatched" else "dispatched",
-                                                error=exception_reason(exc))
+        def resolve_destination(channel_id, reply_target):
+            channel = context.port_registry.get("channel:channel")
+            if channel is None:
+                raise ValueError("Channel runtime is unavailable")
+            target = channel.resolve_output_destination(endpoint_id=channel_id, reply_target=reply_target)
+            endpoint = channel.get_endpoint(channel_id)
+            return {**target, "channel_kind": endpoint.endpoint.channel_kind}
+
+        await dispatch_pending_run(self.repository, backend, resolve_destination)
         return []
 
     async def shutdown(self) -> None:

@@ -49,6 +49,24 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(topology, topology.stem)
         check(safety, safety.stem, support=True)
+        cleanup = SPEC / "ResidentSnapshotCleanupSafety.tla"
+        check(cleanup, cleanup.stem, support=True)
+        cleanup_source = cleanup.read_text()
+        for name, before, after, invariant in (
+            ("cleanup_before_archive", r"/\ guarded /\ debt#{} /\ archiveReady", r"/\ guarded /\ debt#{}", "EffectNeedsArchive"),
+            ("cleanup_unbound", r"\E ref \in debt:", r"\E ref \in refs:", "ExactDeletion"),
+            ("cleanup_early_ack", r'/\ state="Ready" /\ exact /\ guarded /\ debt#{} /\ confirmed=debt',
+             r'/\ state="Ready" /\ exact /\ guarded /\ debt#{}', "NoEarlyAck"),
+            ("cleanup_early_publish", r'/\ acknowledged /\ state="Ready" /\ ~published',
+             r'/\ state="Ready" /\ ~published', "NoEarlyPublication"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert before in cleanup_source
+            module = path / cleanup.name
+            module.write_text(cleanup_source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, support=True, invariant=invariant)
         mutants = (
             ("stale_writer", 'state="Ready" /\\ cursor=visible /\\ readers=0', 'state="Ready" /\\ readers=0', "ExactCommit"),
             ("reader_fence", 'state="Ready" /\\ cursor=visible /\\ readers=0', 'state="Ready" /\\ cursor=visible', "WriterFenced"),
@@ -110,6 +128,56 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             (path / "ResidentJournalSlotSafety.cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, support_module=slot)
+
+        memory = SPEC / "NativeMemoryCheckpointSafety.tla"
+        check(memory, memory.stem, support_module=slot)
+        memory_source = memory.read_text()
+        for name, before, after, invariant in (
+            ("memory_wrong_graph", r"/\ (bound=0 \/ bound=t)", r"/\ TRUE", "NoWrongGraph"),
+            ("memory_failed_ack", "  /\\ IF clean\n       THEN", "  /\\ IF TRUE\n       THEN", "FailureClearsObservation"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert memory_source.count(before) == 1
+            module = path / memory.name
+            module.write_text(memory_source.replace(before, after, 1))
+            (path / memory.with_suffix(".cfg").name).write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, support_module=slot)
+
+        lane = SPEC / "ResidentStorageLaneSafety.tla"
+        check(lane, lane.stem, support_module=slot)
+        lane_source = lane.read_text()
+        for name, before, after, invariant in (
+            ("archive_without_journal_guard", '  /\\ js="Idle"\n', '  /\\ TRUE\n', "SingleFlight"),
+            ("partial_storage_close", "  /\\ A!Next /\\ ae'=\"Close\"", '  /\\ UNCHANGED <<ars,ae>>', "CloseTogether"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert lane_source.count(before) == 1
+            module = path / lane.name
+            module.write_text(lane_source.replace(before, after, 1))
+            (path / lane.with_suffix(".cfg").name).write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, support_module=slot)
+        bound = SPEC / "ArchiveCheckpointFence.tla"
+        check(bound, bound.stem, support_module=slot)
+        bound_source = bound.read_text()
+        for name, before, after, invariant in (
+            ("archive_stale_head", r' /\ ~held /\ pending = head', r' /\ ~held', "FenceExact"),
+            ("archive_writer_during_effect", r'/\ ~held /\ head < 3', r'/\ head < 3', "FenceExact"),
+            ("archive_effect_without_guard", "  /\\ held\n", "  /\\ TRUE\n", "ArchiveExact"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert bound_source.count(before) == 1
+            module = path / bound.name
+            module.write_text(bound_source.replace(before, after, 1))
+            (path / bound.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, support_module=slot)
+    # The reset storage pipeline has its own generated relation and
+    # receipt guards; include it in the same full persistence gate.
+    run(sys.executable, SPEC / "check_reset_commit.py", "--jacquard", jacquard,
+        "--jar", jar, "--output", output / "reset_commit", "--cxx", args.cxx)
     return 0
 
 

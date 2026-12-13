@@ -26,7 +26,13 @@ struct GenerationCacheScope {
     bool keepalive_requested = false;
     std::optional<KeepaliveTicket> compact_claim{};
 };
-enum class GenerationPurpose : std::uint8_t { conversation, semantic_compaction };
+enum class GenerationPurpose : std::uint8_t {
+    conversation,
+    semantic_compaction,
+    side_question,
+    tool_transform,
+    isolated_text
+};
 // Typed owner context, independent of provider wire and projection scope.
 // Legacy scope is consulted only if the canonical logical scope is empty.
 struct GenerationContext {
@@ -237,6 +243,8 @@ struct CompactionProposal {
     ir::Json usage = ir::Json::object();
     // Only the explicit reporting fields, never a second copy of opaque output.
     ir::Json diagnostics = ir::Json::object();
+    // Shape-owned normalization; raw usage is retained for legacy export.
+    std::optional<ir::Usage> normalized_usage{};
 };
 using CompactResult = std::variant<CompactionProposal, Failure>;
 struct Counted {

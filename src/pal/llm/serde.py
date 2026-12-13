@@ -4,7 +4,7 @@ from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.foundation.native_ir_pin import NativeIRPin
 
 import json
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from pal.llm.ir import (
     InstructionScopeIR, GenerationPolicyIR, ThinkingLevel,
@@ -84,7 +84,21 @@ def request_from_payload(payload: Mapping[str, Any]) -> LLMRequestIR:
 
 def request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
                      tools: tuple[ToolDefinitionIR, ...], *, retained_policy: bool = False) -> dict[str, Any]:
-    """Encode the inline portion selected at the model boundary."""
+    """Encode a legacy record, including its owner data outside the model view."""
+    return _request_envelope(request, messages, tools, message_to_payload, thaw_json(request.metadata),
+                             retained_policy=retained_policy)
+
+
+def semantic_request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
+                              tools: tuple[ToolDefinitionIR, ...], *, retained_policy: bool = False) -> dict[str, Any]:
+    """Encode selected model input without request owner data or response diagnostics."""
+    return _request_envelope(request, messages, tools, semantic_message_to_payload, {},
+                             retained_policy=retained_policy)
+
+
+def _request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
+                      tools: tuple[ToolDefinitionIR, ...], encode_message: Callable[[LLMMessageIR], dict[str, Any]],
+                      owner_metadata: dict[str, Any], *, retained_policy: bool) -> dict[str, Any]:
     policy = request.policy
     if retained_policy:
         fields = {"temperature": policy.temperature, "tool_choice": policy.tool_choice}
@@ -94,12 +108,13 @@ def request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
                   "thinking_budget_tokens": policy.thinking_budget_tokens, "tool_choice": policy.tool_choice,
                   "thinking_selection": policy.thinking_selection, "reasoning_context": policy.reasoning_context}
     return {
-        "messages": [message_to_payload(message) for message in messages],
+        "messages": [encode_message(message) for message in messages],
         "tools": [{"name": tool.name, "description": tool.description,
                    "input_schema": thaw_json(tool.input_schema)} for tool in tools],
         "policy": fields,
         "model_hint": request.model_hint, "logical_scope_id": request.logical_scope_id,
-        "metadata": thaw_json(request.metadata), "request_instructions": request.request_instructions,
+        # The empty field is required by the old envelope format only.
+        "metadata": owner_metadata, "request_instructions": request.request_instructions,
     }
 
 
@@ -160,6 +175,14 @@ def _response_from_payload(payload: Mapping[str, Any], message: LLMMessageIR | N
 
 
 def message_to_payload(message: LLMMessageIR) -> dict[str, Any]:
+    """Explicit durable/legacy record export, including detached owner diagnostics."""
+    value = semantic_message_to_payload(message)
+    if message.provider_diagnostics is not None:
+        value["metadata"]["provider_response_metadata"] = thaw_json(message.provider_diagnostics)
+    return value
+
+
+def semantic_message_to_payload(message: LLMMessageIR) -> dict[str, Any]:
     return {
         "role": message.role.value,
         "parts": [part_to_payload(item) for item in message.parts],

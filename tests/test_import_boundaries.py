@@ -90,7 +90,7 @@ def test_low_level_imports_work_in_fresh_interpreters():
     orders = (
         ("pal.llm.ir", "pal.memory.contracts", "pal.execution.contracts", "pal.core.main_context"),
         ("pal.core.main_context", "pal.plugins.host", "pal.memory.service", "pal.llm.runtime"),
-        ("pal.foundation.lifecycle_gate", "pal.memory.providers", "pal.execution.runtime", "pal.core.runtime"),
+        ("pal.foundation.lifecycle_gate", "pal.memory.providers", "pal.execution.runtime", "tests.legacy_host.runtime"),
     )
     for modules in orders:
         subprocess.run([sys.executable, "-c", "import importlib; " +
@@ -103,7 +103,31 @@ def test_low_level_import_does_not_construct_runtime():
     import sys
 
     subprocess.run([sys.executable, "-c", "import sys; import pal.llm.ir; import pal.shared.ports; "
-        "assert 'pal.core.runtime' not in sys.modules; "
+        "assert 'pal.core.runtime' not in sys.modules and 'tests.legacy_host.runtime' not in sys.modules; "
         "assert 'pal.plugins.host' not in sys.modules; "
         "assert 'pal.execution.runtime' not in sys.modules"],
         check=True, capture_output=True, text=True, timeout=30)
+
+
+def test_passive_file_values_do_not_import_file_service_owners():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-c", """import sys
+import pal.execution.file_tool_contracts
+import pal.execution.file_edit_contracts
+for name in ('file_state', 'file_read', 'file_write', 'file_edit', 'native_logical_state',
+             'native_file_async', 'native_file_registry', 'native_file_mutation'):
+    assert 'pal.execution.' + name not in sys.modules, name
+"""], check=True, capture_output=True, text=True, timeout=30)
+
+
+def test_passive_model_inspection_does_not_load_generation_owners():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-c", """import sys
+from pal.llm import LLMIntrospectionProvider, inspect_llm, llm_status_payload, render_llm_status
+for name in ('runtime', 'endpoint', 'models', 'transport', 'native_model_invocation', 'native_model_service'):
+    assert 'pal.llm.' + name not in sys.modules, name
+"""], check=True, capture_output=True, text=True, timeout=30)

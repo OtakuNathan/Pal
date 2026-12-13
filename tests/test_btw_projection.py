@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, WireShape
 from pal.llm.projection_contracts import AppendReceipt, AttemptKey, HistoryCommitReceipt, HistoryCursor, LogicalSessionId, OwnerFence
 from pal.llm.projection_session import EndpointProjectionSession, HistoryView
@@ -104,9 +104,9 @@ def test_side_cache_key_is_shared_but_does_not_take_over_warm_anchor():
 @pytest.mark.parametrize("shape", ["openai_completion", "openai_response", "anthropic_messages"])
 def test_real_model_runtime_uses_branch_projection_and_isolates_receipts(shape):
     import asyncio
-    from types import SimpleNamespace
+    from pal.core.runtime_config import RuntimeConfig
 
-    from pal.core.btw import start_btw
+    from tests.legacy_host.btw import start_btw
     from pal.llm import EndpointResolver, LLMRuntime
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.projection_session import LeftReplacement
@@ -131,7 +131,7 @@ def test_real_model_runtime_uses_branch_projection_and_isolates_receipts(shape):
                 return ep.endpoint_id
         model = LLMRuntime(endpoint_resolver=EndpointResolver(endpoints=(ep,)), settings_repository=SelectedSettings(),
             endpoint_invoker=ShapeEndpointInvoker(transport=transport),
-            config=SimpleNamespace(llm_endpoint_retry_attempts=1))
+            config=RuntimeConfig(llm_endpoint_retry_attempts=1))
         core, events = make_core(model)
         memory = core.context.require_port("memory:memory")
         left = seed_left(memory)

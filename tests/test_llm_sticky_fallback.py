@@ -1,5 +1,6 @@
 from __future__ import annotations
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 from pal.llm.contracts import collect_generation
 from tests.core_factory import build_core
 
@@ -9,13 +10,14 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import CapabilityCall, register_with_core as register_execution_with_core
 from pal.llm import EndpointResolver, LLMRuntime, RuntimeSettingRepository
 from pal.llm.repository import LLM_ENDPOINT_FALLBACK_SETTING_KEY
 from pal.llm.contracts import generation_result_from_values, request_ir_from_prompt
-from pal.llm.capabilities import LLMIntrospectionProvider, register_with_core as register_llm_with_core
-from pal.runtime_app import open_runtime
+from pal.llm.capabilities import LLMIntrospectionProvider
+from tests.legacy_host.llm_registration import register_with_core as register_llm_with_core
+from tests.legacy_host.runtime_app import open_runtime
 from pal.shared import LLMFinishReason
 
 
@@ -61,7 +63,7 @@ def _fake_endpoint(endpoint_id: str, model_id: str):
     )
 
 
-class _MemorySettingsRepository:
+class _MemorySettingsRepository(PortableSettingsSnapshots):
     def __init__(self, active: str | None = None) -> None:
         self.think_levels: dict[str, str] = {}
         self.active_endpoint_id: str | None = active

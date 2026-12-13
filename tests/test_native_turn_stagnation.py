@@ -7,7 +7,7 @@ import random
 import pytest
 
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.tool_stagnation import (
+from tests.legacy_host.tool_stagnation import (
     NativeToolStagnationGuard,
     ToolExecutionRecord,
     ToolStagnationGuardProcess,
@@ -74,7 +74,7 @@ def test_native_stagnation_does_not_silently_fall_back():
 
 
 def test_authored_stagnation_hashes_exact_canonical_values(native_module, monkeypatch):
-    from pal.core import tool_stagnation as contract
+    from tests.legacy_host import tool_stagnation as contract
     if not getattr(native_module, "TURN_STAGNATION_AUTHORED_ENABLED", False):
         pytest.skip("native authored digest boundary required")
     config = replace(RuntimeConfig.defaults(), stagnation_repeat_threshold=2, stagnation_oscillation_window=4)
@@ -129,7 +129,7 @@ def test_authored_stagnation_hashes_exact_canonical_values(native_module, monkey
 
 
 def test_authored_stagnation_refuses_invalid_boundary_without_observing(native_module):
-    from pal.core import tool_stagnation as contract
+    from tests.legacy_host import tool_stagnation as contract
     if not getattr(native_module, "TURN_STAGNATION_AUTHORED_ENABLED", False):
         pytest.skip("native authored digest boundary required")
     binding = native_module.TurnStagnation(2, 4)
@@ -159,7 +159,7 @@ def test_accepted_native_signature_matches_python_canonical_json(native_module):
     import struct
     import subprocess
 
-    from pal.core.tool_stagnation import canonical_tool_signature_hash
+    from tests.legacy_host.tool_stagnation import canonical_tool_signature_hash
 
     if not getattr(native_module, "TURN_STAGNATION_ACCEPTED_ENABLED", False):
         pytest.skip("native accepted digest boundary required")

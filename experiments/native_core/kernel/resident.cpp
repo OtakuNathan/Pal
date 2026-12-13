@@ -1127,7 +1127,11 @@ class Resident::State {
 
     // ---- validation ----
     static bool valid_user(UserInput const& value) {
-        return !value.message_id.empty() && (value.text || !value.binding.empty()) &&
+        if (value.message_id.empty())
+            return false;
+        if (value.human_body)
+            return !value.text && !value.body && !value.binding.empty();
+        return (value.text || !value.binding.empty()) &&
                (!value.body || (!value.text && value.body->event_id == value.message_id));
     }
     static bool valid(Event const& event) {
@@ -1298,6 +1302,7 @@ class Resident::State {
         view.control_hold = control_hold_;
         view.temporary_hold = temporary_hold_;
         view.serving = serving_;
+        view.quiescing = closing_.load(std::memory_order_acquire);
         view.compaction_active =
             (program_ && program_->stage.state() == Stage::Compact) ||
             (control_hold_ && control_hold_->kind == ControlWorkKind::context_change);
@@ -1329,7 +1334,7 @@ class Resident::State {
             a.pending_owner_events != b.pending_owner_events ||
             a.owner_work_active != b.owner_work_active ||
             a.source_scan_pending != b.source_scan_pending || a.serving != b.serving ||
-            a.compaction_active != b.compaction_active ||
+            a.quiescing != b.quiescing || a.compaction_active != b.compaction_active ||
             a.control_hold.has_value() != b.control_hold.has_value() ||
             a.temporary_hold.has_value() != b.temporary_hold.has_value())
             return false;
@@ -1990,8 +1995,8 @@ class Resident::State {
             return false;
         switch (program_->stage.state()) {
         case Stage::Open:
-            if (auto const* chat = std::get_if<UserInput>(&program_->opening)) {
-                return launch(Open{*chat}, TraceOp::open);
+            if (auto* chat = std::get_if<UserInput>(&program_->opening)) {
+                return launch(Open{std::move(*chat)}, TraceOp::open);
             }
             return launch(OpenBackground{std::get<BackgroundInput>(program_->opening)},
                           TraceOp::open);
@@ -2812,6 +2817,73 @@ class Resident::State {
         }
     }
 
+    HumanLoopIngress human_loop_ingress() {
+        return {[this](UserInput input) {
+                    if (active_owner_ != this)
+                        return Enqueue::closed;
+                    if (input.body || input.binding.empty() ||
+                        bool(input.text) == bool(input.human_body))
+                        return Enqueue::invalid;
+                    return post(Event(std::move(input)));
+                },
+                [this]() {
+                    auto current = active_owner_ == this ? active_owner() : std::optional<Lease>{};
+                    if (current && current->kind != TurnKind::chat)
+                        current.reset();
+                    return current;
+                },
+                [this](Lease owner) {
+                    if (active_owner_ != this)
+                        return Enqueue::closed;
+                    if (owner.kind != TurnKind::chat)
+                        return Enqueue::invalid;
+                    return post(Event(Interrupt{std::move(owner)}));
+                },
+                [this]() {
+                    if (active_owner_ != this)
+                        return View{};
+                    auto result = view();
+                    // The owner can observe a stop latch before its queued
+                    // publication tick; do not start new held work in that gap.
+                    result.quiescing = closing_.load(std::memory_order_acquire);
+                    return result;
+                },
+                [this]() {
+                    if (active_owner_ != this || closing_.exchange(true, std::memory_order_acq_rel))
+                        return;
+                    // The owner cannot wait on its own queue. A full queue already
+                    // contains work whose after_item observes the close latch.
+                    flux_foundry::task_wrapper_sbo tick{[this]() noexcept { after_item(); }};
+                    if (executor_)
+                        (void)executor_->try_dispatch_batch(&tick, 1);
+                },
+                [this](ReceiptSink<ControlClaimReceipt> done) {
+                    if (active_owner_ != this || !done ||
+                        last_control_identity_ == std::numeric_limits<std::uint64_t>::max())
+                        return Enqueue::closed;
+                    return post(Event(ControlOffer{
+                        {last_control_identity_ + 1, ControlWorkKind::memory_maintenance},
+                        0,
+                        std::move(done)}));
+                },
+                [this](ControlLease owner, ReceiptSink<ControlReleaseDisposition> done) {
+                    if (active_owner_ != this || owner.kind != ControlWorkKind::memory_maintenance)
+                        return Enqueue::invalid;
+                    return release_control({owner, std::move(done)});
+                },
+                [this](std::uint64_t delay, ReceiptSink<TimerReceipt> done) {
+                    if (active_owner_ != this || !done ||
+                        last_timer_id_ == std::numeric_limits<std::uint64_t>::max())
+                        return CacheTimerAdmission{Enqueue::closed};
+                    const auto identity = last_timer_id_ + 1;
+                    auto result = schedule_timer({identity, delay, std::move(done)});
+                    return CacheTimerAdmission{result, result == Enqueue::queued ? identity : 0};
+                },
+                [this](std::uint64_t identity) {
+                    return active_owner_ == this && cancel_timer_owner(identity);
+                }};
+    }
+
     void run() {
         if (auto status = uv_loop_init(&loop_); status != 0) {
             startup_failure_ = ResidentCreateFailure{ResidentCreateCode::loop_init, status};
@@ -2848,7 +2920,12 @@ class Resident::State {
         }
         deadline_timer_.data = this;
         timer_initialized_ = true;
-        if (loop_service_ && !loop_service_->attach(loop_)) {
+        if (loop_service_ &&
+            !loop_service_->attach(loop_, human_loop_ingress(), [this](BackgroundOffer offer) {
+                if (active_owner_ != this)
+                    return Enqueue::closed;
+                return post(Event(std::move(offer)));
+            })) {
             startup_failure_ = ResidentCreateFailure{ResidentCreateCode::service_attach};
             unresolved_.push_back({FaultKind::unavailable, Extent::not_applied,
                                    "cannot initialize resident I/O service"});

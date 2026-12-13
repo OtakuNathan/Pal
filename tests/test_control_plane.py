@@ -14,6 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from contextlib import contextmanager
+from pal.llm.portable_settings import PortableSettingsSnapshots
 from pathlib import Path
 from unittest.mock import patch
 
@@ -42,15 +43,16 @@ from tests.runtime_channel_providers import telegram_endpoint_module
 
 TelegramChannelEndpoint = telegram_endpoint_module().TelegramChannelEndpoint
 from pal.control import interactions as control_interactions
-from pal.llm import control_presentation as model_interactions
-from pal.core import control_presentation as core_interactions
+from tests.legacy_host import llm_control_presentation as model_interactions
+from tests.legacy_host import control_presentation as core_interactions
 from tests.control_factory import build_control_plane, replace_llm
 from pal.core.turns import L1CommitPayload, TurnContinuation, TurnOutcome
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.core.contracts import PendingControlRequest
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.turns import ToolObservation, channel_turn_program
+from pal.core.turns import ToolObservation
+from tests.legacy_host.turn_programs import channel_turn_program
 from pal.execution import CapabilityResult
 from pal.foundation import EventEnvelope
 from pal.llm.contracts import generation_result_from_values, request_ir_from_prompt
@@ -83,7 +85,7 @@ class _StubEndpoint(ChannelEndpointQueueBase):
 
 
 @dataclass
-class _FakeSettingsRepository:
+class _FakeSettingsRepository(PortableSettingsSnapshots):
     think_levels: dict[str, str] = field(default_factory=lambda: {"stub": "balanced"})
     active_llm_endpoint_id: str | None = "stub"
 

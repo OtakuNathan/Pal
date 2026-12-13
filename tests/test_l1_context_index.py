@@ -151,7 +151,7 @@ def test_core_stream_delivery_avoids_snapshots_and_error_discards_only_live_resp
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, patch
-    from pal.core.runtime import PalCore
+    from tests.legacy_host.runtime import PalCore
     from pal.memory import MemoryService, register_with_core
     from pal.llm.ir import LLMResponseIR, LLMResponseUpdate, LLMResponseDeltaKind, LLMFinishReason
 

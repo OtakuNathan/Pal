@@ -10,7 +10,7 @@ import tomllib
 from pal.packages import installed_environment
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable, Mapping, cast
 
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerResult, lifecycle_owner_not_found
 from pal.core.module_registry import ModuleHandle
@@ -33,6 +33,18 @@ from pal.plugins.contracts import (
 )
 from pal.plugins.lifecycle import PluginGeneration, PluginScope, _run_awaitable
 from pal.plugins.repository import PluginBundleRepository
+from pal.plugins.native_data import NativePluginData, NativePluginBundleRepository, NativePluginSettings, GraphNode
+from pal.plugins.native_membership import NativePluginMembership, Rollback, MembershipKind
+from pal.plugins.native_attach import NativeAttachCoordinator, AttachAction, AttachUpdate, Payload, callback_receipt
+from pal.plugins.native_batch import NativeBatchCoordinator, BatchMode, BatchAction, BatchStep, Payload as BatchPayload, callback_receipt as batch_receipt
+from pal.plugins.native_management import (NativeManagementCoordinator, ManagementMode, ManagementAction, ManagementResult,
+                                           Source as ManagementSource, Payload as ManagementPayload)
+from pal.plugins.native_retirement import (NativeRetirementCoordinator, RetirementAction, Member as RetirementMember,
+                                           Result as RetirementResult, Payload as RetirementPayload)
+from pal.plugins.native_publication import (NativePublicationCoordinator, PublicationAction,
+                                            Result as PublicationResult, RecordState, Payload as PublicationPayload, bound_receipt)
+from pal.plugins.native_scope_rollback import (NativeScopeRollbackCoordinator, RollbackAction,
+                                               Result as ScopeRollbackResult, Payload as ScopeRollbackPayload, phase_receipt)
 from pal.plugins.paths import _source_plugins_root
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_report
@@ -103,14 +115,14 @@ class PluginHost:
     context: "MainContext"
     runtime_root: Path
     services: dict[str, object] = field(default_factory=dict)
-    third_party_repository: PluginBundleRepository = field(default_factory=PluginBundleRepository)
+    third_party_repository: PluginBundleRepository | NativePluginBundleRepository = field(default_factory=PluginBundleRepository)
     builtin_root: Path | None = None
     first_party_records: dict[str, PluginRecord] = field(default_factory=dict)
     first_party_handles: dict[str, ModuleHandle] = field(default_factory=dict)
     third_party_handles: dict[str, ModuleHandle] = field(default_factory=dict)
-    generations: dict[str, PluginGeneration] = field(default_factory=dict)
+    generations: Mapping[str, PluginGeneration] = field(default_factory=dict)
     # An unsuccessful start can own resources before it returns a module handle.
-    _pending_rollbacks: dict[str, tuple[PluginScope | None, PluginRecord]] = field(default_factory=dict)
+    _pending_rollbacks: Mapping[str, Rollback] = field(default_factory=dict)
     manifests: dict[str, PluginManifest] = field(default_factory=dict)
     module_to_plugin: dict[str, str] = field(default_factory=dict)
     owner_id: str = "plugins"
@@ -121,10 +133,34 @@ class PluginHost:
     _generation_counter: int = 0
     _management_handle: ModuleHandle | None = None
     _attaching: set[str] = field(default_factory=set)
+    native_data: NativePluginData | None = field(default=None, repr=False)
+    _membership: NativePluginMembership | None = field(default=None, init=False, repr=False)
+    _attachment: NativeAttachCoordinator | None = field(default=None, init=False, repr=False)
+    _batch: NativeBatchCoordinator | None = field(default=None, init=False, repr=False)
+    _management: NativeManagementCoordinator | None = field(default=None, init=False, repr=False)
+    _retirement: NativeRetirementCoordinator | None = field(default=None, init=False, repr=False)
+    _publication: NativePublicationCoordinator | None = field(default=None, init=False, repr=False)
+    _scope_rollback: NativeScopeRollbackCoordinator | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         from pal.plugins.settings import PluginSettings
-        self.settings = PluginSettings(self.runtime_root)
+        self.settings: PluginSettings | NativePluginSettings
+        if self.native_data is None:
+            self.settings = PluginSettings(self.runtime_root)
+        else:
+            self.third_party_repository = self.native_data.repository
+            self.settings = self.native_data.preferences
+            if self.generations or self._pending_rollbacks:
+                raise RuntimeError("native plugin membership requires an empty initial host")
+            self._membership = self.native_data.membership()
+            self._attachment = self.native_data.attach_coordinator()
+            self._batch = self.native_data.batch_coordinator()
+            self._management = self.native_data.management_coordinator()
+            self._retirement = self.native_data.retirement_coordinator()
+            self._scope_rollback = self.native_data.scope_rollback()
+            self._publication = self.native_data.publication_coordinator()
+            self.generations = self._membership.generations
+            self._pending_rollbacks = self._membership.rollbacks
         if self.builtin_root is None:
             self.builtin_root = self.runtime_root / "plugins" / "_builtin"
         self.context.lifecycle_owner_registry.register_owner(self)
@@ -139,6 +175,9 @@ class PluginHost:
 
     def bootstrap(self) -> None:
         self.rescan()
+        if self._batch is not None:
+            self._run_lifecycle_batch(BatchMode.STARTUP)
+            return
         try:
             order = self._topological_order()
         except ValueError:
@@ -182,19 +221,40 @@ class PluginHost:
             self.shutdown_errors.append(exception_report(exc))
 
     def _shutdown_owned(self) -> None:
+        if self._publication is not None and self._publication.active():
+            raise RuntimeError("plugin publication retains an unconfirmed transaction")
+        if self._scope_rollback is not None and self._scope_rollback.active():
+            raise RuntimeError("plugin scope rollback retains an unconfirmed transaction")
+        if self._retirement is not None and self._retirement.active():
+            raise RuntimeError("plugin retirement retains an unconfirmed transaction")
+        if self._management is not None and self._management.active():
+            raise RuntimeError("plugin management retains an unconfirmed transaction")
+        if self.native_data is not None and self.native_data.closed:
+            if (self.generations or self._pending_rollbacks or self._management_handle is not None
+                    or self.context.port_registry.get("core:plugins") is self):
+                raise RuntimeError("plugin data closed with retained lifecycle owners")
+            return
         if self._management_handle is not None:
             self.context.withdraw_module_capabilities(self._management_handle)
             if self._management_handle.shutdown_sync:
                 self._management_handle.shutdown_sync()
                 self._management_handle.shutdown_sync = None
-        for plugin_id in reversed(self._topological_order(attached_only=True)):
-            if self._detach_generation(plugin_id) != RuntimeStatus.OK:
-                record = self._record(plugin_id)
-                diagnostic = record.last_error if record is not None else ""
-                raise RuntimeError(f"plugin '{plugin_id}' cleanup remains owned; dependencies retained"
-                                   + (f": {diagnostic}" if diagnostic else ""))
-        if self.generations or self._pending_rollbacks:
-            raise RuntimeError("plugin shutdown retained lifecycle owners")
+        if self._batch is not None:
+            result = self._run_lifecycle_batch(BatchMode.SHUTDOWN)
+            if result.status != RuntimeStatus.OK:
+                if result.blocked_by:
+                    raise RuntimeError(f"plugin '{result.blocked_by}' cleanup remains owned; dependencies retained"
+                                       + (f": {result.diagnostic}" if result.diagnostic else ""))
+                raise RuntimeError("plugin shutdown retained lifecycle owners")
+        else:
+            for plugin_id in reversed(self._topological_order(attached_only=True)):
+                if self._detach_generation(plugin_id) != RuntimeStatus.OK:
+                    record = self._record(plugin_id)
+                    diagnostic = record.last_error if record is not None else ""
+                    raise RuntimeError(f"plugin '{plugin_id}' cleanup remains owned; dependencies retained"
+                                       + (f": {diagnostic}" if diagnostic else ""))
+            if self.generations or self._pending_rollbacks:
+                raise RuntimeError("plugin shutdown retained lifecycle owners")
         if self._management_handle is not None:
             self._management_handle = None
         if self.context.port_registry.get("core:plugins") is self:
@@ -404,6 +464,8 @@ class PluginHost:
         return self._activate(plugin_id, reload=True)
 
     def _activate(self, plugin_id: str, *, reload: bool) -> dict[str, Any]:
+        if self._management is not None:
+            return self._run_management(ManagementMode.RELOAD if reload else ManagementMode.ATTACH, plugin_id)
         from pal.packages.uninstall import removal_record
         if removal_record(self.runtime_root, plugin_id):
             return {"status": RuntimeStatus.ERROR, "plugin_id": plugin_id, "reason": "plugin_uninstalled_or_removal_pending"}
@@ -434,6 +496,11 @@ class PluginHost:
         return self._operation_result(plugin_id, status)
 
     def detach(self, plugin_id: str) -> dict[str, Any]:
+        if self._batch is not None:
+            step = self._run_lifecycle_batch(BatchMode.DETACH, plugin_id)
+            if step.status is RuntimeStatus.NOT_FOUND and not step.ticket:
+                return {"status": RuntimeStatus.NOT_FOUND, "plugin_id": plugin_id}
+            return self._operation_result(plugin_id, step.status, **({"blocked_by": step.blocked_by} if step.blocked_by else {}))
         if self._record(plugin_id) is None:
             return {"status": RuntimeStatus.NOT_FOUND, "plugin_id": plugin_id}
         affected = self._dependents_of(plugin_id, transitive=True, attached_only=True)
@@ -444,6 +511,33 @@ class PluginHost:
                 return self._operation_result(plugin_id, status, blocked_by=dependent)
         status = self._detach_generation(plugin_id)
         return self._operation_result(plugin_id, status)
+
+    def _run_lifecycle_batch(self, mode: BatchMode, plugin_id: str = "") -> BatchStep:
+        coordinator = self._batch
+        assert coordinator is not None
+        exists = mode is not BatchMode.DETACH or self._record(plugin_id) is not None
+        with coordinator.attempt(mode, plugin_id, exists, self._dependency_declarations()) as step:
+            while step.action is not BatchAction.DONE:
+                action, target = step.action, step.target
+                payload: BatchPayload
+                if action is BatchAction.PROBE_ENABLED:
+                    record = self._record(target)
+                    payload = bool(record and record.enabled)
+                elif action is BatchAction.ATTACH:
+                    payload = batch_receipt(self._attach_with_dependencies(target))
+                elif action is BatchAction.SUSPEND:
+                    self._mark_suspended(target, plugin_id)
+                    payload = None
+                elif action is BatchAction.DETACH:
+                    status = self._detach_generation(target)
+                    record = self._record(target) if status != RuntimeStatus.OK and mode is BatchMode.SHUTDOWN else None
+                    payload = batch_receipt(status, str(record.last_error or "") if record is not None else "")
+                elif action is BatchAction.VERIFY_EMPTY:
+                    payload = not self.generations and not self._pending_rollbacks
+                else:
+                    raise RuntimeError("unknown native plugin lifecycle batch effect")
+                step = coordinator.settle(step, payload)
+            return step
 
     # --- module lifecycle owner ---
 
@@ -473,6 +567,8 @@ class PluginHost:
         return self._owner_result(module_id, plugin_id, result, fresh_instance=True)
 
     def enable(self, plugin_id: str) -> dict[str, Any]:
+        if self._management is not None:
+            return self._run_management(ManagementMode.ENABLE, plugin_id)
         from pal.packages.uninstall import removal_record
         if removal_record(self.runtime_root, plugin_id):
             return {"status": RuntimeStatus.ERROR, "plugin_id": plugin_id, "reason": "plugin_uninstalled_or_removal_pending"}
@@ -512,6 +608,8 @@ class PluginHost:
         return self._operation_result(plugin_id, status)
 
     def disable(self, plugin_id: str) -> dict[str, Any]:
+        if self._management is not None:
+            return self._run_management(ManagementMode.DISABLE, plugin_id)
         if plugin_id in self.first_party_records:
             record = self.first_party_records[plugin_id]
             if plugin_id in self.generations or plugin_id in self._pending_rollbacks:
@@ -535,6 +633,110 @@ class PluginHost:
             return {"status": RuntimeStatus.NOT_FOUND, "plugin_id": plugin_id}
         self.third_party_repository.set_attached(plugin_id, False)
         return {"status": RuntimeStatus.OK, "plugin_id": plugin_id, "enabled": False}
+
+    def _run_management(self, mode: ManagementMode, plugin_id: str) -> dict[str, Any]:
+        coordinator = self._management
+        assert coordinator is not None
+        from pal.packages.uninstall import removal_record
+        removal = mode is not ManagementMode.DISABLE and bool(removal_record(self.runtime_root, plugin_id))
+        record = None if removal else self._record(plugin_id)
+        source = (ManagementSource.MISSING if record is None else
+                  ManagementSource.FIRST_PARTY if record.source == PLUGIN_SOURCE_FIRST_PARTY else ManagementSource.THIRD_PARTY)
+        facts = (int(source), removal, bool(record and record.enabled), bool(record and record.attached),
+                 plugin_id in self.generations, plugin_id in self._pending_rollbacks, plugin_id in self.first_party_disabled)
+        detached: dict[str, Any] | None = None
+        primary: BaseException | None = None
+        with coordinator.attempt(mode, plugin_id, facts) as step:
+            while step.action is not ManagementAction.DONE:
+                try:
+                    action, target = step.action, step.target
+                    if target != plugin_id or step.source != source:
+                        raise RuntimeError("native plugin management identity mismatch")
+                    payload: ManagementPayload
+                    if action is ManagementAction.DETACH:
+                        detached = self.detach(target)
+                        payload = batch_receipt(detached["status"])
+                    elif action is ManagementAction.PROBE_GENERATION:
+                        payload = target in self.generations
+                    elif action is ManagementAction.STAGE_ENABLE:
+                        if step.source is ManagementSource.FIRST_PARTY:
+                            assert record is not None
+                            self.first_party_disabled.discard(target)
+                            record.enabled = True
+                            payload = True
+                        else:
+                            payload = self.third_party_repository.set_enabled(target, True) is not None
+                    elif action is ManagementAction.ATTACH:
+                        try:
+                            status = self._attach_with_dependencies(target)
+                        except BaseException as failure:
+                            if mode is not ManagementMode.ENABLE:
+                                raise
+                            # Native decides whether/how to restore the
+                            # staged preference. Preserve the original failure.
+                            primary = failure
+                            status = RuntimeStatus.ERROR
+                        payload = batch_receipt(status)
+                    elif action is ManagementAction.RESTORE_ENABLE:
+                        if step.source is ManagementSource.FIRST_PARTY:
+                            assert record is not None
+                            record.enabled = step.previous_enabled
+                            if step.previously_disabled:
+                                self.first_party_disabled.add(target)
+                            payload = True
+                        else:
+                            payload = self.third_party_repository.set_enabled(target, step.previous_enabled) is not None
+                    elif action is ManagementAction.COMMIT_ENABLE:
+                        self.settings.set("plugin.enabled:" + target, True)
+                        payload = True
+                    elif action is ManagementAction.DISABLE_WRITE:
+                        if step.source is ManagementSource.FIRST_PARTY:
+                            assert record is not None
+                            self.settings.set("plugin.enabled:" + target, False)
+                            self.first_party_disabled.add(target)
+                            record.enabled = False
+                            record.last_load_status = PLUGIN_STATUS_DISABLED
+                            payload = True
+                        else:
+                            payload = self.third_party_repository.set_enabled(target, False) is not None
+                            if payload:
+                                self.third_party_repository.set_attached(target, False)
+                    else:
+                        raise RuntimeError("unknown native plugin management effect")
+                    step = coordinator.settle(step, payload)
+                except BaseException as failure:
+                    if primary is not None:
+                        primary.add_note(f"native plugin enable settlement failed: {failure}")
+                        raise primary
+                    raise
+            if primary is not None:
+                if step.result is ManagementResult.RESTORE_FAILED:
+                    primary.add_note(step.diagnostic)
+                raise primary
+            result = step.result
+            if result is ManagementResult.REMOVAL_PENDING:
+                return {"status": step.status, "plugin_id": plugin_id, "reason": "plugin_uninstalled_or_removal_pending"}
+            if result is ManagementResult.MISSING:
+                return {"status": step.status, "plugin_id": plugin_id}
+            if result is ManagementResult.DISABLED:
+                return _plugin_disabled_result(plugin_id)
+            if result is ManagementResult.CLEANUP_PENDING:
+                return self._operation_result(plugin_id, step.status, reason="plugin_cleanup_pending")
+            if result is ManagementResult.PRESERVED:
+                assert record is not None
+                return {"status": step.status, "plugin_id": plugin_id,
+                        "enabled": record.enabled, "attached": record.attached,
+                        **({"reason": "plugin_cleanup_pending", "error": record.last_error} if step.status != RuntimeStatus.OK else {})}
+            if result is ManagementResult.DETACH_REFUSED:
+                assert detached is not None
+                return detached
+            if result is ManagementResult.ENABLED or result is ManagementResult.DISABLED_WRITTEN:
+                return {"status": step.status, "plugin_id": plugin_id, "enabled": result is ManagementResult.ENABLED}
+            if result is ManagementResult.OPERATION:
+                return self._operation_result(plugin_id, step.status)
+            if result is ManagementResult.RESTORE_FAILED:
+                raise RuntimeError(step.diagnostic)
+            raise RuntimeError("unknown native plugin management terminal receipt")
 
     # --- scanning ---
 
@@ -743,7 +945,17 @@ class PluginHost:
         self.third_party_repository.set_attached(plugin_id, attached)
         self.third_party_repository.set_load_status(plugin_id, status=status, error_text=error)
 
+    def _dependency_declarations(self) -> tuple[GraphNode, ...]:
+        # Manifest payloads and generation handles remain extension-owned.
+        # Native receives only the exact declaration and membership facts.
+        return tuple((plugin_id, tuple(manifest.requires_plugins), tuple(manifest.requires_ports),
+                      plugin_id in self.generations or plugin_id in self._pending_rollbacks)
+                     for plugin_id, manifest in self.manifests.items())
+
     def _blocked_by(self, plugin_id: str) -> tuple[str, ...]:
+        if self.native_data is not None:
+            return self.native_data.graph((2, plugin_id, False, False,
+                                           self._dependency_declarations(), tuple(self.context.port_registry)))
         manifest = self.manifests.get(plugin_id)
         if manifest is None:
             return ("manifest",)
@@ -752,6 +964,9 @@ class PluginHost:
         return tuple(dict.fromkeys(blocked))
 
     def _topological_order(self, *, attached_only: bool = False) -> list[str]:
+        if self.native_data is not None:
+            return list(self.native_data.graph((0, "", False, attached_only,
+                                                self._dependency_declarations(), ())))
         nodes = {
             plugin_id
             for plugin_id in self.manifests
@@ -786,6 +1001,9 @@ class PluginHost:
         return [plugin_id for plugin_id in self._topological_order() if plugin_id in plugin_ids]
 
     def _dependents_of(self, plugin_id: str, *, transitive: bool, attached_only: bool) -> set[str]:
+        if self.native_data is not None:
+            return set(self.native_data.graph((1, plugin_id, transitive, attached_only,
+                                               self._dependency_declarations(), ())))
         result: set[str] = set()
         frontier = {plugin_id}
         while frontier:
@@ -833,6 +1051,8 @@ class PluginHost:
         return was_suspended and not suspended
 
     def _attach_with_dependencies(self, plugin_id: str) -> str:
+        if self._attachment is not None:
+            return self._attach_native(plugin_id)
         if plugin_id in self._pending_rollbacks:
             return RuntimeStatus.ERROR
         from pal.packages.uninstall import removal_record
@@ -890,7 +1110,78 @@ class PluginHost:
         finally:
             self._attaching.discard(plugin_id)
 
+    def _attach_native(self, plugin_id: str) -> str:
+        coordinator = self._attachment
+        assert coordinator is not None
+        from pal.packages.uninstall import removal_record
+        rollback = plugin_id in self._pending_rollbacks
+        removal = not rollback and bool(removal_record(self.runtime_root, plugin_id))
+        manifest = self.manifests.get(plugin_id)
+        with coordinator.attempt(plugin_id, rollback, removal, manifest is not None,
+                                 tuple(manifest.requires_plugins) if manifest is not None else ()) as step:
+            while step.action is not AttachAction.DONE:
+                action, target = step.action, step.target
+                payload: Payload
+                if action is AttachAction.PROBE_DEPENDENCY:
+                    record = self._record(target)
+                    payload = (record is not None, bool(record and record.enabled),
+                               target in self.generations, target in self._pending_rollbacks)
+                elif action in (AttachAction.ATTACH_DEPENDENCY, AttachAction.ATTACH_RESTORE):
+                    status = self._attach_with_dependencies(target)
+                    failed = self._record(target) if status != RuntimeStatus.OK else None
+                    payload = callback_receipt(status, str(failed.last_error if failed is not None else status))
+                elif action is AttachAction.BLOCKERS:
+                    payload = self._blocked_by(target)
+                elif action is AttachAction.ATTACH_SELF:
+                    payload = callback_receipt(self._attach_plugin(target))
+                elif action is AttachAction.LIST_RESTORE:
+                    payload = tuple(self._dependents_of(target, transitive=True, attached_only=False))
+                elif action is AttachAction.PROBE_RESTORE:
+                    record = self._record(target)
+                    payload = (record is not None, bool(record and record.enabled))
+                elif action is AttachAction.CLEAR_SUSPENSION:
+                    payload = self._clear_suspended(target, plugin_id)
+                else:
+                    raise RuntimeError("unknown native plugin attach effect")
+                step = coordinator.settle(step, payload)
+            if step.update is not AttachUpdate.NONE:
+                attached = step.update is AttachUpdate.ATTACHED
+                self._set_state(plugin_id, attached=attached,
+                                status=PLUGIN_STATUS_ATTACHED if attached else PLUGIN_STATUS_LOAD_FAILED,
+                                error=step.diagnostic)
+            return step.status
+
+    def _bind_generation(self, plugin_id: str, instance: object, scope: PluginScope,
+                         handle: ModuleHandle) -> PluginGeneration:
+        if self._membership is not None:
+            return self._membership.bind_generation(plugin_id, instance, scope, handle)
+        self._generation_counter += 1
+        generation = PluginGeneration(self._generation_counter, instance, scope, handle)
+        cast(dict[str, PluginGeneration], self.generations)[plugin_id] = generation
+        return generation
+
+    def _retain_rollback(self, plugin_id: str, rollback: Rollback) -> None:
+        if self._membership is not None:
+            self._membership.retain_rollback(plugin_id, rollback)
+        else:
+            cast(dict[str, Rollback], self._pending_rollbacks)[plugin_id] = rollback
+
+    def _release_generation(self, plugin_id: str, generation: PluginGeneration) -> None:
+        if self._membership is not None:
+            self._membership.release_generation(plugin_id, generation)
+        else:
+            cast(dict[str, PluginGeneration], self.generations).pop(plugin_id)
+            generation.release_membership()
+
+    def _release_rollback(self, plugin_id: str, rollback: Rollback) -> None:
+        if self._membership is not None:
+            self._membership.release_rollback(plugin_id, rollback)
+        else:
+            cast(dict[str, Rollback], self._pending_rollbacks).pop(plugin_id)
+
     def _attach_plugin(self, plugin_id: str) -> str:
+        if self._publication is not None:
+            return self._attach_native_plugin(plugin_id)
         if plugin_id in self._pending_rollbacks:
             return RuntimeStatus.ERROR
         if plugin_id in self.generations:
@@ -907,54 +1198,14 @@ class PluginHost:
         generation: PluginGeneration | None = None
         scope: PluginScope | None = None
         try:
-            if record.source == PLUGIN_SOURCE_THIRD_PARTY:
-                if plugin_dir is None or not plugin_dir.exists():
-                    raise FileNotFoundError(f"plugin directory not found: {plugin_dir}")
-                if str(plugin_dir) not in sys.path:
-                    sys.path.insert(0, str(plugin_dir))
-            self._drop_plugin_import_cache(
-                record.entrypoint,
-                plugin_id=plugin_id,
-                first_party=record.source == PLUGIN_SOURCE_FIRST_PARTY,
-                extra_prefixes=_record_reload_prefixes(record),
-                plugin_dir=plugin_dir if record.source == PLUGIN_SOURCE_THIRD_PARTY else None,
-            )
-            if manifest.legacy_channel:
-                from pal.channel.plugin import LegacyChannelPlugin
-                instance = LegacyChannelPlugin(manifest)
-            else:
-                module = importlib.import_module(record.entrypoint)
-                factory = getattr(module, "build_plugin")
-                instance = self._call_plugin_factory(factory, plugin_dir=plugin_dir)
-            start = getattr(instance, "start", None)
-            if not callable(start) or callable(getattr(instance, "register_with_core", None)):
-                raise TypeError("plugin must implement raii.v1 start(scope) and must not expose register_with_core")
-            scope = PluginScope(self.context, plugin_id)
-            handle = start(scope)
-            if inspect.isawaitable(handle):
-                handle = _run_awaitable(handle)
-            if not isinstance(handle, ModuleHandle):
-                raise TypeError("plugin start(scope) must return ModuleHandle")
-            if scope.handle is not None and scope.handle is not handle:
-                raise ValueError("plugin returned a different handle than it staged")
-            if handle.module_id != manifest.module_id:
-                raise ValueError(f"manifest module_id {manifest.module_id!r} != handle {handle.module_id!r}")
-            scope.handle = handle
-            scope.absorb_handle_cleanups(handle)
-            handle.mounted = True
-            handle.degraded = False
+            instance, start = self._load_plugin_instance(plugin_id, record, manifest, plugin_dir)
+            scope = (PluginScope(self.context, plugin_id, registration=self.native_data.registration(), cleanup_stack=self.native_data.scope_cleanup())
+                     if self.native_data is not None else PluginScope(self.context, plugin_id))
+            handle = self._start_plugin_instance(start, scope, manifest)
             self.context.register_module(handle, publish_control=False)
             scope.registration.advance(RegistrationEvent.CLAIM, owns_registration=scope.owns_registration)
-            if handle.channel_extension is not None:
-                manager = self.context.require_port("channel:provider_manager")
-                manager.plugin_host = self
-                scope.defer(handle.channel_extension.close)
-                handle.channel_extension.install(manager, plugin_id, manifest)
-            elif manifest.channel_endpoint_types or manifest.legacy_channel:
-                raise ValueError("channel plugin must return a channel_extension")
-            if handle.execution_extension is not None:
-                scope.defer(lambda: self.context.execution_runtime.uninstall(self.context, handle))
-                self.context.execution_runtime.install(handle.execution_extension, self.context, handle)
+            self._install_plugin_channel(plugin_id, scope, handle, manifest)
+            self._install_plugin_execution(scope, handle)
             scope.registration.advance(RegistrationEvent.PUBLISH, owns_registration=scope.owns_registration)
             self._restore_provider_refs(handle)
             self._restore_prompt_fragment_providers(handle)
@@ -964,9 +1215,7 @@ class PluginHost:
             self._restore_control_action_handlers(handle)
             if handle.control_command_lease is not None:
                 scope.defer(handle.control_command_lease.close)
-            self._generation_counter += 1
-            generation = PluginGeneration(self._generation_counter, instance, scope, handle)
-            self.generations[plugin_id] = generation
+            generation = self._bind_generation(plugin_id, instance, scope, handle)
             target = self.first_party_handles if record.source == PLUGIN_SOURCE_FIRST_PARTY else self.third_party_handles
             target[plugin_id] = handle
             self._bind_plugin_module(plugin_id, handle)
@@ -981,7 +1230,7 @@ class PluginHost:
             errors.extend(self._rollback_plugin_scope(plugin_id, scope, record))
             status = PLUGIN_STATUS_LOAD_FAILED
             if generation is None and len(errors) > 1:
-                self._pending_rollbacks[plugin_id] = (scope, replace(record, config=dict(record.config)))
+                self._retain_rollback(plugin_id, (scope, replace(record, config=dict(record.config))))
                 status = PLUGIN_STATUS_CLEANUP_FAILED
             if generation is not None and self.generations.get(plugin_id) is generation:
                 # Replay/subscription callbacks need the staged generation in the
@@ -989,11 +1238,10 @@ class PluginHost:
                 # rollback has succeeded; real cleanup failures retain ownership
                 # so detach can retry instead of losing live resources.
                 if len(errors) > 1:
-                    generation.cleanup_errors = tuple(errors[1:])
-                    generation.cleanup_started = True
+                    generation.retain_cleanup_failure(tuple(errors[1:]))
                     status = PLUGIN_STATUS_CLEANUP_FAILED
                 else:
-                    self.generations.pop(plugin_id)
+                    self._release_generation(plugin_id, generation)
                     for handles in (self.first_party_handles, self.third_party_handles):
                         if handles.get(plugin_id) is generation.handle:
                             handles.pop(plugin_id)
@@ -1002,8 +1250,247 @@ class PluginHost:
                 raise
             return RuntimeStatus.ERROR
 
+    def _load_plugin_instance(self, plugin_id: str, record: PluginRecord,
+                              manifest: PluginManifest, plugin_dir: Path | None) -> tuple[object, Callable[[PluginScope], Any]]:
+        if record.source == PLUGIN_SOURCE_THIRD_PARTY:
+            if plugin_dir is None or not plugin_dir.exists():
+                raise FileNotFoundError(f"plugin directory not found: {plugin_dir}")
+            if str(plugin_dir) not in sys.path:
+                sys.path.insert(0, str(plugin_dir))
+        self._drop_plugin_import_cache(
+            record.entrypoint,
+            plugin_id=plugin_id,
+            first_party=record.source == PLUGIN_SOURCE_FIRST_PARTY,
+            extra_prefixes=_record_reload_prefixes(record),
+            plugin_dir=plugin_dir if record.source == PLUGIN_SOURCE_THIRD_PARTY else None,
+        )
+        instance: object
+        if manifest.legacy_channel:
+            from pal.channel.plugin import LegacyChannelPlugin
+            instance = LegacyChannelPlugin(manifest)
+        else:
+            module = importlib.import_module(record.entrypoint)
+            factory = getattr(module, "build_plugin")
+            instance = self._call_plugin_factory(factory, plugin_dir=plugin_dir)
+        start = getattr(instance, "start", None)
+        if not callable(start) or callable(getattr(instance, "register_with_core", None)):
+            raise TypeError("plugin must implement raii.v1 start(scope) and must not expose register_with_core")
+        return instance, start
+
+    def _start_plugin_instance(self, start: Callable[[PluginScope], Any], scope: PluginScope,
+                               manifest: PluginManifest) -> ModuleHandle:
+        handle = start(scope)
+        if inspect.isawaitable(handle):
+            handle = _run_awaitable(handle)
+        if not isinstance(handle, ModuleHandle):
+            raise TypeError("plugin start(scope) must return ModuleHandle")
+        if scope.handle is not None and scope.handle is not handle:
+            raise ValueError("plugin returned a different handle than it staged")
+        if handle.module_id != manifest.module_id:
+            raise ValueError(f"manifest module_id {manifest.module_id!r} != handle {handle.module_id!r}")
+        scope.handle = handle
+        scope.absorb_handle_cleanups(handle)
+        handle.mounted = True
+        handle.degraded = False
+        return handle
+
+    def _install_plugin_channel(self, plugin_id: str, scope: PluginScope, handle: ModuleHandle,
+                                manifest: PluginManifest) -> None:
+        if handle.channel_extension is not None:
+            manager = self.context.require_port("channel:provider_manager")
+            manager.plugin_host = self
+            scope.defer(handle.channel_extension.close)
+            handle.channel_extension.install(manager, plugin_id, manifest)
+        elif manifest.channel_endpoint_types or manifest.legacy_channel:
+            raise ValueError("channel plugin must return a channel_extension")
+
+    def _install_plugin_execution(self, scope: PluginScope, handle: ModuleHandle) -> None:
+        if handle.execution_extension is not None:
+            scope.defer(lambda: self.context.execution_runtime.uninstall(self.context, handle))
+            self.context.execution_runtime.install(handle.execution_extension, self.context, handle)
+
+    def _attach_native_plugin(self, plugin_id: str) -> str:
+        """Invoke only the physical callback selected by the native owner."""
+        coordinator, membership, data = self._publication, self._membership, self.native_data
+        assert coordinator is not None and membership is not None and data is not None
+        kind, _, _ = membership.binding(plugin_id)
+        record = self._record(plugin_id) if kind is MembershipKind.VACANT else None
+        manifest = self.manifests.get(plugin_id) if kind is MembershipKind.VACANT else None
+        module_id = manifest.module_id if manifest is not None else ""
+        conflict = bool(record is not None and manifest is not None
+                        and self.context.module_registry.get(module_id) is not None)
+        plugin_dir = Path(record.filesystem_path) if record and record.filesystem_path else None
+        instance: object = None
+        start: Callable[[PluginScope], Any] | None = None
+        scope: PluginScope | None = None
+        handle: ModuleHandle | None = None
+        generation: PluginGeneration | None = None
+        retained: Rollback | None = None
+        primary: BaseException | None = None
+        secondary: BaseException | None = None
+        with coordinator.attempt(plugin_id, module_id, kind is MembershipKind.ROLLBACK,
+                                 kind is MembershipKind.GENERATION, record is not None,
+                                 manifest is not None, conflict) as step:
+            while step.action is not PublicationAction.DONE:
+                action = step.action
+                if step.target != plugin_id or record is None or manifest is None:
+                    raise RuntimeError("native plugin publication target changed")
+                if step.sequence == 1:
+                    coordinator.pin_effect(step, (record, manifest))
+                if PublicationAction.BIND_HANDLES <= action <= PublicationAction.COMMIT:
+                    actual_kind, actual_ticket, actual = membership.binding(plugin_id)
+                    if (actual_kind is not MembershipKind.GENERATION or actual is not generation
+                            or actual_ticket != step.membership):
+                        raise RuntimeError("native plugin publication generation changed")
+                payload: PublicationPayload
+                try:
+                    if action is PublicationAction.LOAD:
+                        instance, start = self._load_plugin_instance(plugin_id, record, manifest, plugin_dir)
+                        coordinator.pin_effect(step, (instance, start))
+                    elif action is PublicationAction.CREATE_SCOPE:
+                        scope = PluginScope(self.context, plugin_id, registration=data.registration(),
+                                            cleanup_stack=data.scope_cleanup())
+                        coordinator.pin_effect(step, scope)
+                    elif action is PublicationAction.START_PLUGIN:
+                        assert scope is not None and start is not None
+                        handle = self._start_plugin_instance(start, scope, manifest)
+                    elif action is PublicationAction.REGISTER_MODULE:
+                        assert handle is not None
+                        self.context.register_module(handle, publish_control=False)
+                    elif action is PublicationAction.CLAIM:
+                        assert scope is not None
+                        scope.registration.advance(RegistrationEvent.CLAIM, owns_registration=scope.owns_registration)
+                    elif action is PublicationAction.INSTALL_CHANNEL:
+                        assert scope is not None and handle is not None
+                        self._install_plugin_channel(plugin_id, scope, handle, manifest)
+                    elif action is PublicationAction.INSTALL_EXECUTION:
+                        assert scope is not None and handle is not None
+                        self._install_plugin_execution(scope, handle)
+                    elif action is PublicationAction.MARK_PUBLISH:
+                        assert scope is not None
+                        scope.registration.advance(RegistrationEvent.PUBLISH, owns_registration=scope.owns_registration)
+                    elif action is PublicationAction.PROVIDER_REFS:
+                        assert handle is not None
+                        self._restore_provider_refs(handle)
+                    elif action is PublicationAction.PROMPT_FRAGMENTS:
+                        assert handle is not None
+                        self._restore_prompt_fragment_providers(handle)
+                    elif action is PublicationAction.EVENT_SOURCES:
+                        assert handle is not None
+                        self._restore_event_sources(handle)
+                    elif action is PublicationAction.EVENT_HANDLERS:
+                        assert handle is not None
+                        self._restore_event_handlers(handle)
+                    elif action is PublicationAction.MODULE_CAPABILITIES:
+                        assert handle is not None
+                        self._publish_module_capabilities(handle.module_id)
+                    elif action is PublicationAction.CONTROL_HANDLERS:
+                        assert handle is not None
+                        self._restore_control_action_handlers(handle)
+                    elif action is PublicationAction.DEFER_CONTROL:
+                        assert scope is not None and handle is not None
+                        if handle.control_command_lease is not None:
+                            scope.defer(handle.control_command_lease.close)
+                    elif action is PublicationAction.BIND_GENERATION:
+                        assert scope is not None and handle is not None
+                        generation = self._bind_generation(plugin_id, instance, scope, handle)
+                    elif action is PublicationAction.BIND_HANDLES:
+                        assert handle is not None
+                        target = self.first_party_handles if record.source == PLUGIN_SOURCE_FIRST_PARTY else self.third_party_handles
+                        target[plugin_id] = handle
+                        self._bind_plugin_module(plugin_id, handle)
+                    elif action is PublicationAction.PUBLISH_MODULE:
+                        assert handle is not None
+                        self.context.module_publications.publish(handle)
+                    elif action is PublicationAction.OBSERVER:
+                        assert handle is not None
+                        self.context.publish_module_observer(handle)
+                    elif action is PublicationAction.SUBSCRIPTIONS:
+                        assert scope is not None
+                        scope.publish_core_subscriptions()
+                    elif action is PublicationAction.SET_ATTACHED:
+                        self._set_state(plugin_id, attached=True, status=PLUGIN_STATUS_ATTACHED)
+                    elif action is PublicationAction.COMMIT:
+                        assert scope is not None
+                        scope.registration.advance(RegistrationEvent.COMMIT, owns_registration=scope.owns_registration)
+                    elif action is PublicationAction.ROLLBACK:
+                        errors = tuple(self._rollback_plugin_scope(plugin_id, scope, record))
+                    elif action is PublicationAction.RETAIN_ROLLBACK:
+                        if membership.binding(plugin_id)[0] is not MembershipKind.VACANT:
+                            raise RuntimeError("native publication rollback slot changed")
+                        retained = (scope, replace(record, config=dict(record.config)))
+                        self._retain_rollback(plugin_id, retained)
+                    elif action in (PublicationAction.RETAIN_GENERATION, PublicationAction.RELEASE_GENERATION):
+                        actual_kind, actual_ticket, actual = membership.binding(plugin_id)
+                        if (generation is None or actual_kind is not MembershipKind.GENERATION
+                                or actual is not generation or actual_ticket != step.membership):
+                            raise RuntimeError("native publication cleanup generation changed")
+                        if action is PublicationAction.RETAIN_GENERATION:
+                            generation.retain_cleanup_failure(step.errors)
+                        else:
+                            self._release_generation(plugin_id, generation)
+                            for handles in (self.first_party_handles, self.third_party_handles):
+                                if handles.get(plugin_id) is generation.handle:
+                                    handles.pop(plugin_id)
+                    elif action is PublicationAction.PUBLISH_FAILURE:
+                        actual_kind, _, actual = membership.binding(plugin_id)
+                        if ((actual_kind is MembershipKind.GENERATION and actual is not generation)
+                                or (actual_kind is MembershipKind.ROLLBACK and actual is not retained)):
+                            raise RuntimeError("native publication failure slot changed")
+                        self._set_state(plugin_id, attached=False,
+                                        status=PLUGIN_STATUS_CLEANUP_FAILED if step.record_state is RecordState.CLEANUP_FAILED else PLUGIN_STATUS_LOAD_FAILED,
+                                        error=step.diagnostic)
+                    else:
+                        raise RuntimeError("unknown native plugin publication effect")
+                except (Exception, asyncio.CancelledError) as failure:
+                    if action < PublicationAction.ROLLBACK:
+                        primary = failure
+                    else:
+                        secondary = failure
+                    if action is PublicationAction.BIND_GENERATION:
+                        # The returned callback may have already claimed the
+                        # slot. Unknown membership is not a failed clean claim.
+                        if membership.binding(plugin_id)[0] is not MembershipKind.VACANT:
+                            failure.add_note("native plugin publication generation claim remains unconfirmed")
+                            raise
+                        payload = bound_receipt(RuntimeStatus.ERROR, 0, exception_report(failure))
+                    else:
+                        payload = batch_receipt(RuntimeStatus.ERROR, exception_report(failure))
+                else:
+                    if action is PublicationAction.BIND_GENERATION:
+                        actual_kind, actual_ticket, actual = membership.binding(plugin_id)
+                        if (actual_kind is not MembershipKind.GENERATION or actual is not generation
+                                or actual_ticket <= 0):
+                            raise RuntimeError("native plugin publication generation claim mismatch")
+                        payload = bound_receipt(RuntimeStatus.OK, actual_ticket)
+                    elif action is PublicationAction.ROLLBACK:
+                        actual_kind, actual_ticket, actual = membership.binding(plugin_id)
+                        exact = actual_kind is MembershipKind.GENERATION and actual is generation
+                        payload = errors, actual_ticket if exact else 0
+                    else:
+                        payload = batch_receipt(RuntimeStatus.OK)
+                try:
+                    step = coordinator.settle(step, payload)
+                except Exception as settlement:
+                    pending_failure = secondary or primary
+                    if pending_failure is not None:
+                        pending_failure.add_note(f"native plugin publication settlement failed: {settlement}")
+                        raise pending_failure
+                    raise
+            if step.result is PublicationResult.PROPAGATE:
+                if secondary is not None:
+                    raise secondary
+                raise RuntimeError(step.diagnostic)
+            if step.result is not PublicationResult.COMPLETE:
+                raise RuntimeError("unknown native plugin publication terminal receipt")
+            if isinstance(primary, asyncio.CancelledError):
+                raise primary
+            return step.status
+
     def _rollback_plugin_scope(self, plugin_id: str, scope: PluginScope | None,
                                record: PluginRecord) -> list[str]:
+        if self._scope_rollback is not None:
+            return self._rollback_native_scope(plugin_id, scope, record)
         errors: list[str] = []
         if scope is not None:
             candidate = scope.handle
@@ -1043,6 +1530,96 @@ class PluginHost:
         if not errors and scope is not None and scope.registration.phase is RegistrationPhase.CLEANING:
             scope.registration.advance(RegistrationEvent.CLOSE, owns_registration=scope.owns_registration)
         return errors
+
+    def _rollback_native_scope(self, plugin_id: str, scope: PluginScope | None,
+                               record: PluginRecord) -> list[str]:
+        coordinator = self._scope_rollback
+        assert coordinator is not None
+        candidate = scope.handle if scope is not None else None
+        runtime = self.context.execution_runtime
+        primary: BaseException | None = None
+        withdrawal = (RollbackAction.REVOKE, RollbackAction.UNMOUNT, RollbackAction.WITHDRAW_SURFACE,
+                      RollbackAction.UNREGISTER, RollbackAction.MARK_WITHDRAWN)
+        with coordinator.attempt(plugin_id, scope is not None, candidate is not None) as step:
+            while step.action is not RollbackAction.DONE:
+                action, target = step.action, step.target
+                if target != plugin_id or (scope is not None and scope.handle is not candidate):
+                    raise RuntimeError("native plugin scope rollback binding changed")
+                payload: ScopeRollbackPayload
+                if action is RollbackAction.BEGIN_RETIREMENT:
+                    assert scope is not None
+                    try:
+                        scope.begin_retirement()
+                    except (Exception, asyncio.CancelledError) as failure:
+                        payload = phase_receipt(RuntimeStatus.ERROR, RegistrationPhase.PREPARING, exception_report(failure))
+                    else:
+                        payload = phase_receipt(RuntimeStatus.OK, scope.registration.phase)
+                elif action is RollbackAction.INSPECT_REGISTRATION:
+                    assert scope is not None
+                    try:
+                        payload = phase_receipt(RuntimeStatus.OK, scope.registration.phase)
+                    except Exception as failure:
+                        primary = failure
+                        payload = phase_receipt(RuntimeStatus.ERROR, RegistrationPhase.PREPARING, exception_report(failure))
+                else:
+                    try:
+                        if action is RollbackAction.PREPARE:
+                            assert scope is not None and candidate is not None
+                            candidate.mounted = False
+                            scope.absorb_handle_cleanups(candidate)
+                        elif action is RollbackAction.REVOKE:
+                            assert candidate is not None
+                            runtime.revoke_subtree_admission(candidate)
+                        elif action is RollbackAction.UNMOUNT:
+                            assert candidate is not None
+                            runtime.unmount_subtree(candidate)
+                        elif action is RollbackAction.WITHDRAW_SURFACE:
+                            assert candidate is not None
+                            self._withdraw_generation_surface(candidate)
+                        elif action is RollbackAction.UNREGISTER:
+                            assert candidate is not None
+                            self.context.unregister_module(candidate)
+                        elif action is RollbackAction.MARK_WITHDRAWN:
+                            assert scope is not None
+                            scope.registration.advance(RegistrationEvent.WITHDRAW, owns_registration=scope.owns_registration)
+                        elif action is RollbackAction.DROP_IMPORT:
+                            self._drop_plugin_import_cache(
+                                record.entrypoint, plugin_id=target,
+                                first_party=record.source == PLUGIN_SOURCE_FIRST_PARTY,
+                                extra_prefixes=_record_reload_prefixes(record),
+                                plugin_dir=(Path(record.filesystem_path) if record.source == PLUGIN_SOURCE_THIRD_PARTY
+                                            and record.filesystem_path else None),
+                            )
+                        elif action is RollbackAction.CLOSE_REGISTRATION:
+                            assert scope is not None
+                            scope.registration.advance(RegistrationEvent.CLOSE, owns_registration=scope.owns_registration)
+                        elif action is not RollbackAction.CLOSE_STACK:
+                            raise RuntimeError("unknown native plugin scope rollback effect")
+                        if action is RollbackAction.CLOSE_STACK:
+                            assert scope is not None
+                            payload = tuple(scope.close())
+                        else:
+                            payload = batch_receipt(RuntimeStatus.OK)
+                    except (Exception, asyncio.CancelledError) as failure:
+                        if isinstance(failure, asyncio.CancelledError) and action not in withdrawal:
+                            raise
+                        if action not in withdrawal and action is not RollbackAction.DROP_IMPORT:
+                            primary = failure
+                        payload = batch_receipt(RuntimeStatus.ERROR, exception_report(failure))
+                try:
+                    step = coordinator.settle(step, payload)
+                except Exception as settlement:
+                    if primary is not None:
+                        primary.add_note(f"native plugin scope rollback settlement failed: {settlement}")
+                        raise primary
+                    raise
+            if step.result is ScopeRollbackResult.PROPAGATE:
+                if primary is not None:
+                    raise primary
+                raise RuntimeError(step.diagnostic)
+            if step.result is not ScopeRollbackResult.COMPLETE:
+                raise RuntimeError("unknown native plugin scope rollback terminal receipt")
+            return list(step.errors)
 
     def _withdraw_generation_surface(self, handle: ModuleHandle) -> None:
         if self.context.module_registry.get(handle.module_id) is not handle:
@@ -1100,6 +1677,8 @@ class PluginHost:
             self.context.module_publications.publish(handle)
 
     def _detach_generation(self, plugin_id: str) -> str:
+        if self._retirement is not None:
+            return self._detach_native_generation(plugin_id)
         pending = self._pending_rollbacks.get(plugin_id)
         if pending is not None:
             errors = self._rollback_plugin_scope(plugin_id, *pending)
@@ -1108,7 +1687,7 @@ class PluginHost:
                                 error="\n".join(errors))
                 return RuntimeStatus.ERROR
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_DETACHED)
-            self._pending_rollbacks.pop(plugin_id)
+            self._release_rollback(plugin_id, pending)
             return RuntimeStatus.OK
         generation = self.generations.get(plugin_id)
         record = self._record(plugin_id)
@@ -1121,12 +1700,12 @@ class PluginHost:
             assert record is not None
             errors = self._rollback_plugin_scope(plugin_id, generation.scope, record)
             if errors:
-                generation.cleanup_errors = tuple(errors)
+                generation.retain_cleanup_failure(tuple(errors))
                 self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED,
                                 error="\n".join(errors))
                 return RuntimeStatus.ERROR
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_DETACHED)
-            self.generations.pop(plugin_id)
+            self._release_generation(plugin_id, generation)
             self.first_party_handles.pop(plugin_id, None)
             self.third_party_handles.pop(plugin_id, None)
             return RuntimeStatus.OK
@@ -1147,7 +1726,7 @@ class PluginHost:
             self._set_state(plugin_id, attached=True, status=PLUGIN_STATUS_ATTACHED, error=exception_report(exc))
             return RuntimeStatus.ERROR
         with self.context.execution_runtime._registry_lock:
-            generation.cleanup_started = True
+            generation.begin_cleanup()
             handle.mounted = False
         # This is the logical unload commit. Arbitrary RAII callbacks can have
         # irreversible effects; after this point failures retain cleanup ownership
@@ -1156,18 +1735,111 @@ class PluginHost:
         assert record is not None
         errors = self._rollback_plugin_scope(plugin_id, generation.scope, record)
         if errors:
-            generation.cleanup_errors = tuple(errors)
+            generation.retain_cleanup_failure(tuple(errors))
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED, error="; ".join(errors))
             return RuntimeStatus.ERROR
         try:
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_DETACHED)
-            self.generations.pop(plugin_id, None)
+            self._release_generation(plugin_id, generation)
             self.first_party_handles.pop(plugin_id, None)
             self.third_party_handles.pop(plugin_id, None)
             return RuntimeStatus.OK
         except Exception as exc:
             self._set_state(plugin_id, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED, error=exception_report(exc))
             return RuntimeStatus.ERROR
+
+    def _detach_native_generation(self, plugin_id: str) -> str:
+        coordinator, membership = self._retirement, self._membership
+        assert coordinator is not None and membership is not None
+        kind, ticket, binding = membership.binding(plugin_id)
+        member = RetirementMember(int(kind))
+        generation = binding if isinstance(binding, PluginGeneration) else None
+        rollback = binding if isinstance(binding, tuple) else None
+        record = None if rollback is not None else self._record(plugin_id)
+        primary: Exception | None = None
+        runtime = self.context.execution_runtime
+        with coordinator.attempt(plugin_id, member, ticket, record is not None,
+                                 bool(generation and generation.cleanup_started)) as step:
+            while step.action is not RetirementAction.DONE:
+                action, target = step.action, step.target
+                # A continuation never acquires a replacement by name.
+                observed_kind, observed_ticket, observed_binding = membership.binding(target)
+                if (target != plugin_id or step.member != member or step.membership != ticket
+                        or observed_kind != kind or observed_ticket != ticket or observed_binding is not binding):
+                    failure = RuntimeError("native plugin retirement membership changed")
+                    if primary is not None:
+                        primary.add_note(str(failure))
+                        raise primary
+                    raise failure
+                payload: RetirementPayload
+                try:
+                    if action is RetirementAction.PREFLIGHT:
+                        assert generation is not None
+                        generation.handle.background_work.retire()
+                        runtime.check_detach(generation.handle)
+                    elif action is RetirementAction.WITHDRAW:
+                        assert generation is not None
+                        runtime.unmount_subtree(generation.handle)
+                    elif action is RetirementAction.RESUME:
+                        assert generation is not None
+                        generation.handle.background_work.resume()
+                    elif action is RetirementAction.COMMIT:
+                        assert generation is not None
+                        with runtime._registry_lock:
+                            generation.begin_cleanup()
+                            generation.handle.mounted = False
+                    elif action is RetirementAction.MARK_DETACHED:
+                        self._set_state(target, attached=False, status=PLUGIN_STATUS_DETACHED)
+                    elif action is RetirementAction.RETAIN_FAILURE:
+                        assert generation is not None
+                        generation.retain_cleanup_failure(step.errors)
+                    elif action is RetirementAction.PUBLISH_ATTACHED_ERROR:
+                        self._set_state(target, attached=True, status=PLUGIN_STATUS_ATTACHED, error=step.diagnostic)
+                    elif action is RetirementAction.PUBLISH_CLEANUP_FAILED:
+                        self._set_state(target, attached=False, status=PLUGIN_STATUS_CLEANUP_FAILED, error=step.diagnostic)
+                    elif action is RetirementAction.FINALIZE:
+                        self._set_state(target, attached=False, status=PLUGIN_STATUS_DETACHED)
+                        if rollback is not None:
+                            self._release_rollback(target, rollback)
+                        else:
+                            assert generation is not None
+                            self._release_generation(target, generation)
+                            for handles in (self.first_party_handles, self.third_party_handles):
+                                if handles.get(target) is generation.handle:
+                                    handles.pop(target)
+                    elif action is not RetirementAction.CLEANUP:
+                        raise RuntimeError("unknown native plugin retirement effect")
+                    if action is RetirementAction.CLEANUP:
+                        if rollback is not None:
+                            payload = tuple(self._rollback_plugin_scope(target, *rollback))
+                        else:
+                            assert record is not None and generation is not None
+                            payload = tuple(self._rollback_plugin_scope(target, generation.scope, record))
+                    else:
+                        payload = batch_receipt(RuntimeStatus.OK)
+                except Exception as failure:
+                    # Pre-commit reversible failures are ordinary refusal
+                    # receipts. Other exceptions retain their original error.
+                    if action not in (RetirementAction.PREFLIGHT, RetirementAction.WITHDRAW):
+                        if primary is None:
+                            primary = failure
+                        else:
+                            primary.add_note(f"native plugin retirement effect failed: {failure}")
+                    payload = batch_receipt(RuntimeStatus.ERROR, exception_report(failure))
+                try:
+                    step = coordinator.settle(step, payload)
+                except Exception as settlement:
+                    if primary is not None:
+                        primary.add_note(f"native plugin retirement settlement failed: {settlement}")
+                        raise primary
+                    raise
+            if step.result is RetirementResult.PROPAGATE:
+                if primary is not None:
+                    raise primary
+                raise RuntimeError(step.diagnostic)
+            if step.result is not RetirementResult.OPERATION:
+                raise RuntimeError("unknown native plugin retirement terminal receipt")
+            return step.status
 
     def _bind_plugin_module(self, plugin_id: str, handle: ModuleHandle) -> None:
         module_id = str(handle.module_id)

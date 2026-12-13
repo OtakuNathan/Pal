@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,7 +10,11 @@ from typing import Any, Mapping
 
 
 HARNESS_PROTOCOL_VERSION = "bunshin_harness.v1"
+# Historical Python-worker harness ID, retained only to recognize pre-cutover DB rows.
 PAL_HARNESS_ID = "pal"
+NATIVE_ROLE_HARNESS_ID = "pal-native-role"
+# Optional explicit path to a private `pal-native` executable (development/test checkouts).
+NATIVE_EXECUTABLE_ENV = "PAL_NATIVE_EXECUTABLE"
 HARNESS_LAUNCH_PAL_SANDBOX = "pal_sandbox"
 HARNESS_LAUNCH_HOST = "host"
 
@@ -144,9 +149,24 @@ class BunshinHarnessRegistryGeneration:
         }
 
 
-def pal_harness_spec() -> BunshinHarnessSpec:
+def native_role_harness_spec(*, executable: Path | None = None) -> BunshinHarnessSpec:
+    """The built-in harness: every Bunshin role runs as a `pal-native` child process on a root the Manager built.
+
+    The executable is the one installed with the CLI, or ``PAL_NATIVE_EXECUTABLE``
+    when explicitly supplied for a private development build. Its launch line is
+    made per attempt (`NativeRoleAttempt`); what the spec carries for every
+    attempt is the tool providers a role mounts.
+    """
+    from pal.native_launch import installed_executable
+
+    if executable is not None:
+        resolved = Path(executable).expanduser()
+    else:
+        override = os.environ.get(NATIVE_EXECUTABLE_ENV, "").strip()
+        resolved = Path(override).expanduser() if override else installed_executable()
+
     return BunshinHarnessSpec(
-        harness_id=PAL_HARNESS_ID,
+        harness_id=NATIVE_ROLE_HARNESS_ID,
         protocol_version=HARNESS_PROTOCOL_VERSION,
         supported_roles=(
             "architect",
@@ -154,14 +174,16 @@ def pal_harness_spec() -> BunshinHarnessSpec:
             "implementation",
             "verifier",
         ),
-        priority=0,
+        priority=10,
         launch_kind=HARNESS_LAUNCH_PAL_SANDBOX,
-        worker_argv=(
-            str(Path(sys.executable).resolve()),
-            "-m",
-            "pal.bunshin.worker_main",
-        ),
-        config={},
+        worker_argv=(str(resolved), "dialogue-configured-socket"),
+        config={
+            "tool_providers": [
+                "pal.execution.native_tools",
+                "pal.plugins_builtin.skill.native_tools",
+                "pal.bunshin.native_tools",
+            ]
+        },
     )
 
 
@@ -169,5 +191,6 @@ def single_harness_generation(spec: BunshinHarnessSpec) -> BunshinHarnessRegistr
     return BunshinHarnessRegistryGeneration(_stable_hash([spec.to_dict()]), (spec,))
 
 
-def builtin_harness_generation() -> BunshinHarnessRegistryGeneration:
-    return single_harness_generation(pal_harness_spec())
+def builtin_harness_generation(*, executable: Path | None = None) -> BunshinHarnessRegistryGeneration:
+    """The built-in harness generation: every role runs natively on `pal-native`."""
+    return single_harness_generation(native_role_harness_spec(executable=executable))

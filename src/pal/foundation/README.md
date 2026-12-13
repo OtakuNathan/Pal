@@ -109,3 +109,27 @@ parent lease; copied task context cannot lend that identity to a child.
 It has no Python callback execution authority. Claim, cancellation,
 and the terminal observations are typed native receipts; the caller
 must retain the actual worker Future until it provides terminal evidence.
+
+### Service log masking boundary
+
+Native CLI startup binds a versioned Portal service-log redaction policy.
+Python handlers and the macOS unified-log string adapter consume the same
+bound function; neither chooses a different masking implementation per
+message. The C++ implementation reuses the existing archive redactor's
+four service-log rules in their original order. It takes and returns
+owning values, with explicit masking failure; no shared text state or
+new state machine is needed. A failed conversion or invalid receipt
+produces a static refusal rather than a raw message or Python logging's
+unredacted error dump. Explicit portable startup retains the Python rules.
+This is a log protection boundary, not a claim about all diagnostic
+producers or all possible secret formats.
+
+### Passive native ABI binding
+
+Domain facades declare the native constructor and version attributes in
+their own protocols. `bind_native_factory` checks that declaration at cold
+binding and returns the actual constructor; `require_native_version` checks
+an explicitly declared version. Missing or mismatched declarations refuse
+startup, with no alternate implementation chosen. Constructor invocation
+is outside the declaration check so its failures cannot be mislabeled as
+missing ABI. This does not alter runtime business validation.

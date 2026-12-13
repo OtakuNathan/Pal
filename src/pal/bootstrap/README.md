@@ -1,24 +1,14 @@
-# bootstrap
+# Bootstrap
 
-Owns:
-- in-process runtime composition
+The installed CLI transfers resident ownership to `pal-native run` through
+`pal.native_launch`. The native graph and its admission rules live in
+`experiments/native_core/bootstrap`. The tools evaluator uses the separate
+cold `pal-native eval-tools` command. Neither entry opens a Python host.
 
-Does not own:
-- ongoing lifecycle management
-- user-facing runtime behavior
-- business object truth beyond setup wiring
-- first-run provisioning
-- database-file creation or association
+This Python package exposes the bootstrap inspection contract only.
+Provisioning and initial database creation belong to the wizard. Plug-ins
+supply their own facades through the installed language boundary.
 
-Exposes:
-- `RuntimeComposer`
-- `compose_runtime`
-
-Boundary:
-- `supervisor` provisions Pal instances, database files, and first-run defaults
-- `bootstrap` only composes the in-process runtime from the already-provisioned database
-
-Optional service startup belongs to plugin declarations. Dreaming is composed by
-PluginHost with its explicit L3 dependency, rather than by backend inspection in
-Bootstrap. Configuration RPC receives the live operation registry; each resident
-module contributes its own operations.
+Historical mixed-host composition is confined to `tests/legacy_host/` and
+`tests/legacy_runtime_app.py`. The independent legacy oracle still runs
+from its own pinned checkout.

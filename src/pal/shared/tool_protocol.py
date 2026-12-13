@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 from pal.shared.result_snapshot import ResultSnapshotRef
+from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Annotated, Any, Generic, Literal, Mapping, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from pal.shared.json_values import freeze_json_mapping, thaw_json
+from pal.shared.json_values import freeze_json_mapping
+from pal.shared.tool_call import ToolCallIR as ToolCallIR
 from pal.shared.result_rendering import render_structured_for_llm
 
 
@@ -35,40 +36,6 @@ class NativeFrozenTools:
 
     definitions: tuple[ToolDefinitionIR, ...]
     handle: object = field(repr=False, compare=False)
-
-
-@dataclass(frozen=True, init=False)
-class ToolCallIR:
-    """A well-formed tool invocation. Received calls must already have an id."""
-
-    call_id: str
-    name: str
-    arguments: Mapping[str, Any] = field(default_factory=dict)
-
-    def __init__(
-        self,
-        call_id: str,
-        name: str,
-        arguments: Mapping[str, Any] | None = None,
-        *,
-        args: Mapping[str, Any] | None = None,
-    ) -> None:
-        if arguments is not None and args is not None:
-            raise TypeError("provide tool arguments once, using arguments or args")
-        if not str(call_id or "").strip():
-            raise ValueError("tool call id must be non-empty")
-        if not str(name or "").strip():
-            raise ValueError("tool call name must be non-empty")
-        payload = arguments if arguments is not None else args
-        if payload is not None and not isinstance(payload, Mapping):
-            raise TypeError("tool call arguments must be an object")
-        object.__setattr__(self, "call_id", str(call_id))
-        object.__setattr__(self, "name", str(name))
-        object.__setattr__(self, "arguments", freeze_json_mapping(payload or {}))
-
-    @property
-    def args(self) -> dict[str, Any]:
-        return thaw_json(self.arguments)
 
 
 def invoked_tool_alias(call: ToolCallIR) -> str:
@@ -169,21 +136,6 @@ class ToolContextMessageIR:
         ):
             raise ValueError("tool context artifact_ids must contain non-empty ids")
         object.__setattr__(self, "artifact_ids", tuple(dict.fromkeys(self.artifact_ids)))
-
-
-class EffectOutcome(str, Enum):
-    NONE = "none"
-    NOT_STARTED = "not_started"
-    NOT_APPLIED = "not_applied"
-    APPLIED = "applied"
-    UNKNOWN = "unknown"
-
-
-class RetryDirective(str, Enum):
-    CORRECT_INPUT = "correct_input"
-    SAFE = "safe"
-    RECONCILE_FIRST = "reconcile_first"
-    DO_NOT_RETRY = "do_not_retry"
 
 
 class _StrictProtocolModel(BaseModel):

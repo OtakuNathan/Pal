@@ -20,7 +20,7 @@ inline std::variant<ir::Message, TableOutcome> compact_continuity(ir::Message co
     value.message_id = "continuity:" + seed.message_id;
     value.semantic_kind = "conversation_continuity";
     value.prompt_region = ir::Region::settled_history;
-    value.metadata["continuity_id"] = seed.message_id;
+    value.owner.conversation.continuity_id = seed.message_id;
     if (seed.replay && seed.replay->payload.contains("_pal_compaction")) {
         if (!check_window(*seed.replay))
             return TableOutcome{TableCode::unsupported,
@@ -28,24 +28,12 @@ inline std::variant<ir::Message, TableOutcome> compact_continuity(ir::Message co
         value.role = ir::Role::assistant;
         value.replay = seed.replay;
     } else {
-        std::string text;
-        for (auto const& part : seed.parts) {
-            if (auto* p = std::get_if<ir::Text>(&part))
-                text += p->text;
-            else if (auto* r = std::get_if<ir::ToolResult>(&part))
-                text += r->content;
-            else if (std::holds_alternative<ir::ArtifactRef>(part))
+        for (auto const& part : seed.parts)
+            if (std::holds_alternative<ir::ArtifactRef>(part))
                 return TableOutcome{TableCode::unsupported,
                                     "compact seed requires artifact exposure"};
-        }
-        auto [start, size] = utf8::trim_extent(text);
-        text.erase(start + size);
-        text.erase(0, start);
-        if (!text.starts_with("<conversation_summary") && !text.starts_with("<compact_context"))
-            text = "<conversation_summary>\n" + text + "\n</conversation_summary>";
-        text += "\n\n";
-        value.parts.emplace_back(ir::Text{std::move(text)});
-        value.metadata["continuity_part_index"] = 0;
+        value.parts.emplace_back(ir::Text{continuity_reference_text(summary_rendered_text(seed))});
+        value.controls.cache_boundary = ir::CacheBoundary::continuity_start;
     }
     return value;
 }
@@ -54,23 +42,39 @@ class CompactInputBuilder {
     FrozenCompactInput out;
     std::vector<ir::MessageSlice> ranges;
     bool filter_metadata = false;
+    const HistoricalArtifactProjection artifacts_;
 
   public:
+    explicit CompactInputBuilder(
+        HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) noexcept
+        : artifacts_(artifacts) {}
     void reserve(std::size_t count) {
         out.ids.reserve(count);
     }
-    TableOutcome append(ir::MessageBatch const& owner, std::size_t index) {
+    TableOutcome append(ir::MessageBatch const& owner, std::size_t index, bool closed = true) {
         if (!owner || index >= owner->size())
             return {TableCode::invalid, "invalid compact source range"};
         auto const& message = (*owner)[index];
         if (message.instruction_scope != ir::Scope::persistent)
             return {TableCode::unsupported, "scoped compact preamble"};
-        auto normalized = TurnTable::wire_needs_normalization(message, out.facts);
+        auto policy = closed ? artifacts_ : HistoricalArtifactProjection::refuse;
+        auto normalized = TurnTable::wire_needs_normalization(message, out.facts, false, policy);
         if (auto* error = std::get_if<TableOutcome>(&normalized))
             return *error;
         filter_metadata |= std::get<bool>(normalized);
-        if (ranges.empty() || !ranges.back().extend(owner, index)) {
-            auto range = ir::MessageSlice::select(owner, index, 1);
+        // The raw request view remains pre-metadata-filter, but may not
+        // contain unresolved references. The source span still owns the
+        // original archival L1 message and is used for archive installation.
+        auto selected = owner;
+        if (policy == HistoricalArtifactProjection::unavailable && has_artifact_refs(message)) {
+            auto projected = ir::NativeValues::seal_messages({unavailable_artifacts(message)});
+            if (auto* error = std::get_if<ir::Error>(&projected))
+                return table_error(*error);
+            selected = std::get<ir::MessageBatch>(std::move(projected));
+            index = 0;
+        }
+        if (ranges.empty() || !ranges.back().extend(selected, index)) {
+            auto range = ir::MessageSlice::select(selected, index, 1);
             if (auto* error = std::get_if<ir::Error>(&range))
                 return table_error(*error);
             ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
@@ -83,7 +87,7 @@ class CompactInputBuilder {
     }
     template <class CheckWindow>
     TableOutcome append_turn(ir::Json const& meta, SubmissionSpan const& messages, CompactSide side,
-                             CheckWindow check_window) {
+                             CheckWindow check_window, bool closed = true) {
         std::set<std::string, std::less<>> excluded;
         if (auto context = meta.find("prompt_context_state"); context != meta.end()) {
             if (!context->is_object())
@@ -104,18 +108,16 @@ class CompactInputBuilder {
             if (excluded.contains(message.message_id) ||
                 message.instruction_scope == ir::Scope::next_user_message)
                 continue;
-            auto const& metadata = message.metadata;
-            auto authored = metadata.find("pal_authored");
-            if (message.semantic_kind == "pal_prompt_context" && authored != metadata.end() &&
-                visibility::truthy(*authored)) {
-                auto key = metadata.find("context_key");
-                if (key != metadata.end() &&
+            auto const& context = message.owner.context;
+            if (message.semantic_kind == "pal_prompt_context" &&
+                context.truthy(ir::ContextField::authored)) {
+                auto key = context.text(ir::ContextField::key);
+                if (key &&
                     *key ==
                         "reference:memory.prompt.default:memory_current_summary:Conversation summary")
                     continue;
-                auto scope = metadata.find("scope_turn_id");
-                if (message.role == ir::Role::developer &&
-                    (scope == metadata.end() || *scope != ""))
+                auto scope = context.text(ir::ContextField::scope_turn);
+                if (message.role == ir::Role::developer && (!scope || *scope != ""))
                     continue;
             }
             if ((side == CompactSide::source &&
@@ -133,11 +135,11 @@ class CompactInputBuilder {
                 auto sealed = ir::NativeValues::seal_messages(std::move(single));
                 if (auto* error = std::get_if<ir::Error>(&sealed))
                     return {table_error(*error)};
-                if (auto status = append(std::get<ir::MessageBatch>(sealed), 0); !status)
+                if (auto status = append(std::get<ir::MessageBatch>(sealed), 0, closed); !status)
                     return {status};
             } else {
                 auto where = messages.base->locate(messages.begin + i);
-                if (auto status = append(where.batch, where.index); !status)
+                if (auto status = append(where.batch, where.index, closed); !status)
                     return {status};
             }
         }
@@ -158,17 +160,63 @@ class CompactInputBuilder {
         return std::move(out);
     }
 };
+// The resident already owns the fixed preamble. It is passed directly as
+// a sealed batch, not serialized by a facade or selected from legacy
+// metadata on each compact request.
+template <class CheckWindow>
+inline FrozenCompactInput project_owned_frozen_compact(
+    FrozenSpanPin pin, ir::MessageBatch preamble, bool require_full_cut, CheckWindow check_window,
+    bool canonical_regions = false,
+    HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+    if (!pin.value || !preamble)
+        return {{TableCode::invalid, "missing native compact source or preamble"}};
+    auto count = preamble->size();
+    for (auto const& turn : pin.value->turns) {
+        if (!turn.header)
+            return {{TableCode::invalid, "compact source header unavailable"}};
+        if (turn.messages.size() > std::numeric_limits<std::size_t>::max() - count)
+            return {{TableCode::exhausted, "compact source size overflow"}};
+        count += turn.messages.size();
+    }
+    CompactInputBuilder builder(artifacts);
+    builder.reserve(count);
+    for (std::size_t i = 0; i < preamble->size(); ++i)
+        if (auto status = builder.append(preamble, i); !status)
+            return {status};
+    for (auto const& turn : pin.value->turns)
+        if (auto status =
+                builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source,
+                                    check_window, turn.header->state != TurnState::active);
+            !status)
+            return {status};
+    auto out = std::move(builder).finish();
+    if (out.outcome && require_full_cut && out.ids.size() != count)
+        return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
+    // Hot compact must describe the same preamble and closed-history ranges
+    // as ordinary generation. Overlay the model view only; keep raw archive
+    // messages and their immutable backing batches intact.
+    if (out.outcome && canonical_regions) {
+        auto fixed_count = preamble->size();
+        if (!out.wire || fixed_count > out.wire->count)
+            return {{TableCode::invalid, "compact region extent mismatch"}};
+        auto regions = ir::NativeValues::compose_input(
+            {{out.wire, 0, fixed_count, ir::Region::stable_system},
+             {out.wire, fixed_count, out.wire->count - fixed_count, ir::Region::settled_history}});
+        if (auto* error = std::get_if<ir::Error>(&regions))
+            return {table_error(*error)};
+        out.wire = std::get<ir::FrozenInput>(std::move(regions));
+    }
+    return out;
+}
 template <class CheckWindow>
 inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string fallback_stable,
                                                  bool require_full_cut, CheckWindow check_window) {
     if (!pin.value)
         return {{TableCode::invalid, "missing frozen compact source"}};
     ir::Json const* stable = nullptr;
-    std::size_t count = 0;
     for (auto const& turn : pin.value->turns) {
         if (!turn.header)
             return {{TableCode::invalid, "compact source header unavailable"}};
-        count += turn.messages.size();
         auto const& meta = turn.header->metadata;
         auto context = meta.find("prompt_context_state");
         if (context == meta.end())
@@ -190,22 +238,9 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
     auto decoded = ir::decode_messages(*stable);
     if (std::holds_alternative<ir::Error>(decoded))
         return {{TableCode::unsupported, "compact preamble requires compatibility decoding"}};
-    auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
-    count += preamble->size();
-    CompactInputBuilder builder;
-    builder.reserve(count);
-    for (std::size_t i = 0; i < preamble->size(); ++i)
-        if (auto status = builder.append(preamble, i); !status)
-            return {status};
-    for (auto const& turn : pin.value->turns)
-        if (auto status = builder.append_turn(turn.header->metadata, turn.messages,
-                                              CompactSide::source, check_window);
-            !status)
-            return {status};
-    auto out = std::move(builder).finish();
-    if (out.outcome && require_full_cut && out.ids.size() != count)
-        return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
-    return out;
+    return project_owned_frozen_compact(std::move(pin),
+                                        std::get<ir::MessageBatch>(std::move(decoded)),
+                                        require_full_cut, check_window);
 }
 struct CompactSuccessorPin {
     std::shared_ptr<const FrozenCompactInput> value;
@@ -214,6 +249,28 @@ struct TableCompactSuccessor {
     TableOutcome outcome{};
     CompactSuccessorPin pin{};
 };
+template <class CheckWindow>
+inline TableCompactSuccessor
+project_owned_compact_successor(TurnTable const& table, FrozenSpanPin const& pin,
+                                ir::MessageBatch preamble, CheckWindow check_window) {
+    if (!preamble)
+        return {{TableCode::invalid, "missing native compact successor preamble"}};
+    CompactInputBuilder builder(table.artifact_projection());
+    for (std::size_t i = 0; i < preamble->size(); ++i)
+        if (auto status = builder.append(preamble, i); !status)
+            return {status};
+    auto status = table.visit_compact_right(
+        pin, [&](auto const& metadata, SubmissionSpan const& messages, TurnState state) {
+            return builder.append_turn(metadata, messages, CompactSide::successor, check_window,
+                                       state != TurnState::active);
+        });
+    if (!status)
+        return {status};
+    auto input = std::move(builder).finish();
+    if (!input.outcome)
+        return {input.outcome};
+    return {{}, {std::make_shared<const FrozenCompactInput>(std::move(input))}};
+}
 template <class CheckWindow>
 inline TableCompactSuccessor project_compact_successor(TurnTable const& table,
                                                        FrozenSpanPin const& pin, std::string stable,
@@ -224,21 +281,8 @@ inline TableCompactSuccessor project_compact_successor(TurnTable const& table,
     auto decoded = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
     if (auto* e = std::get_if<ir::Error>(&decoded))
         return {table_error(*e)};
-    auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
-    CompactInputBuilder builder;
-    for (std::size_t i = 0; i < preamble->size(); ++i)
-        if (auto status = builder.append(preamble, i); !status)
-            return {status};
-    auto status =
-        table.visit_compact_right(pin, [&](auto const& metadata, SubmissionSpan const& messages) {
-            return builder.append_turn(metadata, messages, CompactSide::successor, check_window);
-        });
-    if (!status)
-        return {status};
-    auto input = std::move(builder).finish();
-    if (!input.outcome)
-        return {input.outcome};
-    return {{}, {std::make_shared<const FrozenCompactInput>(std::move(input))}};
+    return project_owned_compact_successor(
+        table, pin, std::get<ir::MessageBatch>(std::move(decoded)), check_window);
 }
 using CompactJsonRead = lease::access::shared_access<ir::Json const>;
 using CompactPrefixRef = std::optional<CompactJsonRead>;
@@ -386,7 +430,7 @@ inline bool same_range_message(ir::MessageView a, ir::MessageView b) noexcept {
     using namespace submission_detail;
     if (a.message_id != b.message_id || a.role != b.role || a.state != b.state ||
         a.semantic_kind != b.semantic_kind || a.prompt_region != b.prompt_region ||
-        a.instruction_scope != b.instruction_scope)
+        a.instruction_scope != b.instruction_scope || !a.same_model_controls(b))
         return false;
     if (a.replay != b.replay)
         return false;
@@ -541,8 +585,7 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
                 (message.role == ir::Role::system || message.role == ir::Role::developer))
                 ++out.leading;
             out.ids.emplace_back(message.message_id);
-            out.facts.effort_update |=
-                !message.metadata.tool_context() && message.metadata.contains("pal_effort_update");
+            out.facts.effort_update |= message.has_effort_update();
             out.facts.scoped_instruction |=
                 message.instruction_scope == ir::Scope::next_user_message;
             if (message.replay)

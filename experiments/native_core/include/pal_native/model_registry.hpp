@@ -81,6 +81,9 @@ class BoundService {
     // Only the owner-pinned logical attempt can mint a continuation. Public
     // generate remains new-work admission and refuses retired generations.
     bool admits_new() const noexcept;
+    // Owner-only data descriptor; a physical carrier and Book remain distinct.
+    RegistryValue<CacheLifetime> describe_cache_descriptor(CacheLifetimeQuery value) const noexcept;
+    RegistryValue<CacheLifetime> describe_cache(CacheLifetimeQuery value) const noexcept;
     BoundInvocation<GenerateResult> continue_generation(Generate value) const;
     BoundInvocation<RecoveryResult> continue_recovery_transform(RecoveryTransform value) const;
     BoundInvocation<AuxPrepareResult> continue_recovery_count(PrepareAux value) const;
@@ -125,8 +128,13 @@ class Registry final {
     [[nodiscard]] BoundService bind(std::string) const noexcept;
     [[nodiscard]] RegistryValue<CacheLifetime> describe_cache(std::filesystem::path,
                                                               CacheLifetimeQuery) const noexcept;
-    [[nodiscard]] RegistryValue<BindingPolicy> describe_binding(std::filesystem::path,
-                                                                BindingPolicyQuery) const noexcept;
+    [[nodiscard]] RegistryStatus validate_shape_strategy(std::filesystem::path shape,
+                                                         std::string shape_id,
+                                                         std::filesystem::path strategy,
+                                                         std::string strategy_id) const noexcept;
+    [[nodiscard]] RegistryValue<BindingPolicy>
+    describe_binding(std::filesystem::path, BindingPolicyQuery,
+                     std::string expected_identity = {}) const noexcept;
     using AccessSelection =
         std::variant<AccessSelectionResult, BoundInvocation<AccessSelectionResult>>;
     [[nodiscard]] AccessSelection on_user_selected(std::filesystem::path, ColdAccessSelection,

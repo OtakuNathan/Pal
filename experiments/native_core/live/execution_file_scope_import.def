@@ -1,0 +1,3 @@
+BEGIN_CALLABLE_GROUP(file_registry_body)
+    DECL_CALLABLE(void)
+END_CALLABLE_GROUP

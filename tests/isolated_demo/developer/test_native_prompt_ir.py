@@ -13,7 +13,8 @@ from pal.llm.ir import (
     GenerationPolicyIR, ThinkingLevel, TextPartIR, ImagePartIR, ReasoningPartIR,
     ArtifactRefPartIR, ReplayEnvelope, WireShape,
 )
-from pal.llm.serde import message_to_payload, request_to_payload, response_to_payload
+from pal.llm.serde import (message_from_payload, message_to_payload, request_to_payload, response_to_payload,
+                           semantic_message_to_payload, semantic_request_envelope)
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR, ToolDefinitionIR, EffectOutcome
 from pal.shared.result_snapshot import ResultSnapshotRef
 
@@ -65,11 +66,260 @@ def test_canonical_request_and_response(driver):
         model_hint="model", logical_scope_id="scope", metadata={"key": "value"}, request_instructions="temporary")
     payload = request_to_payload(req)
     assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload) == {**payload, "metadata": {}}
+    run(driver, "semantic_request", {**payload, "metadata": []}, valid=False)
     reply = LLMResponseIR(messages()[3], LLMFinishReason.TOOL_CALLS,
         LLMUsageIR(input_tokens=100, output_tokens=3, raw_counters=(("negative", -1), ("cost", 0.2)),
             reported_fields=("input_tokens",), raw_input_tokens=110, final=True), provider_generation_id="reply", attempt_ids=("attempt",))
     payload = json.loads(json.dumps(response_to_payload(reply)))
     assert run(driver, "response", payload) == payload
+
+
+def test_provider_diagnostics_are_preserved_in_owner_records_not_model_messages(driver):
+    record = message_to_payload(messages()[3])
+    diagnostics = {"container": {"id": "fixture"}, "unknown_activity_count": 2}
+    record["metadata"]["provider_response_metadata"] = diagnostics
+    imported = message_from_payload(record)
+    assert imported.provider_diagnostics == diagnostics
+    assert "provider_response_metadata" not in imported.metadata
+    assert message_to_payload(imported) == record
+    assert run(driver, "messages", [record]) == [record]
+    semantic = semantic_message_to_payload(imported)
+    assert semantic["metadata"] == {}
+    request = LLMRequestIR((imported,), (), GenerationPolicyIR(128))
+    legacy = request_to_payload(request)
+    assert run(driver, "request", legacy) == legacy
+    assert run(driver, "semantic_request", legacy) == semantic_request_envelope(request, request.messages, request.tools)
+    malformed = {**record, "metadata": {"provider_response_metadata": []}}
+    run(driver, "messages", [malformed], valid=False)
+    with pytest.raises(ValueError, match="invalid provider diagnostic"):
+        message_from_payload(malformed)
+
+
+def test_legacy_effort_record_has_one_typed_semantic_event(driver):
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("follow-up"),), message_id="effort")
+    marker = {"endpoint_id": "model-route", "model_id": "model", "wire_shape": "openai_response",
+              "route_origin": "binding", "effort": "high"}
+    annotated = {**marker, "legacy_annotation": {"owner": "not strategy"}}
+    record = message_to_payload(user)
+    record["metadata"] = {"pal_effort_update": annotated}
+    req = request_to_payload(LLMRequestIR((user,), (), GenerationPolicyIR(128)))
+    req["messages"] = [record]
+    assert run(driver, "request", req) == req
+    semantic = run(driver, "semantic_request", req)
+    assert semantic["messages"][0]["metadata"] == {"pal_effort_update": marker}
+    # A malformed legacy control remains inspectable as an owner record;
+    # it does not become a fabricated valid update or disappear altogether.
+    record["metadata"]["pal_effort_update"] = {"effort": "high"}
+    assert run(driver, "request", req) == req
+    assert run(driver, "semantic_request", req)["messages"][0]["metadata"] == {"pal_effort_update": {}}
+    # A legacy pin carries route evidence without authorizing an update.
+    route_only = {k: v for k, v in marker.items() if k != "effort"}
+    record["metadata"]["pal_effort_update"] = {**route_only, "base": "low", "effective": "high"}
+    assert run(driver, "request", req) == req
+    assert run(driver, "semantic_request", req)["messages"][0]["metadata"] == {"pal_effort_update": route_only}
+
+
+@pytest.mark.parametrize("old,semantic", [(0, {"continuity_part_index": 0}),
+    (False, {"continuity_part_index": 0}), (0.0, {"continuity_part_index": 0}), (3, {})])
+def test_legacy_cache_boundary_is_typed_or_owner_only(driver, old, semantic):
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),), message_id="continuity")
+    record = message_to_payload(assistant)
+    record["metadata"] = {"continuity_part_index": old}
+    request = request_to_payload(LLMRequestIR((assistant,), (), GenerationPolicyIR(128)))
+    request["messages"] = [record]
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request)["messages"][0]["metadata"] == semantic
+
+
+@pytest.mark.parametrize("origin,timestamp", [
+    ("user", "2026-12-06T09:00:00+00:00"), ("", ""), (None, False), ({"old": True}, [1, 2]),
+])
+def test_conversation_annotations_are_durable_owner_data(driver, origin, timestamp):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("正文 🌚"),), message_id="conversation")
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    record = payload["messages"][0]
+    record["metadata"] = {"conversation_origin": origin, "conversation_timestamp": timestamp}
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "messages", [record]) == [record]
+    semantic = run(driver, "semantic_request", payload)
+    assert semantic["messages"][0] == {**record, "metadata": {}}
+
+
+@pytest.mark.parametrize("sources", [
+    [{"message_id": "source-1", "metadata": {"conversation_timestamp": "old"}, "conversation_text": "中文"},
+     {"message_id": "source-2", "metadata": {}}],
+    [], None, ["old record"], [{"metadata": {}, "message_id": "reordered", "extra": True}],
+])
+def test_interjection_sources_are_durable_owner_records(driver, sources):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("combined"),), message_id="batch")
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    record = payload["messages"][0]
+    record["metadata"] = {"interjection_sources": sources}
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload)["messages"][0] == {**record, "metadata": {}}
+
+
+@pytest.mark.parametrize("fields", [
+    {"continuity_id": "seed", "from_user_id": 42, "source_metadata": {"origin": "中文"}, "control_payload": {"historical": True}},
+    {"continuity_id": None, "from_user_id": None, "source_metadata": [], "control_payload": False},
+    {"continuity_id": {"old": True}, "from_user_id": "legacy", "source_metadata": None},
+])
+def test_legacy_channel_and_continuity_annotations_do_not_enter_semantic_ir(driver, fields):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("ordinary text"),), message_id="record")
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    record = payload["messages"][0]
+    record["metadata"] = fields
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload)["messages"][0] == {**record, "metadata": {}}
+
+
+@pytest.mark.parametrize("archive", [
+    {"compact_op_id": "op", "ranges": [{"path": "opaque", "record_count": 3}], "future": {"opaque": True}},
+    {"compact_op_id": None}, {"compact_op_id": False}, {"compact_op_id": []}, {}, None, ["legacy"],
+])
+@pytest.mark.parametrize("native_window", [False, True])
+def test_summary_archive_reference_is_a_durable_owner_record(driver, archive, native_window):
+    replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "ep", "model",
+                            {"output": [{"type": "compaction", "encrypted_content": "opaque"}], "_pal_compaction": {"version": 1}}) if native_window else None
+    msg = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),), message_id="summary",
+                       semantic_kind="runtime_context_summary", replay=replay)
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    metadata = {} if native_window else {"schema": "pal.compaction.continuity.v1", "kind": "pal"}
+    payload["messages"][0]["metadata"] = metadata
+    semantic = run(driver, "semantic_request", payload)
+    record = {**payload["messages"][0], "metadata": {**metadata, "conversation_history": archive}}
+    payload["messages"][0] = record
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload) == semantic
+    # No new local-data privilege is granted to arbitrary message roles or
+    # an unclassified summary.
+    unclassified = {**record, "semantic_kind": "ordinary", "metadata": {"conversation_history": archive}}
+    payload["messages"][0] = unclassified
+    assert run(driver, "messages", [unclassified]) == [unclassified]
+    assert run(driver, "semantic_request", payload)["messages"][0]["metadata"] == unclassified["metadata"]
+
+
+@pytest.mark.parametrize("kind", ["pal", "bunshin"])
+@pytest.mark.parametrize("document", [
+    {}, {"summary": "摘要", "continuity": {"z": 1, "a": [2**64 - 1, False]}},
+    {"summary": None, "continuity": None, "memory_candidates": None, "compaction_diagnostics": None},
+    {"summary": ["old form"], "memory_candidates": [{"title": "example", "note": "文"}],
+     "compaction_diagnostics": ["old diagnostic"]},
+])
+def test_recognized_text_summary_document_is_physically_detached(driver, kind, document):
+    msg = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("rendered summary"),), message_id="summary",
+                       semantic_kind="runtime_context_summary")
+    base = message_to_payload(msg)
+    metadata = {"schema": "pal.compaction.continuity.v1", "kind": kind, **document}
+    record = {**base, "metadata": metadata}
+    assert run(driver, "text_summary_owner", [record]) == [{"metadata": {}, "record": {"kind": kind, "document": document}}]
+    assert run(driver, "messages", [record]) == [record]
+    request = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    expected = run(driver, "semantic_request", request)
+    request["messages"][0] = record
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+    # A real unknown provider feature is not reclassified as a summary field.
+    unknown = {**record, "metadata": {**metadata, "future_policy": {"value": True}}}
+    assert run(driver, "text_summary_owner", [unknown])[0]["metadata"] == {"future_policy": {"value": True}}
+    assert run(driver, "messages", [unknown]) == [unknown]
+
+
+def test_unclassified_summary_document_remains_unmodified(driver):
+    msg = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("body"),), message_id="summary",
+                       semantic_kind="runtime_context_summary")
+    base = message_to_payload(msg)
+    fields = {"schema": "pal.compaction.continuity.v1", "kind": "pal", "summary": "old", "compaction_diagnostics": []}
+    for record in (
+        {**base, "metadata": {**fields, "kind": "future"}},
+        {**base, "metadata": {**fields, "schema": "other"}},
+        {**base, "metadata": {"summary": "no schema", "compaction_diagnostics": []}},
+        {**base, "role": "user", "metadata": fields},
+        {**base, "semantic_kind": "ordinary", "metadata": fields},
+    ):
+        assert run(driver, "text_summary_owner", [record]) == [{"metadata": record["metadata"], "record": None}]
+        assert run(driver, "messages", [record]) == [record]
+
+
+@pytest.mark.parametrize("kind,owned", [
+    ("runtime_context_skill", {"skill_id", "title", "source_provider", "source_section", "source_title"}),
+    ("pal_prompt_context", {"source_provider", "source_section", "source_title"}),
+    ("reference", {"source_provider", "source_section", "source_title"}),
+    ("ordinary", set()),
+])
+@pytest.mark.parametrize("metadata", [
+    {"skill_id": "example", "title": "例", "source_provider": "module", "source_section": "scope", "source_title": ""},
+    {"skill_id": None, "title": ["legacy"], "source_provider": {"old": 2**64 - 1}, "source_section": False, "source_title": 0},
+    {"skill_id": "example", "unknown_record": {"value": True}},
+])
+def test_prompt_provenance_detached_losslessly(driver, kind, owned, metadata):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("same text"),), message_id="prompt", semantic_kind=kind)
+    base = message_to_payload(msg)
+    record = {**base, "metadata": metadata}
+    result = run(driver, "prompt_provenance_owner", [record])
+    assert result == [{"metadata": {k: v for k, v in metadata.items() if k not in owned},
+                       "record": {k: v for k, v in metadata.items() if k in owned}}]
+    assert run(driver, "messages", [record]) == [record]
+    request = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    # Unclassified legacy metadata remains in the explicit semantic-record
+    # envelope; the trusted model projection is separately tested.
+    request["messages"][0]["metadata"] = {k: v for k, v in metadata.items() if k not in owned}
+    expected = run(driver, "semantic_request", request)
+    request["messages"][0] = record
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+
+
+@pytest.mark.parametrize("metadata", [
+    {"pal_authored": True, "scope_turn_id": "", "context_key": "fixture",
+     "context_kind": "note", "history_fact": "checklist",
+     "source_tool_call_id": "old-call", "source_tool_name": "old-source"},
+    {"pal_authored": "legacy", "scope_turn_id": None, "context_key": ["old"],
+     "context_kind": False, "history_fact": True,
+     "source_tool_call_id": 42, "source_tool_name": {"legacy": True}},
+    {"pal_authored": False, "scope_turn_id": "turn"},
+])
+def test_context_identity_owner_roundtrip(driver, metadata):
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("ordinary text"),), message_id="user")
+    record = message_to_payload(user)
+    request = request_to_payload(LLMRequestIR((user,), (), GenerationPolicyIR(128)))
+    expected = run(driver, "semantic_request", request)
+    record["metadata"] = metadata
+    request["messages"] = [record]
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+
+
+@pytest.mark.parametrize("details", [
+    {"source_revision": 2**64 - 1, "withdrawn": False, "context_title": "标题",
+     "context_action": "replace", "event_id": "", "replaces_revision": 1,
+     "checklist_active": True, "remaining": ["一", "二"], "remaining_count": 2},
+    {"source_revision": -1, "withdrawn": "legacy", "context_title": None,
+     "context_action": ["old"], "event_id": 3, "replaces_revision": True,
+     "checklist_active": [1], "remaining": ["one", 2], "remaining_count": 1.0},
+    {"checklist_active": False, "remaining": []},
+])
+def test_prompt_context_detail_owner_roundtrip(driver, details):
+    context = LLMMessageIR(MessageRole.USER, (TextPartIR("context"),),
+                           message_id="fact", semantic_kind="pal_prompt_context")
+    request = request_to_payload(LLMRequestIR((context,), (), GenerationPolicyIR(128)))
+    expected = run(driver, "semantic_request", request)
+    record = request["messages"][0]
+    record["metadata"] = {"pal_authored": True, "history_fact": "checklist", **details}
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+    # Generic extension payloads with coincidentally named keys are not
+    # reinterpreted as Prompt's private typed details.
+    record["semantic_kind"] = "ordinary"
+    record["metadata"] = details
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "semantic_request", request)["messages"][0]["metadata"] == details
 
 
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):

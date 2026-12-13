@@ -98,6 +98,8 @@ class NativeFrozenSource:
     _borrowed: Mapping[int, L1TurnIR] = field(repr=False)
     read_compact_refs: Callable[[bool], list[dict[str, Any]] | None] | None = field(default=None, repr=False)
     project_compact_input: Callable[[tuple[LLMMessageIR, ...], bool], NativeRightMessages | None] | None = field(default=None, repr=False)
+    read_archive_rows: Callable[[], list[dict[str, Any]]] | None = field(default=None, repr=False)
+    prepare_archive_reference: Callable[[tuple[str, str, str, str, str]], tuple[dict[str, Any], object] | None] | None = field(default=None, repr=False)
     _turns: tuple[L1TurnIR, ...] | None = field(default=None, init=False, repr=False)
     _ids: tuple[str, ...] | None = field(default=None, init=False, repr=False)
 

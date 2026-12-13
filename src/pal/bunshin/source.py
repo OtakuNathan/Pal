@@ -8,6 +8,7 @@ from pal.control.interactions import delivery_for_reply, terminal_delivery_for_i
 from pal.core.events import EventHandler, EventSource
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_reason
+from pal.bunshin.event_contracts import delivery_payload as _event_payload
 from pal.bunshin.event_contracts import BunshinEventPort, terminal_has_user_actions, terminal_is_control_only
 from pal.bunshin.interactions import bunshin_approval_delivery, bunshin_architecture_review_delivery, bunshin_question_delivery
 from pal.memory.contracts import MEMORY
@@ -170,20 +171,6 @@ def _event_kind(kind: str) -> str:
         "architecture_review_resolved": EventKind.BUNSHIN_ARCHITECTURE_REVIEW_RESOLVED,
         "workflow_terminal": EventKind.BUNSHIN_TERMINAL,
     }.get(kind, EventKind.BUNSHIN_PROGRESS)
-
-
-def _event_payload(item: dict) -> dict:
-    payload = dict(item.get("payload") or {})
-    for key in ("task_id", "delivery_id", "event_kind", "bunshin_id", "run_id", "invocation_id", "workflow_id", "bunshin_profile", "created_at"):
-        payload.setdefault(key, item.get(key) or "")
-    # Delivery authority belongs to the outer Manager event, not role text.
-    payload["event_kind"] = item.get("event_kind") or ""
-    if item.get("task_id"):
-        payload["task_id"] = item["task_id"]
-    route = payload.get("route")
-    if route:
-        payload["route"] = route
-    return payload
 
 
 def _route(value) -> ControlRoute | None:

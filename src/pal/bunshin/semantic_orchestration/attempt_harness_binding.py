@@ -11,7 +11,7 @@ from pal.bunshin.semantic_orchestration.role_environment import (
     _refresh_verified_workspace_inputs,
 )
 from pal.bunshin.sandbox import _workspace_path_from_pack
-from pal.bunshin.harnesses import PAL_HARNESS_ID, pal_harness_spec
+from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID, PAL_HARNESS_ID, native_role_harness_spec
 from pal.bunshin.contracts import SubmissionInvariantError
 from pal.bunshin.semantic_orchestration.attempt_models import AssignmentReuse, BoundRoleHarness, PreparedRoleSession, PreparedRoleWorkspace, RoleAttemptRequest
 
@@ -35,14 +35,14 @@ class HarnessBinding:
         role_session = stage_role_session.role_session
         input_fingerprint = _assignment_input_fingerprint(assignment)
         harness_spec = harness_generation.select(role)
-        if harness_spec != pal_harness_spec():
-            raise ValueError("Bunshin role execution requires the built-in Pal harness")
+        if harness_spec != native_role_harness_spec():
+            raise ValueError("Bunshin role execution requires the built-in native Pal harness")
         # A historical Pal session keeps the generation used to encrypt its
         # checkpoint even when the installed Python or worker module moved.
         session_harness_id = str(
             role_session.get("preferred_harness_id") or ""
         ).strip()
-        if (session_harness_id not in {"", PAL_HARNESS_ID}
+        if (session_harness_id not in {"", PAL_HARNESS_ID, NATIVE_ROLE_HARNESS_ID}
                 and assignment["state"] not in {RoleAssignmentState.RESULT_RECORDED.value, RoleAssignmentState.SETTLED.value}):
             raise SubmissionInvariantError("historical external harness session requires reconciliation before Pal can run")
         session_harness_generation = str(
@@ -93,5 +93,5 @@ class HarnessBinding:
         return BoundRoleHarness(
             durable_prompt_reused=durable_prompt_reused, effective_harness_generation=effective_harness_generation,
             harness_spec=harness_spec, input_fingerprint=input_fingerprint, pack=pack,
-            pal_checkpoint_capable=True,
+            pal_checkpoint_capable=False,
         )

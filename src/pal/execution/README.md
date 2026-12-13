@@ -1,5 +1,9 @@
 # execution
 
+> Historical pilot flag names in this document refer to explicit differential
+> test inputs. Default Native startup rejects ambient pilot overrides;
+> they are not runtime configuration switches.
+
 Owns:
 - capability forest
 - immutable, generation-scoped tool registry
@@ -39,6 +43,20 @@ remove it. L3 providers are owned and selected by Memory rather than registered
 again as Execution infrastructure.
 
 Notes:
+- File registry, logical state, and read/write adapters share passive
+  wire values, status codes, range bounds, fingerprints and result
+  presentation in `file_tool_contracts.py`. This includes registry wire
+  values, retained-result presentation, read/write input preparation
+  with the existing caller-supplied resolver, and line-offset helpers.
+  These definitions do not acquire an owner or perform file I/O on their
+  own; original import names remain aliases. Transport, authorization,
+  execution and effect interpretation remain at their existing owners.
+- Portable and native file-text adapters share the passive input validation,
+  detached plan DTO/decoder, batch failure and receipt presentation in
+  `file_edit_contracts.py`. The async presentation adapter consumes these
+  same contracts directly, not a high-level FileRead/Write/EditTool or
+  registry implementation. The contracts do not read files or admit
+  access; legacy import names remain aliases for compatibility.
 - The native wheel selects the highest declared execution-owner prefix and
   supported snapshot owners at composition. Explicit native pilot variables
   select the differential matrix instead, including intentional zeroes.
@@ -112,6 +130,27 @@ Notes:
   the existing FF owner lane. Logical snapshot bundle restore keeps the
   selected backend and publishes one exact detached candidate; no Python
   logical state map or lock survives on that path.
+- the standalone file-core exporter includes the same native logical reducer,
+  Lease owner cell, Portal declarations/converters/method bodies and Jacquard
+  models used by the resident, together with the portable Python adapter.
+  A standalone Worker supplies its own FF lane; it does not redefine grant
+  policy. `FileRegistry` can select `NativeFileRegistry`: revision CAS,
+  staged proofs, immutable result identities, irreversible retirement,
+  visibility and one-use running tickets then live in Lease cells on the
+  same FF lane. A sync cannot replace the grant store during an admitted
+  file handler. Failed candidates are retired before refusal and publication
+  replaces the whole checked candidate. The adapter has no authority map.
+  The native registry's complete synchronous call is protected by the shared
+  FF lifecycle gate through Portal. Its FF via/awaitable grant never waits
+  on the owner; the ABI caller alone waits. A native caller pin lasts through
+  the actual callback and its exact release, with a separate reserved release
+  slot and prebuilt FF task. Modern `FileRegistry` creates no Python lock.
+  The Python reference remains available; an explicit logical backend factory
+  also supports the earlier grant-only seam. Synchronous file algorithms,
+  their thread-pool adapter and OS/CAS stripes are still compatibility
+  responsibilities. The added allocation/indeterminate/unavailable
+  codes preserve existing numeric statuses and let a lane quarantine an
+  accepted STL failure without reporting empty successful authority.
 - `PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT=1` also selects native snapshot
   ownership on that lane. Typed file identities and owner categories,
   pending delivery, atomic successor transfer, restore pins and exact
@@ -215,7 +254,13 @@ Notes:
   other side is rolled back and its uncommitted snapshot is retired
 - Execution exposes one runtime-state port for logical input clocks, output
   references, file-read snapshots, and grants. Core alone coordinates whole-runtime
-  snapshot/restore/reset
+  snapshot/restore/reset. Native result-reference recovery validates the
+  complete detached batch on the existing snapshot Ledger via the versioned
+  restore contract. Installation repeats the storage-root and final-entry
+  path guards before changing any ledger state. A successful preflight does
+  not grant file access, and missing but correctly scoped references remain
+  legal recovery records. The Python port only converts detached values;
+  no per-reference filesystem validation runs in that native cold path
 - instance-level actions are hydrated at runtime and compiled into exact bound
   actions
 
@@ -249,3 +294,21 @@ success evidence with its corresponding retained records; no L1 query scan is
 needed. Failure facts retain the explicitly authored public cause and typed
 numeric process return code independently of ordinary successful-output
 budget; private structured diagnostics never become public by inference.
+
+### Native tool receipts
+
+Physical language ABI 26 adds an optional invocation receipt after the
+context tuple in the Portal reply. Rebuild the executable and the language
+image together. The receipt is (kind, effect, retry). Complete results carry
+no retry. Rejections require not_started. Failures carry their actual effect
+and retry directive. Older unannotated plugin results have no receipt.
+The converter never infers effect from text or arbitrary provider JSON.
+The native execution result retains the receipt outside rendered output
+and copies its effect to the existing ToolResult IR field for persistence.
+
+Physical language ABI 27 adds an explicit registry inspection route to
+the tool manifest. Only the regular execution provider registers it.
+The owner validates the indirect binding and snapshots counts after the
+native and provider surfaces merge. Discovery and snapshot builtins count
+once in the direct surface. The role capability allowlist stays unchanged.
+Rebuild and install the executable and language image together.

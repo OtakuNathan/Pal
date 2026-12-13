@@ -1,0 +1,21 @@
+[
+  {
+    "alias": "show_emotion",
+    "canonical": "op_emotion_show",
+    "description": "Purpose: Broadcast one emotion to every enabled mounted renderer; each unsupported renderer skips it unchanged.\nUse when: A visual reaction fits the conversation. Choose from the union of renderer-supported emotions. Inspect accepted, skipped and failures; acceptance does not prove pixels rendered. Runtime owns duration and activity-state restoration.\nDo not use when: Repetitive or unrelated reactions, or proof of internal feelings. Routine thinking/working is automatic. Error is for an actual failure; shock expresses surprise.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nValid example: {\"emotion\": \"happy\"}",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "emotion": {
+          "description": "Emotion to broadcast. Each renderer handles its own aliases and animation timing.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "emotion"
+      ],
+      "type": "object"
+    }
+  }
+]

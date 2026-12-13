@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from pal.control.contracts import ControlAction, ControlEvent, InteractionResult
-from pal.control.routing import route_from_channel_envelope
+from pal.control.routing import ControlScopeResolver, derive_control_scope_key, route_from_channel_envelope
 from pal.control.service import ControlPlane
 from pal.core.events import EventHandler
 from pal.foundation import EventEnvelope
@@ -15,6 +15,7 @@ from pal.llm.ir import LLMMessageIR
 @dataclass(frozen=True)
 class ControlEventHandler(EventHandler):
     control_plane: ControlPlane
+    scope_resolver: ControlScopeResolver = derive_control_scope_key
 
     def can_handle(self, event_kind: str) -> bool:
         return event_kind in {
@@ -28,7 +29,7 @@ class ControlEventHandler(EventHandler):
         route = None
         slash_input = None
         if isinstance(payload_source, ChannelEnvelope):
-            route = route_from_channel_envelope(payload_source)
+            route = route_from_channel_envelope(payload_source, scope_resolver=self.scope_resolver)
             slash_input = payload_source.slash_input
             payload_source = payload_source.event.payload
         if event.event_kind == EventKind.INTERACTION_RESULT:

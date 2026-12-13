@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Iterable
+from typing import Any, Iterable
 
 from peewee import DoesNotExist
 
@@ -29,9 +29,10 @@ def _tuple(value: object) -> tuple[str, ...]:
 
 @dataclass
 class SkillRepository:
-    def upsert_skill(self, descriptor: SkillDescriptor) -> SkillDescriptor:
+    model: type[SkillModel] = field(default=SkillModel, kw_only=True, repr=False)
+
+    def _project_row(self, descriptor: SkillDescriptor, existing: SkillModel | SkillDescriptor | None) -> dict[str, Any]:
         now = utc_now()
-        existing = SkillModel.get_or_none(SkillModel.skill_id == descriptor.skill_id)
         created_at = descriptor.created_at or (existing.created_at if existing is not None else now)
         updated_at = descriptor.updated_at or now
         metadata = dict(descriptor.metadata or {})
@@ -48,7 +49,7 @@ class SkillRepository:
             }
         )
         enabled = bool(descriptor.enabled) and descriptor.status not in {SKILL_STATUS_DISABLED, SKILL_STATUS_DEPRECATED}
-        SkillModel.insert(
+        return dict(
             skill_id=descriptor.skill_id,
             module_id=descriptor.module_id,
             title=descriptor.title,
@@ -61,32 +62,40 @@ class SkillRepository:
             enabled=enabled,
             created_at=created_at,
             updated_at=updated_at,
-        ).on_conflict_replace().execute()
+        )
+
+    def preview_skill(self, descriptor: SkillDescriptor, existing: SkillDescriptor | None) -> SkillDescriptor:
+        return _skill_from_model(self.model(**self._project_row(descriptor, existing)))
+
+    def upsert_skill(self, descriptor: SkillDescriptor) -> SkillDescriptor:
+        existing = self.model.get_or_none(self.model.skill_id == descriptor.skill_id)
+        row = self._project_row(descriptor, existing)
+        self.model.insert(**row).on_conflict_replace().execute()
         return self.get_skill(descriptor.skill_id) or descriptor
 
     def get_skill(self, skill_id: str) -> SkillDescriptor | None:
         try:
-            return _skill_from_model(SkillModel.get_by_id(skill_id))
+            return _skill_from_model(self.model.get_by_id(skill_id))
         except DoesNotExist:
             return None
 
     def list_skills(self, *, enabled_only: bool = False, active_only: bool = False) -> tuple[SkillDescriptor, ...]:
-        query = SkillModel.select()
+        query = self.model.select()
         if enabled_only or active_only:
-            query = query.where(SkillModel.enabled == True)  # noqa: E712
-        query = query.order_by(SkillModel.skill_id)
+            query = query.where(self.model.enabled == True)  # noqa: E712
+        query = query.order_by(self.model.skill_id)
         skills = tuple(_skill_from_model(row) for row in query)
         if active_only:
             skills = tuple(skill for skill in skills if skill.active)
         return skills
 
     def clear_declared_skills(self) -> None:
-        SkillModel.delete().where(SkillModel.source_kind == SKILL_SOURCE_DECLARED).execute()
+        self.model.delete().where(self.model.source_kind == SKILL_SOURCE_DECLARED).execute()
 
     def delete_declared_skills_for_module(self, module_id: str) -> int:
         return (
-            SkillModel.delete()
-            .where((SkillModel.module_id == module_id) & (SkillModel.source_kind == SKILL_SOURCE_DECLARED))
+            self.model.delete()
+            .where((self.model.module_id == module_id) & (self.model.source_kind == SKILL_SOURCE_DECLARED))
             .execute()
         )
 

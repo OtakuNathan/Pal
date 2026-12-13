@@ -30,7 +30,7 @@ struct ExitStatus {
 // death signal; abrupt supervisor death on other POSIX hosts is not covered.
 class ChildProcess {
   public:
-    static std::optional<ChildProcess> spawn(LaunchSpec const&, std::string& diagnostic);
+    static std::optional<ChildProcess> spawn(LaunchSpec, std::string& diagnostic);
 
     ChildProcess(ChildProcess&& other) noexcept;
     ChildProcess& operator=(ChildProcess&& other) noexcept;

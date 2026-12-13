@@ -1,6 +1,6 @@
 """Execution visibility must be turn-local and must not survive restoration."""
 from tests.core_factory import build_core
-from pal.core.capabilities import register_with_core as register_core
+from tests.legacy_host.capabilities import register_with_core as register_core
 from pal.core.turns import TurnContinuation
 from pal.execution import register_with_core as register_execution
 from pal.memory import MemoryService, register_with_core as register_memory

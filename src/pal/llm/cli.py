@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 
 from pal.cli_paths import default_runtime_root, RUNTIME_ROOT_HELP, RUNTIME_ROOT_HINT
+from pal.cli_arguments import configure_native_configuration_arguments
 from typing import Any, Iterator
 
 from pal.foundation import PalV2Database
@@ -80,15 +81,18 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
         "  pal llm list\n"
         "  pal llm add --provider deepseek --model-id deepseek-v4-pro --store-api-key --set-active\n"
         "  pal llm add --provider openai --model-id gpt-6-astra --api-key-env OPENAI_API_KEY --no-enabled\n"
-        "  pal llm delete deepseek-deepseek-v4-pro"
+        "  pal llm delete deepseek-deepseek-v4-pro\n"
+        "Native standalone configuration:\n"
+        "  pal llm add --declaration endpoint.json\n"
+        "  pal llm check-replacement --declaration endpoint.json\n"
+        "  pal llm replace --declaration endpoint.json\n"
+        "  pal llm update endpoint-id --display-name 'Display name'"
     )
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     commands = parser.add_subparsers(dest="llm_command", required=True)
 
     list_parser = commands.add_parser("list", help="List configured LLM endpoints")
-    _add_runtime_root(list_parser)
-    list_parser.add_argument("--all", action="store_true", help="Include disabled endpoints")
-    list_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    configure_native_configuration_arguments(list_parser, ("llm", "list"))
 
     add_parser = commands.add_parser("add", help="Add an LLM endpoint")
     _add_runtime_root(add_parser)
@@ -170,8 +174,7 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
             "selection is removed, but shared credential material is preserved."
         ),
     )
-    _add_runtime_root(delete_parser)
-    delete_parser.add_argument("endpoint_id", help="Exact endpoint identifier to delete")
+    configure_native_configuration_arguments(delete_parser, ("llm", "delete"))
 
 
 def run_llm_cli(args: argparse.Namespace) -> int:

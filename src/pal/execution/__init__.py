@@ -1,24 +1,30 @@
-from pal.execution.contracts import (
-    CapabilityCall,
-    CapabilityDescriptor,
-    CapabilityResult,
-    ExecutionRuntimePort,
-    Plugin,
-    ToolCallBudget,
-)
-from pal.execution.tool_facade import (
-    CompleteResult,
-    EffectOutcome,
-    EffectReceipt,
-    FailedResult,
-    NextToolHint,
-    RejectedResult,
-    ToolExecutionSemantics,
-    ToolGuidance,
-    ToolHandlerResult,
-    ToolInvocationResult,
-    ToolRejectedError,
-)
+"""Public execution exports. Leaf adapters can load without the schema compiler."""
+from typing import TYPE_CHECKING
+
+from pal.shared.tool_outcomes import EffectOutcome
+
+if TYPE_CHECKING:
+    from pal.execution.contracts import (
+        CapabilityCall,
+        CapabilityDescriptor,
+        CapabilityResult,
+        ExecutionRuntimePort,
+        Plugin,
+        ToolCallBudget,
+    )
+    from pal.execution.tool_facade import (
+        CompleteResult,
+        EffectReceipt,
+        FailedResult,
+        NextToolHint,
+        RejectedResult,
+        ToolExecutionSemantics,
+        ToolGuidance,
+        ToolHandlerResult,
+        ToolInvocationResult,
+        ToolRejectedError,
+    )
+
 __all__ = [
     "ApprovalExecutionDecorator",
     "CapabilityCall",
@@ -60,6 +66,50 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name in {
+        "CapabilityCall",
+        "CapabilityDescriptor",
+        "CapabilityResult",
+        "ExecutionRuntimePort",
+        "Plugin",
+        "ToolCallBudget",
+    }:
+        from pal.execution import contracts
+
+        return {
+            "CapabilityCall": contracts.CapabilityCall,
+            "CapabilityDescriptor": contracts.CapabilityDescriptor,
+            "CapabilityResult": contracts.CapabilityResult,
+            "ExecutionRuntimePort": contracts.ExecutionRuntimePort,
+            "Plugin": contracts.Plugin,
+            "ToolCallBudget": contracts.ToolCallBudget,
+        }[name]
+    if name in {
+        "CompleteResult",
+        "EffectReceipt",
+        "FailedResult",
+        "NextToolHint",
+        "RejectedResult",
+        "ToolExecutionSemantics",
+        "ToolGuidance",
+        "ToolHandlerResult",
+        "ToolInvocationResult",
+        "ToolRejectedError",
+    }:
+        from pal.execution import tool_facade
+
+        return {
+            "CompleteResult": tool_facade.CompleteResult,
+            "EffectReceipt": tool_facade.EffectReceipt,
+            "FailedResult": tool_facade.FailedResult,
+            "NextToolHint": tool_facade.NextToolHint,
+            "RejectedResult": tool_facade.RejectedResult,
+            "ToolExecutionSemantics": tool_facade.ToolExecutionSemantics,
+            "ToolGuidance": tool_facade.ToolGuidance,
+            "ToolHandlerResult": tool_facade.ToolHandlerResult,
+            "ToolInvocationResult": tool_facade.ToolInvocationResult,
+            "ToolRejectedError": tool_facade.ToolRejectedError,
+        }[name]
     if name == "ToolRegistryGeneration":
         from pal.execution.tool_registry import ToolRegistryGeneration
 

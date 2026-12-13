@@ -51,47 +51,62 @@ JsonValue items(JsonArray values) {
     return JsonValue{std::move(values)};
 }
 
-// No arbitrary field exclusions: object key order is not JSON semantics,
-// arrays remain ordered, and types and values must agree. Return first path.
-std::string difference(JsonValue const& a, JsonValue const& b, std::string const& path) {
-    if (a.content.index() != b.content.index())
-        return path + " (type)";
-    if (auto left = std::get_if<JsonArray>(&a.content)) {
-        auto const& right = std::get<JsonArray>(b.content);
-        if (left->size() != right.size())
-            return path + " (length)";
-        for (std::size_t i = 0; i < left->size(); ++i) {
-            auto result = difference((*left)[i], right[i], path + "[" + std::to_string(i) + "]");
-            if (!result.empty())
-                return result;
+// Visit all paired records, including fields after a known prompt mismatch.
+// Bound retained paths independently of the number of requests or turns.
+struct LaneDifferences {
+    struct Sample {
+        std::string path;
+        std::size_t first, hits;
+    };
+    std::vector<Sample> samples;
+    bool truncated = false;
+    void note(std::size_t ordinal, std::string path) {
+        for (auto& sample : samples)
+            if (sample.path == path) {
+                ++sample.hits;
+                return;
+            }
+        if (samples.size() == kMaxDifferences) {
+            truncated = true;
+            return;
         }
-        return {};
+        samples.push_back({std::move(path), ordinal, 1});
     }
-    if (auto left = std::get_if<JsonObject>(&a.content)) {
-        auto const& right = std::get<JsonObject>(b.content);
-        if (left->size() != right.size())
-            return path + " (object fields)";
-        for (auto const& [key, value] : *left) {
-            auto r = find(right, key);
-            if (!r)
-                return path + "." + key + " (missing)";
-            auto result = difference(value, *r, path + "." + key);
-            if (!result.empty())
-                return result;
+    void compare(JsonValue const& a, JsonValue const& b, std::size_t ordinal,
+                 std::string path = {}) {
+        if (a.content.index() != b.content.index())
+            return note(ordinal, path + " (type)");
+        if (auto left = std::get_if<JsonArray>(&a.content)) {
+            auto const& right = std::get<JsonArray>(b.content);
+            if (left->size() != right.size())
+                note(ordinal, path + " (length)");
+            for (std::size_t i = 0; i < std::min(left->size(), right.size()); ++i)
+                compare((*left)[i], right[i], ordinal, path + "[" + std::to_string(i) + "]");
+            return;
         }
-        return {};
+        if (auto left = std::get_if<JsonObject>(&a.content)) {
+            auto const& right = std::get<JsonObject>(b.content);
+            if (left->size() != right.size())
+                note(ordinal, path + " (object fields)");
+            for (auto const& [key, value] : *left) {
+                auto r = find(right, key);
+                if (!r)
+                    note(ordinal, path + "." + key + " (missing)");
+                else
+                    compare(value, *r, ordinal, path + "." + key);
+            }
+            return;
+        }
+        std::visit(
+            [&](auto const& value) {
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (!std::is_same_v<T, JsonArray> && !std::is_same_v<T, JsonObject>)
+                    if (value != std::get<T>(b.content))
+                        note(ordinal, path + " (value)");
+            },
+            a.content);
     }
-    bool equal = std::visit(
-        [&](auto const& value) {
-            using T = std::decay_t<decltype(value)>;
-            if constexpr (std::is_same_v<T, JsonArray> || std::is_same_v<T, JsonObject>)
-                return false;
-            else
-                return value == std::get<T>(b.content);
-        },
-        a.content);
-    return equal ? std::string{} : path + " (value)";
-}
+};
 
 // The separately launched private experiments have distinct archive directories.
 // Only the known generated memory-guide path is substituted, not arbitrary paths,
@@ -304,6 +319,8 @@ ObservableComparison compare_observables(EvidenceReader& native, EvidenceReader&
         result.matched = false;
         if (result.differences.size() < kMaxDifferences)
             result.differences.push_back(std::move(msg));
+        else
+            result.truncated = true;
     };
     // The evidence reader is already incarnation/lane ordered. Consume just
     // one projected record at a time; a long fixture does not accumulate prompts.
@@ -312,18 +329,11 @@ ObservableComparison compare_observables(EvidenceReader& native, EvidenceReader&
         std::string label =
             "incarnation " + std::to_string(key.first) + " " + std::string(lane_name(key.second));
         std::size_t lcount = 0, rcount = 0;
-        bool reported = false;
+        LaneDifferences differences;
         while (left && right && left->key == key && right->key == key) {
             ++lcount;
             ++rcount;
-            if (!reported) {
-                auto d =
-                    difference(left->value, right->value, label + " #" + std::to_string(lcount));
-                if (!d.empty()) {
-                    note(std::move(d));
-                    reported = true;
-                }
-            }
+            differences.compare(left->value, right->value, lcount);
             left = next_observation(native, EvidenceOrigin::native, native_archive);
             right = next_observation(reference, EvidenceOrigin::reference, reference_archive);
         }
@@ -335,6 +345,13 @@ ObservableComparison compare_observables(EvidenceReader& native, EvidenceReader&
             ++rcount;
             right = next_observation(reference, EvidenceOrigin::reference, reference_archive);
         }
+        for (auto& sample : differences.samples) {
+            if (sample.hits > 1)
+                sample.path += " x" + std::to_string(sample.hits);
+            note(label + " #" + std::to_string(sample.first) + sample.path);
+        }
+        if (differences.truncated)
+            result.truncated = true;
         if (lcount != rcount)
             note(label + " count: native " + std::to_string(lcount) + ", reference " +
                  std::to_string(rcount));

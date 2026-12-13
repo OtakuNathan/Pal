@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 
 import pytest
 from websockets.sync.server import serve
 from websockets.exceptions import ConnectionClosed
 
-from pal.bootstrap import compose_runtime
+from tests.legacy_host.service import compose_runtime
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
-from pal.runtime_app import PalRuntimeApp
+from tests.legacy_runtime_app import PalRuntimeApp
 from pal.shared import EndpointConfig, EventKind
 from pal.wizard import WizardService
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -59,8 +60,14 @@ def test_native_ws_through_runtime(native_module, tmp_path, monkeypatch):
                         input_modalities_blob=["text"], output_modalities_blob=["text"],
                         priority=0, enabled=True, capabilities_blob={})
             RuntimeSettingRepository().set_active_llm_endpoint_id("test-local")
+            from tests.legacy_host.native_startup import NativeStartupSelection
+            from tests.legacy_host.native_profile import select_native_profile
+            root = provisioned.registration.runtime.runtime_root
+            profile = select_native_profile(native_module, root, os.environ)
+            assert profile.mode == "pilot"
+            startup = NativeStartupSelection.bind(root, native_module, profile)
             handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
-                                     database=provisioned.database, native_core=True)
+                                     database=provisioned.database, native_core=True, _native_startup=startup)
             from pal.foundation.native_websocket import NativeWebSocketTransport
             from pal.llm.websocket_transport import ResponsesWebSocketTransport
             invoker = handle.llm_runtime.endpoint_invoker

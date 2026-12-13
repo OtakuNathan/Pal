@@ -1,14 +1,9 @@
 """Verifier-owned composition check for the delivered ``pal-native-demo`` target.
 
-The module's only consumer surface is the standalone executable, whose CLI
-(``demo/main.cpp``) calls ``run_demo`` and ``run_incarnation``. This module owns the
-CMake composition (``experiments/native_core/CMakeLists.txt``), so every translation
-unit of its implementation must be composed into the executable or into the
-``pal_native_demo_core`` library. A translation unit that is composed into neither
-cannot be linked: the CLI's own entrypoint would be missing from the delivered binary.
-
-The checks derive the target source lists from the real ``CMakeLists.txt`` (glob,
-filter and explicit sources), so a composition that drops a module TU fails here.
+The standalone demo has explicit sources separate from the resident,
+transport, provider modules and test drivers. Verify the CLI and library
+do not overlap, that the demo owns its complete implementation and
+that the other native sources have a build declaration.
 """
 
 from __future__ import annotations
@@ -34,36 +29,11 @@ def _build_dir() -> Path:
     return path
 
 
-def _variable_substitutions(text: str) -> dict[str, str]:
-    match = re.search(
-        r"file\(GLOB_RECURSE\s+(?P<var>\w+)(?:\s+CONFIGURE_DEPENDS)?\s+(?P<root>[^\s)]+)/\*\.cpp",
-        text,
-    )
-    assert match, "the experiment CMakeLists no longer declares a recursive source glob"
-    root = Path(match.group("root").replace("${CMAKE_CURRENT_SOURCE_DIR}", str(PROJECT_DIR)))
-    sources = {str(path) for path in root.rglob("*.cpp")}
-    filtered = re.search(
-        rf"list\(FILTER\s+{re.escape(match.group('var'))}\s+(EXCLUDE|INCLUDE)\s+REGEX\s+\"([^\"]+)\"",
-        text,
-    )
-    if filtered:
-        # The filter is a CMake quoted argument: a doubled backslash in the source is one
-        # literal backslash in the regex CMake uses.
-        pattern = re.compile(filtered.group(2).replace("\\\\", "\\"))
-        if filtered.group(1) == "EXCLUDE":
-            sources = {path for path in sources if not pattern.search(path)}
-        else:
-            sources = {path for path in sources if pattern.search(path)}
-    return {f"${{{match.group('var')}}}": "\n".join(sorted(sources))}
-
-
 def _target_sources(target: str) -> set[Path]:
     text = CMAKE_LISTS.read_text(encoding="utf-8")
     match = re.search(rf"add_(?:executable|library)\(\s*{re.escape(target)}\s+(.*?)\)", text, re.S)
     assert match, f"the CMake project no longer declares the target {target}"
     body = match.group(1)
-    for variable, expansion in _variable_substitutions(text).items():
-        body = body.replace(variable, " " + expansion)
     sources: set[Path] = set()
     for token in body.split():
         if token.endswith(".cpp"):
@@ -89,15 +59,27 @@ def test_no_translation_unit_is_compiled_into_both_targets() -> None:
 
 def test_every_module_translation_unit_is_composed_into_a_target() -> None:
     composed = _composed_sources()
-    orphaned = sorted(
-        path.relative_to(PROJECT_DIR).as_posix()
-        for path in (path.resolve() for path in PROJECT_DIR.rglob("*.cpp"))
-        if path not in composed
-    )
-    assert not orphaned, (
-        "these module translation units are compiled into no target, so the executable "
-        f"cannot link its own entrypoint: {orphaned}"
-    )
+    demo_dirs = {"demo", "corpus", "edge", "evidence", "reference"}
+    expected = {path.resolve() for folder in demo_dirs for path in (PROJECT_DIR / folder).rglob("*.cpp")}
+    assert composed == expected
+
+
+def test_every_native_translation_unit_has_a_build_declaration() -> None:
+    text = re.sub(r"#.*", "", CMAKE_LISTS.read_text(encoding="utf-8"))
+    ir = re.search(r"set\(PAL_NATIVE_IR_SOURCES\s+([^)]+)\)", text)
+    assert ir
+    sources = set()
+    for body in re.findall(r"(?:add_library|add_executable|target_sources|python3_add_library)\(([^)]+)\)", text, re.I):
+        for token in body.replace("${PAL_NATIVE_IR_SOURCES}", ir[1]).split():
+            if token.endswith(".cpp"):
+                sources.add((PROJECT_DIR / token).resolve())
+    shapes = (PROJECT_DIR / "cmake/NativeShapes.cmake").read_text(encoding="utf-8")
+    loop = re.search(r"foreach\(shape IN ITEMS ([^)]+)\)\s+add_library\(pal_model_\$\{shape\} MODULE "
+                     r"\$\{native_root\}/model/shapes/\$\{shape\}\.cpp\)", shapes)
+    assert loop
+    sources.update(PROJECT_DIR / "model/shapes" / f"{name}.cpp" for name in loop[1].split())
+    orphaned = sorted(str(p.relative_to(PROJECT_DIR)) for p in PROJECT_DIR.rglob("*.cpp") if p.resolve() not in sources)
+    assert not orphaned, f"Native implementation files with no target declaration: {orphaned}"
 
 
 def test_the_cli_link_dependencies_are_defined_in_composed_sources() -> None:

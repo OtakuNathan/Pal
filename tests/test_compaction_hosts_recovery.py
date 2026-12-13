@@ -18,7 +18,7 @@ from tests.core_factory import build_core
 from tests.llm_fakes import NonStreamingLLM
 
 from tests.turn_fakes import continuation as make_continuation
-from pal.core.turn_state import AgentTurnRuntimeState
+from tests.legacy_host.turn_state import AgentTurnRuntimeState
 
 import asyncio
 import json
@@ -26,10 +26,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from pal.core.compaction_coordinator import CompactionGate
-from pal.core.contracts import CoreRuntimeState
+from tests.legacy_host.compaction_coordinator import CompactionGate
+from tests.legacy_host.resident_state import CoreRuntimeState
 from pal.llm.resident_compaction import PalCompactionPolicy
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.core.turns import MemoryCompactEffect
 from tests.test_compaction_fixtures import _service_with_active
 

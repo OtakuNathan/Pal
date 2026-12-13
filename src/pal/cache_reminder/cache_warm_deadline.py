@@ -14,7 +14,7 @@ from pal.control.contracts import ControlRoute
 
 
 from pal.cache_reminder.settings import (
-    CacheWarmDeadlineSettings, read_cache_reminder_settings, configure_cache_reminder_settings,
+    CacheWarmDeadlineSettings, read_cache_reminder_settings, configure_cache_reminder_settings_change,
 )
 
 
@@ -80,9 +80,9 @@ class CacheWarmDeadlineManager:
         repository = self.settings_provider()
         if repository is None:
             raise RuntimeError("runtime settings repository is unavailable")
-        previous = self.settings()
-        resolved = configure_cache_reminder_settings(repository, enabled=enabled, mode=mode,
+        change = configure_cache_reminder_settings_change(repository, enabled=enabled, mode=mode,
             lead_seconds=lead_seconds, min_prefix_tokens=min_prefix_tokens)
+        previous, resolved = change.previous, change.current
         if not resolved.enabled:
             notice = self._active_notice
             self.cancel()
@@ -101,7 +101,7 @@ class CacheWarmDeadlineManager:
             self._ignored_epoch = ""
             if self._last_route is not None:
                 self.schedule_after_turn_commit(route=self._last_route, turn_id=self._last_turn_id)
-        return self.inspect()
+        return self._inspect(resolved)
 
     def _keepalive_for(self, epoch: str, turn_id: str) -> dict[str, Any]:
         if self.settings().mode != "keep-alive" or self.keepalive_step is None:
@@ -283,7 +283,9 @@ class CacheWarmDeadlineManager:
         return True
 
     def inspect(self) -> dict[str, Any]:
-        settings = self.settings()
+        return self._inspect(self.settings())
+
+    def _inspect(self, settings: CacheWarmDeadlineSettings) -> dict[str, Any]:
         snapshot = dict(self.cache_snapshot() or {})
         deadline = self._scheduled_deadline_at
         remaining = None

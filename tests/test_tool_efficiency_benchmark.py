@@ -4,11 +4,12 @@ from tests.llm_fakes import NonStreamingLLM
 import asyncio
 from pathlib import Path
 
-from pal.core.runtime import PalCore
-from pal.eval_tools import EvalCase, _run_case
+from tests.legacy_host.runtime import PalCore
+from pal.eval_tools import EvalCase
+from scripts.legacy_tools_eval import _run_case
 from pal.llm.contracts import generation_result_from_values
 from pal.shared.tool_protocol import new_tool_call
-from pal.tool_efficiency_benchmark import FixtureExecution, MANIFEST, summarize
+from scripts.tool_efficiency_benchmark import FixtureExecution, MANIFEST, summarize
 from pal.eval_tools import load_tools_benchmark
 from types import SimpleNamespace
 

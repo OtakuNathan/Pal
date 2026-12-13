@@ -149,7 +149,7 @@ class SemanticDraftCore {
     explicit SemanticDraftCore(std::string message_id) {
         response.message.role = ir::Role::assistant;
         response.message.message_id = std::move(message_id);
-        response.message.metadata["committed_items"] = ir::Json::array();
+        response.message.owner.committed_items = ir::ProviderItemReceipts{};
     }
     std::string message_id() const {
         return response.message.message_id;
@@ -158,7 +158,10 @@ class SemanticDraftCore {
         return response.provider_generation_id;
     }
     void remember_provider_metadata(std::string name, ir::Json value) {
-        response.message.metadata["provider_response_metadata"][std::move(name)] = std::move(value);
+        auto& diagnostics = response.message.owner.provider_diagnostics;
+        if (!diagnostics)
+            diagnostics.emplace(ir::Json::object());
+        (*diagnostics)[std::move(name)] = std::move(value);
     }
     bool has_parts() const noexcept {
         return !response.message.parts.empty();
@@ -225,21 +228,31 @@ class SemanticDraftCore {
                                         return call && call->call_id == *call_id;
                                     }))
             return semantic_error("unknown tool commitment");
-        auto found = response.message.metadata.find("committed_items");
-        if (found == response.message.metadata.end() || !found->is_array())
+        auto* items =
+            std::get_if<ir::ProviderItemReceipts>(&response.message.owner.committed_items);
+        if (!items)
             return semantic_error("invalid commitment inventory");
-        for (auto const& item : *found) {
-            auto existing = item.find("item_id");
-            if (existing == item.end() || !existing->is_string())
-                return semantic_error("invalid commitment inventory");
-            if (*existing == id)
-                return semantic_error("duplicate item identity");
+        if (std::any_of(items->begin(), items->end(),
+                        [&](auto const& item) { return item.item_id == id; }))
+            return semantic_error("duplicate item identity");
+        ir::AssistantItemKind typed;
+        switch (kind) {
+        case ItemKind::message:
+            typed = ir::AssistantItemKind::message;
+            break;
+        case ItemKind::reasoning:
+            typed = ir::AssistantItemKind::reasoning;
+            break;
+        case ItemKind::tool_call:
+            typed = ir::AssistantItemKind::tool_call;
+            break;
+        case ItemKind::unknown:
+            typed = ir::AssistantItemKind::unknown;
+            break;
+        default:
+            return semantic_error("invalid commitment kind");
         }
-        std::string_view name = kind == ItemKind::message     ? "message"
-                                : kind == ItemKind::reasoning ? "reasoning"
-                                : kind == ItemKind::tool_call ? "tool_call"
-                                                              : "unknown";
-        found->push_back({{"item_id", id}, {"item_kind", name}});
+        items->push_back({id, typed});
         if (!phase_.dispatch<SemanticDraftMachine::Event::Commit>())
             broken();
         return ItemCommitted{std::move(id), kind, std::move(call_id)};

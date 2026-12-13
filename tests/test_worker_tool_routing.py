@@ -1,7 +1,7 @@
 from tests.core_factory import build_core
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.execution.tool_facade import EmptyToolInput, EmptyToolOutput
 from pal.bunshin.scoped_execution import BunshinScopedExecutionRuntime

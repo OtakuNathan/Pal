@@ -45,11 +45,19 @@ class WorkerProcesses:
         if self._invocations_by_run.get(owner.run_id) == owner.invocation_id:
             self._invocations_by_run.pop(owner.run_id)
 
+    def drains_at_attempt_end(self, run_id: str) -> bool:
+        invocation_id = self._invocations_by_run.get(run_id)
+        owner = self._owners.get(invocation_id) if invocation_id is not None else None
+        return owner is not None and owner.drain_at_attempt_end
+
     async def send_control(self, run_id: str, message: Mapping[str, object]) -> bool:
         invocation_id = self._invocations_by_run.get(run_id, '')
         owner = self._owners.get(invocation_id)
         if owner is None:
             return False
+        route = owner.control_route
+        if route is not None:
+            return await route(message)
         payload = (json.dumps(dict(message), ensure_ascii=False) + '\n').encode('utf-8')
         return await owner.write_control(payload)
 

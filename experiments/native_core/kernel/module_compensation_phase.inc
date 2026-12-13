@@ -1,0 +1,17 @@
+// Successful withdrawal must not be repeated when restoration fails.
+BEGIN_MACHINE(ModuleCompensationPhase)
+  STATE(Withdraw)
+  STATE(Restore)
+  STATE(Done)
+  EVENT(WithdrawContinue)
+  EVENT(WithdrawDone)
+  EVENT(RestoreDone)
+  EVENT(DiscardRestoration)
+  INIT(Withdraw)
+  TERMINAL(Done)
+  ON(Withdraw, WithdrawContinue, Restore)
+  ON(Withdraw, WithdrawDone, Done)
+  ON(Restore, RestoreDone, Done)
+  ON(Withdraw, DiscardRestoration, Withdraw)
+  ON(Restore, DiscardRestoration, Withdraw)
+END_MACHINE

@@ -67,7 +67,6 @@ inline ir::Result<Candidate> compile_candidate(ir::RequestRef source, ir::Respon
             next.active_input = std::move(active);
     }
     next.messages = batch;
-    next.metadata.erase("prompt_budget_snapshot");
     auto sealed = ir::NativeValues::seal_request(std::move(next));
     if (auto* error = std::get_if<ir::Error>(&sealed))
         return *error;

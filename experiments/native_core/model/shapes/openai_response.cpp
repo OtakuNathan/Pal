@@ -381,24 +381,22 @@ struct ResponsesConverter {
         return {};
     }
     static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state,
-                                          ir::Json const& marker, bool has_content) {
-        if (!marker.is_object() || !enabled(config, "effort_updates") ||
-            !marker.contains("effort") || !declared(config, marker.at("effort")) ||
+                                          ir::EffortUpdate const& marker, bool has_content) {
+        if (!enabled(config, "effort_updates") || !declared(config, ir::Json(marker.effort)) ||
             !effort_binding(config, marker))
             return unsupported_request("responses effort update policy");
-        if (auto origin = marker.find("route_origin");
-            origin != marker.end() && !origin->is_null() && *origin != "") {
+        if (!marker.route_origin.empty()) {
             auto actual = config.model_options.find("native_origin");
-            if (actual == config.model_options.end() || *actual != *origin)
+            if (actual == config.model_options.end() || *actual != marker.route_origin)
                 return unsupported_request("responses effort update lineage");
         }
-        if (has_content && marker.at("effort") != "off")
-            return update(config, state, marker.at("effort"));
+        if (has_content && marker.effort != "off")
+            return update(config, state, ir::Json(marker.effort));
         return {};
     }
     static std::optional<MarkerPath> continuity_path(ProjectionState const& state,
                                                      ir::MessageView message, std::size_t first) {
-        if (state.first_omitted || !message.metadata.continuity_start() ||
+        if (state.first_omitted || !message.continuity_start() ||
             first < state.input.frozen_items ||
             first - state.input.frozen_items >= state.input.tail.size())
             return {};
@@ -588,8 +586,8 @@ struct ResponsesConverter {
                     else
                         return unsupported_request("responses user content part");
                 }
-                if (auto error = message.metadata.read_field(
-                        "pal_effort_update", ShapeStatus{}, [&](ir::Json const& marker) {
+                if (auto error =
+                        message.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) {
                             return append_user_effort(config, state, marker, !content.empty());
                         }))
                     return error;
@@ -861,9 +859,13 @@ struct ResponsesConverter {
             if (auto error =
                     finalize_projection_generation(config, request, state, body, &evidence))
                 return std::move(*error);
-            if (claim && (!evidence.markers ||
-                          !responses_keepalive::prove_compact(claim->markers, *evidence.markers)))
-                return unsupported_request("Responses compact marked prefix changed");
+            if (claim) {
+                if (!evidence.markers)
+                    return unsupported_request("Responses compact marker proof missing");
+                if (auto error =
+                        responses_keepalive::compact_proof_error(claim->markers, *evidence.markers))
+                    return unsupported_request(std::move(*error));
+            }
             auto lower = prepare_http(config, body, streaming);
             bool offer = attempt.capture && evidence.markers &&
                          responses_keepalive::eligible(*evidence.markers, body);
@@ -1347,7 +1349,8 @@ struct ResponsesConverter {
             return invalid_shape_response("invalid opaque compact output");
         if (present(value, "usage") && !value.at("usage").is_object())
             return invalid_shape_response("invalid compact usage");
-        auto usage = present(value, "usage") ? std::move(value.at("usage")) : ir::Json::object();
+        bool usage_reported = present(value, "usage");
+        auto usage = usage_reported ? std::move(value.at("usage")) : ir::Json::object();
         ir::Json diagnostics = ir::Json::object();
         for (auto key : {"id", "model", "provider", "service_tier"})
             if (auto field = value.find(key); field != value.end() && field->is_string())
@@ -1378,8 +1381,11 @@ struct ResponsesConverter {
                 item.at("id").is_string())
                 reasoning_ids.push_back(item.at("id"));
         diagnostics["output_reasoning_ids"] = std::move(reasoning_ids);
+        ResponsesUsage normalized;
+        if (usage_reported)
+            normalized.observe(lease::access::make_ro(static_cast<ir::Json const&>(usage)), true);
         return CompactionProposal{std::move(value.at("output")), std::move(usage),
-                                  std::move(diagnostics)};
+                                  std::move(diagnostics), normalized.snapshot()};
     }
     static CountResult decode_count(ir::Json value) noexcept {
         return decode_count_value(std::move(value), "input_tokens");

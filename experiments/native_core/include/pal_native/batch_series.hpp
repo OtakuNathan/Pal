@@ -80,6 +80,17 @@ class StableBatchList {
     bool has_series() const noexcept {
         return bool(series_);
     }
+    bool matches_series(BatchSeries expected) const noexcept {
+        return series_ == expected;
+    }
+    // Replace only the exact observed settled component. The fixed leading
+    // pins retain their original ownership and identity.
+    bool replace_series(BatchSeries expected, BatchSeries replacement) noexcept {
+        if (!replacement || !matches_series(std::move(expected)))
+            return false;
+        series_ = std::move(replacement);
+        return true;
+    }
     StableBatchList(std::initializer_list<MessageBatch> leading) : leading_(leading) {}
     StableBatchList(std::vector<MessageBatch> leading, BatchSeries series = {})
         : leading_(std::move(leading)), series_(std::move(series)) {}
@@ -91,6 +102,9 @@ class StableBatchList {
     }
     void prepend(MessageBatch batch) {
         leading_.insert(leading_.begin(), std::move(batch));
+    }
+    void append_leading(MessageBatch batch) {
+        leading_.push_back(std::move(batch));
     }
     bool valid() const noexcept {
         for (auto const& batch : leading_)

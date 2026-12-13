@@ -9,7 +9,7 @@ Run with test dependencies and the coherent native build on PYTHONPATH.
 import argparse
 import asyncio
 import json
-import sqlite3
+from scripts.check_native_catalogue import enabled_declarations
 import tempfile
 import threading
 import traceback
@@ -32,16 +32,11 @@ from tests.test_native_subscription_access_loopback import ClosedFixture, REF, s
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--runtime-root', required=True, type=Path)
 args = parser.parse_args()
-with sqlite3.connect((args.runtime_root.resolve() / 'pal.sqlite3').as_uri() + '?mode=ro', uri=True) as db:
-    db.row_factory = sqlite3.Row
-    columns = 'endpoint_id, provider, model_id, display_name, wire_shape, transport, base_url, auth_kind, context_window, max_output_tokens, thinking_levels_blob, default_thinking_level, supports_tools, supports_streaming, supports_vision, input_modalities_blob, output_modalities_blob, priority, enabled, capabilities_blob, notes'
-    rows = [dict(row) for row in db.execute(f'SELECT {columns} FROM llm_endpoints WHERE enabled=1 ORDER BY provider, model_id')]
+rows = enabled_declarations(args.runtime_root)
 for row in rows:
-    for field in ('capabilities_blob', 'thinking_levels_blob', 'input_modalities_blob', 'output_modalities_blob'):
-        row[field] = json.loads(row[field])
-    for field in ('enabled', 'supports_streaming', 'supports_tools', 'supports_vision'):
-        row[field] = bool(row[field])
-    row['credential_ref'] = f'{REF.service}:{REF.account}' if row['auth_kind'] == 'oauth' else 'PAL_FINAL_MATRIX_FIXTURE_KEY'
+    if row["auth_kind"] == "oauth":
+        row["credential_ref"] = f"{REF.service}:{REF.account}"
+print("Loopback transport only. Verify persisted bindings separately with check_native_catalogue.py.")
 current = None
 seen = []
 

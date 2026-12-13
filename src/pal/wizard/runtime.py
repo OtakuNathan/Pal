@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pal.artifact import ArtifactHotStateModel, ArtifactRecordModel, ArtifactRepresentationModel
 from pal.channel import ChannelEndpointRepository
+from pal.channel.native_data import NativeChannelEndpointRepository, EndpointRecord
 from pal.channel.endpoints import DEFAULT_SOCKET_FILENAME
 from pal.foundation import PalV2Database
 from pal.identity import IdentityRepository
@@ -20,6 +21,7 @@ from pal.skill import SkillModel
 from pal.web_search import WebSearchProviderModel, WebSearchProviderRepository
 from pal.channel.models import ChannelEndpointModel
 from pal.core.runtime_config import RuntimeConfig
+from pal.wizard.resident_tools import ResidentTools, can_select_tools, new_resident_root
 from pal.wizard.contracts import PalRegistration, ProvisionedRuntime, RuntimeLaunchSpec, WizardServicePort
 
 
@@ -59,7 +61,7 @@ def default_channel_endpoints(runtime_root: Path) -> tuple[dict[str, object], ..
     )
 
 
-def ensure_recovery_socket_channel(repository: ChannelEndpointRepository, runtime_root: Path) -> ChannelEndpointModel:
+def ensure_recovery_socket_channel(repository: ChannelEndpointRepository | NativeChannelEndpointRepository, runtime_root: Path) -> ChannelEndpointModel | EndpointRecord:
     payload = dict(default_channel_endpoints(runtime_root)[0])
     existing_binding = repository.find_by_binding(
         channel_kind=str(payload["channel_kind"]),
@@ -130,12 +132,43 @@ DEFAULT_WEB_SEARCH_PROVIDERS = (
     },
 )
 
+DEFAULT_RESIDENT_TOOL_PROVIDERS = (
+    *(f"pal.plugins_builtin.{name}.native_tools" for name in (
+        "artifact", "bunshin", "checklist", "dreaming", "emotion", "lsp", "mcp",
+        "proactive", "skill", "web_fetch", "web_search", "memory",
+    )),
+    "pal.plugins.native_tools",
+)
+
+
 @dataclass
 class WizardService(WizardServicePort):
     registrations: list[PalRegistration] = field(default_factory=list)
 
     def register(self, registration: PalRegistration) -> None:
         self.registrations.append(registration)
+
+    def initialize_new_resident(self, runtime_root: Path, *, tools: ResidentTools | None = None) -> None:
+        """Prepare first-run storage and explicit first-party imports before DB creation."""
+        import json
+        import os
+        from tempfile import TemporaryDirectory
+        from pal.memory.storage import MemoryStorage
+
+        runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not new_resident_root(runtime_root):
+            return
+        if can_select_tools(runtime_root):
+            modules = DEFAULT_RESIDENT_TOOL_PROVIDERS + (tools.modules() if tools else ())
+            with TemporaryDirectory(dir=runtime_root) as stage:
+                staged = Path(stage) / "config"
+                staged.mkdir(mode=0o700)
+                with (staged / "native_tool_providers.json").open("x", encoding="utf-8") as stream:
+                    json.dump({"modules": modules}, stream, indent=2)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                staged.rename(runtime_root / "config")
+        MemoryStorage(runtime_root).create_initial()
 
     def provision_runtime(
         self,
@@ -145,7 +178,7 @@ class WizardService(WizardServicePort):
         db_filename: str,
         pal_entrypoint: str,
     ) -> PalRegistration:
-        runtime_root.mkdir(parents=True, exist_ok=True)
+        runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         (runtime_root / "plugins" / "_builtin").mkdir(parents=True, exist_ok=True)
         (runtime_root / "plugins" / "community").mkdir(parents=True, exist_ok=True)
         registration = PalRegistration(
@@ -181,12 +214,13 @@ class WizardService(WizardServicePort):
         database.initialize(ALL_MODELS)
         return database
 
-    def seed_defaults(self, registration: PalRegistration) -> None:
+    def seed_defaults(self, registration: PalRegistration, *,
+                      channel_repository: ChannelEndpointRepository | NativeChannelEndpointRepository | None = None) -> None:
         # Wizard owns first-run provisioning. Initial persona and endpoint
         # truth are written before Pal composes its in-process runtime.
         _ = registration
         IdentityRepository().ensure_defaults()
-        channel_repository = ChannelEndpointRepository()
+        channel_repository = channel_repository if channel_repository is not None else ChannelEndpointRepository()
         ensure_recovery_socket_channel(channel_repository, registration.runtime.runtime_root)
         LLMEndpointRepository().ensure_defaults(DEFAULT_LLM_ENDPOINTS)
         WebSearchProviderRepository().ensure_defaults(DEFAULT_WEB_SEARCH_PROVIDERS)
@@ -407,8 +441,10 @@ class WizardService(WizardServicePort):
                 "base_url": base_url,
                 "auth_kind": auth_kind,
                 "credential_ref": credential_ref,
-                "context_window": ep.context_window or 8192,
-                "max_output_tokens": ep.max_output_tokens or 4096,
+                # Unspecified limits on existing rows are meaningful. Binding
+                # an image must not install smaller setup defaults.
+                "context_window": 8192 if existing is None and ep.context_window is None else ep.context_window,
+                "max_output_tokens": 4096 if existing is None and ep.max_output_tokens is None else ep.max_output_tokens,
                 "thinking_levels_blob": list(ep.thinking_levels),
                 "default_thinking_level": ep.default_thinking_level,
                 "supports_tools": ep.supports_tools,

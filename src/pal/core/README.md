@@ -1,5 +1,13 @@
 # core
 
+The Python ownership notes below describe the historical in-process runtime.
+The installed resident uses the independent native graph. Its Python composition
+fixtures live under `tests/legacy_host/`. Keep the historical turn executor,
+prompt compiler, compaction tickets, lifecycle and timer implementations,
+and resident state there. `pal.core.contracts` exposes `PendingControlRequest`
+for the control facade. Importing it must not initialize the Python resident
+or its state. See `../bootstrap/README.md`.
+
 Owns:
 - event main loop
 - turn coordination
@@ -47,6 +55,8 @@ Exposes:
 - `EventDispatcher`
 - event and handler registries
 - `PromptFragmentRegistry`
+  Native bootstrap binds its resident-affine contribution identity owner;
+  the Python adapter retains the actual provider callback objects only.
 - `AgentTurnRuntime`
 - `CoreControlRuntime` through the typed `CORE_CONTROL` port
 - `TimerScopePort` and `TimerHandlePort` for owned, cancellable timer events
@@ -94,12 +104,13 @@ Interaction rule:
   through its wake descriptor; `NativeRoundEffects` retains prepared rounds and
   original channel/internal observations, runs the real business effects, and
   returns one terminal for each native attempt. Neither constructs `PalCore`,
-  `MainLoop` or a Python `TurnProgram`. The production `NativeCoreHost` mounts
+  `MainLoop` or a Python `TurnProgram`. The transitional `NativeCoreHost` mounts
   the real `CORE_CONTROL`, existing module registry and business owners. Native
   claims govern idle/configuration/context changes, maintenance, reset and
   temporary turns; `/btw` uses a transient native resident and read-only
   borrowed services. No sidecar implementation is brought into the resident.
-  A native wheel defaults to this host; `--python-core` remains rollback.
+  Public `pal run` now requires the independent native executable. This
+  mixed host remains a comparison fixture.
 - `NativeTimerScheduler` provides the same module-owned timer scope using native
   FF/libuv deadlines and exact one-shot cancellation/stop receipts. It retains
   only owner-local callbacks and module-incarnation guards; the native receipt
@@ -140,7 +151,7 @@ Interaction rule:
 - `MainLoop` drains mailbox-backed sources after async wakeups rather than
   pulling module-private queues on an idle timer
 - resident chat and background completion turns share the
-  synchronous scheduler reducer in `scheduling.py`; ownership lasts through
+  synchronous reducer in `tests/legacy_host/scheduling.py`. Ownership lasts through
   task teardown, including post-commit I/O and cancellation. Resident background
   completion yields to queued user input; scheduled Proactive workflows do not
   acquire this resident slot.
@@ -248,3 +259,113 @@ Memory maintenance admission returns an opaque owner token. Sleep publication an
 release require that exact token. Core checks release inside the admission lock;
 a delayed original close or recovery snapshot cannot release a later admission.
 Core owns this coordination identity; Memory still owns publication and sleep policy.
+
+### Startup configuration ownership
+
+Native composition retains a single immutable C++ configuration owner
+for the resident lifetime. The Python `RuntimeConfig` is a detached
+frozen startup value, not a second mutable authority. The owner preserves
+the TOML load receipt, default policy and field diagnostics. A new
+resident reads a new configuration revision; changing the file does
+not mutate an existing owner's values.
+
+### Native module name roster
+
+Native bootstrap selects `NativeModuleRegistry`, which binds the native
+ordered roster through Portal. The C++ owner issues monotonically
+increasing generation tickets and decides all name claims, duplicate
+refusals, membership and exact withdrawals. The language adapter owns
+opaque ModuleHandle payloads keyed by separate binding tokens, not a
+second module-name index. Its `modules` projection is a detached,
+insertion-ordered view of the native receipt.
+
+The serialized Python boundary retains a lock only for the receipt and
+opaque callback binding transaction while the existing plugin lifecycle
+worker is still Python; no mutex is part of the native resident roster.
+Name-release does not revoke or acquire external execution permissions.
+ModuleHandle lifecycle state and plugin cleanup/projection logic remain
+separate owners to migrate. The Jacquard relative ownership relation
+matches the independent legacy ownership reducer, and the native
+formal verifier covers duplicate claim, stale withdrawal and ticket
+reuse.
+
+The same native module roster now owns each registered generation's
+background-work admission gate. A work lease carries the exact module
+generation ticket and a native-issued work token. Retirement and name
+withdrawal refuse while any token is live, including direct roster
+withdrawal. Closing a token is idempotent; a removed generation cannot
+resume or acquire work, or close a token from its replacement. The
+registered handle's Python work facade contains only the native ticket,
+not a Python set or lock. Unregistered candidates retain their portable
+gate until adoption; adoption atomically fences that candidate before
+publishing the new native facade and refuses active or foreign-owned
+candidates. A failed adoption reports and restores/retains the exact
+ownership evidence.
+
+The generated ModuleBackgroundPhase relation and bounded lifetime
+model in `experiments/native_core/spec/check_module_background.py`
+check retired admission, busy retirement/withdrawal and stale closes.
+They do not specify what background callbacks do. The existing
+callback behavior and authorization are unchanged.
+
+### Native module publication and compensation
+
+Root Native bootstrap selects `NativeModulePublications`. The
+C++ publication owner retains ordered committed module and observer
+identities, exact admission-token identity, pending compensation
+steps and the active transaction. It offers detached, ordered
+callback plans through Portal; the Python boundary binds only the
+existing handle and observer objects and acknowledges the exact
+attempted prefix/phase. A failed publication cannot replace the
+committed projection. A successful compensating withdrawal is not
+repeated merely because restoration failed; a retiring observer or
+module discards restoration through the explicit native transition
+and retains unfinished cleanup. Original callback errors (including
+cancellation) remain visible. A missing batch receipt retains the
+active plan without automatic replay.
+
+Reentrant mutations while a callback plan is in flight receive an
+explicit busy refusal; committed read views remain available. This
+makes the transaction boundary explicit instead of relying on nested
+mutation under a recursive lock. The serialized Python adapter lock
+only covers its opaque bindings and synchronous callbacks; the
+standalone owner is thread-affine. The Jacquard publication and
+compensation relations and their bounded safety models are verified
+by `experiments/native_core/spec/check_module_publication.py`.
+Neither the observer business operations nor external authorization
+are changed.
+
+### Native administrative module lifecycle
+
+The root native composition binds `NativeLifecycleDirectory`;
+`NativeCoreHost` requires it and no longer constructs the legacy
+ModuleLifecycle business owner. Native owns ordered lifecycle-owner
+bindings, explicit module-to-owner mappings, exact operation
+selection, and the detached-module status ledger. It validates the
+normalized module identity, ordered membership result prefix, and
+the exact selected owner/ticket before accepting a settlement.
+Only successful existing detach/reattach receipts update the ledger.
+
+The Python extension boundary retains the original administrative
+callback objects and executes their declared methods. An active
+operation pins its exact owner snapshot even if another registration
+replaces it during a callback; no adapter lock is held across that
+callback. Same-module reentrant requests explicitly refuse busy;
+independent mutations remain available. Failed, stale and foreign
+receipts do not report detached state changes. A callback or
+conversion exception remains visible rather than being retried
+automatically. The generated relation and bounded model are
+verified by `experiments/native_core/spec/check_module_lifecycle.py`.
+Capability mounting, underlying plugin implementation and
+authorization remain their existing contracts.
+
+### Historical programs and active contracts
+
+The installed resident owns the dialogue and background turn loops.
+The previous Python generators and prompt provider live in
+`tests/legacy_host/turn_programs.py` and `tests/legacy_host/prompt.py`.
+The independent reference child loads its own legacy registration.
+`pal.core.prompt` remains the maintenance skill's stable source for
+static policy text. `pal.core.turns` still defines effect values,
+continuation data and result helpers consumed by failure and control
+interfaces. It does not provide a runnable generation loop.

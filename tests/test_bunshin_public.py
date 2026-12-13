@@ -2,7 +2,6 @@ from __future__ import annotations
 from pal.shared.ports import PortRegistry
 from tests.core_factory import build_context, build_core
 
-from pal.bunshin.runner_components.session_memory import SessionMemory
 
 from pal.shared.tool_protocol import ToolCallIR, new_tool_call
 
@@ -23,7 +22,7 @@ from unittest.mock import patch
 
 from pal.core.main_context import MainContext
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution.capabilities import register_with_core as register_execution_with_core
 from pal.execution.contracts import CapabilityCall
 from pal.memory.capabilities import register_with_core as register_memory_with_core
@@ -93,8 +92,6 @@ from pal.bunshin.contracts import (
 )
 from pal.bunshin.manager import BunshinManager, BunshinRunState
 from pal.bunshin.prompt_adapter import BunshinPromptFragmentProvider, render_bunshin_task_prompt
-from pal.bunshin.runner_components.models import BunshinAgentLoopState, BunshinRuntimeBundle
-from pal.bunshin.runner import BunshinRunner
 from pal.memory import (
     L1MessageKind,
     L1TranscriptMessage,
@@ -612,50 +609,10 @@ async def _noop_read_decision(_timeout=None):
     return None
 
 
-class _SingleInvocationRunner(BunshinRunner):
-    async def run_agent_loop(self, bundle, *, forced_retry_note: str = "") -> str:
-        _ = bundle, forced_retry_note
-        return "done"
-
-    def __post_init__(self):
-        super().__post_init__()
-        self.components.agent_session.run_agent_loop = self.run_agent_loop
 
 
-class _CompletionGateRunner(BunshinRunner):
-    retry_notes: list[str]
-
-    async def run_agent_loop(self, bundle, *, forced_retry_note: str = "") -> str:
-        _ = bundle
-        if not hasattr(self, "retry_notes"):
-            self.retry_notes = []
-        self.retry_notes.append(forced_retry_note)
-        if len(self.retry_notes) == 2:
-            self.components.artifacts.produced_artifacts.append(
-                {
-                    "role": "primary",
-                    "relative_path": "coder_report.json",
-                    "path": str(self.runtime_root / "coder_report.json"),
-                }
-            )
-        return "done"
-
-    def __post_init__(self):
-        super().__post_init__()
-        self.components.agent_session.run_agent_loop = self.run_agent_loop
 
 
-class _StalledCompletionGateRunner(BunshinRunner):
-    agent_calls: int = 0
-
-    async def run_agent_loop(self, bundle, *, forced_retry_note: str = "") -> str:
-        _ = bundle, forced_retry_note
-        self.agent_calls += 1
-        return "already completed"
-
-    def __post_init__(self):
-        super().__post_init__()
-        self.components.agent_session.run_agent_loop = self.run_agent_loop
 
 
 class BunshinPublicSurfaceTests(unittest.TestCase):
@@ -2830,361 +2787,10 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         with self.assertRaisesRegex(IOError, "does not match its receipt"):
             processor.publication.publish_terminal(workflow.workflow_id)
 
-    def test_runner_checkpoint_uses_manager_selected_paths_and_ignores_stale_files(self) -> None:
-        async def scenario() -> None:
-            run_dir = self.runtime_root / "agent-session"
-            run_dir.mkdir(parents=True)
-            context = build_context()
-            memory_service = MemoryService()
-            register_execution_with_core(context)
-            register_memory_with_core(context, memory_service)
-            bundle = BunshinRuntimeBundle(
-                llm_runtime=SimpleNamespace(),
-                execution_runtime=context.execution_runtime,
-                memory_service=memory_service,
-                module_registry=context.module_registry,
-                runtime_state_coordinator=RuntimeSnapshotCoordinator(context.module_registry),
-            )
-            first_output = run_dir / "attempt-1" / "continuation-output.json"
-            base_session = {
-                "session_id": "inv-session-checkpoint",
-                "workflow_id": "wf-session-checkpoint",
-                "stage_key": "module:node-router:implementation",
-                "scope_kind": "module_run",
-                "subject_key": "node-router",
-                "harness_id": "pal",
-            }
-            first_pack = BunshinInvocationPack(
-                invocation_id="inv-session-checkpoint",
-                instruction="initial assignment",
-                workspace={"run_dir": str(run_dir)},
-                metadata={
-                    "bunshin": {"role": "implementation", "mode": "produce"},
-                    "agent_session": {
-                        **base_session,
-                        "response_key": "effect-1",
-                        "fencing_token": 3,
-                        "continuation_output_path": str(first_output),
-                    },
-                },
-            )
-            first = BunshinRunner(
-                runtime_root=self.runtime_root,
-                pack=first_pack,
-                bunshin_id=first_pack.invocation_id,
-                run_id="run-session-checkpoint",
-                write_event=lambda _event: None,
-                read_decision=lambda: None,
-            )
-            memory_service.commit_l1(
-                MemoryCommitRequest(
-                    turn_id="run-session-checkpoint",
-                    transcript=[
-                        L1TranscriptMessage(
-                            role="assistant",
-                            content="inspected the boundary",
-                            kind=L1MessageKind.ASSISTANT_REPLY,
-                        )
-                    ],
-                )
-            )
-            state = SimpleNamespace(
-                llm_round_count=8,
-                tool_call_count=21,
-                output_length_recovery_count=0,
-                pending_output_length_recovery_note="",
-                memory_service=memory_service,
-                memory_candidate_sink=SimpleNamespace(
-                    records=[
-                        {
-                            "document_id": "case:1",
-                            "document_kind": "case",
-                            "scope": "task",
-                            "summary": "preserve this candidate",
-                        }
-                    ]
-                ),
-            )
-            first.components.artifacts.produced_artifacts.append(
-                {"path": "/tmp/primary.json", "role": "primary"}
-            )
-            first.components.review_evidence.review_tool_evidence_refs.append({"kind": "test", "ok": True})
-            first.components.research_budget.web_research_usage.update({"total": 2, "search_web": 2})
-            first.components.completion.manager_submission_receipt_observed = True
-            continuation = SimpleNamespace(
-                pending_tool_call_batch=[],
-                pending_tool_results=[],
-                tool_batch_count=6,
-                opening_event=None,
-                preferred_llm_endpoint_id="glm",
-                preferred_llm_model_id="glm-5.2",
-            )
-            await first.components.session_checkpoints.persist_agent_session_checkpoint(
-                bundle,
-                state,
-                continuation,
-                initial_instruction="initial assignment",
-                response_keys=["effect-1"],
-            )
-            stale = run_dir / "session-continuation-999.json"
-            stale.write_text('{"schema_version":"4","llm_round_count":999}', encoding="utf-8")
 
-            second_output = run_dir / "attempt-2" / "continuation-output.json"
-            second_pack = BunshinInvocationPack(
-                invocation_id="inv-session-checkpoint",
-                instruction="repair reviewer finding",
-                workspace={"run_dir": str(run_dir)},
-                metadata={
-                    # Repair is another playbook turn of the same durable
-                    # implementation coroutine, not a new checkpoint stage.
-                    "bunshin": {"role": "implementation", "mode": "repair"},
-                    "agent_session": {
-                        **base_session,
-                        "response_key": "effect-2",
-                        "fencing_token": 4,
-                        "continuation_input_path": str(first_output),
-                        "continuation_output_path": str(second_output),
-                    },
-                },
-            )
-            second = BunshinRunner(
-                runtime_root=self.runtime_root,
-                pack=second_pack,
-                bunshin_id=second_pack.invocation_id,
-                run_id="run-session-checkpoint",
-                write_event=lambda _event: None,
-                read_decision=lambda: None,
-            )
-            restored = second.components.session_checkpoints.load_agent_session_checkpoint(
-                second_pack.workspace,
-                session_id="inv-session-checkpoint",
-                bundle=bundle,
-            )
-            coroutine_state = dict(restored["coroutine_state"])
-            self.assertEqual(coroutine_state["llm_round_count"], 8)
-            self.assertEqual(coroutine_state["tool_call_count"], 21)
-            self.assertEqual(coroutine_state["response_keys"], ["effect-1"])
-            self.assertEqual(coroutine_state["active_response_key"], "effect-1")
-            invocation_state = dict(coroutine_state["invocation_state"])
-            self.assertEqual(invocation_state["web_research_usage"]["total"], 2)
-            self.assertEqual(
-                invocation_state["produced_artifacts"][0]["role"],
-                "primary",
-            )
-            restored_sink = SimpleNamespace(records=[])
-            second.components.session_checkpoints.restore_invocation_checkpoint_state(
-                coroutine_state,
-                active_response_key="effect-1",
-                memory_candidate_sink=restored_sink,
-            )
-            self.assertEqual(second.components.research_budget.web_research_usage["search_web"], 2)
-            self.assertEqual(restored_sink.records[0]["document_id"], "case:1")
-            self.assertTrue(second.components.completion.manager_submission_receipt_observed)
 
-            second.components.session_checkpoints.restore_invocation_checkpoint_state(
-                coroutine_state,
-                active_response_key="effect-2",
-                memory_candidate_sink=restored_sink,
-            )
-            self.assertEqual(second.components.artifacts.produced_artifacts, [])
-            self.assertEqual(second.components.research_budget.web_research_usage, {})
-            self.assertEqual(restored_sink.records, [])
-            self.assertIn(
-                "inspected the boundary",
-                json.dumps(
-                    restored["runtime_snapshot"]["modules"]["memory"]["payload"]["l1_turns"]
-                ),
-            )
-            self.assertEqual(restored["workflow_id"], "wf-session-checkpoint")
-            self.assertEqual(restored["stage_key"], "module:node-router:implementation")
-            self.assertTrue(first_output.is_file())
-            self.assertNotIn("inspected the boundary", first_output.read_text(encoding="utf-8"))
-            context.execution_runtime.shutdown()
 
-        asyncio.run(scenario())
 
-    def test_runner_reloads_latest_coder_checklist_for_each_prompt_assembly(self) -> None:
-        pack = BunshinInvocationPack(
-            invocation_id="inv-checklist-context",
-            workspace={"repo_path": str(self.runtime_root)},
-            metadata={
-                "bunshin": {
-                    "role": "implementation",
-                    "invocation_id": "inv-checklist-context",
-                }
-            },
-        )
-        runner = BunshinRunner(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            bunshin_id=pack.invocation_id,
-            run_id="run-checklist-context",
-            write_event=_noop_write_event,
-            read_decision=lambda: None,
-        )
-        with patch(
-            "pal.bunshin.work_items.render_work_item_context",
-            side_effect=["pending: implement", "completed: implement"],
-        ) as render:
-            self.assertEqual(runner.components.prompt_context.render_durable_role_context(), "pending: implement")
-            self.assertEqual(runner.components.prompt_context.render_durable_role_context(), "completed: implement")
-        self.assertEqual(render.call_count, 2)
-
-    def test_runner_reloads_latest_architect_checklist_for_each_prompt_assembly(
-        self,
-    ) -> None:
-        pack = BunshinInvocationPack(
-            invocation_id="inv-architect-checklist-context",
-            workspace={"repo_path": str(self.runtime_root)},
-            metadata={
-                "bunshin": {
-                    "role": "architect",
-                    "invocation_id": "inv-architect-checklist-context",
-                }
-            },
-        )
-        runner = BunshinRunner(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            bunshin_id=pack.invocation_id,
-            run_id="run-architect-checklist-context",
-            write_event=_noop_write_event,
-            read_decision=lambda: None,
-        )
-        with patch(
-            "pal.bunshin.work_items.render_work_item_context",
-            side_effect=["phase 1", "phase 2"],
-        ) as render:
-            self.assertEqual(
-                runner.components.prompt_context.render_durable_role_context(),
-                "phase 1",
-            )
-            self.assertEqual(
-                runner.components.prompt_context.render_durable_role_context(),
-                "phase 2",
-            )
-        self.assertEqual(render.call_count, 2)
-
-    def test_runner_restart_control_is_distinct_from_workflow_cancel(self) -> None:
-        messages = [
-            {
-                "type": "restart_requested",
-                "payload": {"reason": "plugin_reload", "summary": "reload at safe point"},
-            }
-        ]
-
-        async def read_control(_timeout=None):
-            return messages.pop(0) if messages else None
-
-        runner = BunshinRunner(
-            runtime_root=self.runtime_root,
-            pack=BunshinInvocationPack(invocation_id="inv-restart-control"),
-            bunshin_id="inv-restart-control",
-            run_id="run-restart-control",
-            write_event=_noop_write_event,
-            read_decision=read_control,
-        )
-
-        asyncio.run(runner.components.control.raise_if_cancel_requested())
-        self.assertFalse(runner.components.control.cancel_requested)
-        self.assertFalse(
-            runner.components.session_checkpoints.continuation_is_restart_safe(
-                SimpleNamespace(
-                    pending_tool_call_batch=[object()],
-                    pending_tool_results=[],
-                )
-            )
-        )
-        self.assertTrue(
-            runner.components.session_checkpoints.continuation_is_restart_safe(
-                SimpleNamespace(
-                    pending_tool_call_batch=[],
-                    pending_tool_results=[],
-                )
-            )
-        )
-        memory = MemoryService()
-        memory.begin_l1_turn("restart-pending", user_text="continue")
-        memory.upsert_l1_assistant(
-            "restart-pending",
-            LLMMessageIR(
-                role=MessageRole.ASSISTANT,
-                parts=(
-                    new_tool_call(
-                        call_id="pending-call",
-                        name="read_file",
-                        arguments={},
-                    ),
-                ),
-            ),
-        )
-        self.assertFalse(
-            runner.components.session_checkpoints.continuation_is_restart_safe(
-                SimpleNamespace(
-                    pending_tool_call_batch=[],
-                    pending_tool_results=[],
-                ),
-                memory,
-            )
-        )
-        with self.assertRaisesRegex(Exception, "reload at safe point"):
-            asyncio.run(runner.components.control.raise_if_restart_requested())
-
-    def test_runner_keys_new_session_inputs_by_assignment_not_repeated_text(self) -> None:
-        restored = {
-            "initial_instruction": "implement the bound module",
-            "response_keys": ["assignment-produce"],
-        }
-
-        self.assertEqual(
-            SessionMemory.new_session_response_message(
-                restored,
-                response_key="assignment-produce",
-                response_text="implement the bound module",
-            ),
-            "",
-        )
-        repair = SessionMemory.new_session_response_message(
-            restored,
-            response_key="assignment-repair-1",
-            response_text=(
-                "# Contract Invocation\n\n"
-                "## Assignment\n"
-                "Repair only the bound RepairBill.\n\n"
-                "## Immutable Inputs\n"
-                "- reference:repair_bill: path=/pal/references/repair_bill-1.json"
-            ),
-        )
-        self.assertIn("# New Manager-Bound Role Input", repair)
-        self.assertIn("reference:repair_bill", repair)
-        self.assertIn("/pal/references/repair_bill-1.json", repair)
-
-        repeated_instruction_new_bill = SessionMemory.new_session_response_message(
-            {
-                **restored,
-                "response_keys": ["assignment-produce", "assignment-repair-1"],
-            },
-            response_key="assignment-repair-2",
-            response_text=(
-                "# Contract Invocation\n\n"
-                "## Assignment\n"
-                "Repair only the bound RepairBill.\n\n"
-                "## Immutable Inputs\n"
-                "- reference:repair_bill: path=/pal/references/repair_bill-2.json"
-            ),
-        )
-        self.assertIn(
-            "/pal/references/repair_bill-2.json",
-            repeated_instruction_new_bill,
-        )
-        self.assertEqual(
-            SessionMemory.new_session_response_message(
-                restored,
-                response_key="",
-                response_text="The user selected the bounded compatibility option.",
-            ),
-            "",
-        )
 
     def test_effect_retry_reuses_same_durable_role_assignment(self) -> None:
         processor = SemanticOrchestrator(BunshinWorkflowService(self.runtime_root))
@@ -3293,138 +2899,10 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         }
         return provider
 
-    def test_supporting_artifact_does_not_complete_required_primary_output(self) -> None:
-        pack = BunshinInvocationPack(
-            invocation_id="inv-primary",
-            workspace={"output_policy": {"primary_artifact": "expected.json"}},
-        )
-        runner = BunshinRunner(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            bunshin_id="inv-primary",
-            run_id="run-primary",
-            write_event=lambda _event: None,
-            read_decision=lambda: None,
-        )
-        runner.components.artifacts.produced_artifacts = [
-            {"role": "supporting", "relative_path": "requirements.json", "path": "/tmp/requirements.json"}
-        ]
-        self.assertFalse(runner.components.completion.completion_evidence_present())
-        runner.components.artifacts.produced_artifacts.append(
-            {"role": "primary", "relative_path": "expected.json", "path": "/tmp/expected.json"}
-        )
-        self.assertTrue(runner.components.completion.completion_evidence_present())
 
-    def test_runner_keeps_same_invocation_alive_until_primary_submit_succeeds(self) -> None:
-        pack = BunshinInvocationPack(
-            invocation_id="inv-completion-gate",
-            workspace={"output_policy": {"primary_artifact": "coder_report.json"}},
-        )
-        runner = _CompletionGateRunner(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            bunshin_id="inv-completion-gate",
-            run_id="run-completion-gate",
-            write_event=_noop_write_event,
-            read_decision=_noop_read_decision,
-        )
 
-        result = asyncio.run(runner.components.invocation.run_invocation(_FakeRuntimeBundle()))
 
-        self.assertEqual(result, 0)
-        self.assertEqual(len(runner.retry_notes), 2)
-        self.assertEqual(runner.retry_notes[0], "")
-        self.assertIn("submit_candidate", runner.retry_notes[1])
-        self.assertIn("coder_report.json", runner.retry_notes[1])
 
-    def test_runner_stops_before_another_llm_round_after_primary_submit(self) -> None:
-        pack = BunshinInvocationPack(
-            invocation_id="inv-submit-stop",
-            workspace={"output_policy": {"primary_artifact": "verification_plan.json"}},
-        )
-        runner = BunshinRunner(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            bunshin_id="inv-submit-stop",
-            run_id="run-submit-stop",
-            write_event=_noop_write_event,
-            read_decision=_noop_read_decision,
-        )
-        runner.components.artifacts.produced_artifacts.append(
-            {
-                "role": "primary",
-                "relative_path": "verification_plan.json",
-                "path": str(self.runtime_root / "verification_plan.json"),
-            }
-        )
-        state = BunshinAgentLoopState(
-            execution_runtime=SimpleNamespace(),
-            memory_service=SimpleNamespace(),
-            memory_candidate_sink=SimpleNamespace(),
-        )
-
-        result = runner.components.llm_rounds.preflight_bunshin_llm_round(state)
-
-        self.assertIsNotNone(result)
-        self.assertEqual(result.payload.finish_reason, LLMFinishReason.STOP)
-        self.assertEqual(state.llm_round_count, 0)
-
-    def test_manager_bound_runner_requires_receipt_not_primary_file(self) -> None:
-        pack = BunshinInvocationPack(
-            invocation_id="inv-receipt-gate",
-            workspace={"output_policy": {"primary_artifact": "coder_report.json"}},
-            metadata={"bunshin": {"submission_receipt_required": True}},
-        )
-        runner = BunshinRunner(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            bunshin_id=pack.invocation_id,
-            run_id="run-receipt-gate",
-            write_event=_noop_write_event,
-            read_decision=_noop_read_decision,
-        )
-        runner.components.artifacts.produced_artifacts.append(
-            {
-                "role": "primary",
-                "relative_path": "coder_report.json",
-                "path": str(self.runtime_root / "coder_report.json"),
-            }
-        )
-        state = BunshinAgentLoopState(
-            execution_runtime=SimpleNamespace(),
-            memory_service=SimpleNamespace(),
-            memory_candidate_sink=SimpleNamespace(),
-        )
-
-        with patch.object(runner.components.completion, 'manager_submission_receipt_present', return_value=False):
-            self.assertIsNone(runner.components.llm_rounds.preflight_bunshin_llm_round(state))
-        self.assertEqual(state.llm_round_count, 1)
-
-        with patch.object(runner.components.completion, 'manager_submission_receipt_present', return_value=True):
-            result = runner.components.llm_rounds.preflight_bunshin_llm_round(state)
-        self.assertIsNotNone(result)
-        self.assertEqual(result.payload.finish_reason, LLMFinishReason.STOP)
-
-    def test_completion_gate_stops_after_explicit_retry_makes_no_progress(self) -> None:
-        pack = BunshinInvocationPack(
-            invocation_id="inv-completion-stalled",
-            workspace={"output_policy": {"primary_artifact": "expected.json"}},
-        )
-        runner = _StalledCompletionGateRunner(
-            runtime_root=self.runtime_root,
-            pack=pack,
-            bunshin_id=pack.invocation_id,
-            run_id="run-completion-stalled",
-            write_event=_noop_write_event,
-            read_decision=_noop_read_decision,
-        )
-
-        result = asyncio.run(runner.components.invocation.run_invocation(_FakeRuntimeBundle()))
-
-        self.assertEqual(result, 0)
-        self.assertEqual(runner.agent_calls, 2)
-        self.assertEqual(runner.components.status.blocked_kind, "completion_gate_stalled")
-        self.assertIn("made no checklist, finding, or artifact content progress", runner.components.status.blocked_summary)
 
     def test_snapshot_rejection_becomes_the_latest_architect_instruction(self) -> None:
         instruction = _contract_architect_instruction(
@@ -6245,7 +5723,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         self.assertIn("## Task Revision History", view["markdown"])
         self.assertIn("Exact answer: Yes, until reset.", view["markdown"])
 
-    def test_human_review_is_recoverable_without_a_delivery_notification(self) -> None:
+    def _recoverable_human_review(self):
         service = BunshinWorkflowService(self.runtime_root)
         repository = service.repository
         task_id = self._create_task(service, "recover-review-without-delivery")
@@ -6392,6 +5870,48 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             "# Recoverable review",
         )
 
+        return service, task_id, workflow_id, card_ref
+
+    def test_native_architecture_card_keeps_decision_private_and_consumes_once(self) -> None:
+        from pal.bunshin.manager import BunshinManager, _delivery_event_from_row
+        from pal.bunshin.capabilities import BunshinManagerProvider
+        from pal.plugins_builtin.bunshin.native_events import NativeTaskEvents, ACCEPTED, REFUSED, ADVANCED
+
+        service, task_id, workflow_id, card_ref = self._recoverable_human_review()
+        repo = service.repository
+        repo.delivery_bindings.bind_task_delivery(task_id=task_id, binding={
+            "channel_id": "local", "channel_kind": "socket", "reply_target": {"session_id": "one"},
+        })
+        payload = {**service.artifacts.read_json(card_ref), "bunshin": True}
+        row = repo.deliveries.enqueue_task_delivery(
+            task_id=task_id, workflow_id=workflow_id, event_kind="architecture_review_pending",
+            payload={"payload": payload}, dedup_key="review:open",
+        )
+        manager = BunshinManager(self.runtime_root)
+        provider = BunshinManagerProvider(self.runtime_root, native_model_service=True, exclusive_attachment=True)
+        events = NativeTaskEvents(provider)
+        self.addCleanup(events.close)
+        with patch.object(provider.client, "request_sync", side_effect=lambda name, params: asyncio.run(manager._call_method(name, params))):
+            provider._buffer_event(_delivery_event_from_row(row))
+            claim, _, (mode, raw), endpoint, channel, _, scope = events.take()
+            self.assertEqual(mode, "open")
+            for private in ("decision_token", "manifest_sha", "actor_id", "architecture_revision_id", "workflow_id"):
+                self.assertNotIn(payload[private], raw)
+            card = json.loads(raw)
+            accept, reject = card["buttons"][0]
+            self.assertEqual((accept["label"], reject["label"]), ("Accept", "Reject"))
+            choose = (card["interaction_id"], accept["token"], None, endpoint, channel, scope)
+            self.assertEqual(events.select(choose), REFUSED)
+            self.assertEqual(events.settle(claim, ACCEPTED), ADVANCED)
+            self.assertEqual(events.select((*choose[:-1], "wrong")), REFUSED)
+            self.assertEqual(events.select((choose[0], "wrong", *choose[2:])), REFUSED)
+            self.assertEqual(events.select(choose), ACCEPTED)
+            self.assertEqual(events.select(choose), REFUSED)
+        self.assertEqual(repo.cycles.read_plan_cycle(workflow_id=workflow_id).state, PlanCycleState.ACCEPTED)
+
+    def test_human_review_is_recoverable_without_a_delivery_notification(self) -> None:
+        service, _, workflow_id, _ = self._recoverable_human_review()
+        repository = service.repository
         result = service.submit_human_decision(
             {
                 "workflow_id": workflow_id,
@@ -8387,37 +7907,6 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_v2_worker_runner_skips_milestone_and_checkpoint_protocol(self) -> None:
-        async def scenario() -> list[dict]:
-            events: list[dict] = []
-
-            async def write_event(event):
-                events.append(dict(event))
-
-            async def read_decision(timeout=None):
-                _ = timeout
-                return None
-
-            runner = _SingleInvocationRunner(
-                runtime_root=self.runtime_root,
-                pack=BunshinInvocationPack(
-                    invocation_id="v2_invocation",
-                    goal="one contract invocation",
-                    metadata={"bunshin": {"workflow_id": "wf"}},
-                ),
-                bunshin_id="inv_test",
-                run_id="run_test",
-                write_event=write_event,
-                read_decision=read_decision,
-                runtime_bundle=_FakeRuntimeBundle(),
-            )
-            self.assertEqual(await runner.run(), 0)
-            return events
-
-        events = asyncio.run(scenario())
-        self.assertIn("invocation_started", [item.get("payload", {}).get("phase") for item in events])
-        self.assertNotIn("checkpoint", [item.get("event_kind") for item in events])
-        self.assertNotIn("milestone_completed", [item.get("event_kind") for item in events])
 
 
 if __name__ == "__main__":

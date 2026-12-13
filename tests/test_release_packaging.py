@@ -120,3 +120,154 @@ def test_installer_requires_an_overlay_only_when_explicitly_requested(tmp_path, 
         assert result.returncode == 41, result.stderr
         assert "reached-python-check" in result.stdout
     assert not (tmp_path / "install").exists()
+
+
+def _native_fixture(tmp_path):
+    prefix = tmp_path / "native"
+    binary = prefix / "bin/pal-native"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"fixture")
+    libraries = prefix / "lib/pal-native"
+    libraries.mkdir(parents=True)
+    for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "libpal_native_python_channel_image", "pal_model_common_strategies",
+                 "pal_model_openai_completion", "pal_model_openai_response",
+                 "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
+        (libraries / (name + ".so")).write_bytes(b"image")
+    link = libraries / "link.so"
+    link.symlink_to("pal_model_common_strategies.so")
+    wheel = tmp_path / "pal_v2-test.whl"
+    wheel.write_bytes(b"wheel")
+    return prefix, binary, libraries, link, wheel
+
+
+def test_native_release_detects_component_and_wheel_changes_before_install(tmp_path, monkeypatch):
+    import json
+    from scripts import native_bundle
+
+    prefix, binary, libraries, link, wheel = _native_fixture(tmp_path)
+    manifest = native_bundle.inventory(prefix, wheel)
+    (tmp_path / "native.json").write_text(json.dumps(manifest))
+    checked = []
+    monkeypatch.setattr(native_bundle, "check_commands", checked.append)
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    native_bundle.verify(tmp_path, wheel, venv)
+    assert checked == [prefix, venv]
+    assert (venv / "lib/pal-native/link.so").readlink() == link.readlink()
+    checked.clear()
+    for path in (wheel, binary, libraries / "_pal_bunshin_guards.so", libraries / "_pal_artifact_metadata.so", libraries / "pal_model_openai_response.so"):
+        original = path.read_bytes()
+        path.write_bytes(b"changed")
+        with pytest.raises(ValueError, match="differs"):
+            native_bundle.verify(tmp_path, wheel)
+        path.write_bytes(original)
+    link.unlink()
+    link.symlink_to(wheel)
+    with pytest.raises(ValueError, match="invalid native component"):
+        native_bundle.verify(tmp_path, wheel)
+    assert not checked
+
+
+def test_incomplete_native_install_fails_before_touching_environment(tmp_path):
+    import shutil
+    import sys
+
+    for name in ("install_package.sh", "native_bundle.py"):
+        shutil.copy2(ROOT / "scripts" / name, tmp_path)
+    (tmp_path / "native.json").write_text("{}")
+    (tmp_path / "pal_v2-test.whl").touch()
+    install = tmp_path / "existing"
+    marker = install / "venv/marker"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("intact")
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    for name, body in (("uname", "echo Linux"), ("systemctl", 'touch "$PROBE"')):
+        path = commands / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+    probe = tmp_path / "service-called"
+    result = subprocess.run(["bash", str(tmp_path / "install_package.sh"), "--install-root", str(install),
+                             "--runtime-root", str(tmp_path / "runtime"), "--bin-dir", str(tmp_path / "bin")],
+                            env={**os.environ, "PAL_PYTHON": sys.executable, "PROBE": str(probe),
+                                 "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}"},
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode != 0 and "missing native executable" in result.stderr
+    assert marker.read_text() == "intact"
+    assert not probe.exists()
+
+
+def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
+    import shutil
+    import sys
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy2(ROOT / "scripts/build_package.sh", scripts)
+    for name in ("pyproject.toml", "setup.py", "LICENSE", "README.md", "MANIFEST.in"):
+        (tmp_path / name).touch()
+    (tmp_path / "licenses").mkdir()
+    (tmp_path / "src/pal").mkdir(parents=True)
+    (tmp_path / "src/pal/__init__.py").touch()
+    for marker in ("build/pins/keep", "src/pal_v2.egg-info/keep"):
+        path = tmp_path / marker
+        path.parent.mkdir(parents=True)
+        path.write_text("untouched")
+    # Intercept pip inside this disposable source tree. No package or index access.
+    (tmp_path / "pip.py").write_text(
+        "from pathlib import Path\nimport sys\n"
+        "stage = Path(sys.argv[2])\n"
+        "assert stage.resolve() != Path.cwd()\n"
+        "assert (stage / 'src/pal/__init__.py').is_file()\n"
+        "assert not (stage / 'src/pal_v2.egg-info').exists()\n"
+        "Path('stage-path').write_text(str(stage))\n"
+        "raise SystemExit(42)\n"
+    )
+    result = subprocess.run(["bash", str(scripts / "build_package.sh")], cwd=tmp_path,
+                            env={"PYTHON": sys.executable, "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path)},
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 42, result.stderr
+    assert not Path((tmp_path / "stage-path").read_text()).exists()
+    for marker in ("build/pins/keep", "src/pal_v2.egg-info/keep"):
+        assert (tmp_path / marker).read_text() == "untouched"
+
+
+def test_optional_native_dependencies_are_exact_and_checked_before_copy(tmp_path, monkeypatch):
+    import json
+    import zipfile
+    from scripts import native_bundle
+
+    prefix, _, _, _, cli = _native_fixture(tmp_path)
+    source = tmp_path / "reviewed"
+    source.mkdir()
+    with pytest.raises(ValueError, match="empty"):
+        native_bundle.stage_dependencies(source, tmp_path)
+    wheel = source / "sample-1-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("sample.py", "value = 1")
+    native_bundle.stage_dependencies(source, tmp_path)
+    dest = tmp_path / "dependencies" / wheel.name
+    pins = {wheel.name: native_bundle.digest(wheel)}
+    assert native_bundle.dependency_hashes(dest.parent) == pins
+    manifest = native_bundle.inventory(prefix, cli, dependencies=dest.parent)
+    assert manifest["dependencies"] == pins
+    (tmp_path / "native.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(native_bundle, "check_commands", lambda prefix: None)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "another digest\n")
+    with pytest.raises(ValueError, match="receipts"):
+        native_bundle.verify(tmp_path, cli, tmp_path / "venv")
+    with dest.open("ab") as output:
+        output.write(b"tampered")
+    with pytest.raises(ValueError, match="differs"):
+        native_bundle.verify(tmp_path, cli)
+    dest.unlink()
+    dest.symlink_to(wheel)
+    with pytest.raises(ValueError, match="invalid"):
+        native_bundle.verify(tmp_path, cli)
+
+
+def test_optional_wheels_cannot_be_lost_in_a_wheel_only_build(tmp_path):
+    result = subprocess.run(["bash", str(ROOT / "scripts/build_package.sh")], text=True,
+                            env={**os.environ, "PAL_NATIVE_RELEASE_BUILD": "",
+                                 "PAL_NATIVE_RELEASE_WHEELS": str(tmp_path)}, capture_output=True)
+    assert result.returncode == 1 and "requires PAL_NATIVE_RELEASE_BUILD" in result.stderr

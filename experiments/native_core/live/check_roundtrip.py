@@ -1,32 +1,58 @@
 """Verify both legacy-root and mapped-root recovery in a new private runtime."""
 import argparse
+import contextlib
 from pathlib import Path
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-from benchmark_runtime import provision
-from pal.core.native_backend import select_native_core
+from benchmark_runtime import loopback_sse, provision, resident_command
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.socket_client import default_socket_path
 
 
 def run(*, first_native: bool = False) -> None:
-    if not select_native_core(None):
-        raise RuntimeError("Run this check with the installed native wheel")
-    root = Path(tempfile.mkdtemp(prefix="p.roundtrip."))
-    provision(root)
+    with loopback_sse("stub") as url:
+        compare(Path(tempfile.mkdtemp(prefix="p.roundtrip.")), url, first_native)
+
+
+def compare(root: Path, url: str, first_native: bool) -> None:
+    workspace = root
+    root = workspace / "runtime"
+    provision(root, url)
+    migrate = Path(__file__).resolve().parents[3] / "scripts/migrate_resident_journal.py"
     expected = []
     sequence = ("native", "python", "native") if first_native else ("python", "native", "python")
     for index, backend in enumerate(sequence, 1):
         message = f"private restart {index} {backend}"
         expected.append([message, "stub response"])
-        flags = [] if backend == "native" else ["--python-core"]
+        if index > 1:
+            # The secrets store is bound to the private root path. Transfer
+            # only the journal offline and retain the previous mapped files.
+            if backend == "native":
+                subprocess.run([sys.executable, str(migrate), "import-v1", str(root)], check=True, stdout=subprocess.PIPE)
+            else:
+                export = workspace / f"export-{index}"
+                subprocess.run([sys.executable, str(migrate), "export-v1", str(root), str(export)],
+                               check=True, stdout=subprocess.PIPE)
+                (root / "data/core").rename(workspace / f"mapped-{index}")
+                (export / "data/core").rename(root / "data/core")
+            with contextlib.closing(ResidentJournalStore(root, read_only=True)) as transferred:
+                if transferred.read() != point:
+                    raise AssertionError(f"private {backend} handoff changed the checkpoint")
+        if backend == "native" and (root / "memory").exists():
+            # Legacy re-installs its own 0.1.0 manifest on every launch.
+            # Stage the new built-in declaration before opening committed L3.
+            manifest = Path("plugins_builtin/sqlite_vec_l3/plugin.toml")
+            target = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(__file__).resolve().parents[3] / "src/pal" / manifest, target)
         logfile = root / f"process-{index}.log"
         with logfile.open("w") as output:
-            child = subprocess.Popen([sys.executable, "-m", "pal.main", "run", *flags, "--runtime-root", str(root)],
+            child = subprocess.Popen(resident_command(root, backend),
                                      stdout=output, stderr=subprocess.STDOUT)
             try:
                 deadline = time.monotonic() + 90
@@ -49,7 +75,7 @@ def run(*, first_native: bool = False) -> None:
                     except subprocess.TimeoutExpired:
                         child.kill()
                         child.wait()
-                if child.returncode != 0:
+                if child.returncode != 0 and sys.exc_info()[0] is None:
                     raise RuntimeError(f"private {backend} shutdown failed: {logfile}")
         store = ResidentJournalStore(root, read_only=True)
         try:

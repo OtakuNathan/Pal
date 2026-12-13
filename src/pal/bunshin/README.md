@@ -10,11 +10,215 @@ interrupted registrations at startup and during its existing outbox lifecycle;
 cleanup does not depend on Dreaming. Workflow creation runs in an owned worker
 whose completion is joined through cancellation.
 
+## Current role boundary
+
+Each native role owns its model dialogue. The Manager issues a private role
+root, enforces workflow and approval boundaries, and relays HTTP through
+ModelFront. See Workflow ownership below for endpoint and lifecycle details.
+
+## Historical worker and broker contracts
+
+The following describes the earlier worker migration and its regression
+fixtures. The v2/v3 broker is now test-only. Current checkpoint and Memory
+checks are described separately at the end of this document.
+
+A role using the explicitly selected Native Manager model profile binds
+the passive Memory generation/provider observation before constructing
+its runtime owners. The Native read transaction requires one live
+workflow pin and a retained, published generation with an explicit
+provider binding. The existing read-only repository and reader lease
+remain the plugin facade; a second observation before publishing the
+facade refuses a released or changed binding and closes the reader.
+Provider queries for that generation reuse the admitted receipt rather
+than reselecting a provider. A missing Native contract does not fall
+back to the portable selector.
+
+The selected role also binds its actual private Native L1 table, frozen
+History root, metadata ledger, L3 directory, Recall policy, candidate
+normalizer and (for pinned roles) versioned recall reference ledger before
+runtime composition. The Memory snapshot port uses
+the existing Native checkpoint codec without retiring role recall
+references. The role's local History continues to use its own table,
+not the common resident's table, and its pinned L3 repository remains
+the read-only plugin facade. No execution or worker authorization is
+owned by this data composition.
+
 A role with a memory generation records the identities of recalled facts and
 cases for its terminal `memory_refs`. Its checkpoint saves this mapping.
 Older checkpoints recover the identities from saved L2 entries. Lookup at
 delivery excludes forgotten references. Each role keeps its own ledger and
-returns L3 tool results directly.
+returns L3 tool results directly. The selected Native ledger accepts batches,
+provides filtered source identities, and prepares a detached replacement for
+checkpoint installation; the existing portable schema is unchanged.
+
+Selected Native Manager-proxy roles bind the read-only Native Artifact metadata
+repository to the same configured database file before constructing their
+runtime. Record, representation, hot-state and scoped count reads use fixed
+SQLite queries; the existing Artifact facade retains scope/TTL checks.
+The repository has no write commands and does not open attachment paths.
+A missing contract or invalid database schema refuses construction. This is
+not a migration of attachment ingestion, protection or processing.
+
+Selected Native Manager-proxy roles also cold-bind the exact read-only Model
+data contract. One SQLite transaction observes the enabled endpoint catalogue
+and its active/effort settings. The role uses detached validated immutable
+endpoint specs, applies its existing per-role output budget override and
+initializes its local settings snapshot from that receipt. An empty catalogue
+is a real observation, not a trigger for a second read. Explicit later
+catalogue refresh and unmemoized settings reads use the native read-only
+owner. The selected role also owns its local settings in a separate FF
+storage lane. Initialization uses the exact immutable capture; subsequent
+reads, changes, nested transaction tickets and coherent refresh are
+Native operations. No transaction writes the host database. The role's
+existing LLM facade joins this owner at close. Effective effort resolution
+uses the same Native declared-level policy as the Model host, with any
+correction committed through the role-local settings transaction. The
+role only evaluates its captured declaration; the host retains the actual
+provider/image capability policy. The role-local usage aggregate also uses
+the existing C++ Model ledger on the same FF lane; it keeps independent
+process-lifetime counters, attempt deduplication and typed snapshots.
+Settings transactions do not roll back independently observed usage.
+Neither owner initiates model requests or reads credentials.
+
+The selected role and Manager also bind an immutable Native catalogue view
+to their exact captured endpoint DTO sequence. It owns exact-ID/vision
+lookup, output-limit source selection and the common output budget rule
+shared with the resident Model Host. The facade retains the original exact
+integer declaration and checks the native index against its captured DTO.
+Catalogue and role-cap projection candidates are prepared before
+publication; an invalid or replay-affecting candidate does not replace the
+prior view. An out-of-band facade snapshot assignment is refused, not
+silently remounted.
+
+The selected Manager also uses the existing read-only Native Model data
+owner, from the configured runtime database path. Its model catalogue and
+private settings are initialized from one detached coherent capture; the
+local settings are joined with the Broker and never write resident settings.
+The Manager observes the requested endpoint and, when required, the active
+setting or historical alias inventory in one fresh read-only transaction.
+The same existing assignment, identity, shape, fingerprint and budget
+checks consume those typed values. The selected observation callback is
+bound at construction, not selected after failed reads. Ordinary exact
+lookups do not enumerate the unrelated catalogue. Portable requests retain
+their original independent observer.
+
+The selected Manager constructs its usage aggregate on its already-admitted
+Native Model Host. The semantic Broker, model facade and Manager health
+view receive that exact ledger, not a second portable usage aggregate.
+The status facade retains a detached terminal snapshot only after the
+Broker joins its operations and closes successfully; failed cleanup remains
+retryable and does not publish terminal evidence. Legacy accounting remains
+an independent portable profile.
+
+The selected Manager binds a versioned Native replay receipt ledger on its
+event-loop owner thread. It owns proof membership and capacity, one-time
+trusted restart seeds, request identity reservation and exact join/retirement.
+Live request receipts pin their scope even when the desired scope roster
+changes. The selected proof codec streams the exact canonical JSON byte representation
+of the relevant message/replay fields into Native SHA-256, without producing
+a full JSON string or materializing owner metadata. It preserves the
+portable digest, including exact wide integers and compact proof prefixes.
+The transport facade retains only its physical stream controls. Neither
+a rejected seed nor a capacity refusal publishes a partial receipt; a
+receipt failure after physical submission preserves that submission fact.
+The independent portable reference is explicitly constructed in tests,
+never a fallback after Native refusal.
+
+Effective local effort resolution and ordered inventory snapshots now
+execute on the same selected Role/Manager Native FF settings lane, with
+the existing exact transaction ticket. The lane reads/normalizes the
+private setting, invokes the shared model effort resolver and applies
+only its accepted default repair. A declaration refusal stops the
+ordered batch; prior successful repairs retain their existing semantics.
+The facade supplies model declarations and materializes receipts, not
+separate get/resolve/set transactions. Host database settings stay
+read-only, and usage accounting remains independent of settings rollback.
+
+Role and Manager catalogue snapshots and Manager assignment-specific
+model configuration use the same cold-bound Native output override
+projection. It selects the requested value or the context-window ceiling,
+not the ordinary generation-budget ceiling. Canonical hexadecimal
+magnitudes cross the Portal and the receipt selects the original exact
+integer; there is no uint64 truncation or new Python budget policy.
+The independent portable rule remains available for the legacy profile.
+
+The selected semantic client and Manager admission use a Native model
+identity codec for the full detached endpoint fingerprint. The selected
+Manager also derives its existing assignment scope and replay-ledger
+retirement keys through the same bound policy. The common streaming
+JSON digest primitive preserves the two historical encodings: sorted
+UTF-8 endpoint JSON (including the legacy nonfinite float spelling) and
+compact ASCII JSON for the run/attempt scope. The old digests remain
+independent portable oracles; no provider access, replay authorization
+or model selection is added by this codec.
+
+The route-origin value codec is shared with the Native Model Host's
+cold endpoint catalogue, selected endpoint descriptors and Manager's
+historical alias verification. Selected role metadata binds that same
+codec without opening any provider transport. The native receipt
+preserves the legacy ASCII JSON origin bytes; role and Manager no
+longer compute a separate Python digest for their selected model
+runtime route facts.
+
+The selected Manager cold-binds a Native endpoint assignment policy
+instead of calling the portable endpoint admission function. The existing
+read-only transaction supplies the exact configured endpoint, current
+active setting or alternate historical alias roster as needed. Native
+selection preserves current-ID precedence (including disabled endpoints),
+verifies the historic origin digest and rejects ambiguous aliases, stale
+active selection and unavailable endpoints. A second typed receipt
+checks the projected configuration's shape and fingerprint. The facade
+marshals detached facts and maps existing public errors; it neither
+grants provider access nor retries after refusal.
+
+The selected Manager also binds the semantic request envelope/options
+policy to Native. The native receipts check the exact authenticated
+run/attempt identity, request operation and option combinations, model
+identity, output ceiling, successor eligibility and finite timeout. The
+canonical DTO facade supplies exact Unicode identities and arbitrary-width
+positive integer magnitudes; it does not parse provider wire or infer
+authorization. Auxiliary capability facts come from the already loaded
+model image's read-only binding policy, with no provider submission.
+The independent portable request policy remains the legacy oracle.
+
+The selected Manager binds the versioned semantic metadata projection at
+cold composition and uses the same policy at authenticated assignment binding
+and request preparation. Its C++ field declaration is specific to the
+cross-process Role/Manager RPC, not a local resident IR compatibility gate.
+Portal carries field names and returns retained indices plus owner-authored
+scope/endpoint overrides; opaque values remain in the facade. Existing
+request vocabulary, message field removal, replay/cache ownership and
+endpoint fallback prohibition are unchanged. The portable projection is
+an independent legacy oracle and never a selected native fallback.
+
+The selected Manager also binds its restart replay source to the Native
+checkpoint observer before bootstrap. It uses the same managed attempt
+directory convention as checkpoint publication. The observer opens only
+the fixed continuation-input record, without symlink traversal, verifies
+its exact selected digest and logical role identity, and authenticates it
+with the existing read-only checkpoint codec. It projects only inline L1
+out of the authenticated private record, preserving exact raw numeric
+values for the existing message converter. No coroutine state or unrelated
+snapshot module crosses the Portal receipt. The existing synchronous
+checkpoint observation scheduling and portable oracle are unchanged.
+
+The selected role's semantic generation stream also binds a versioned Native
+receipt guard before constructing its LLM facade. The guard owns only stream
+admission, retry/physical-attempt identity, update sequence, terminal and
+joined-receipt facts. The existing Sidecar framing, submission control and
+semantic IR/usage conversion remain at their current boundaries. The guard
+never initiates a request, calls a tool or gains provider credentials. An
+explicit portable role uses its independent data guard, not a fallback after
+a Native refusal.
+
+The auxiliary semantic operations (preflight, count, compact, compact
+transaction) use their own versioned Native single-receipt guard on the
+selected role. It admits only the expected operation, checks model/replay
+identity and the actual receipt fields, and joins exactly one receipt
+following any provider admission. Replay window semantics remain with
+the existing typed model window validator, not the envelope guard.
+
+## Workflow ownership
 
 Workflow progress is reconstructed from the Task binding, workflow aggregates,
 persisted graph generation, nodes and role receipts. The effect dispatcher
@@ -22,6 +226,17 @@ leases and acknowledges durable work. Node acceptance and recovery enter the
 same graph scheduler. Workflow finalization packages the commit recorded for the
 accepted sink with its bound verification reference and queues delivery to Pal.
 Memory candidates follow the existing review path.
+
+For the independent Native resident, the human Review coordinator owns
+authorization and settlement. Only after that authorization and receipt
+reconciliation may it ask the originally bound Bunshin producer for a
+point-in-time source observation using `validate_memory_proposal_source_v1`.
+This local Manager RPC accepts the stored source JSON as an opaque string
+and returns a versioned typed receipt from the cold-bound Native read
+owner. It does not start or discover a Manager, mutate a workflow, or
+authorize a review by itself. Refused, absent, or older producer versions
+cannot fall back to the portable predicate. The explicit portable Manager
+retains its existing boolean RPC for legacy consumers.
 
 New Verifier assignments using `module_verification.v2` submit a verdict and
 batch findings with counterexamples. Execution findings can cite a tool call ID.
@@ -60,13 +275,10 @@ Package layout:
   publishes immutable Family bindings for workflows
 - `architecture_compilation.py` compiles the resources in
   `architecture_templates/` and `architecture_specializations/`
-- `storage/`, `semantic_orchestration/`, and `runner_components/` retain their
-  existing transaction, orchestration, and worker-runtime responsibilities
-- the default worker entrypoint is `python -m pal.bunshin.worker_main`; formal
-  models live in `spec/bunshin/`
+- `storage/` owns transactions and `semantic_orchestration/` coordinates attempts
+- `native_role_attempt.py` runs the role through the standalone resident
+- formal models live in `spec/bunshin/`
 
-All built-in roles, including Architect, run through the Pal worker and use
-Pal's configured LLM endpoints and tool surface.
 `start_bunshin_workflow.role_endpoints` optionally chooses an enabled LLM
 endpoint for each bound role (`architect`, `reviewer`, `implementation`,
 `verifier`) in planned or direct mode. These choices override the role's
@@ -78,12 +290,29 @@ and execution replacement consume the existing binding. Start and workflow
 status report bound roles' pinned endpoints; null denotes resident inheritance.
 Fresh planning from a cancelled, unapproved plan reuses its explicit endpoint
 choices unless the caller supplies a new map (an empty map clears them).
-At the Manager boundary, `llm_admission` checks the role's pinned endpoint,
-output budget and endpoint fingerprint before constructing Pal's
-`EncodedTransportRequest`. The host-side `LLMProxy` streams it through
-`DirectEndpointTransport` and settles usage through `LLMUsageLedger`.
-Each request and its receipt belong to one run and attempt. Endpoint refresh
-allows new requests to use the replacement while admitted streams drain.
+
+Native roles receive the same rendered task text as the original Bunshin
+task envelope. The plugin projects the assignment, acceptance criteria,
+workspace and immutable reference paths. A role can use the supplied
+read_file arguments to read its task ledger within the existing sandbox.
+
+Each attempt reads its endpoint and budget when issuing the role root.
+ModelFront holds the upstream credentials and routes the admitted HTTP
+exchange. The native child owns codecs, model dialogue and usage. The Manager
+has no second LLMRuntime or proxy usage aggregate. Endpoint refresh reports
+`runtime_loaded=false` and `refreshed=false`. New attempts read the current
+binding and an in-flight attempt keeps its existing endpoint.
+
+Health reports `llm_model_service=native_role_v1`. The historical
+`--native-model-service` flag requires native checkpoint authentication
+and Memory source checks, reported separately as `native_memory_checks`.
+A client requiring this profile checks both fields at startup and reuse.
+The old Manager model broker, semantic admission and replay adapters live
+only in `tests/legacy_host/role/`. The historical test transport uses
+them to exercise the previous wire contract. The installed Manager uses
+`role_root`, `role_model_front` and `native_role_attempt`.
+Old v2/v3 model streams receive one unsupported terminal with
+`provider_started=false`. Retired usage receipts are refused after authorization.
 
 `RunLedger` projects live progress for the frontend. A role session can reuse
 its run ID across retries. Registration binds the current assignment and attempt.
@@ -504,8 +733,181 @@ without changing their original row identity or part acknowledgements. A legacy
 role-only notice with no user action is suppressed, not recorded as delivered.
 The durable background inbox carries General and scheduled terminal results to
 Resident independently of its active conversation. Channel confirmation and
-resident consumption have separate records. The runtime upgrade is an offline
+resident consumption have separate records. A terminal event may close an
+interaction even when no result is destined for a channel. An uncertain
+card closure still requires a Manager receipt, but cannot turn a discarded
+or resident-only result into an uncertain channel delivery. Retrying a lost
+Manager receipt does not send the card again.
+
+The runtime upgrade is an offline
 v31-to-v32 migration, including proactive business-data import and compatibility
 links. Perform it using `pal setup --upgrade --runtime-root <dir>` with the host
 and manager stopped. A resident host restart is required for the new handoff
 path.
+
+### Native Manager checkpoint authentication boundary
+
+A Manager started with the selected Native model profile binds one
+versioned `RoleCheckpointOpener` before catalog/bootstrap work. The
+same owner is passed to the repository, role-session storage and
+transaction-bound repository views. It uses the existing v8 Fernet
+envelope and deployment-local purpose-separated master key. Native
+validation reads an existing key only, checks the canonical v8
+public header and authenticated identity fields, and also validates
+the runtime-snapshot schema/header, exact matching coroutine identity
+and object-shaped module envelope before releasing plaintext. The
+version-6 native contract includes keyless public-header admission,
+fixed current-file custody (read, publication, inventory and terminal
+retirement), and sealing of the already validated role record. It refuses
+earlier ABI versions.
+The selected Manager passes the same owner to its checkpoint store,
+so raw SQLite heads and current-file records are admitted before Python
+JSON materialization. The Native current-file reader and atomic publisher
+operate only on the exact session-bound `current.json` under the runtime
+root. They do not choose an arbitrary destination or change the Manager's
+session/sequence/fencing rules. Publication or retirement failure carries explicit
+not-applied, committed, or unknown extent; no retry or fallback is hidden.
+Inventory is a detached ordered observation, not lifecycle authority:
+the existing Manager still selects non-resumable sessions from SQLite.
+Retirement does not recursively remove directories or delete an
+unrelated file, and a substituted physical entry refuses the operation. Duplicate member
+lexemes and noncanonical identities are refused; a public admission
+receipt is not authentication of the ciphertext. The selected Python
+facade only converts the detached JSON receipt and typed diagnostics;
+it no longer calls the legacy public or private domain validators.
+Opaque private/module values retain
+their original JSON numeric domain and are never normalized to a
+binary64 representation. Fencing, interaction authorization and
+durable checkpoint-selection rules are unchanged. The selected role
+runtime also retains this exact codec in its bundle. It encrypts and
+authenticates the existing v8 data using the already provisioned
+runtime key; it never creates a replacement key or changes worker
+file/acknowledgement custody. Invalid private identity, snapshot, or
+noncanonical counters return typed refusal before sealing.
+
+This is a Manager-side data authentication migration, not a change
+to role scheduling, execution, replay authorization or sandbox
+permissions. Worker sealing and the explicitly portable Manager
+retain their existing implementation; native admission failure never
+falls back to it.
+
+
+### Native Manager Memory proposal source observation
+
+The selected Manager also binds the native source validator before
+catalog/bootstrap work, without a per-operation portable fallback.
+The source is limited to the existing workflow/task, optional epoch
+and node identities and the accepted-node predicate. The C++ owner
+observes the current canonical schema-32 Bunshin aggregate snapshots
+in a single read-only SQLite transaction; it refuses missing or
+malformed rows, stale/superseded/cancelled nodes, mismatched ownership,
+epoch or task, and unconfirmed storage. The existing archive-cutover
+marker and physical data/database identity are checked before and
+after the observation. The owner never creates a schema, opens a
+source-provided path, writes a row or replays a request. Opaque
+unrelated JSON values do not participate in its decision.
+
+The explicit portable Manager retains its existing predicate. The
+human Memory-review producer-verification RPC continues to return
+its existing boolean; native storage and contract failures retain
+typed diagnostic evidence. This is an observation of one committed
+snapshot, not a new commit/approval authorization or a change to
+the common resident's unbound-source refusal.
+
+## Resident facade import custody
+
+The resident facade reads the passive snapshot schema directly from
+`pal.memory.persistence.contracts`. Loading Manager capabilities must
+leave the legacy snapshot coordinator and journal unopened. The Python
+event source and control event handler load only when registering the
+older Python host. The installed host consumes the native event facade.
+
+The first-party Bunshin manifest declares the generation-owned resident
+facade modules (`capabilities`, `source`, `interactions`,
+`workflow_capabilities`, `service`) rather than the entire `pal.bunshin`
+package as reloadable import prefixes. The wrapper and those facade
+modules are refreshed by the existing PluginHost lifecycle, and the
+Manager remains an independently restarted process. Shared protocol,
+Role data contracts, native bindings and other package identities can be
+held by resident consumers and must not be erased from the interpreter's
+module cache on this attach/reattach. Code changes to such shared resident
+contracts require their owning runtime's activation boundary; Manager
+code is loaded by the replacement process. This neither changes a tool
+surface nor adds any RPC or execution authority.
+
+### Manager web broker
+
+The role gateway still checks the assignment and the Manager still checks
+its capability allowlist. The web host binds only the singleton external
+reads `op_web_search` and `op_browser_read` from the plugins' decorated
+contracts. It has no execution registry or resident. The browser provider
+retains its own sidecar. The broker forwards the run scope, validates input
+strictly and joins pending workers before closing the browser and database.
+
+### Native resident tools
+
+To enable the public tools, list `pal.plugins_builtin.bunshin.native_tools`
+in the main root's `config/native_tool_providers.json`. With a matching
+enabled first-party Bunshin declaration the installed C++ bootstrap selects
+the owning entry point. The plugin starts one isolated Manager, verifies
+its PID and native contracts, and joins the child on rollback or shutdown.
+A live incumbent refuses this attachment. The child handles SIGTERM by
+draining workers before closing the Manager and role sockets.
+
+Each native role process runs one admitted attempt. During a graceful stop
+the Manager stops admitting work, keeps the role gateway open and waits for
+the attempt and its durable settlement. The existing drain deadline still
+applies. Explicit cancellation continues through the role channel. Only
+workers with a restart control path receive a restart request. A control
+failure wakes the Manager and propagates after endpoint cleanup.
+
+Tool evaluation and mounts without an admitted owner borrow an existing
+native Manager via RPC. They cannot attach, replace or shut it down. A
+disabled plugin rejects ordinary mounting. The installed resident can
+reserve its frozen direct declaration from `native_direct.json` without
+importing the plugin. Explicit enable checks the role and removal
+guards before starting the Manager. A borrowed mount cannot upgrade
+its authority.
+
+When `pal.plugins.native_tools` is also configured, the installed
+resident supports attach, detach, reload, enable and disable through
+the existing indirect management action. Finish open task cards and
+await delivery receipts before withdrawal. A busy refusal leaves the
+Manager and its card tokens in place. A successful reload starts a
+fresh Manager after the old poll and registration retire. A failure
+after committed withdrawal is reported as such. See the
+[resident publication rules](../../../experiments/native_core/bootstrap/README.md).
+
+The four borrowed query aliases are `read_bunshin_catalog`, `search_bunshin_tasks`,
+`read_bunshin_task_status` and `read_bunshin_task_result`. The existing
+public provider owns selectors, task ledger queries and result projection.
+Catalog and status use Manager RPC. Role workers retain their separate
+`pal.bunshin.native_tools` assignment-scoped provider. Only the owner registers writes. It exposes
+`start_bunshin_workflow` directly. The other eight actions are available
+through `call_tool` for control, restart, triage, question answers, delivery
+rebinding, external products, artifacts and manual architecture decisions.
+
+Every write requires a current turn binding. The facade resolves public
+selectors, and the Manager handles the mutation and scheduler wake in
+one RPC. An unconfirmed receipt requires reconciliation before another
+attempt. Losing conversation delivery does not undo a durable write.
+External products can use the waiting node or plan revision without a
+private workflow ID. The Manager still verifies ownership and generation.
+The resident can rebind to the current reply target. A different endpoint
+requires a live channel default route, currently unavailable on this mount.
+
+### Public native workflow queries
+
+The native tool facade asks the attached Manager for task searches,
+actor-scoped selectors, external product ownership and artifact aliases.
+The Manager advertises `pal.bunshin.queries.v1` in its health receipt.
+An older Manager may drain through its original lifecycle contract.
+A native mount requires the query protocol before publishing tools.
+The worker gateway does not expose these methods.
+
+The facade uses the same Manager for task status and result polling.
+A rejected selector is an input failure. A lost or malformed lookup
+prevents submission. Once a write is submitted, an uncertain reply still
+requires reconciliation. The resident never creates a local workflow
+service to retry either operation. Workflow projections, including any
+rebuild during ledger search, stay with the Manager.

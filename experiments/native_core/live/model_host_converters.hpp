@@ -22,7 +22,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
     using Input = ::pal::native_v1::model::HostBindingPolicyQuery;
     static optional<Input> from(context_t& ctx, PyObject* value) {
         namespace ir = ::pal::native_v1::ir;
-        if (!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 11)
+        if (!PyTuple_CheckExact(value) ||
+            (PyTuple_GET_SIZE(value) != 11 && PyTuple_GET_SIZE(value) != 13 &&
+             PyTuple_GET_SIZE(value) != 14))
             return {};
         auto item = [value](int n) { return PyTuple_GET_ITEM(value, n); };
         std::array<std::string, 6> strings;
@@ -41,10 +43,45 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
         if (!minimum || !threshold || !auth || !transport || !window ||
             !std::holds_alternative<ir::Json>(parsed))
             return {};
-        return Input{std::move(strings[0]),
+        bool strict = false;
+        std::string credential;
+        if (PyTuple_GET_SIZE(value) >= 13) {
+            auto* flag = item(11);
+            auto ref = converter<std::string>::from(ctx, item(12));
+            if (!PyBool_Check(flag) || !ref)
+                return {};
+            strict = flag == Py_True;
+            credential = std::move(*ref);
+        }
+        Input result{std::move(strings[0]),
                      {std::move(strings[1]), std::move(strings[2]), std::move(strings[3]),
                       std::move(strings[4]), std::move(std::get<ir::Json>(parsed)), *minimum,
-                      *threshold, std::move(*auth), std::move(*transport), *window}};
+                      *threshold, std::move(*auth), std::move(*transport), *window, strict,
+                      std::move(credential)}};
+        if (PyTuple_GET_SIZE(value) == 14) {
+            auto* cold = item(13);
+            if (!strict || !PyTuple_CheckExact(cold) || PyTuple_GET_SIZE(cold) != 5 ||
+                !PyTuple_CheckExact(PyTuple_GET_ITEM(cold, 1)) ||
+                !PyBool_Check(PyTuple_GET_ITEM(cold, 2)) ||
+                !PyBool_Check(PyTuple_GET_ITEM(cold, 3)))
+                return {};
+            auto origin = converter<std::string>::from(ctx, PyTuple_GET_ITEM(cold, 0));
+            auto attempts = history_py_detail::integer(PyTuple_GET_ITEM(cold, 4));
+            if (!origin || !attempts || !*attempts)
+                return {};
+            std::vector<std::string> levels;
+            auto* raw_levels = PyTuple_GET_ITEM(cold, 1);
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(raw_levels); ++i) {
+                auto level = converter<std::string>::from(ctx, PyTuple_GET_ITEM(raw_levels, i));
+                if (!level)
+                    return {};
+                levels.push_back(std::move(*level));
+            }
+            result.query.cold = ::pal::native_v1::model::ColdBindingRequest{
+                std::move(*origin), std::move(levels), PyTuple_GET_ITEM(cold, 2) == Py_True,
+                PyTuple_GET_ITEM(cold, 3) == Py_True, *attempts};
+        }
+        return result;
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPolicyReply> {
@@ -72,6 +109,52 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
             marker, economic, wire.c_str(), policy.route.counter.c_str(),
             policy.route.compact.c_str(), n(policy.route.physical_window),
             n(policy.route.max_input), n(policy.route.standard_input)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostTypedBindingPolicyReply> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::model::HostTypedBindingPolicyReply value) {
+        using namespace ::pal::native_v1::model;
+        py_backend::object_ref allowed(
+            value.effort_allowed ? catalog_py_detail::strings_to(ctx, *value.effort_allowed)
+                                 : Py_NewRef(Py_None),
+            py_backend::ref_policy::owned);
+        py_backend::object_ref append(
+            history_py_detail::checked(PyTuple_New(value.effort_append.size())),
+            py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < value.effort_append.size(); ++i) {
+            auto& entry = value.effort_append[i];
+            PyTuple_SET_ITEM(append.get(), i,
+                             history_py_detail::checked(Py_BuildValue(
+                                 "(NN)", converter<std::string>::to(ctx, std::move(entry.first)),
+                                 catalog_py_detail::strings_to(ctx, entry.second))));
+        }
+        PyObject* replay = Py_NewRef(Py_None);
+        if (value.value.cold) {
+            auto& cold = *value.value.cold;
+            auto const& h = cold.history;
+            auto b = [](bool v) { return v ? Py_True : Py_False; };
+            auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+            Py_DECREF(replay);
+            replay = history_py_detail::checked(Py_BuildValue(
+                "(NNN(OOOOOOOO)(OOOOO)i(OKK)NO)",
+                converter<std::string>::to(ctx, std::move(cold.base_url)),
+                converter<std::string>::to(ctx, std::move(cold.access_profile)),
+                converter<std::string>::to(ctx, std::move(cold.replay_family)), b(h.vision),
+                b(h.scoped), b(h.effort), b(h.unbound_reasoning), b(h.private_recovery),
+                b(h.root_instructions), b(h.manual_budget), b(h.reasoning_context),
+                b(cold.instructions[0]), b(cold.instructions[1]), b(cold.instructions[2]),
+                b(cold.instructions[3]), b(cold.instructions[4]),
+                cold.reasoning_context ? static_cast<int>(*cold.reasoning_context) + 1 : 0,
+                b(cold.recovery_enabled), n(cold.recovery_upper), n(cold.recovery_attempts),
+                converter<std::string>::to(ctx, cold.mount_options.dump()),
+                b(cold.mount_options.contains("compact_cache_marker_policy"))));
+        }
+        return history_py_detail::checked(Py_BuildValue(
+            "(NNNNN)",
+            converter<HostBindingPolicyReply>::to(ctx, {value.status, std::move(value.value)}),
+            allowed.release(), append.release(),
+            converter<std::string>::to(ctx, std::move(value.diagnostic)), replay));
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeQuery> {
@@ -176,6 +259,31 @@ template <> struct py_backend::converter<::pal::native_v1::model::reminder::Rece
             b(value.provider_tokens), basis.epoch.c_str(), basis.endpoint.c_str(),
             basis.model.c_str(), basis.provider.c_str(), n(basis.ttl), basis.source.c_str(),
             n(value.context_tokens), value.remaining, value.utc.c_str()));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueReminderQuery> {
+    using Input = ::pal::native_v1::model::HostCatalogueReminderQuery;
+    static optional<Input> from(context_t&, PyObject* raw) {
+        if (!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) != 2)
+            return {};
+        auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+        auto clock = PyTuple_GET_ITEM(raw, 1);
+        if (!generation || (!PyFloat_CheckExact(clock) && !PyLong_CheckExact(clock)))
+            return {};
+        auto now = PyFloat_AsDouble(clock);
+        if (PyErr_Occurred() || !std::isfinite(now))
+            return {};
+        return Input{*generation, now};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueReminderReceipt> {
+    using Value = ::pal::native_v1::model::HostCatalogueReminderReceipt;
+    static PyObject* to(context_t& ctx, Value value) {
+        return history_py_detail::checked(Py_BuildValue(
+            "(iKiN)", static_cast<int>(value.code),
+            static_cast<unsigned long long>(value.generation), static_cast<int>(value.reason),
+            converter<::pal::native_v1::model::reminder::Receipt>::to(
+                ctx, std::move(value.observation))));
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Command> {
@@ -350,12 +458,91 @@ template <> struct py_backend::converter<::pal::native_v1::model::recovery_polic
         return input;
     }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::recovery_policy::Selection> {
+    using Selection = ::pal::native_v1::model::recovery_policy::Selection;
+    static optional<Selection> from(context_t& ctx, PyObject* value) {
+        using namespace ::pal::native_v1::model::recovery_policy;
+        if (!PyTuple_CheckExact(value))
+            return {};
+        if (PyTuple_GET_SIZE(value) == 8) {
+            auto raw = converter<Input>::from(ctx, value);
+            if (!raw)
+                return {};
+            return Selection{*raw};
+        }
+        if (PyTuple_GET_SIZE(value) != 4)
+            return {};
+        for (int i = 0; i < 3; ++i)
+            if (!PyBool_Check(PyTuple_GET_ITEM(value, i)))
+                return {};
+        Intent intent{PyTuple_GET_ITEM(value, 0) == Py_True,
+                      PyTuple_GET_ITEM(value, 1) == Py_True,
+                      PyTuple_GET_ITEM(value, 2) == Py_True,
+                      {}};
+        if ((intent.explicit_true && !intent.explicit_truthy) ||
+            (intent.explicit_truthy && !intent.explicit_present))
+            return {};
+        auto* ceiling = PyTuple_GET_ITEM(value, 3);
+        if (ceiling != Py_None) {
+            auto parsed = history_py_detail::integer(ceiling);
+            if (!parsed || !*parsed)
+                return {};
+            intent.authorized_ceiling = *parsed;
+        }
+        return Selection{intent};
+    }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::recovery_policy::Decision> {
     static PyObject* to(context_t&, ::pal::native_v1::model::recovery_policy::Decision value) {
         return history_py_detail::checked(
             Py_BuildValue("(OKK)", value.enabled ? Py_True : Py_False,
                           static_cast<unsigned long long>(value.upper),
                           static_cast<unsigned long long>(value.continuations)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::policy::EffortSettingInput> {
+    using Input = ::pal::native_v1::model::policy::EffortSettingInput;
+    static optional<Input> from(context_t& ctx, PyObject* value) {
+        if (!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 4)
+            return {};
+        auto strings = [&](PyObject* items) -> optional<std::vector<std::string>> {
+            if (!PyTuple_CheckExact(items))
+                return {};
+            std::vector<std::string> result;
+            result.reserve(PyTuple_GET_SIZE(items));
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items); ++i) {
+                auto item = converter<std::string>::from(ctx, PyTuple_GET_ITEM(items, i));
+                if (!item)
+                    return {};
+                result.push_back(std::move(*item));
+            }
+            return result;
+        };
+        auto declared = strings(PyTuple_GET_ITEM(value, 0));
+        auto* raw_allowed = PyTuple_GET_ITEM(value, 1);
+        auto persisted = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+        auto default_level = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+        if (!declared || !persisted || !default_level)
+            return {};
+        std::optional<std::vector<std::string>> allowed;
+        if (raw_allowed != Py_None) {
+            auto parsed = strings(raw_allowed);
+            if (!parsed)
+                return {};
+            allowed = std::move(*parsed);
+        }
+        return Input{std::move(*declared), std::move(allowed), std::move(*persisted),
+                     std::move(*default_level)};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::policy::EffortSettingDecision> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::model::policy::EffortSettingDecision value) {
+        auto* effective = value.effective ? converter<std::string>::to(ctx, *value.effective)
+                                          : Py_NewRef(Py_None);
+        return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code),
+                                                        effective,
+                                                        PyBool_FromLong(value.needs_persistence)));
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::policy::Input> {
@@ -1040,17 +1227,51 @@ template <> struct py_backend::converter<::pal::native_v1::model::replay::Policy
         return capsule;
     }
 };
+namespace model_host_py_detail {
+inline std::optional<m::replay::HistoryAdmission> read_history_admission(PyObject* fields) {
+    if (!tuple(fields, 8))
+        return {};
+    std::array<bool, 8> flags{};
+    for (std::size_t i = 0; i < flags.size(); ++i) {
+        auto* item = PyTuple_GET_ITEM(fields, i);
+        if (!PyBool_Check(item))
+            return {};
+        flags[i] = item == Py_True;
+    }
+    return m::replay::HistoryAdmission{flags[0], flags[1], flags[2], flags[3],
+                                       flags[4], flags[5], flags[6], flags[7]};
+}
+}
 template <> struct py_backend::converter<::pal::native_v1::model::replay::GuardRequest> {
     using Request = ::pal::native_v1::model::replay::GuardRequest;
     static optional<Request> from(context_t& ctx, PyObject* value) {
         using namespace model_host_py_detail;
-        if (tuple(value, 3)) {
+        if (tuple(value, 3) || tuple(value, 4)) {
             auto* pin = read_replay_policy(PyTuple_GET_ITEM(value, 0));
             auto* route = PyTuple_GET_ITEM(value, 1);
             auto* payload = PyTuple_GET_ITEM(value, 2);
             if (!pin || !pin->valid() || !PyBool_Check(route) || !PyBool_Check(payload))
                 return {};
-            return Request(m::replay::GuardUse{*pin, route == Py_True, payload == Py_True});
+            std::optional<m::replay::HistoryAdmission> history;
+            if (tuple(value, 4)) {
+                auto* fields = PyTuple_GET_ITEM(value, 3);
+                if (PyBool_Check(fields)) {
+                    if (!pin->policy().catalog || (fields == Py_True && !pin->policy().history))
+                        return {};
+                    if (fields == Py_True)
+                        history = pin->policy().history;
+                } else {
+                    // Detached standalone fixtures may supply explicit facts.
+                    // Catalogue-issued pins never accept caller-substituted facts.
+                    if (pin->policy().catalog && pin->policy().history)
+                        return {};
+                    history = read_history_admission(fields);
+                    if (!history)
+                        return {};
+                }
+            }
+            return Request(m::replay::GuardUse{*pin, route == Py_True, payload == Py_True,
+                                               std::move(history)});
         }
         auto encoded = converter<std::string>::from(ctx, value);
         if (!encoded)
@@ -1069,13 +1290,15 @@ inline optional<BudgetSurfaceWire> read_budget_surface(py_backend::context_t& ct
         return {};
     auto suffix = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto slots = read_message_slots(ctx, PyTuple_GET_ITEM(value, 1));
-    auto* resolved = read_resolved_policy(PyTuple_GET_ITEM(value, 2));
+    auto* supplied_policy = PyTuple_GET_ITEM(value, 2);
+    auto* resolved = read_resolved_policy(supplied_policy);
     auto* temperature = PyTuple_GET_ITEM(value, 3);
     auto tool_choice = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));
     auto* model = PyTuple_GET_ITEM(value, 5);
     auto scope = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 6));
     auto instructions = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 7));
-    if (!suffix || !slots || !resolved || !tool_choice || !scope || !instructions)
+    if (!suffix || !slots || (!resolved && supplied_policy != Py_None) || !tool_choice || !scope ||
+        !instructions)
         return {};
     std::optional<std::string> hint;
     if (model != Py_None) {
@@ -1093,10 +1316,12 @@ inline optional<BudgetSurfaceWire> read_budget_surface(py_backend::context_t& ct
             return {};
         temp = number;
     }
-    ir::Policy policy{resolved->max_output_tokens, temp,
-                      resolved->thinking_level,    resolved->thinking_budget_tokens,
-                      std::move(*tool_choice),     resolved->thinking_selection,
-                      resolved->reasoning_context};
+    auto effective =
+        resolved ? *resolved : ir::ResolvedPolicy{0, {}, {}, ir::ThinkingSelection::configured, {}};
+    ir::Policy policy{effective.max_output_tokens, temp,
+                      effective.thinking_level,    effective.thinking_budget_tokens,
+                      std::move(*tool_choice),     effective.thinking_selection,
+                      effective.reasoning_context};
     return BudgetSurfaceWire{{std::move(policy), std::move(hint), std::move(*scope),
                               std::move(*instructions), std::move(*suffix)},
                              std::move(*slots)};
@@ -1251,6 +1476,30 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Rememb
         return m::budget::Remember{std::move(*input), {}, *tokens, std::move(*pin)};
     }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::budget::SwitchAssessment> {
+    using Input = ::pal::native_v1::model::budget::SwitchAssessment;
+    static optional<Input> from(context_t& ctx, PyObject* value) {
+        using namespace model_host_py_detail;
+        if (!tuple(value, 3))
+            return {};
+        auto history = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 0));
+        auto fixed = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 1));
+        auto facts = converter<m::SwitchAdviceInput>::from(ctx, PyTuple_GET_ITEM(value, 2));
+        if (!history || !fixed || !facts)
+            return {};
+        return Input{std::move(*history), std::move(*fixed), std::move(*facts)};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::SwitchAssessmentReply> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::model::budget::SwitchAssessmentReply value) {
+        using namespace model_host_py_detail;
+        return history_py_detail::checked(Py_BuildValue(
+            "(iNiNNN)", static_cast<int>(value.code), text(ctx, std::string(value.diagnostic)),
+            static_cast<int>(value.stage), converter<m::SwitchAdviceReceipt>::to(ctx, value.advice),
+            number(value.history_prepared), number(value.fixed_prepared)));
+    }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Reply> {
     static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::Reply value) {
         using namespace model_host_py_detail;
@@ -1261,6 +1510,16 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Reply>
             PyBool_FromLong(value.native_window), number(value.prepared_stable)));
     }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::budget::TerminalUsageReceipt> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::model::budget::TerminalUsageReceipt value) {
+        using namespace model_host_py_detail;
+        return history_py_detail::checked(
+            Py_BuildValue("(NO)", converter<m::budget::Reply>::to(ctx, value.reply),
+                          value.published ? Py_True : Py_False));
+    }
+};
+
 namespace model_host_py_detail {
 inline constexpr char count_terms_name[] = "pal.native.budget.count_terms.v1";
 inline constexpr char count_seed_name[] = "pal.native.budget.count_seed.v1";
@@ -1307,7 +1566,18 @@ inline PyObject* count_terms(std::optional<m::budget::CountTerms> const& terms) 
 }
 namespace model_host_py_detail {
 inline optional<m::budget::Limits> read_budget_limits(PyObject* policy) {
-    if (!PyTuple_Check(policy) || PyTuple_GET_SIZE(policy) != 9)
+    if (!PyTuple_Check(policy))
+        return {};
+    if (PyTuple_GET_SIZE(policy) == 3) {
+        auto margin = history_py_detail::integer(PyTuple_GET_ITEM(policy, 0));
+        auto* verify = PyTuple_GET_ITEM(policy, 1);
+        auto* compact = PyTuple_GET_ITEM(policy, 2);
+        if (!margin || !PyBool_Check(verify) || !PyBool_Check(compact))
+            return {};
+        return m::budget::Limits{
+            0, 0, 0, *margin, 0, 0, verify == Py_True, false, compact == Py_True, true};
+    }
+    if (PyTuple_GET_SIZE(policy) != 9)
         return {};
     std::array<std::uint64_t, 6> limits{};
     for (std::size_t i = 0; i < limits.size(); ++i) {
@@ -1343,6 +1613,23 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Planni
         return m::budget::PlanningInput{std::move(*request), *limits};
     }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::CatalogueSuccessorOpening> {
+    static optional<::pal::native_v1::model::CatalogueSuccessorOpening> from(context_t& ctx,
+                                                                             PyObject* value) {
+        using namespace model_host_py_detail;
+        if (!tuple(value, 4) || !PyBool_Check(PyTuple_GET_ITEM(value, 3)))
+            return {};
+        auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+        auto mount = converter<m::MountRequest>::from(ctx, PyTuple_GET_ITEM(value, 1));
+        auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+        if (!id || !*id || !mount || !timeout || !*timeout || *timeout > UINT32_MAX)
+            return {};
+        return m::CatalogueSuccessorOpening{{*id},
+                                            std::move(*mount),
+                                            static_cast<std::uint32_t>(*timeout),
+                                            PyTuple_GET_ITEM(value, 3) == Py_True};
+    }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessorOpening> {
     static optional<::pal::native_v1::model::OwnedSuccessorOpening> from(context_t& ctx,
                                                                          PyObject* value) {
@@ -1374,6 +1661,13 @@ template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessor
     }
 };
 namespace model_host_py_detail {
+inline PyObject* admission_value(std::optional<m::budget::Admission> value) {
+    if (!value)
+        return Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue(
+        "(ONN)", value->compact_required ? Py_True : Py_False,
+        number(value->basis.generation_target), number(value->basis.reserved_output)));
+}
 inline PyObject* planned_value(py_backend::context_t& ctx, m::budget::Planned const& value,
                                PyObject* pending) {
     auto const& p = value.policy;
@@ -1381,9 +1675,9 @@ inline PyObject* planned_value(py_backend::context_t& ctx, m::budget::Planned co
     if (!terms.get())
         return nullptr;
     return history_py_detail::checked(
-        Py_BuildValue("(NNNiNN)", py_backend::converter<m::budget::Reply>::to(ctx, value.measured),
+        Py_BuildValue("(NNNiNNN)", py_backend::converter<m::budget::Reply>::to(ctx, value.measured),
                       number(p.physical), number(p.target), static_cast<int>(p.count),
-                      PyBool_FromLong(p.premium), terms.release()));
+                      PyBool_FromLong(p.premium), terms.release(), admission_value(p.admission)));
 }
 }
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Planned> {
@@ -2345,12 +2639,33 @@ template <> struct py_backend::converter<::pal::native_v1::model::compact::Compl
     static optional<::pal::native_v1::model::compact::CompleteReplay> from(context_t&,
                                                                            PyObject* value) {
         using namespace model_host_py_detail;
-        if (!tuple(value, 2) || !PyBool_Check(PyTuple_GET_ITEM(value, 1)))
+        if (!tuple(value, 2) ||
+            (PyTuple_GET_ITEM(value, 1) != Py_None && !PyBool_Check(PyTuple_GET_ITEM(value, 1))))
             return {};
         auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
         if (!attempt || !*attempt)
             return {};
-        return m::compact::CompleteReplay{{*attempt}, PyTuple_GET_ITEM(value, 1) == Py_True};
+        auto* raw = PyTuple_GET_ITEM(value, 1);
+        return m::compact::CompleteReplay{
+            {*attempt}, raw == Py_None ? std::nullopt : std::optional<bool>(raw == Py_True)};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::compact::CatalogueCompleted> {
+    static PyObject* to(context_t& ctx,
+                        ::pal::native_v1::model::compact::CatalogueCompleted value) {
+        using namespace model_host_py_detail;
+        if (auto* refused = std::get_if<m::Failure>(&value))
+            return tagged(1, failure(ctx, *refused));
+        if (auto* step = std::get_if<m::compact::Step>(&value))
+            return tagged(2, converter<m::compact::Step>::to(ctx, *step));
+        auto result = std::move(std::get<m::compact::CatalogueResult>(value));
+        return tagged(0,
+                      history_py_detail::checked(Py_BuildValue(
+                          "(NNNNNN)",
+                          converter<m::replay::CompactOutputPin>::to(ctx, std::move(result.output)),
+                          converter<m::replay::CompactMarkerPin>::to(ctx, std::move(result.marker)),
+                          number(result.tokens), text(ctx, std::move(result.endpoint)),
+                          text(ctx, std::move(result.model)), text(ctx, result.usage.dump()))));
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::compact::ReplayCompleted> {
@@ -2383,6 +2698,80 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactStarted
         if (auto* id = std::get_if<m::compact::AttemptId>(&value))
             return tagged(0, number(id->value));
         return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CompactProgramAdvance> {
+    static optional<::pal::native_v1::model::CompactProgramAdvance> from(context_t& ctx,
+                                                                         PyObject* value) {
+        using namespace model_host_py_detail;
+        if (!tuple(value, 6))
+            return {};
+        auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+        auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+        if (!id || !*id || !timeout || *timeout > UINT32_MAX)
+            return {};
+        for (int i = 3; i < 6; ++i)
+            if (!PyBool_Check(PyTuple_GET_ITEM(value, i)))
+                return {};
+        std::optional<m::GenerateOpening> measured;
+        if (auto* raw = PyTuple_GET_ITEM(value, 1); raw != Py_None) {
+            auto opening = converter<m::GenerateOpening>::from(ctx, raw);
+            if (!opening)
+                return {};
+            measured.emplace(std::move(*opening));
+        }
+        return m::CompactProgramAdvance{{*id},
+                                        std::move(measured),
+                                        static_cast<std::uint32_t>(*timeout),
+                                        PyTuple_GET_ITEM(value, 3) == Py_True,
+                                        PyTuple_GET_ITEM(value, 4) == Py_True,
+                                        PyTuple_GET_ITEM(value, 5) == Py_True};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CompactProgramResult> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::model::CompactProgramResult value) {
+        using namespace model_host_py_detail;
+        if (auto* result = std::get_if<m::compact::CatalogueResult>(&value))
+            return converter<m::compact::CatalogueCompleted>::to(
+                ctx, m::compact::CatalogueCompleted(std::move(*result)));
+        if (auto* failed = std::get_if<m::Failure>(&value))
+            return tagged(1, failure(ctx, *failed));
+        if (auto* step = std::get_if<m::compact::Step>(&value))
+            return tagged(2, converter<m::compact::Step>::to(ctx, *step));
+        if (std::holds_alternative<m::CompactNeedPending>(value))
+            return tagged(3, Py_NewRef(Py_None));
+        if (std::holds_alternative<m::CompactSubmitReady>(value))
+            return tagged(4, Py_NewRef(Py_None));
+        if (auto* opened = std::get_if<m::HostOpened>(&value)) {
+            auto* markers = opened->compact_marker_count ? number(*opened->compact_marker_count)
+                                                         : Py_NewRef(Py_None);
+            return tagged(5, history_py_detail::checked(Py_BuildValue(
+                                 "(NNiN)", number(opened->id.value), number(opened->wire_bytes),
+                                 opened->poll_fd, markers)));
+        }
+        if (auto* mount = std::get_if<m::MountReply>(&value))
+            return tagged(6, converter<m::MountReply>::to(ctx, *mount));
+        return tagged(7, converter<m::budget::Reply>::to(ctx, std::get<m::budget::Reply>(value)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::OwnedCompactPair> {
+    static optional<::pal::native_v1::model::OwnedCompactPair> from(context_t& ctx,
+                                                                    PyObject* value) {
+        using namespace model_host_py_detail;
+        if (!tuple(value, 3))
+            return {};
+        auto source = converter<m::GenerateOpening>::from(ctx, PyTuple_GET_ITEM(value, 0));
+        auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+        if (!source || !id || !*id)
+            return {};
+        std::optional<m::GenerateOpening> pending;
+        if (auto* raw = PyTuple_GET_ITEM(value, 1); raw != Py_None) {
+            auto opened = converter<m::GenerateOpening>::from(ctx, raw);
+            if (!opened)
+                return {};
+            pending.emplace(std::move(*opened));
+        }
+        return m::OwnedCompactPair{std::move(*source), std::move(pending), {*id}};
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::OwnedCompactOpening> {
@@ -2557,8 +2946,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::CountS
         using namespace model_host_py_detail;
         auto error = value.count_failure ? failure(ctx, *value.count_failure) : Py_NewRef(Py_None);
         return history_py_detail::checked(
-            Py_BuildValue("(NNOIN)", number(value.input_tokens), number(value.target),
-                          value.premium ? Py_True : Py_False, value.estimate_high, error));
+            Py_BuildValue("(NNOINN)", number(value.input_tokens), number(value.target),
+                          value.premium ? Py_True : Py_False, value.estimate_high, error,
+                          admission_value(value.admission)));
     }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpening> {
@@ -2809,12 +3199,14 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
                                      "(NN)", payload.release(), diagnostic_frames(*capture))));
         }
         if (value.recovery) {
+            auto terminal_kind = value.recovery->catalogue_owned() ? 26 : 25;
             py_backend::object_ref payload(history_py_detail::checked(encoded),
                                            py_backend::ref_policy::owned);
-            encoded = tagged(
-                25, history_py_detail::checked(Py_BuildValue(
-                        "(NN)", payload.release(),
-                        converter<m::RecoveryBindingRef>::to(ctx, std::move(value.recovery)))));
+            encoded =
+                tagged(terminal_kind,
+                       history_py_detail::checked(Py_BuildValue(
+                           "(NN)", payload.release(),
+                           converter<m::RecoveryBindingRef>::to(ctx, std::move(value.recovery)))));
         }
         return encoded;
     }
@@ -3049,6 +3441,182 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactResult>
         if (auto* proposal = std::get_if<m::CompactionProposal>(&value))
             return compact_proposal(ctx, std::move(*proposal), 0, 1);
         return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramStart> {
+    static optional<::pal::native_v1::model::HostRecoveryProgramStart> from(context_t& ctx,
+                                                                            PyObject* value) {
+        using namespace model_host_py_detail;
+        if ((!tuple(value, 4) && !tuple(value, 5)) || !PyBool_Check(PyTuple_GET_ITEM(value, 3)))
+            return {};
+        auto call = PyTuple_GET_SIZE(value) == 5
+                        ? history_py_detail::integer(PyTuple_GET_ITEM(value, 4))
+                        : optional<std::uint64_t>(0);
+        if (!call)
+            return {};
+        auto intent =
+            converter<m::recovery_policy::Selection>::from(ctx, PyTuple_GET_ITEM(value, 1));
+        auto first = converter<m::RecoveryFragment>::from(ctx, PyTuple_GET_ITEM(value, 2));
+        if (!intent || !first)
+            return {};
+        auto* fields = std::get_if<m::recovery_policy::Intent>(&*intent);
+        if (!fields)
+            return {};
+        auto binding = converter<m::RecoveryBindingRef>::from(ctx, PyTuple_GET_ITEM(value, 0));
+        if (!binding || !*binding)
+            return {};
+        return m::HostRecoveryProgramStart{
+            std::move(*binding),        std::move(*first),
+            fields->explicit_present,   fields->explicit_truthy,
+            fields->explicit_true,      PyTuple_GET_ITEM(value, 3) == Py_True,
+            fields->authorized_ceiling, m::HostNumber{*call}};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationSettlement> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerationSettlement value) {
+        using namespace model_host_py_detail;
+        if (auto* settled = std::get_if<m::HostGenerationSettled>(&value))
+            return tagged(
+                0, history_py_detail::checked(Py_BuildValue(
+                       "(ON)", settled->accepted ? Py_True : Py_False,
+                       converter<m::budget::TerminalUsageReceipt>::to(ctx, settled->usage))));
+        if (auto* id = std::get_if<m::HostNumber>(&value))
+            return tagged(2, number(id->value));
+        return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramStarted> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostRecoveryProgramStarted value) {
+        using namespace model_host_py_detail;
+        if (auto* id = std::get_if<m::HostNumber>(&value))
+            return tagged(0, number(id->value));
+        return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramAdvance> {
+    static optional<::pal::native_v1::model::HostRecoveryProgramAdvance> from(context_t& ctx,
+                                                                              PyObject* value) {
+        using namespace model_host_py_detail;
+        if (!tuple(value, 5) || !PyBool_Check(PyTuple_GET_ITEM(value, 2)) ||
+            !PyBool_Check(PyTuple_GET_ITEM(value, 3)))
+            return {};
+        auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0)),
+             timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+        if (!id || !*id || !timeout || !*timeout ||
+            *timeout > std::numeric_limits<std::uint32_t>::max())
+            return {};
+        std::optional<m::RecoveryFragment> submitted;
+        if (auto* raw = PyTuple_GET_ITEM(value, 4); raw != Py_None) {
+            auto fragment = converter<m::RecoveryFragment>::from(ctx, raw);
+            if (!fragment)
+                return {};
+            submitted = std::move(*fragment);
+        }
+        return m::HostRecoveryProgramAdvance{{*id},
+                                             static_cast<std::uint32_t>(*timeout),
+                                             PyTuple_GET_ITEM(value, 2) == Py_True,
+                                             PyTuple_GET_ITEM(value, 3) == Py_True,
+                                             std::move(submitted)};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramResult> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostRecoveryProgramResult value) {
+        using namespace model_host_py_detail;
+        if (auto* opened = std::get_if<m::HostOpened>(&value))
+            return tagged(2, history_py_detail::checked(
+                                 Py_BuildValue("(NNi)", number(opened->id.value),
+                                               number(opened->wire_bytes), opened->poll_fd)));
+        auto response = [&](std::optional<m::Completed> completed) {
+            return completed ? converter<m::HostObservation>::to(
+                                   ctx, m::HostObservation(std::move(*completed)))
+                             : Py_NewRef(Py_None);
+        };
+        if (auto* proposed = std::get_if<m::HostRecoveryProposed>(&value)) {
+            auto& permit = proposed->permit;
+            auto command =
+                pal_live::RecoveryGenerationCommand{pal_live::RecoveryGenerationCommand::Payload{
+                    permit.binding, permit.ticket, permit.attempt, permit.upper,
+                    std::move(permit.previous)}};
+            return tagged(
+                3, history_py_detail::checked(Py_BuildValue(
+                       "(NNNNN)", number(permit.attempt), number(permit.upper),
+                       text(ctx, std::move(proposed->instruction)),
+                       converter<pal_live::RecoveryGenerationCommand>::to(ctx, std::move(command)),
+                       response(std::move(proposed->previous)))));
+        }
+        if (auto* finished = std::get_if<m::HostRecoveryFinished>(&value))
+            return tagged(
+                4, history_py_detail::checked(Py_BuildValue(
+                       "(NiONNN)", response(std::move(finished->result)),
+                       static_cast<int>(finished->event), finished->escalated ? Py_True : Py_False,
+                       number(finished->attempt), number(finished->upper),
+                       converter<m::budget::TerminalUsageReceipt>::to(ctx, finished->usage))));
+        return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+    }
+};
+
+template <> struct py_backend::converter<::pal::native_v1::model::GenerationCallCommand> {
+    static optional<::pal::native_v1::model::GenerationCallCommand> from(context_t& ctx,
+                                                                         PyObject* raw) {
+        using namespace ::pal::native_v1::model;
+        if (!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) < 2)
+            return {};
+        auto read = [raw](int i) { return history_py_detail::integer(PyTuple_GET_ITEM(raw, i)); };
+        auto action = read(0), id = read(1);
+        if (!action || !id)
+            return {};
+        if (*action == 0 && PyTuple_GET_SIZE(raw) == 5) {
+            std::optional<std::string> preferred;
+            if (auto* item = PyTuple_GET_ITEM(raw, 2); item != Py_None) {
+                auto value = converter<std::string>::from(ctx, item);
+                if (!value || value->empty())
+                    return {};
+                preferred = std::move(*value);
+            }
+            auto* vision = PyTuple_GET_ITEM(raw, 3);
+            auto* refresh = PyTuple_GET_ITEM(raw, 4);
+            if (!PyBool_Check(vision) || !PyBool_Check(refresh))
+                return {};
+            return GenerationCallCommand(GenerationCallBegin{
+                {*id, std::move(preferred), vision == Py_True}, refresh == Py_True});
+        }
+        if (*action == 1 && PyTuple_GET_SIZE(raw) == 5) {
+            auto facts = converter<retry::Input>::from(ctx, PyTuple_GET_ITEM(raw, 2));
+            auto* started = PyTuple_GET_ITEM(raw, 3);
+            if (!facts || !PyBool_Check(started))
+                return {};
+            std::optional<usage::Identity> attempt;
+            if (auto* item = PyTuple_GET_ITEM(raw, 4); item != Py_None) {
+                if (!PyTuple_CheckExact(item) || PyTuple_GET_SIZE(item) != 3)
+                    return {};
+                auto ep = converter<std::string>::from(ctx, PyTuple_GET_ITEM(item, 0));
+                auto model = converter<std::string>::from(ctx, PyTuple_GET_ITEM(item, 1));
+                auto provider = converter<std::string>::from(ctx, PyTuple_GET_ITEM(item, 2));
+                if (!ep || !model || !provider)
+                    return {};
+                attempt = usage::Identity{std::move(*ep), std::move(*model), std::move(*provider)};
+            }
+            return GenerationCallCommand(GenerationCallFailure{
+                HostNumber{*id}, *facts, started == Py_True, std::move(attempt)});
+        }
+        if (*action == 2 && PyTuple_GET_SIZE(raw) == 3) {
+            auto generation = read(2);
+            if (!generation)
+                return {};
+            return GenerationCallCommand(GenerationCallResume{HostNumber{*id}, *generation});
+        }
+        if (*action == 3 && PyTuple_GET_SIZE(raw) == 2)
+            return GenerationCallCommand(GenerationCallRetire{HostNumber{*id}});
+        return {};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::GenerationCallReceipt> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::model::GenerationCallReceipt value) {
+        using namespace model_host_py_detail;
+        return history_py_detail::checked(Py_BuildValue(
+            "(iiNNiO)", static_cast<int>(value.code), static_cast<int>(value.action),
+            number(value.id.value), text(ctx, std::move(value.endpoint)),
+            static_cast<int>(value.reason), value.provider_started ? Py_True : Py_False));
     }
 };
 }

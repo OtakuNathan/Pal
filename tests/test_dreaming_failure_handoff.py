@@ -11,11 +11,11 @@ from unittest.mock import patch
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.foundation import PalV2Database, EventEnvelope
 from pal.memory import MemoryService
 from pal.memory.contracts import L3CommitRequest
-from pal.memory.dreaming.failure_reminders import schedule_failure_reminder
+from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders, schedule_failure_reminder
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.runtime import DreamingEventSource
 from pal.memory.dreaming.service import DreamingService
@@ -103,6 +103,40 @@ def test_restart_recovers_logged_failure_when_scheduler_was_unavailable(env):
     persisted, = ProactiveRepository().list_definitions()
     assert persisted.next_due_at_utc is not None
     assert persisted.definition.out_channel_id == "null"
+
+
+def test_wrong_scheduler_receipt_stays_pending_for_the_exact_task(env):
+    core, manager, service = env
+    del core.context.port_registry[SILENT_ONCE_SCHEDULER.name]
+    result = fail(service)
+    with patch.object(manager, "ensure_silent_once", return_value="unrelated"):
+        reconcile_failure_reminders(service.storage, manager, service_ready=True)
+    report = service.status()["report"]
+    assert report["failure_reminder"] == {"scheduled": False}
+    assert "receipt does not match" in report["failure_reminder_error"]
+    reconcile_failure_reminders(service.storage, manager, service_ready=True)
+    report = service.status()["report"]
+    assert "failure_reminder_error" not in report
+    assert report["failure_reminder"] == {
+        "scheduled": True, "proactive_id": f"memory-dreaming-failure-{result['run_id']}",
+    }
+
+
+def test_late_failure_cannot_overwrite_another_generations_receipt(env):
+    core, manager, service = env
+    del core.context.port_registry[SILENT_ONCE_SCHEDULER.name]
+    fail(service)
+
+    class Retiring:
+        def ensure_silent_once(self, **kwargs):
+            reconcile_failure_reminders(service.storage, manager, service_ready=True)
+            raise TimeoutError("old generation lost its reply")
+
+    reconcile_failure_reminders(service.storage, Retiring(), service_ready=False)
+    report = service.status()["report"]
+    assert report["failure_reminder"]["scheduled"] is True
+    assert "failure_reminder_error" not in report
+    assert len(manager.registered) == 1
 
 
 def test_once_cursor_survives_restart_and_completed_task_is_not_rearmed(env):

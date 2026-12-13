@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
+#include "replay_guard.hpp"
 #include "../history/compact_preamble.hpp"
 #include <array>
 #include <algorithm>
@@ -129,10 +130,9 @@ inline std::variant<std::string, Failure> compact_seed_identity() {
     return identity;
 }
 // Reuse the retained semantic batches; only the new continuity seed is authored.
-inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pending,
-                                                  replay::CompactMarkerPin marker,
-                                                  replay::CompactOutputPin output,
-                                                  std::string identity) {
+inline ir::Result<ir::RequestRef>
+build_successor(ir::RequestRef base, bool pending, replay::CompactMarkerPin marker,
+                replay::CompactOutputPin output, std::string identity, ir::FrozenInput fixed = {}) {
     if (!base || !base->messages || !marker.value || !output.value)
         return ir::Error{ir::ErrorKind::schema, "missing native compact successor base"};
     ir::Json payload{{"_pal_compaction", ir::Json::object()}};
@@ -156,10 +156,26 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
                      base->policy,
                      base->model_hint,
                      base->logical_scope_id,
-                     ir::Json::object(),
                      base->request_instructions};
-    if (!pending)
+    if (!pending) {
+        // The resident owns prospective fixed instructions and may retain
+        // an exact active human R. Insert the continuity between them, and
+        // count the real successor, rather than submitting R to /compact.
+        if (fixed) {
+            auto layout = replay::ordinary_successor_layout(fixed);
+            if (!layout)
+                return ir::Error{ir::ErrorKind::schema, "invalid native opaque successor layout"};
+            auto inserted = ir::NativeValues::splice_input(fixed, *layout, std::move(seed));
+            if (auto* error = std::get_if<ir::Error>(&inserted))
+                return *error;
+            auto empty = ir::NativeValues::seal_messages({});
+            if (auto* error = std::get_if<ir::Error>(&empty))
+                return *error;
+            next.messages = std::get<ir::MessageBatch>(std::move(empty));
+            next.frozen_input = std::get<ir::FrozenInput>(std::move(inserted));
+        }
         return ir::NativeValues::seal_request(std::move(next));
+    }
 
     auto frozen = base->frozen_input;
     if (!frozen) {

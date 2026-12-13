@@ -275,7 +275,7 @@ def test_native_history_projection_batch_identity_and_left_recipe(native_module,
     user = LLMMessageIR(MessageRole.USER, (TextPartIR("settled input"),), message_id="user",
                         metadata={"conversation_origin": "test"})
     assistant = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("settled output"),), message_id="assistant",
-                             metadata={"committed_items": []})
+                             metadata={"committed_items": [], "provider_response_metadata": {"container": {"id": "old"}}})
     hidden = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("retired context"),), message_id="hidden",
                           semantic_kind="pal_prompt_context", metadata={"pal_authored": True})
     excluded = LLMMessageIR(MessageRole.USER, (TextPartIR("not selected"),), message_id="excluded")
@@ -302,12 +302,18 @@ def test_native_history_projection_batch_identity_and_left_recipe(native_module,
         promoted = host.synchronize_left("endpoint", "scope", preamble, (again, other_batch), base=token)
         assert promoted.count == 4 and promoted.token != token.token
         updated_user = replace(user, metadata={"conversation_timestamp": "new timestamp"})
-        updated = replace(turn, revision=4, messages=(hidden, updated_user, assistant, excluded))
+        updated_assistant = replace(assistant, provider_diagnostics={"container": {"id": "new"}})
+        updated = replace(turn, revision=4, messages=(hidden, updated_user, updated_assistant, excluded))
         store.replace(updated)
+        assert store.get("turn").messages[2].provider_diagnostics == {"container": {"id": "new"}}
+        assert "provider_response_metadata" not in store.get("turn").messages[2].metadata
         assert store.native_projection_batch(turn) is None
         assert store.get("turn").messages[1].metadata == updated_user.metadata
         updated_batch = store.native_projection_batch(updated)
         assert updated_batch is not None and updated_batch.record_token != batch.record_token
+        code, _, payload = store._records._native.read("turn", updated_batch.record_token)
+        assert code == TableCode.OK
+        assert json.loads(payload)["messages"][2]["metadata"]["provider_response_metadata"] == {"container": {"id": "new"}}
         assert host.synchronize_left("endpoint", "scope", preamble, (updated_batch, other_batch), base=promoted) == promoted
         changed = replace(updated, revision=5, messages=(hidden, replace(updated_user, parts=(TextPartIR("changed"),)), assistant, excluded))
         store.replace(changed)
@@ -596,7 +602,8 @@ def test_native_selected_evidence_reads_only_matching_messages(native_module, ta
     assert not selection.records[0].materialized
 
 
-def test_native_selection_refuses_unported_projection_before_admission(native_module, table_factory):
+@pytest.mark.parametrize("semantic_invalid", [False, True])
+def test_native_selection_distinguishes_owner_annotations_from_invalid_wire(native_module, table_factory, semantic_invalid):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.turn_ir import L1TurnState
     if not getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
@@ -604,15 +611,21 @@ def test_native_selection_refuses_unported_projection_before_admission(native_mo
     store = L1TurnStore(table_factory=table_factory)
     authored = L1TurnIR("extension",
         (LLMMessageIR(MessageRole.USER, (TextPartIR("retained extension value"),),
-                      message_id="u", metadata={"extension_policy": True}),),
+                      message_id="u", metadata=({"preserve_replay_for_output_recovery": True} if semantic_invalid
+                                                else {"extension_policy": True})),),
         L1TurnState.SETTLED, 1, {"_pal_input_id": "input"})
     store.append(authored)
     skipped = store.select_native_history("input")
     assert skipped is not None and not skipped
-    assert store.select_native_history("other") is None
+    visible = store.select_native_history("other")
     assert store.get("extension") == authored
-    # Unsupported projection never authorizes an empty or stale native L.
-    assert store._records._selected_cache is None
+    if semantic_invalid:
+        # Unsupported semantic projection never authorizes an empty/stale L.
+        assert visible is None
+        assert store._records._selected_cache is None
+    else:
+        assert visible is not None and visible.records[0].turn_id == "extension"
+        assert not visible.records[0].materialized
     selected = store.select_native_history("input")
     assert selected is not None and not selected
     assert store.select_native_history("input") is selected
@@ -1676,12 +1689,18 @@ def test_native_generated_closure_preserves_tool_protocol_and_uuid(native_module
     assert UUID(actual.messages[-1].message_id).version == 4
     assert replace(actual.messages[-1], message_id=expected.messages[-1].message_id) == expected.messages[-1]
     assert actual.messages[:-1] == expected.messages[:-1]
+    # The owner-generated closure must be a native retained-history source,
+    # not an unported provider feature on the very next turn.
+    batch = memory.history.native_projection_batch(actual)
+    assert batch is not None and batch.facts is not None
+    assert batch.message_ids == tuple(message.message_id for message in actual.messages)
+    assert memory.history.get("t").messages[-1].metadata == {"pal_authored": True}
 
 
 @pytest.mark.parametrize("tracking", [False, True])
 @pytest.mark.parametrize("count", [1, 2])
 def test_native_interjection_matches_portable_identity_parts_and_retry(native_module, table_factory, tracking, count):
-    from pal.core.interjection import prepare_interjection_batch
+    from tests.legacy_host.interjection import prepare_interjection_batch
     from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.contracts import InterjectionRejectedError
     from pal.memory.persistence.contracts import RESIDENT_HISTORY
@@ -1831,7 +1850,8 @@ def test_opening_tracking_follows_publication_on_observer_failure(native_module,
     with pytest.raises(OpeningPublishedError) as published:
         memory.admit_l1_turn("t", request)
     assert isinstance(published.value.__cause__, ValueError)
-    assert "t" in memory._conversation_turns and store.get("t").revision == 0
+    assert ("t" in memory._conversation_turns) is not store.conversation_stamps_owned
+    assert store.get("t").metadata["conversation_tracking"] and store.get("t").revision == 0
     memory.admit_l1_turn("t", request)
     assert len(store.get("t").messages) == 1
 
@@ -2359,8 +2379,125 @@ def test_restore_conversation_tracking_keeps_right_records_cold(native_module, t
         patch.setattr(NativeTurnTable, "get", reject_read)
         prepared = port.prepare_restore_state(snapshot)
         port.install_prepared_state(prepared)
-    assert memory._conversation_turns == {"right", "empty"}
+    assert memory._conversation_turns == (set() if memory.l1_store.turns.conversation_stamps_owned else {"right", "empty"})
     assert memory._conversation_times == {}
+
+
+@pytest.mark.parametrize("intra,changed", [(1, False), (2, True)])
+@pytest.mark.parametrize("whole", [0, 1])
+def test_native_restore_compares_frozen_prefix_without_python_readback(native_module, table_factory, monkeypatch, intra, changed, whole):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.history_owner import native_history_owner_factory
+    from pal.memory import runtime_state
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+                           history_owner_factory=native_history_owner_factory(native_module))
+    if whole:
+        from pal.memory.turn_ir import L1TurnState
+        memory.l1_store.turns.append(L1TurnIR("closed", (
+            LLMMessageIR(MessageRole.USER, (TextPartIR("earlier"),), message_id="earlier",
+                         metadata={"conversation_origin": "user", "conversation_timestamp": "old"}),),
+            L1TurnState.SETTLED))
+    memory.begin_l1_turn("active", user_text="hello")
+    port = MemoryRuntimeStatePort(memory)
+    snapshot = port.snapshot_state()
+    snapshot["l1_turns"][whole]["messages"].append(message_to_payload(
+        LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("unfinished text"),),
+                     message_id="draft", state=MessageState.IN_PROGRESS)))
+    snapshot["history_root"] = {
+        "incarnation": "old", "left_generation": 7, "abandoned_run": None,
+        "cut": {"turn_count": whole, "intra_messages": intra, "revision": 8, "cut_id": "cut"},
+    }
+
+    def reject_read(*args):
+        pytest.fail("restored frozen prefix was materialized in Python")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", reject_read)
+        patch.setattr(runtime_state, "uuid4", reject_read)
+        prepared = port.prepare_restore_state(snapshot)
+        port.install_prepared_state(prepared)
+    root = memory.history_root.owner_state()
+    assert root["cut"]["turn_count"] == whole
+    assert root["cut"]["intra_messages"] == 1
+    assert root["left_generation"] == (8 if changed else 7)
+    assert (root["cut"]["cut_id"] != "cut") is changed
+    if changed:
+        from uuid import UUID
+        assert UUID(root["cut"]["cut_id"].removeprefix("recovery-")).version == 4
+    assert [m.text for m in memory.l1_store.turns.get("active").messages] == ["hello"]
+
+
+@pytest.mark.parametrize("field", ["generation", "revision"])
+def test_native_restore_stamp_exhaustion_is_detected_before_install(native_module, table_factory, field):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    memory.begin_l1_turn("active", user_text="present")
+    port = MemoryRuntimeStatePort(memory)
+    snapshot = port.snapshot_state()
+    original = memory.l1_store.turns
+    snapshot["l1_turns"][0]["messages"].append(message_to_payload(
+        LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("unfinished"),), message_id="draft", state=MessageState.IN_PROGRESS)))
+    exhausted = 2**64 - 1
+    snapshot["history_root"] = {
+        "incarnation": "old", "left_generation": exhausted if field == "generation" else 7,
+        "cut": {"turn_count": 0, "intra_messages": 2, "revision": exhausted if field == "revision" else 8, "cut_id": "cut"},
+    }
+    with pytest.raises(NativeTurnTableError) as error:
+        port.prepare_restore_state(snapshot)
+    assert error.value.code is TableCode.EXHAUSTED
+    assert memory.l1_store.turns is original
+    assert [m.text for m in original.get("active").messages] == ["present"]
+
+
+@pytest.mark.parametrize("raw", [
+    "invalid",
+    {"incarnation": "old", "left_generation": 0, "cut": {}, "extra": True},
+    {"incarnation": "old", "left_generation": True, "cut": {"turn_count": 0, "intra_messages": 0, "revision": 0, "cut_id": "cut"}},
+    {"incarnation": "old", "left_generation": 0, "cut": {"turn_count": 1, "intra_messages": 1, "revision": 0, "cut_id": "cut"}},
+    {"incarnation": "old", "left_generation": 0, "cut": {"turn_count": 0, "intra_messages": 9, "revision": 0, "cut_id": "cut"}},
+    {"incarnation": "old", "left_generation": 0, "cut": {"turn_count": 0, "intra_messages": 0, "revision": 0, "cut_id": "cut"}, "abandoned_run": {}},
+])
+def test_native_cold_root_rejects_corrupt_records_before_install(table_factory, raw):
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    for store in (L1TurnStore(), L1TurnStore(table_factory=table_factory)):
+        memory = MemoryService(l1_store=InMemoryL1Store(store))
+        memory.begin_l1_turn("active", user_text="present")
+        port = MemoryRuntimeStatePort(memory)
+        snapshot = {**port.snapshot_state(), "history_root": raw}
+        with pytest.raises(ValueError):
+            port.prepare_restore_state(snapshot)
+        assert memory.l1_store.turns is store
+        assert store.get("active").messages[0].text == "present"
+
+
+def test_native_cold_root_preserves_legacy_identity_coercion(table_factory):
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    for store in (L1TurnStore(), L1TurnStore(table_factory=table_factory)):
+        memory = MemoryService(l1_store=InMemoryL1Store(store))
+        memory.begin_l1_turn("active", user_text="present")
+        port = MemoryRuntimeStatePort(memory)
+        snapshot = {**port.snapshot_state(), "history_root": {
+            "incarnation": 123, "left_generation": 7,
+            "cut": {"turn_count": 0, "intra_messages": 1, "revision": 8, "cut_id": "\u3000cut\u3000"},
+            "abandoned_run": {"run_id": 42},
+        }}
+        restored = port.prepare_restore_state(snapshot).history_root
+        assert restored.owner_state() == {
+            "incarnation": "123", "left_generation": 7, "abandoned_run": None,
+            "cut": {"turn_count": 0, "intra_messages": 1, "revision": 8, "cut_id": "cut"},
+        }
 
 
 @pytest.mark.parametrize("window", [False, True])
@@ -2414,9 +2551,21 @@ def test_postcompact_ordinary_prompt_uses_native_continuity_pin(native_module, t
         pytest.fail("ordinary request decoded settled history")
     def admit(request):
         return _admit(binding, request, None, stream=False, chain=False, split=True)[1]
+    # The public MemoryPack retains its presentation contract; the
+    # subsequent pinned seed path must not read it again.
+    assert store.continuity is not None
+    read_seed = store._records._control_seed_reader
+    seed_reads = []
+    def observe_seed(raw):
+        seed_reads.append(raw)
+        return read_seed(raw)
     with closing(NativeModelHost(native_module)) as host:
         with monkeypatch.context() as patch:
             patch.setattr(NativeSelectedTurn, "materialize", forbid)
+            if getattr(native_module, "HISTORY_SELECTED_SEED_ENABLED", 0) == 1:
+                patch.setattr(store._records, "_control_seed_reader", observe_seed)
+                patch.setattr(store._records, "summary_presentation", forbid)
+                patch.setattr(store, "project_request_seed", forbid)
             patch.setattr(memory.history_root, "left_turns", forbid)
             patch.setattr(NativeProjectedMessages, "_settled", forbid)
             request = build()
@@ -2433,6 +2582,7 @@ def test_postcompact_ordinary_prompt_uses_native_continuity_pin(native_module, t
             assert bridge.prepare("endpoint", admit(build()))[1] == token
             assert isinstance(right.messages, NativeRightMessages)
             measured = host.measure_budget("endpoint", "native", "comparison", request)
+            assert not seed_reads
         portable = MemoryService()
         restored = MemoryRuntimeStatePort(portable)
         checkpoint = MemoryRuntimeStatePort(memory).snapshot_state()
@@ -2479,6 +2629,73 @@ def test_request_seed_pins_preserve_header_order_and_source_token(native_module,
     with pytest.raises(NativeTurnTableError) as stale:
         store.project_request_seed("summary", source, head)
     assert stale.value.code == TableCode.STALE
+
+
+def test_selected_request_seed_uses_detached_facts_and_lazy_raw_pin(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, NativeRightMessages, TextPartIR
+    from pal.memory.contracts import MemoryPackRequest
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_SELECTED_SEED_ENABLED", 0) != 1:
+        pytest.skip("selected request seed contract required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    seed = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("original summary"),), message_id="seed",
+                        semantic_kind="runtime_context_summary")
+    b = LLMMessageIR(MessageRole.USER, (TextPartIR("later"),), message_id="b")
+    store.append(L1TurnIR("summary", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("later", (b,), L1TurnState.SETTLED))
+    cut = MemoryPackRequest(native_history_projection=True, include_l1_recent_context=False,
+                            include_summary_presentation=False)
+    selected = memory.build_pack(cut).l1_turns
+    assert selected.selected_seed_facts is not None
+    # A text seed not yet owned by L retains its anchored behavior.
+    assert memory.standalone_request_seed("seed", selected, (), ()) is None
+    memory.history_root.promote()
+    expected = store.continuity.standalone_message()
+    read = store._records._control_seed_reader
+    calls = []
+    def observe(raw):
+        calls.append(raw)
+        return read(raw)
+    def forbidden(*_, **kw):
+        pytest.fail("selected seed decoded presentation or used Python legacy placement")
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        patch.setattr(store._records, "summary_identity", forbidden)
+        patch.setattr(store, "project_request_seed", forbidden)
+        patch.setattr(store._records, "_control_seed_reader", observe)
+        # Another input-specific selection must not revoke the old
+        # immutable facts when the summary is still the same.
+        other = store.select_native_history("different-input")
+        assert other is not selected
+        value = memory.standalone_request_seed("seed", selected, (), ())
+        assert value is not None and not calls
+        batch, reader = value
+        assert batch.message_ids == ("continuity:seed",)
+        assert reader() == expected and len(calls) == 1
+        # The same facts in a foreign native table are not accepted.
+        foreign = table_factory()._native
+        assert foreign.project_selected_request_seed((selected.selected_seed_facts, "seed", 2, 0, None, False))[0][0] == TableCode.INVALID
+    # Replacing the source does not revoke the already-issued raw seed,
+    # but cannot authorize a new projection using the old observation.
+    store.replace(replace(store.get("summary"), revision=1,
+                          messages=(replace(seed, parts=(TextPartIR("new summary"),)),)))
+    assert reader() == expected
+    with pytest.raises(NativeTurnTableError) as stale:
+        memory.standalone_request_seed("seed", selected, (), ())
+    assert stale.value.code == TableCode.STALE
+    current = memory.build_pack(cut).l1_turns
+    assert current.continuity_identity[2] != selected.continuity_identity[2]
+    assert memory.standalone_request_seed("seed", current, (), ())[1]().text != expected.text
+
+    duplicate = LLMMessageIR(MessageRole.USER, (TextPartIR("duplicate"),), message_id="continuity:seed")
+    store.append(L1TurnIR("active", (duplicate,), L1TurnState.ACTIVE))
+    active = store.native_active_projection(store.get("active"))
+    assert active is not None
+    assert memory.standalone_request_seed("seed", current, (), NativeRightMessages(active.batch, (), active.projected_right)) is None
+    store.replace(replace(store.get("active"), revision=1, state=L1TurnState.SETTLED))
+    assert memory.standalone_request_seed("seed", memory.build_pack(cut).l1_turns, (), ()) is None
 
 
 def test_many_native_right_publications_remain_portably_identical(native_module, table_factory, monkeypatch):
@@ -2674,6 +2891,52 @@ def test_native_history_range_keeps_owner_pins_across_anchor_cut(native_module, 
     assert tuple(cut.messages) == (*expected[:count], control)
 
 
+def test_native_warm_suffix_coverage(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) != 2:
+        pytest.skip("native warm suffix planner required")
+    store = L1TurnStore(table_factory=table_factory)
+    def m(ident):
+        return LLMMessageIR(MessageRole.USER, (TextPartIR(ident),), message_id=ident)
+    store.append(L1TurnIR("one", tuple(m(c) for c in "abcd"), L1TurnState.SETTLED))
+    store.append(L1TurnIR("two", tuple(m(c) for c in "ef"), L1TurnState.SETTLED))
+    selection = store.select_native_history("")
+    assert selection is not None
+    handles = tuple(batch.handle for batch in selection.batches)
+    plan = native_module.plan_warm_suffix
+    assert plan((handles, ("a", "b", "d", "e"), ("a", "b"), "b", "")) == (0, ((0, 3, 1), (1, 0, 1)))
+    assert plan((handles, None, None, "b", "")) == (0, ((0, 2, 2), (1, 0, 2)))
+    assert plan((handles, None, None, "f", "")) == (0, ())
+    assert plan((handles, None, None, "missing", "")) == (1, ())
+    assert plan((handles * 2, None, None, "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "e", "d"), ("a", "b"), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d", "e", "g"), ("a", "b"), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("b",), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("a", "b", "d"), "b", "")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("continuity:a", "b"), "b", "a")) == (0, ((0, 3, 1),))
+    assert plan((handles, ("a", "b", "d"), ("a", "b"), "b", "a")) == (1, ())
+    assert plan((handles, ("a", "b", "d"), ("continuity:a",), "continuity:a", "a")) == (1, ())
+    assert plan((handles, None, (), "b", "")) == (2, ())
+    assert plan((handles, None, None, "b", "a")) == (2, ())
+    assert plan(((None,), None, None, "b", "")) == (2, ())
+    # Exhaustive cut/anchor parity with both raw and model-view coordinates.
+    for mask in range(64):
+        left = tuple(c for i, c in enumerate("abcdef") if mask & (1 << i))
+        for source in ("", "a"):
+            model = tuple("continuity:" + c if c == source else c for c in left)
+            for anchor in "abcdef":
+                if anchor not in model:
+                    assert plan((handles, left, (), anchor, source)) == (1, ())
+                    continue
+                position = model.index(anchor) + 1
+                code, ranges = plan((handles, left, model[:position], anchor, source))
+                assert code == 0
+                flattened = tuple(c for batch, first, count in ranges
+                                  for c in selection.batches[batch].message_ids[first:first + count])
+                assert flattened == left[position:]
+
+
 def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_reads(native_module, table_factory, monkeypatch):
     from pal.llm.history_projection import HistoryProjection
     from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryProjection,
@@ -2705,7 +2968,25 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
                                    native_settled_projection=True)
     runtime = SimpleNamespace(prompt_cache_eligible_anchor_request=lambda **_: {
         "request": anchor, "anchor_message_id": "b", "dialect": "openai_automatic", "wire_shape": "openai_response"})
+    build_pack = memory.build_pack
+    def observe_pack(request):
+        assert request.include_summary_presentation is False
+        return build_pack(request)
     with monkeypatch.context() as patch:
+        patch.setattr(memory, "build_pack", observe_pack)
+        planned_ranges = []
+        composer_type = type(selection.batches[0].compose_ranges)
+        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) == 2:
+            original_plan = composer_type.plan_warm_suffix
+            def observe_plan(self, batches, left, prefix, anchor_id, continuity_source):
+                assert prefix == ("a", "b") and continuity_source == ""
+                result = original_plan(self, batches, left, prefix, anchor_id, continuity_source)
+                planned_ranges.append(result)
+                return result
+            patch.setattr(composer_type, "plan_warm_suffix", observe_plan)
+            patch.setattr(projection, "left_model_ids", forbidden)
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        patch.setattr(store._records, "summary_identity", forbidden)
         patch.setattr(NativeSelectedTurn, "message_at", forbidden)
         patch.setattr(NativeSelectedTurn, "materialize", forbidden)
         patch.setattr(NativeActiveSelection, "projected_right", forbidden)
@@ -2716,6 +2997,8 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
             active_turn_id="active", left_message_ids=("a", "b", "c", "d", "e"))
         assert replay is not None and dialect == "openai_automatic" and shape == "openai_response"
         assert replay.message_ids() == ("system", "a", "b", "c", "d", "e")
+        if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) == 2:
+            assert planned_ranges == [((1, 1, 1), (2, 0, 2))]
         assert replay.native_history_projection.batches[0] is selection.batches[0]
         assert isinstance(replay.messages.right, NativeRightMessages)
         receipt = replay.messages.right.batch
@@ -2729,6 +3012,52 @@ def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_read
     store.clear()  # detached owner pins survive table replacement
     assert tuple(replay.messages) == (pre, a_settled, b_authored,
         *(replace(m, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for m in (c, d, e)))
+
+
+def test_native_warm_prefix_maps_cut_owned_summary_without_python_identity_mapping(native_module, table_factory, monkeypatch):
+    from pal.llm.history_projection import HistoryProjection
+    from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.memory.native_selection import NativeSelectedTurn
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_WARM_SUFFIX_ENABLED", 0) != 2:
+        pytest.skip("native combined prefix coverage required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    seed = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),), message_id="seed",
+                        semantic_kind="runtime_context_summary")
+    b, c = (LLMMessageIR(MessageRole.USER, (TextPartIR(x),), message_id=x) for x in ("b", "c"))
+    store.append(L1TurnIR("summary", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("old", (b, c), L1TurnState.SETTLED))
+    memory.history_root.promote()
+    assert memory.history_root.left_contains_turn("summary")
+    continuity = LLMMessageIR(MessageRole.USER, (TextPartIR("summary reference"),),
+                              message_id="continuity:seed", prompt_region=PromptRegionIR.SETTLED_HISTORY,
+                              semantic_kind="conversation_continuity", metadata={"continuity_id": "seed"})
+    anchor = LLMRequestIR((continuity, b), (), GenerationPolicyIR(100), logical_scope_id="scope",
+                          metadata={"continuity_id": "seed"})
+    def forbidden(*_, **kw):
+        pytest.fail("native prefix coverage used Python body or identity mapping")
+    projection = HistoryProjection(None, [], forbidden,
+        lambda _: {"capabilities": {"_pal_native_direct_projection": True}}, native_settled_projection=True)
+    runtime = SimpleNamespace(prompt_cache_eligible_anchor_request=lambda **_: {
+        "request": anchor, "anchor_message_id": "b", "dialect": "openai_automatic", "wire_shape": "openai_response"})
+    with monkeypatch.context() as patch:
+        patch.setattr(projection, "left_model_ids", forbidden)
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        patch.setattr(store._records, "summary_identity", forbidden)
+        patch.setattr(NativeSelectedTurn, "message_at", forbidden)
+        patch.setattr(NativeSelectedTurn, "materialize", forbidden)
+        replay, dialect, shape = projection.compaction_replay(memory, llm_runtime=runtime,
+            logical_scope_id="scope", preferred_endpoint_id="endpoint", left_message_ids=("seed", "b", "c"))
+        assert replay is not None and dialect == "openai_automatic" and shape == "openai_response"
+        assert replay.message_ids() == ("continuity:seed", "b", "c")
+        # A raw seed is not the cached model-view prefix.
+        invalid_anchor = replace(anchor, messages=(seed, b))
+        runtime.prompt_cache_eligible_anchor_request = lambda **_: {
+            "request": invalid_anchor, "anchor_message_id": "b", "dialect": "openai_automatic", "wire_shape": "openai_response"}
+        assert projection.compaction_replay(memory, llm_runtime=runtime, logical_scope_id="scope",
+            preferred_endpoint_id="endpoint", left_message_ids=("seed", "b", "c")) == (None, "", "")
 
 
 def test_native_history_range_contract_rejects_mismatched_and_out_of_bounds_pins(native_module, table_factory):
@@ -2994,8 +3323,8 @@ def test_local_channel_and_context_metadata_keep_native_active_projection(native
     assert store.get("turn").messages == turn.messages
 
 
-@pytest.mark.parametrize("change", ["ordinary_user", "assistant", "unknown"])
-def test_artifact_provenance_does_not_widen_native_metadata_admission(table_factory, change):
+@pytest.mark.parametrize("change", ["ordinary_user", "assistant", "unknown", "invalid_wire"])
+def test_native_history_owner_metadata_does_not_change_semantic_admission(table_factory, change):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.turn_ir import L1TurnIR, L1TurnStore
     artifact = LLMMessageIR(MessageRole.USER, (TextPartIR("observation"),),
@@ -3004,9 +3333,232 @@ def test_artifact_provenance_does_not_widen_native_metadata_admission(table_fact
         artifact = replace(artifact, semantic_kind="user_request")
     elif change == "assistant":
         artifact = replace(artifact, role=MessageRole.ASSISTANT)
+    elif change == "invalid_wire":
+        artifact = replace(artifact, metadata={"preserve_replay_for_output_recovery": True})
     else:
-        artifact = replace(artifact, metadata={"source": "background", "unreviewed_wire_field": True})
+        artifact = replace(artifact, metadata={"source": "background", "new_owner_field": True})
     store = L1TurnStore(table_factory=table_factory)
     turn = L1TurnIR("turn", (artifact,))
     store.append(turn)
-    assert store.native_active_projection(turn) is None
+    selection = store.native_active_projection(turn)
+    if change in ("assistant", "invalid_wire"):
+        assert selection is None
+    else:
+        assert selection is not None
+        assert store.get("turn").messages == turn.messages
+
+
+@pytest.mark.parametrize("eligible", [False, True])
+@pytest.mark.parametrize("typed_hooks", [False, True])
+def test_native_legacy_anchor_binding_matches_portable_without_history_materialization(native_module, table_factory, monkeypatch,
+                                                                                       eligible, typed_hooks):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_CONTINUITY_ANCHOR_ENABLED", 0) != 1:
+        pytest.skip("native continuity anchor contract required")
+    def m(identity, role=MessageRole.USER, kind=""):
+        return LLMMessageIR(role, (TextPartIR(identity),), message_id=identity, semantic_kind=kind)
+    seed = m("seed", MessageRole.ASSISTANT, "runtime_context_summary")
+    ignored, first, later, transient = (m(x) for x in ("ignored", "first", "later", "transient"))
+    context = m("context", kind="pal_prompt_context")
+    rows = (L1TurnIR("summary", (seed,), L1TurnState.SETTLED),
+            L1TurnIR("old", (ignored, context, first), L1TurnState.SETTLED),
+            L1TurnIR("later", (later,)))
+    direct, portable = L1TurnStore(table_factory=table_factory), L1TurnStore()
+    for row in rows:
+        direct.append(row)
+        portable.append(row)
+    visible = [transient, context, later, first] if eligible else [transient, context]
+    expected = portable.project_continuity(visible)
+    expected_anchor = "first" if eligible else "continuity:seed"
+    assert portable.continuity.anchor == expected_anchor
+    initial = direct.continuity_identity
+    assert direct.continuity is not None and not direct.continuity.anchor
+    observed = []
+    def forbidden(*_, **kw):
+        pytest.fail("native anchor binding materialized the history or used the wrong observer")
+    if typed_hooks:
+        direct.add_change_listener(forbidden, validate=forbidden,
+            validate_references=lambda turn, facts: observed.append(("validate", turn)),
+            changed_references=lambda turn, facts: observed.append(("changed", turn)))
+    else:
+        def validate(rows):
+            assert len(rows) == 1 and rows[0].metadata["continuity_anchor"] == expected_anchor
+            observed.append(("validate", rows[0].turn_id))
+        def changed(old, new):
+            assert len(old) == len(new) == 1 and old[0].revision + 1 == new[0].revision
+            assert new[0].metadata["continuity_anchor"] == expected_anchor
+            observed.append(("changed", new[0].turn_id))
+        direct.add_change_listener(changed, validate=validate)
+    get = direct.get
+    with monkeypatch.context() as patch:
+        patch.setattr(L1TurnStore, "turns", property(forbidden))
+        if typed_hooks:
+            patch.setattr(direct, "get", forbidden)
+        else:
+            def summary_only(turn_id):
+                assert turn_id == "summary"
+                return get(turn_id)
+            patch.setattr(direct, "get", summary_only)
+        assert direct.project_continuity(visible) == expected
+        assert direct.continuity.anchor == expected_anchor
+        committed = direct.continuity_identity
+        assert committed[:2] == initial[:2] and committed[2] != initial[2]
+        assert direct.project_continuity(visible) == expected
+        assert direct.continuity_identity == committed
+    assert observed == [("validate", "summary"), ("changed", "summary")]
+    assert direct.get("summary") == portable.get("summary")
+    with pytest.raises(NativeTurnTableError) as stale:
+        direct._records.prepare_continuity_anchor(initial, ("later",), references=False)
+    assert stale.value.code == TableCode.STALE
+    unchanged = direct._records.prepare_continuity_anchor(committed, ("later",), references=False)
+    assert unchanged.anchor == expected_anchor and unchanged.token == committed[2] and unchanged.mutation is None
+
+
+@pytest.mark.parametrize("typed_hooks", [False, True])
+def test_native_legacy_anchor_binding_aborts_before_observer_refusal(native_module, table_factory, typed_hooks):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if getattr(native_module, "HISTORY_CONTINUITY_ANCHOR_ENABLED", 0) != 1:
+        pytest.skip("native continuity anchor contract required")
+    store = L1TurnStore(table_factory=table_factory)
+    seed = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old summary"),), message_id="seed",
+                        semantic_kind="runtime_context_summary")
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="user")
+    store.append(L1TurnIR("summary", (seed,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("later", (user,)))
+    before = store.continuity_identity
+    def reject(*_):
+        raise ValueError("observer refusal")
+    def forbidden(*_):
+        pytest.fail("unpublished anchor notified observer")
+    if typed_hooks:
+        store.add_change_listener(forbidden, validate_references=reject, changed_references=forbidden)
+    else:
+        store.add_change_listener(forbidden, validate=reject)
+    with pytest.raises(ValueError, match="observer refusal"):
+        store.project_continuity([user])
+    assert store.continuity_identity == before and not store.continuity.anchor
+    assert "continuity_anchor" not in store.get("summary").metadata
+    assert store._records._native.prepare_continuity_anchor((before[0], before[1], before[2], None, False))[0][0] == TableCode.INVALID
+    assert store.continuity_identity == before
+    store.remove_change_listener(forbidden)
+    assert store.project_continuity([user])[0].metadata["continuity_id"] == "seed"
+    assert store.continuity.anchor == "user"
+
+
+def test_native_summary_identity_is_published_by_table_not_python_view(table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.turn_storage import TurnChange
+
+    def seed(turn_id, source, body, revision=0):
+        return L1TurnIR(turn_id, (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(body),),
+            message_id=source, semantic_kind="runtime_context_summary"),), L1TurnState.SETTLED, revision=revision)
+
+    store = L1TurnStore(table_factory=table_factory)
+    first = seed("first", "s1", "first summary")
+    second = seed("second", "s2", "second summary")
+    store.append(first)
+    store.append(second)
+    original = store.continuity
+    assert original is not None and original.source_id == "s1"
+    assert store.summary_turn_id == "first"
+    identity = store._records.summary_identity()
+    assert identity[:2] == ("first", "s1")
+    with monkeypatch.context() as patch:
+        def forbidden(*args, **kwargs):
+            pytest.fail("unchanged summary identity materialized its record")
+        patch.setattr(store._records, "get", forbidden)
+        assert store.continuity is original
+        assert store.summary_turn_id == "first"
+
+    # Actual native publication, without updating a Python L1TurnStore cache.
+    changed = seed("first", "s3", "updated", revision=1)
+    with store._records.prepare(TurnChange.REPLACE, (changed,)) as prepared:
+        assert store.continuity is original
+        prepared.publish()
+    assert store._records.summary_identity()[:2] == ("first", "s3")
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "get", forbidden)
+        assert store.continuity.source_id == "s3"
+        assert store.continuity.entry.summary == "updated"
+    with store._records.prepare(TurnChange.REPLACE_ALL, (second, changed)) as prepared:
+        assert store.summary_turn_id == "first"
+        prepared.publish()
+    assert store.summary_turn_id == "second"
+    assert store.continuity.source_id == "s2"
+    store.replace_all(())
+    assert not store.summary_turn_id and store.continuity is None
+
+
+@pytest.mark.parametrize("body", ["  中文摘要　", "<conversation_summary>old</conversation_summary>", "<compact_context>old</compact_context>"])
+def test_native_summary_presentation_matches_portable_record_without_decoding_turn(table_factory, monkeypatch, body):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.continuity import Continuity
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.turn_storage import TurnChange
+
+    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(body),), message_id="summary",
+        semantic_kind="runtime_context_summary", metadata={
+            "summary": {"summary": ["legacy", True], "search_text": {"key": 42}},
+            "provider_response_metadata": {"diagnostic": "local"},
+        })
+    original = L1TurnIR("seed", (message,), L1TurnState.SETTLED,
+                       metadata={"continuity_anchor": {"old": 3}})
+    expected = Continuity.from_message(message, original.metadata)
+    store = L1TurnStore(table_factory=table_factory)
+    with store._records.prepare(TurnChange.APPEND, (original,)) as prepared:
+        prepared.publish()
+    def forbidden(*args, **kwargs):
+        pytest.fail("native summary view materialized the full turn")
+    monkeypatch.setattr(store._records, "get", forbidden)
+    assert store.continuity == expected
+    assert "provider_response_metadata" not in store.continuity.entry.payload
+
+
+@pytest.mark.parametrize("preserve_scoped", [False, True])
+def test_native_history_pack_observes_summary_identity_without_presentation(table_factory, monkeypatch, preserve_scoped):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import MemoryPackRequest
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.turn_storage import TurnChange
+
+    def seed(source, revision):
+        return L1TurnIR("seed", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(source),),
+            message_id=source, semantic_kind="runtime_context_summary"),), L1TurnState.SETTLED, revision=revision)
+
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store), l2_store=None)
+    query = MemoryPackRequest(native_history_projection=True, include_l1_recent_context=False,
+                              include_summary_presentation=False, preserve_scoped_instructions=preserve_scoped)
+    with store._records.prepare(TurnChange.APPEND, (seed("first", 0),)) as prepared:
+        prepared.publish()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("identity-only history pack materialized the frozen summary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        patch.setattr(store._records, "summary_identity", forbidden)
+        first = memory.build_pack(query)
+        assert first.current_summary is None and first.metadata["continuity_id"] == "first"
+        assert first.l1_turns.continuity_id == "first"
+        assert memory.build_pack(query).l1_turns is first.l1_turns
+        with store._records.prepare(TurnChange.REPLACE, (seed("second", 1),)) as prepared:
+            assert memory.build_pack(query).metadata["continuity_id"] == "first"
+            prepared.publish()
+        after = memory.build_pack(query)
+        assert after.current_summary is None and after.metadata["continuity_id"] == "second"
+        assert after.l1_turns.continuity_id == "second" and first.l1_turns.continuity_id == "first"
+        assert memory.build_pack(query).l1_turns is after.l1_turns
+    # Public presentation keeps the existing exact summary contract.
+    normal = memory.build_pack(MemoryPackRequest(native_history_projection=True, include_l1_recent_context=False))
+    assert normal.metadata["continuity_id"] == "second"
+    assert normal.current_summary is not None and normal.current_summary.rendered == "second"
+    store.replace_all(())
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "summary_presentation", forbidden)
+        patch.setattr(store._records, "summary_identity", forbidden)
+        assert memory.build_pack(query).metadata["continuity_id"] == ""

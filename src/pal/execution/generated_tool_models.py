@@ -1,12 +1,40 @@
 from __future__ import annotations
 
-from pal.execution.targets import ExecutionTarget, TARGET_DESCRIPTION
+from pal.execution.io_tool_models import (
+    _strict_model,
+    FileReadRangeItem as FileReadRangeItem,
+    ExecutionFileCapabilitiesFileCapabilityMixinReadInput as ExecutionFileCapabilitiesFileCapabilityMixinReadInput,
+    ExecutionFileCapabilitiesFileCapabilityMixinReadOutput as ExecutionFileCapabilitiesFileCapabilityMixinReadOutput,
+    FileEditItem as FileEditItem,
+    ExecutionFileCapabilitiesFileCapabilityMixinEditInput as ExecutionFileCapabilitiesFileCapabilityMixinEditInput,
+    ExecutionFileCapabilitiesFileCapabilityMixinEditOutput as ExecutionFileCapabilitiesFileCapabilityMixinEditOutput,
+    ExecutionFileCapabilitiesFileCapabilityMixinWriteInput as ExecutionFileCapabilitiesFileCapabilityMixinWriteInput,
+    ExecutionFileCapabilitiesFileCapabilityMixinWriteOutput as ExecutionFileCapabilitiesFileCapabilityMixinWriteOutput,
+    ExecutionFileCapabilitiesFileCapabilityMixinDeleteInput as ExecutionFileCapabilitiesFileCapabilityMixinDeleteInput,
+    ExecutionFileCapabilitiesFileCapabilityMixinDeleteOutput as ExecutionFileCapabilitiesFileCapabilityMixinDeleteOutput,
+    ExecutionFileCapabilitiesFileCapabilityMixinStateInput as ExecutionFileCapabilitiesFileCapabilityMixinStateInput,
+    ExecutionFileCapabilitiesFileCapabilityMixinStateOutput as ExecutionFileCapabilitiesFileCapabilityMixinStateOutput,
+    ExecutionShellExecShellExecCapabilityMixinShellInput as ExecutionShellExecShellExecCapabilityMixinShellInput,
+    ExecutionShellExecShellExecCapabilityMixinShellOutput as ExecutionShellExecShellExecCapabilityMixinShellOutput,
+)
+
+from pal.execution.memory_tool_models import (
+    MemoryCapabilitiesMemoryIntrospectionProviderRecallInput as MemoryCapabilitiesMemoryIntrospectionProviderRecallInput,
+    MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar as MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar,
+    MemoryCapabilitiesMemoryIntrospectionProviderWriteInput as MemoryCapabilitiesMemoryIntrospectionProviderWriteInput,
+    MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar as MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar,
+    MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput as MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput,
+    MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput as MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput,
+    MemoryCapabilitiesMemoryIntrospectionProviderSetActiveProviderInput as MemoryCapabilitiesMemoryIntrospectionProviderSetActiveProviderInput,
+    PluginsL3SqliteVecSQLiteVecL3PluginRefreshIndexesInput as PluginsL3SqliteVecSQLiteVecL3PluginRefreshIndexesInput,
+    PluginsL3StubsL3ProviderCapabilityMixinRefreshIndexesInput as PluginsL3StubsL3ProviderCapabilityMixinRefreshIndexesInput,
+)
 
 from typing import Any, Literal
 
-from pydantic import Field, create_model, field_validator
+from pydantic import Field, field_validator
 
-from pal.execution.tool_facade import StrictToolModel, StructuredToolOutput
+from pal.execution.tool_facade import StrictToolModel
 from pal.skill.tool_models import SkillPatch
 
 
@@ -37,12 +65,6 @@ class OnceSchedule(_Schedule):
 
 # An ordinary union preserves existing manual schedules that omit cadence.
 ProactiveSchedule = ManualSchedule | CronSchedule | OnceSchedule
-
-
-def _strict_model(name: str, fields: dict[str, tuple[Any, Any]]):
-    if not fields and name.endswith("Output"):
-        return StructuredToolOutput
-    return create_model(name, __base__=StrictToolModel, **fields)
 
 
 ArtifactCapabilitiesArtifactIntrospectionProviderInfoInput = _strict_model(
@@ -143,174 +165,6 @@ CoreCapabilitiesCoreIntrospectionProviderConfigureInput = _strict_model(
     'CoreCapabilitiesCoreIntrospectionProviderConfigureInput',
     {
         'mode': (str, Field(None)),
-    },
-)
-
-class FileReadRangeItem(StrictToolModel):
-    offset: int = Field(1, description="1-based line number to start this block from. Defaults to 1.", ge=1)
-    limit: int = Field(2000, description="Maximum number of lines to return for this block. Defaults to 2000.", ge=1)
-
-
-ExecutionFileCapabilitiesFileCapabilityMixinReadInput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinReadInput',
-    {
-        'target': (ExecutionTarget, Field(0, description=TARGET_DESCRIPTION)),
-        'file_path': (str, Field(..., description='Path to the file to read.')),
-        'offset': (int, Field(None, description='1-based line number to start reading from. Defaults to 1. Ignored when ranges is set.', ge=1)),
-        'limit': (int, Field(None, description='Maximum number of lines to return. Defaults to 2000. Ignored when ranges is set.', ge=1)),
-        'ranges': (list[FileReadRangeItem], Field(None, min_length=1, description='Multiple line blocks of the same file to deliver in one call, like sed -n a,bp;c,dp. Each block renders independently with its own header and truncation marker. Prefer this over repeated single-range calls; covered blocks are marked unchanged instead of being re-delivered.')),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinReadOutput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinReadOutput',
-    {
-        'target': (int, Field(None)),
-        'target_name': (str, Field(None)),
-        'operation_id': (str, Field(None)),
-        'file_path': (str, Field(None)),
-        'content': (str, Field(None)),
-        'start_line': (int, Field(None)),
-        'end_line': (int, Field(None)),
-        'total_lines': (int, Field(None)),
-        'truncated': (bool, Field(None)),
-        'full_view': (bool, Field(None)),
-        'unchanged': (bool, Field(None)),
-        'blocks': (list[dict], Field(None, description='Per-block delivery summary when ranges was used: start_line, end_line, truncated, unchanged.')),
-        'encoding': (str, Field(None)),
-        'utf8_bom': (bool, Field(None, description='True when the source begins with a UTF-8 byte-order mark. The marker is preserved but omitted from displayed line text.')),
-        'error_code': (str, Field(None)),
-    },
-)
-
-class FileEditItem(StrictToolModel):
-    old_string: str = Field(..., description="Exact text in the original read snapshot.")
-    new_string: str = Field(..., description="Replacement text; must differ from old_string. Empty deletes the match.")
-    replace_all: bool = Field(False, description="Replace every occurrence of this item's old_string.")
-
-
-ExecutionFileCapabilitiesFileCapabilityMixinEditInput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinEditInput',
-    {
-        'target': (ExecutionTarget, Field(0, description=TARGET_DESCRIPTION)),
-        'file_path': (str, Field(..., description='UTF-8 file to edit on the selected target.')),
-        'edits': (list[FileEditItem], Field(..., min_length=1, description='Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.')),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinEditOutput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinEditOutput',
-    {
-        'target': (int, Field(None)),
-        'target_name': (str, Field(None)),
-        'operation_id': (str, Field(None)),
-        'file_path': (str, Field(None)),
-        'error_code': (str, Field(None)),
-        'patch': (str, Field(None)),
-        'match_count': (int, Field(None)),
-        'edit_count': (int, Field(None)),
-        'edit_index': (int, Field(None)),
-        'conflicting_edit_index': (int, Field(None)),
-        'applied_edit_indices': (list[int], Field(None)),
-        'failed_edits': (list[dict[str, Any]], Field(None)),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinWriteInput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinWriteInput',
-    {
-        'target': (ExecutionTarget, Field(0, description=TARGET_DESCRIPTION)),
-        'file_path': (str, Field(..., description='Path to create or overwrite.')),
-        'content': (str, Field(..., description='Complete UTF-8 text content for the file.')),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinWriteOutput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinWriteOutput',
-    {
-        'target': (int, Field(None)),
-        'target_name': (str, Field(None)),
-        'operation_id': (str, Field(None)),
-        'file_path': (str, Field(None)),
-        'bytes_written': (int, Field(None)),
-        'created': (bool, Field(None)),
-        'operation': (Literal['create', 'update'], Field(None)),
-        'patch': (str, Field(None)),
-        'encoding': (str, Field(None)),
-        'error_code': (str, Field(None)),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinDeleteInput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinDeleteInput',
-    {
-        'file_path': (str, Field(..., description='Path to delete. A symbolic link is removed itself; its target is preserved.')),
-        'expected_sha256': (str, Field(None, description='Optional expected SHA-256 digest for a regular file. Deletion is rejected if the current bytes differ. Regular files only; omit for directories and symbolic links.')),
-        'recursive': (bool, Field(False, description='Required for real directory deletion. Files and symbolic links do not require this.')),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinDeleteOutput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinDeleteOutput',
-    {
-        'file_path': (str, Field(None)),
-        'deleted': (bool, Field(None)),
-        'path_kind': (str, Field(None)),
-        'recursive': (bool, Field(None)),
-        'sha256': (str, Field(None)),
-        'error_code': (str, Field(None)),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinStateInput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinStateInput',
-    {
-        'file_path': (str, Field(None, description='Optional file path to check against the read-before-edit cache.')),
-    },
-)
-
-ExecutionFileCapabilitiesFileCapabilityMixinStateOutput = _strict_model(
-    'ExecutionFileCapabilitiesFileCapabilityMixinStateOutput',
-    {
-        'cached_file_count': (int, Field(None)),
-        'file_path': (str, Field(None)),
-        'cached': (bool, Field(None)),
-        'valid': (bool, Field(None)),
-        'full_view': (bool, Field(None)),
-        'content_length': (int, Field(None)),
-    },
-)
-
-ExecutionShellExecShellExecCapabilityMixinShellInput = _strict_model(
-    'ExecutionShellExecShellExecCapabilityMixinShellInput',
-    {
-        'cmd': (str, Field(..., description='Shell command to execute as one string. Pipelines and shell operators are accepted.')),
-        'target': (ExecutionTarget, Field(0, description=TARGET_DESCRIPTION)),
-        'stdin': (str | None, Field(None, description='Optional literal UTF-8 standard input. No newline is added; EOF follows the text. Omit or use null for no supplied input.')),
-        'cwd': (str, Field(None, description='Optional working directory.')),
-        'timeout_ms': (int, Field(None, description='Optional timeout in milliseconds. Defaults to 120000 and cannot exceed 600000.', ge=1, le=600000)),
-    },
-)
-
-ExecutionShellExecShellExecCapabilityMixinShellOutput = _strict_model(
-    'ExecutionShellExecShellExecCapabilityMixinShellOutput',
-    {
-        'target': (int, Field(None)),
-        'cmd': (str, Field(None)),
-        'cwd': (str, Field(None)),
-        'returncode': (int, Field(None)),
-        'stdout': (str, Field(None)),
-        'stderr': (str, Field(None)),
-        'stdout_truncated': (bool, Field(None)),
-        'stderr_truncated': (bool, Field(None)),
-        'stdout_sha256': (str, Field(None)),
-        'stderr_sha256': (str, Field(None)),
-        'timeout_ms': (int, Field(None)),
-        'display_text': (str, Field(None)),
-        'timed_out': (bool, Field(None)),
-        'cancelled': (bool, Field(None)),
-        'termination_signal': (str, Field(None)),
-        'descendants_terminated': (bool, Field(None)),
     },
 )
 
@@ -541,78 +395,6 @@ McpPluginMcpManagerPluginProviderManageServerInput = _strict_model(
     },
 )
 
-MemoryCapabilitiesMemoryIntrospectionProviderRecallInput = _strict_model(
-    'MemoryCapabilitiesMemoryIntrospectionProviderRecallInput',
-    {
-        'provider_id': (str | None, Field(None, min_length=1, pattern=r'\S', description='Optional exact provider ID from a prior memory result or the official pal memory providers CLI. Omit for normal recall from the active provider. Supply the original provider when reconciling a mutation after a provider switch; this does not switch the active provider. Unknown providers fail without fallback.')),
-        'mem_ref': (str | None, Field(None, pattern=r'^(fact|case):.+$', description='Exact durable reference. When supplied, reads the record directly without semantic search or index refresh; queries/topic_scope/limit are not used. kind/task_id still constrain visibility.')),
-        'queries': (list[str], Field(None, description='One to three focused natural-language search strings for the remembered fact, preference, project context, prior decision, repair lesson, failure case, or candidate memory. Include concrete names, modules, error text, symptoms, failed fixes, or user terms when known. Do not paste large raw context; summarize the lookup target.')),
-        'topic_scope': (list[str], Field(None, description='Optional short topic keywords that narrow retrieval, such as a project, subsystem, user preference area, or failure domain. This is semantic narrowing, not the storage scope; do not use system/task here.')),
-        'task_id': (str, Field(None, description='Optional exact task, work order, run, or bunshin task identifier from current context. When provided, recall is narrowed to task-scoped memories for that task. Do not invent or guess task ids.')),
-        'limit': (int, Field(5, description='Maximum memories to return. Use 3-5 by default; use a larger value only when comparing several possible matches.', ge=1, le=10)),
-        'kind': (Literal['fact', 'case'], Field(None, description='Optional memory type filter. Use fact for stable facts, preferences, project context, or prior decisions. Use case for prior failures, debugging attempts, repair lessons, task experience, or when current work hits an error and prior pitfall/fix experience may exist.')),
-        'view': (Literal['summary', 'origin'], Field('summary', description='Use summary by default for normal work. Use origin only when provenance, source text, or extra detail is needed to resolve a conflict, update/delete a memory safely, or audit where the memory came from.')),
-    },
-)
-
-MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar = _strict_model(
-    'MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar',
-    {
-        'situation': (str, Field(..., description='The situation or failure context that future Pal should recognize.')),
-        'task': (str, Field(..., description='The task or objective Pal was trying to complete in that situation.')),
-        'action': (str, Field(..., description='The action, repair, or decision that mattered.')),
-        'result': (str, Field(..., description='The outcome, lesson, or observed result that makes the case reusable.')),
-    },
-)
-
-MemoryCapabilitiesMemoryIntrospectionProviderWriteInput = _strict_model(
-    'MemoryCapabilitiesMemoryIntrospectionProviderWriteInput',
-    {
-        'kind': (Literal['fact', 'case'], Field(..., description='Use fact for stable facts, preferences, project context, or decisions. Use case for reusable task/failure/repair lessons; case requires star.')),
-        'source_event_id': (str, Field(None, description='Used only for case memories, ignored for facts. For a case, optional exact incident/event identifier from current context, copied from observed source evidence. Do not invent one or use a shared task, endpoint, symptom or repair name as event identity. Omit when unknown; such cases remain separate during dreaming.')),
-        'summary': (str, Field(..., description='Concise prompt-ready memory text future Pal can read directly.')),
-        'search_text': (str, Field(..., description='Retrieval/source text with concrete names, symptoms, decisions, or wording. This can be longer than summary but should not be raw unrelated context.')),
-        'topics': (list[str], Field(None, description='Optional short semantic topic tags such as project, subsystem, preference area, or failure domain.')),
-        'task_id': (str, Field(None, description='Optional exact task, work order, run, or bunshin task id from current context. Providing it binds this memory to that task scope. Do not invent task ids.')),
-        'star': (MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar, Field(None, description="Required when kind='case'; omit for fact memories. Pass a JSON object with situation, task, action and result, never a JSON string. STAR case detail for reusable failures, repairs, or task lessons.")),
-    },
-)
-
-MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar = _strict_model(
-    'MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar',
-    {
-        'situation': (str, Field(..., description='The situation or failure context that future Pal should recognize.')),
-        'task': (str, Field(..., description='The task or objective Pal was trying to complete in that situation.')),
-        'action': (str, Field(..., description='The action, repair, or decision that mattered.')),
-        'result': (str, Field(..., description='The outcome, lesson, or observed result that makes the case reusable.')),
-    },
-)
-
-MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput = _strict_model(
-    'MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput',
-    {
-        'mem_ref': (str, Field(..., description='Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.')),
-        'content': (str, Field(..., min_length=1, pattern=r'\S', description='Complete replacement memory content, including still-valid details. Updates the current summary and retrieval/origin text together; prior revisions remain archived.')),
-        'topics': (list[str], Field(None, description='Optional replacement topic tags for retrieval narrowing.')),
-        'star': (MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar, Field(None, description='Optional full STAR replacement for a case memory. If provided, all four fields are required. Do not use star for fact memories.')),
-    },
-)
-
-
-MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput = _strict_model(
-    'MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput',
-    {
-        'mem_ref': (str, Field(..., description='Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.')),
-        'reason': (str, Field(None)),
-    },
-)
-
-MemoryCapabilitiesMemoryIntrospectionProviderSetActiveProviderInput = _strict_model(
-    'MemoryCapabilitiesMemoryIntrospectionProviderSetActiveProviderInput',
-    {
-        'name': (str, Field(..., description='Exact memory backend name from pal memory providers. Backend selection is maintained through the pal memory CLI.')),
-    },
-)
 
 BunshinCapabilitiesBunshinPublicProviderReadInput = _strict_model(
     'BunshinCapabilitiesBunshinPublicProviderReadInput',
@@ -870,14 +652,6 @@ PluginsL3SqliteVecSQLiteVecL3PluginDeleteInput = _strict_model(
     },
 )
 
-PluginsL3SqliteVecSQLiteVecL3PluginRefreshIndexesInput = _strict_model(
-    'PluginsL3SqliteVecSQLiteVecL3PluginRefreshIndexesInput',
-    {
-        'limit': (int, Field(None)),
-        'retry_failed': (bool, Field(None)),
-    },
-)
-
 PluginsL3StubsL3ProviderCapabilityMixinRecallInput = _strict_model(
     'PluginsL3StubsL3ProviderCapabilityMixinRecallInput',
     {
@@ -940,14 +714,6 @@ PluginsL3StubsL3ProviderCapabilityMixinDeleteInput = _strict_model(
     {
         'mem_ref': (str, Field(..., description='Opaque memory ref returned by recall_memory, such as fact:fact_abc or case:case_abc. Copy the complete value including the fact: or case: prefix.')),
         'reason': (str, Field(None, description='Brief reason for deletion')),
-    },
-)
-
-PluginsL3StubsL3ProviderCapabilityMixinRefreshIndexesInput = _strict_model(
-    'PluginsL3StubsL3ProviderCapabilityMixinRefreshIndexesInput',
-    {
-        'limit': (int, Field(None)),
-        'retry_failed': (bool, Field(None)),
     },
 )
 

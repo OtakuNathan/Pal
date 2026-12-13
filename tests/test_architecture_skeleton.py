@@ -39,9 +39,9 @@ from pal.core.control_action_registry import ControlActionSpec
 from pal.control import ControlPlane, register_with_core as register_control_with_core
 from pal.control.prompt import ControlPromptFragmentProvider
 from pal.llm.compaction_engine import CompactionClockKind, CompactionSnapshot
-from pal.core.runtime import MainLoop, PalCore
-from pal.core.tool_stagnation import ToolExecutionRecord, ToolStagnationGuardProcess, canonical_result_fingerprint, canonical_tool_signature_hash
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import MainLoop, PalCore
+from tests.legacy_host.tool_stagnation import ToolExecutionRecord, ToolStagnationGuardProcess, canonical_result_fingerprint, canonical_tool_signature_hash
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from pal.core.turn_events import TURN_END, TURN_START
@@ -402,12 +402,24 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertTrue(hasattr(shared, "PromptAssemblyContext"))
         self.assertTrue(hasattr(shared, "PromptFragmentProvider"))
 
+    def test_historical_core_introspection_is_fixture_only(self) -> None:
+        module = importlib.import_module("tests.legacy_host.capabilities")
+        for name in ("CoreIntrospectionProvider", "register_with_core", "inspect_core"):
+            self.assertTrue(hasattr(module, name))
+        self.assertIsNone(importlib.util.find_spec("pal.core.capabilities"))
+
+    def test_llm_control_registration_is_fixture_only(self) -> None:
+        module = importlib.import_module("tests.legacy_host.llm_registration")
+        self.assertTrue(callable(module.register_with_core))
+        self.assertFalse(hasattr(importlib.import_module("pal.llm"), "register_with_core"))
+        for name in ("commands", "control", "control_presentation"):
+            self.assertIsNone(importlib.util.find_spec(f"pal.llm.{name}"))
+
     def test_public_modules_export_introspection_surface(self) -> None:
         exports = {
-            "pal.core.capabilities": ("CoreIntrospectionProvider", "register_with_core", "inspect_core"),
             "pal.channel": ("ChannelIntrospectionProvider", "register_with_core", "inspect_channel"),
             "pal.identity": ("IdentityIntrospectionProvider", "register_with_core", "inspect_identity"),
-            "pal.llm": ("LLMIntrospectionProvider", "register_with_core", "inspect_llm"),
+            "pal.llm": ("LLMIntrospectionProvider", "inspect_llm"),
             "pal.memory": ("MemoryIntrospectionProvider", "register_with_core", "inspect_memory"),
             "pal.execution": ("ExecutionIntrospectionProvider", "register_with_core", "inspect_execution"),
             "pal.bunshin": ("BunshinWorkflowService", "register_with_core", "inspect_bunshin"),
@@ -438,7 +450,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
     def test_core_does_not_import_models_or_repositories(self) -> None:
         for relative_path in (
             "src/pal/core/contracts.py",
-            "src/pal/core/runtime.py",
+            "tests/legacy_host/runtime.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -459,34 +471,17 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         missing: list[str] = []
         for path in (ROOT / "src" / "pal").rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
+            # Include shared action declarations applied to multiple handlers.
             for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not isinstance(node, ast.Call):
                     continue
-                for decorator in node.decorator_list:
-                    if not isinstance(decorator, ast.Call):
-                        continue
-                    name = (
-                        decorator.func.id
-                        if isinstance(decorator.func, ast.Name)
-                        else decorator.func.attr
-                        if isinstance(decorator.func, ast.Attribute)
-                        else ""
-                    )
-                    if name != "capability_action":
-                        continue
-                    keywords = {
-                        keyword.arg: keyword.value
-                        for keyword in decorator.keywords
-                        if keyword.arg
-                    }
-                    namespace = keywords.get("namespace")
-                    if not (
-                        isinstance(namespace, ast.Name)
-                        and namespace.id == "OPERATION_NAMESPACE"
-                    ):
-                        continue
-                    if "execution" not in keywords:
-                        missing.append(f"{path.relative_to(ROOT)}:{node.lineno}:{node.name}")
+                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+                if name != "capability_action":
+                    continue
+                keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
+                namespace = keywords.get("namespace")
+                if isinstance(namespace, ast.Name) and namespace.id == "OPERATION_NAMESPACE" and "execution" not in keywords:
+                    missing.append(f"{path.relative_to(ROOT)}:{node.lineno}")
         self.assertEqual(missing, [])
 
     def test_bunshin_does_not_depend_on_user_facing_channel_modules(self) -> None:
@@ -502,12 +497,12 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
     def test_agent_turn_layers_use_shared_agent_io_not_concrete_channel_contracts(self) -> None:
         for relative_path in (
             "src/pal/core/turns.py",
-            "src/pal/core/turn_executor.py",
-            "src/pal/core/turn_handler.py",
+            "tests/legacy_host/turn_programs.py",
+            "tests/legacy_host/turn_executor.py",
+            "tests/legacy_host/turn_handler.py",
             "src/pal/control/routing.py",
             "src/pal/control/handler.py",
             "src/pal/proactive/background_dispatch.py",
-            "src/pal/bunshin/runner.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -531,13 +526,13 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertTrue(hasattr(importlib.import_module("pal.core.prompt_fragment_registry"), "PromptFragmentRegistry"))
 
     def test_domain_interaction_specs_stay_out_of_core_and_control_sources(self) -> None:
-        core_runtime = (ROOT / "src/pal/core/runtime.py").read_text(encoding="utf-8")
-        core_prompt = (ROOT / "src/pal/core/prompt.py").read_text(encoding="utf-8")
+        core_runtime = (ROOT / "tests/legacy_host/runtime.py").read_text(encoding="utf-8")
+        core_prompt = (ROOT / "tests/legacy_host/prompt.py").read_text(encoding="utf-8")
         llm_model_hooks = (ROOT / "src/pal/llm/model_hooks.py").read_text(encoding="utf-8")
         bunshin_source = (ROOT / "src/pal/bunshin/source.py").read_text(encoding="utf-8")
         control_interactions = (ROOT / "src/pal/control/interactions.py").read_text(encoding="utf-8")
         bunshin_interactions = (ROOT / "src/pal/bunshin/interactions.py").read_text(encoding="utf-8")
-        memory_review = (ROOT / "src/pal/memory/review.py").read_text(encoding="utf-8")
+        memory_review = (ROOT / "src/pal/memory/review_presentation.py").read_text(encoding="utf-8")
 
         self.assertNotIn("InteractionMessageSpec(", core_runtime)
         self.assertNotIn("InteractionButtonSpec(", core_runtime)
@@ -596,7 +591,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertFalse((ROOT / "src/pal/llm/adapters.py").exists())
         for relative_path in (
             "src/pal/llm/runtime.py",
-            "src/pal/bunshin/runner.py",
             "src/pal/wizard/runtime.py",
         ):
             content = (ROOT / relative_path).read_text(encoding="utf-8")
@@ -605,6 +599,8 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             self.assertNotIn(old_migration_hook, content)
         for relative_path in (
             "src/pal/execution/generated_tool_models.py",
+            "src/pal/execution/io_tool_models.py",
+            "src/pal/execution/memory_tool_models.py",
             "src/pal/bunshin/profiles.py",
         ):
             content = (ROOT / relative_path).read_text(encoding="utf-8")
@@ -1071,21 +1067,13 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         missing: list[str] = []
         for source_path in source_root.rglob("*.py"):
             tree = ast.parse(source_path.read_text(encoding="utf-8"))
+            # Include shared action declarations applied to multiple handlers.
             for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not isinstance(node, ast.Call):
                     continue
-                for decorator in node.decorator_list:
-                    if not isinstance(decorator, ast.Call):
-                        continue
-                    decorator_name = (
-                        decorator.func.id
-                        if isinstance(decorator.func, ast.Name)
-                        else getattr(decorator.func, "attr", "")
-                    )
-                    if decorator_name != "capability_action":
-                        continue
-                    if not any(keyword.arg == "guidance" for keyword in decorator.keywords):
-                        missing.append(f"{source_path.relative_to(source_root)}:{node.lineno}:{node.name}")
+                name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+                if name == "capability_action" and not any(keyword.arg == "guidance" for keyword in node.keywords):
+                    missing.append(f"{source_path.relative_to(source_root)}:{node.lineno}")
         self.assertEqual(missing, [])
 
     def test_tool_guidance_does_not_restore_known_stale_routes(self) -> None:
@@ -1159,8 +1147,11 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                 if isinstance(input_model, ast.Name):
                     input_models.add(input_model.id)
 
-        generated_path = source_root / "execution" / "generated_tool_models.py"
-        generated = ast.parse(generated_path.read_text(encoding="utf-8"))
+        generated = [
+            statement
+            for name in ("generated_tool_models.py", "io_tool_models.py", "memory_tool_models.py")
+            for statement in ast.parse((source_root / "execution" / name).read_text(encoding="utf-8")).body
+        ]
         failures: list[str] = []
         provenance_terms = (
             "returned by ",
@@ -1170,7 +1161,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             "from a prior memory result",
             "pal memory providers cli",
         )
-        for statement in generated.body:
+        for statement in generated:
             if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
                 continue
             target = statement.targets[0]
@@ -1329,7 +1320,8 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                 endpoint_resolver=llm_module.EndpointResolver(repository=llm_module.LLMEndpointRepository()),
                 settings_repository=llm_module.RuntimeSettingRepository(),
             )
-            llm_module.register_with_core(core.context, llm_runtime)
+            from tests.legacy_host.llm_registration import register_with_core as register_llm
+            register_llm(core.context, llm_runtime)
             memory_service = MemoryService()
             register_memory_with_core(core.context, memory_service)
             l3_plugin = MockL3Plugin()
@@ -1876,6 +1868,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_identity_prompt_retains_timezone_without_current_date(self) -> None:
         service = SimpleNamespace(
+            native_prompt_supported=False,
             get_persona=lambda: SimpleNamespace(
                 display_name="Pal",
                 language="zh",
@@ -1990,11 +1983,11 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertIsNotNone(next_due)
 
     def test_main_loop_type_is_available(self) -> None:
-        self.assertIs(MainLoop, importlib.import_module("pal.core.runtime").MainLoop)
+        self.assertIs(MainLoop, importlib.import_module("tests.legacy_host.runtime").MainLoop)
 
     def test_main_loop_drains_channel_and_bunshin_sources(self) -> None:
         core = build_core()
-        from pal.core.capabilities import register_with_core as register_core
+        from tests.legacy_host.capabilities import register_with_core as register_core
         register_core(core)
         channel_runtime = ChannelRuntime()
         register_channel_with_core(core.context, channel_runtime)
@@ -4201,7 +4194,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertLess(len(str(result.llm_text)), 12_000)
 
     def test_minimal_operating_rules_prompt_omits_route_specific_tools(self) -> None:
-        from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+        from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
 
         fragments = MinimalOperatingRulesPromptFragmentProvider().build_prompt_fragments(PromptAssemblyContext())
         by_section = {fragment.section: fragment for fragment in fragments}

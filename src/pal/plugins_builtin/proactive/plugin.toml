@@ -7,3 +7,7 @@ module_id = "proactive"
 requires_plugins = []
 requires_ports = ["core:control"]
 reload_modules = ["pal.proactive"]
+
+[native_tools]
+registration = "service.v1"
+turn_destinations = ["upsert_proactive_task", "set_proactive_destination"]

@@ -7,7 +7,7 @@ from pal.execution.tool_semantics import (
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import ToolGuidance, ToolAffordance, EffectReceipt, EffectOutcome
 
-from pal.execution.generated_tool_models import (
+from pal.execution.memory_tool_models import (
     PluginsL3SqliteVecSQLiteVecL3PluginRefreshIndexesInput,
 )
 
@@ -15,9 +15,11 @@ import math
 import json
 import threading
 from functools import wraps
+from pathlib import Path
 from dataclasses import InitVar, dataclass, field, replace
-from typing import Any
-from pal.memory.backend_contracts import SqliteGenerationPort
+from typing import Any, Protocol
+from pal.memory.backend_contracts import (BackendBindingFacts, GenerationBindingFacts,
+                                          GenerationRegistrationFacts, SqliteGenerationPort)
 from pal.memory.storage import MemoryStorage
 
 from pal.foundation import utc_now
@@ -34,7 +36,7 @@ from pal.memory import (
 )
 from pal.memory.mutations import mutation_id_from_call
 from pal.memory.candidates import memory_star_from_args, star_text_fields
-from pal.memory.contracts import L3BatchCommitRequest, L3BatchCommitResult
+from pal.memory.contracts import L3BatchCommitRequest, L3BatchCommitResult, L3BatchReceipt, L3ReviewProviderPort
 from pal.memory.embedding import EmbeddingProviderPort, OllamaEmbeddingProvider
 from pal.memory.embedding_config import embedding_configuration
 from pal.memory.embedding_space import (
@@ -186,9 +188,20 @@ def _extract_entry_topics(entry: L2Entry) -> list[str]:
     target_id_resolver="resolve_provider_id",
     target_label_resolver="resolve_provider_label",
 )
+class ForgottenReviewSource(ValueError):
+    """The provider observed a tombstone before the batch transaction."""
+
+
+class L3ProjectionPort(Protocol):
+    def project_mutation(self, result: L3MutationResult) -> None: ...
+    def remove_projected_entries(self, entry_ids: list[str]) -> None: ...
+    def project_l3_entries(self, entries: list[L2Entry], *, touch: bool, top_of_mind: bool = True) -> None: ...
+    def record_l3_recall(self, entries: list[L2Entry], hits: list[dict[str, Any]]) -> None: ...
+
+
 @dataclass
 class SQLiteVecL3Plugin:
-    service: MemoryService
+    service: L3ProjectionPort
     repository: MemoryDurableRepository = field(default_factory=MemoryDurableRepository)
     embedding_provider: EmbeddingProviderPort | None = None
     embedder: InitVar[EmbeddingProviderPort | None] = None
@@ -286,6 +299,30 @@ class SQLiteVecL3Plugin:
             raise RuntimeError("Backend has no managed generation catalog")
         return self.repository.catalog
 
+    def catalog_identity(self) -> Path:
+        with self._generation_lock:
+            return self.storage.catalog_path
+
+    def registration_facts(self) -> GenerationRegistrationFacts:
+        with self._generation_lock:
+            catalog = self.storage
+            if self.repository.read_only:
+                selected = catalog.provider_for_generation(self.repository.generation_id)
+            else:
+                _, selected = catalog.committed_binding()
+            return GenerationRegistrationFacts(catalog.catalog_path, selected)
+
+    def backend_binding_facts(self, generation_id: str) -> BackendBindingFacts:
+        with self._generation_lock:
+            return BackendBindingFacts(self.repository.generation_id, self.mounted and self.generation_is_bound(generation_id))
+
+    def binding_facts(self, generation_id: str) -> GenerationBindingFacts:
+        with self._generation_lock:
+            catalog = self.storage
+            current, provider = catalog.committed_binding()
+            return GenerationBindingFacts(catalog.catalog_path, current, provider,
+                                          self.backend_binding_facts(generation_id))
+
     @property
     def profile(self) -> dict[str, str | None]:
         return {"provider_id": self._embedding_provider_id(), "model_name": self._embedding_model_name(),
@@ -344,7 +381,7 @@ class SQLiteVecL3Plugin:
     def bind_generation(self, generation_id: str) -> None:
         with self._generation_lock:
             storage = self.repository.catalog
-            if storage is None or storage.current() != generation_id or storage.active_provider_id() != self.provider_id:
+            if storage is None or storage.committed_binding() != (generation_id, self.provider_id):
                 raise RuntimeError("Backend cannot bind an uncommitted memory generation")
             if storage.generation_profile(generation_id) != self.migration_identity:
                 raise RuntimeError("Backend embedding identity differs from the committed generation")
@@ -647,6 +684,32 @@ class SQLiteVecL3Plugin:
             structured=payload,
             llm_text=render_titled_structured_for_llm("L3 provider indexes refreshed", payload),
         )
+
+    @property
+    def review_port(self) -> L3ReviewProviderPort:
+        return self
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None:
+        # Review holds its catalog transaction while reconciling. Do not
+        # wait on a generation operation which may itself need that catalog.
+        if not self._generation_lock.acquire(blocking=False):
+            raise RuntimeError("memory provider generation is busy; receipt lookup not performed")
+        try:
+            return self.repository.read_batch_receipt(batch_id)
+        finally:
+            self._generation_lock.release()
+
+    @_generation_operation
+    def commit_review_batch(self, request: L3BatchCommitRequest,
+                            source_refs: tuple[str, ...]) -> L3BatchCommitResult:
+        # The generation is pinned before the write boundary, in the same
+        # order as explicit forgetting. No deletion can slip between the
+        # source check and the batch transaction within this provider.
+        with self.repository.write_lock:
+            catalog = self.repository.catalog
+            if catalog and any(catalog.is_deleted(ref) for ref in source_refs):
+                raise ForgottenReviewSource("The proposal references forgotten content; review its source again.")
+            return self.commit_batch(request)
 
     @_generation_operation
     def commit_batch(self, request: L3BatchCommitRequest) -> L3BatchCommitResult:

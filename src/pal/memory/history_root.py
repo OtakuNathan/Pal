@@ -71,6 +71,7 @@ SUMMARY_TURN_ID = "compact-summary"
 
 
 from pal.memory.history_contracts import (
+    HistoryCheckpointFacts,
     HistoryRootError,
     CompactLaneBusy,
     NoBeneficialCompaction,
@@ -283,24 +284,22 @@ class HistoryRoot:
         a restored process never resumes or re-runs it.
         """
 
-        active = self.active_run
-        owner = self._owner_state()
-        cut = owner.cut
+        stamp, abandoned = self.checkpoint_facts()
+        incarnation, cut_id, whole, intra, revision, generation = stamp
         return {
-            "incarnation": owner.incarnation,
-            "left_generation": int(owner.left_generation),
+            "incarnation": incarnation,
+            "left_generation": int(generation),
             "cut": {
-                "turn_count": int(cut.turn_count),
-                "intra_messages": int(cut.intra_messages),
-                "revision": int(cut.revision),
-                "cut_id": str(cut.cut_id),
+                "turn_count": int(whole),
+                "intra_messages": int(intra),
+                "revision": int(revision),
+                "cut_id": str(cut_id),
             },
-            "abandoned_run": (
-                {"run_id": active.run_id, "phase": active.phase.value}
-                if active is not None
-                else None
-            ),
+            "abandoned_run": ({"run_id": abandoned[0], "phase": abandoned[1]} if abandoned else None),
         }
+
+    def checkpoint_facts(self) -> HistoryCheckpointFacts:
+        return self._owner.checkpoint_facts()
 
     def restore_owner_state(
         self,
@@ -343,7 +342,7 @@ class HistoryRoot:
                 revision=revision,
                 left_generation=generation,
             )
-        total, boundary = self.store.read_range(turn_count, turn_count + bool(intra_messages))
+        total, boundary_messages = self.store.restored_cut_extent(turn_count, bool(intra_messages))
         if turn_count > total:
             raise HistoryRootError(
                 "restored cut exceeds the restored history",
@@ -357,7 +356,6 @@ class HistoryRoot:
                     turn_count=turn_count,
                     turn_total=total,
                 )
-            boundary_messages = len(boundary[0].messages)
             if intra_messages > boundary_messages:
                 raise HistoryRootError(
                     "restored intra cut splits messages that never existed",

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
+import errno
 import os
 from pathlib import Path
 import tempfile
@@ -17,9 +18,13 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 from pal.execution.contracts import CapabilityResult
+from pal.execution.file_tool_contracts import (
+    MUTATION_LOCK_BUCKET_COUNT, text_line_starts as text_line_starts,
+    line_number_at_offset as line_number_at_offset, line_range_for_offsets as line_range_for_offsets,
+)
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 from pal.execution.session_state import (
     LogicalExecutionContext,
@@ -41,10 +46,6 @@ class FileSnapshotReadError(RuntimeError):
     """The current file could not be read to validate its edit authority."""
 
 
-MUTATION_LOCK_BUCKET_COUNT = 256
-_MUTATION_LOCKS = tuple(
-    threading.RLock() for _ in range(MUTATION_LOCK_BUCKET_COUNT)
-)
 
 
 @contextmanager
@@ -87,17 +88,75 @@ def resolve_path_entry(file_path: str | Path) -> Path:
     return path.parent.resolve() / path.name
 
 
+@dataclass(frozen=True)
+class FileMetadata:
+    kind: int
+    mtime_ns: int
+    size: int
+
+
+class FileObservationPort(Protocol):
+    def read(self, path: Path) -> tuple[str, int]: ...
+    def stat(self, path: Path) -> FileMetadata: ...
+    def mkdir(self, path: Path) -> None: ...
+
+
+native_file_observation_port: ContextVar[FileObservationPort | None] = ContextVar('native_file_observation_port', default=None)
+
+
 def read_utf8_text_exact(file_path: str | Path) -> str:
     """Read UTF-8 text without universal-newline normalization."""
 
+    port = native_file_observation_port.get()
+    if port is not None:
+        return port.read(Path(file_path))[0]
     with Path(file_path).open("r", encoding="utf-8", newline="") as handle:
         return handle.read()
+
+
+def read_utf8_snapshot(file_path: Path) -> tuple[str, int]:
+    port = native_file_observation_port.get()
+    if port is not None:
+        return port.read(file_path)
+    return read_utf8_text_exact(file_path), file_path.stat().st_mtime_ns
+
+
+def _native_kind(path: Path) -> int:
+    port = native_file_observation_port.get()
+    assert port is not None
+    try:
+        return port.stat(path).kind
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            return -1
+        raise
+
+
+def file_exists(path: Path) -> bool:
+    return _native_kind(path) >= 0 if native_file_observation_port.get() is not None else path.exists()
+
+
+def file_is_file(path: Path) -> bool:
+    return _native_kind(path) == 1 if native_file_observation_port.get() is not None else path.is_file()
+
+
+def file_is_dir(path: Path) -> bool:
+    return _native_kind(path) == 2 if native_file_observation_port.get() is not None else path.is_dir()
+
+
+def make_file_parents(path: Path) -> None:
+    port = native_file_observation_port.get()
+    if port is not None:
+        port.mkdir(path)
+    else:
+        path.mkdir(parents=True, exist_ok=True)
 
 
 # Scoped hosts can commit a single named file while keeping its parent
 # read-only for subprocesses. Read authority and CAS semantics stay in the
 # ordinary file tools. The default uses the local filesystem.
 file_commit_port: ContextVar[Callable[..., None] | None] = ContextVar("file_commit_port", default=None)
+native_file_commit_port: ContextVar[Callable[..., None] | None] = ContextVar("native_file_commit_port", default=None)
 
 
 def atomic_compare_and_swap_utf8(
@@ -122,9 +181,14 @@ def atomic_compare_and_swap_utf8(
     if port is not None:
         port(resolved, expected_content=expected_content, new_content=new_content)
         return
+    native_port = native_file_commit_port.get()
+    if native_port is not None:
+        native_port(resolved, expected_content=expected_content, new_content=new_content, create_parents=create_parents)
+        return
+    from pal.execution.file_reference_locks import MUTATION_LOCKS
     key = file_cache_key(resolved)
     lock_bucket = _mutation_lock_bucket(key)
-    process_lock = _MUTATION_LOCKS[lock_bucket]
+    process_lock = MUTATION_LOCKS[lock_bucket]
     with process_lock:
         lock_root = Path(tempfile.gettempdir()) / "pal-file-locks"
         lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -231,63 +295,6 @@ def file_cache_key(file_path: str | Path) -> str:
             return str(Path(file_path).expanduser().absolute())
         except (OSError, RuntimeError, ValueError):
             return str(file_path)
-
-
-def text_line_starts(content: str) -> tuple[int, ...]:
-    """Return character offsets for the logical lines used by file_read."""
-
-    starts: list[int] = []
-    cursor = 0
-    for line in content.splitlines(keepends=True):
-        starts.append(cursor)
-        cursor += len(line)
-    return tuple(starts)
-
-
-def line_number_at_offset(content: str, offset: int) -> int:
-    """Return the 1-based logical line containing an insertion point."""
-
-    lines = content.splitlines(keepends=True)
-    if not lines:
-        return 1
-    position = min(max(0, int(offset)), len(content))
-    cursor = 0
-    for index, line in enumerate(lines, start=1):
-        end = cursor + len(line)
-        if position < end:
-            return index
-        cursor = end
-    return len(lines)
-
-
-def line_range_for_offsets(
-    content: str,
-    start_offset: int,
-    end_offset: int,
-) -> tuple[int, int]:
-    """Map an exact character interval to every logical line it can affect."""
-
-    lines = content.splitlines(keepends=True)
-    if not lines:
-        return (1, 1)
-    start = min(max(0, int(start_offset)), len(content))
-    end = min(max(start, int(end_offset)), len(content))
-    start_line = line_number_at_offset(content, start)
-    if end == start:
-        return (start_line, start_line)
-    end_line = line_number_at_offset(content, end - 1)
-
-    # Consuming a line terminator can join or restructure the following line.
-    # splitlines(keepends=True) recognizes LF, CRLF, CR and the other Unicode
-    # line boundaries, unlike counting only ``\n``.
-    cursor = 0
-    for index, line in enumerate(lines, start=1):
-        cursor += len(line)
-        if end == cursor and index < len(lines):
-            if line.endswith(("\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")):
-                end_line = index + 1
-            break
-    return (start_line, max(start_line, end_line))
 
 
 @dataclass(frozen=True)
@@ -437,7 +444,8 @@ class FileStateCache:
     def _get_mtime_ns(resolved_path: str) -> int:
         """Return st_mtime_ns for the path, or ``-1`` if unreadable."""
         try:
-            return Path(resolved_path).stat().st_mtime_ns
+            port = native_file_observation_port.get()
+            return port.stat(Path(resolved_path)).mtime_ns if port is not None else Path(resolved_path).stat().st_mtime_ns
         except OSError:
             return -1
 
@@ -487,8 +495,7 @@ class SessionFileStateCache:
     def get_valid_state(self, file_path: str | Path) -> FileState | None:
         resolved = resolve_file_path(file_path)
         try:
-            content = read_utf8_text_exact(resolved)
-            mtime_ns = resolved.stat().st_mtime_ns
+            content, mtime_ns = read_utf8_snapshot(resolved)
         except FileNotFoundError:
             return None
         except (OSError, UnicodeError) as exc:

@@ -1,10 +1,17 @@
 #pragma once
 #include "io.hpp"
+#include "background_inbox.hpp"
 #include "history_patch.hpp"
+#include "memory_checkpoint_value.hpp"
+#include <variant>
 #define SM_DEF "journal_phase.inc"
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::persistence {
+namespace snapshot_retirement {
+class Plan;
+struct Settlement;
+}
 struct JournalMachine final : jacquard::ResidentJournalPhase::Machine<JournalMachine> {
     struct Rules {
         template <State F, Event E, State T>
@@ -18,12 +25,91 @@ static_assert(JournalMachine::validate_rulebook());
 struct PackedValue {
     Bytes bytes;
 };
+// The selected checkpoint coordinator contributes scoped module payloads
+// and one identity value. Only the journal owner authors the snapshot map.
+struct SnapshotIdentityValue {
+    std::string logical_coroutine_id, workflow_id, stage_key;
+    std::uint64_t sequence{}, producer_fencing_token{};
+    std::string runtime_spec_hash;
+};
+struct ModuleContribution {
+    std::string module_id, schema_version;
+    PackedValue payload;
+};
+struct SnapshotShellQuery {
+    SnapshotIdentityValue identity;
+    std::vector<ModuleContribution> modules;
+};
+struct HistoryShellValue {
+    std::variant<PackedValue, SnapshotShellQuery> value;
+    HistoryShellValue(PackedValue packed) : value(std::move(packed)) {}
+    HistoryShellValue(SnapshotShellQuery query) : value(std::move(query)) {}
+};
+inline Outcome<Json> decode_history_shell(HistoryShellValue input) {
+    if (auto* legacy = std::get_if<PackedValue>(&input.value))
+        return decode_value(std::move(legacy->bytes));
+    auto query = std::get<SnapshotShellQuery>(std::move(input.value));
+    auto& id = query.identity;
+    Json shell = {{"schema_version", "1"},
+                  {"logical_coroutine_id", std::move(id.logical_coroutine_id)},
+                  {"workflow_id", std::move(id.workflow_id)},
+                  {"stage_key", std::move(id.stage_key)},
+                  {"sequence", id.sequence},
+                  {"producer_fencing_token", id.producer_fencing_token},
+                  {"runtime_spec_hash", std::move(id.runtime_spec_hash)},
+                  {"modules", Json::object()}};
+    auto& modules = shell["modules"];
+    std::size_t payload_bytes = 0;
+    for (auto const& part : query.modules) {
+        if (!snapshot_identity_text(part.module_id) ||
+            !snapshot_identity_text(part.schema_version) || modules.contains(part.module_id) ||
+            part.payload.bytes.empty())
+            return {{Code::invalid}};
+        if (part.payload.bytes.size() > max_record - payload_bytes)
+            return {{Code::overflow}};
+        payload_bytes += part.payload.bytes.size();
+        modules[part.module_id] = {{"schema_version", part.schema_version},
+                                   {"payload", Json::object()}};
+    }
+    if (!identity(shell, false))
+        return {{Code::invalid}};
+    // Account for the full original packed-value bound without serializing
+    // any contributed body twice. Each placeholder is an empty map (1 byte).
+    auto header = encode_value(shell);
+    if (!header.failure.ok())
+        return {header.failure};
+    if (header.value.size() < query.modules.size() ||
+        payload_bytes > max_record - (header.value.size() - query.modules.size()))
+        return {{Code::overflow}};
+    for (auto& part : query.modules) {
+        auto payload = decode_value(std::move(part.payload.bytes));
+        if (!payload.failure.ok())
+            return payload;
+        if (!payload.value.is_object())
+            return {{Code::invalid}};
+        modules[part.module_id]["payload"] = std::move(payload.value);
+    }
+    // The per-module parser bounds standalone DTOs. Also enforce the
+    // aggregate node/depth/UTF-8 invariant of the original whole value.
+    if (!plain_json(shell))
+        return {{Code::invalid}};
+    return {{}, std::move(shell)};
+}
+// Only the history payload argument accepts a detached native capture.
+// Shells and ordinary snapshots retain their distinct packed value contract.
+struct HistoryPackedValue {
+    PackedValue packed;
+};
+inline PackedValue read_checkpoint_payload(HistoryPackedValue value) {
+    return std::move(value.packed);
+}
 struct Reply {
     Failure failure{};
     std::uint64_t sequence = 0, last_bytes = 0;
     std::string runtime_spec_hash{};
     bool changed = false;
     Bytes snapshot{};
+    background::Acknowledgement inbox{};
 };
 template <class Sync = HeadSync> class JournalOwner {
     std::string root_;
@@ -161,7 +247,7 @@ template <class Sync = HeadSync> class JournalOwner {
   public:
     JournalOwner(std::string root, Key key, bool read_only)
         : root_(std::move(root)), key_(std::move(key)), read_only_(read_only) {}
-    [[nodiscard]] Reply read() {
+    [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) {
         auto dir = directory(root_, false);
         if (!dir.failure.ok())
             return failed_read(dir.failure);
@@ -173,7 +259,7 @@ template <class Sync = HeadSync> class JournalOwner {
             return failed_read(loaded);
         if (!cursor_)
             return reply();
-        auto snapshot = restore_snapshot(indexed_, cursor_->sequence);
+        auto snapshot = restore_snapshot(indexed_, cursor_->sequence, view);
         if (!snapshot.failure.ok())
             return reply(snapshot.failure);
         auto packed = encode_value(snapshot.value);
@@ -217,14 +303,17 @@ template <class Sync = HeadSync> class JournalOwner {
             history_ = {};
         });
     }
-    [[nodiscard]] Reply save_history(PackedValue shell, PackedValue capture, bool rebase) {
+    [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase,
+                                     std::optional<memory_metadata::WriteQuery> metadata = {}) {
         if (read_only_ || phase_.state() == JournalMachine::State::Closed)
             return reply({Code::unavailable});
         if (phase_.state() == JournalMachine::State::Faulted)
             return reply(fault_);
-        auto raw = decode_value(std::move(shell.bytes));
+        auto raw = decode_history_shell(std::move(shell));
         if (!raw.failure.ok())
             return reply(raw.failure);
+        if (metadata && !memory_metadata::attach_payload(raw.value, std::move(*metadata)))
+            return reply({Code::invalid});
         auto candidate = index_snapshot(std::move(raw.value));
         if (!candidate.failure.ok())
             return reply(candidate.failure);
@@ -324,6 +413,32 @@ template <class Sync = HeadSync> class JournalOwner {
         history_ = {};
         return reply(result.failure, true, result.value.bytes);
     }
+    // An archive effect may depend on exactly the last authenticated
+    // checkpoint. Keep the existing shared core-directory fence alive
+    // until that effect physically joins on the same storage lane.
+    [[nodiscard]] Outcome<Descriptor> guard_checkpoint(std::uint64_t sequence) {
+        if (phase_.state() != JournalMachine::State::Ready || !cursor_ || !sequence ||
+            cursor_->sequence != sequence)
+            return {{Code::stale}};
+        auto dir = directory(root_, false);
+        if (!dir.failure.ok())
+            return dir;
+        if (!dir.value.valid())
+            return {{Code::stale}};
+        auto head = read_head(dir.value.get(), key_);
+        if (!head.failure.ok())
+            return {head.failure};
+        if (head.value != cursor_)
+            return {{Code::stale}};
+        auto verified = verify_current(dir.value.get(), false);
+        if (!verified.ok())
+            return {verified};
+        return dir;
+    }
+    // Narrow durable-debt transaction. Defined separately so ordinary
+    // journal users do not depend on the snapshot physical I/O helpers.
+    [[nodiscard]] snapshot_retirement::Settlement
+    settle_snapshot_retirements(std::uint64_t, snapshot_retirement::Plan);
     [[nodiscard]] Reply inspect() const {
         return reply();
     }

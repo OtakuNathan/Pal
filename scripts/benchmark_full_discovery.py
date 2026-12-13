@@ -20,7 +20,7 @@ from collections import Counter
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.audit_tool_discovery import declared_tools
 from scripts.benchmark_discovery_flow import prompt_messages
-from pal.tool_efficiency_benchmark import endpoint_snapshot, build_llm
+from scripts.tool_efficiency_benchmark import endpoint_snapshot, build_llm
 
 
 def build_catalog():
@@ -133,7 +133,7 @@ async def main(args):
     from pal.llm.conversions import message_ir_from_dict, tool_definition_ir_from_dict
     from pal.llm.ir import GenerationPolicyIR, LLMRequestIR
     from pal.llm.serde import message_to_payload
-    from pal.eval_tools import _eval_tool_result_message
+    from scripts.legacy_tools_eval import _eval_tool_result_message
     declarations, records, cases, generations = build_catalog()
     # Namespaces/families are copied where explicitly declared. Inheritance and
     # role visibility are not reconstructed; disallow those filters in this sweep.

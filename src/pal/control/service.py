@@ -3,10 +3,11 @@ from __future__ import annotations
 import shlex
 import re
 from threading import RLock
-from typing import Callable, Protocol
+from typing import Any, Callable, Protocol
 from dataclasses import dataclass, field, replace
 
 from pal.control.contracts import (
+    CommandRegistryStatus,
     ControlAction,
     ControlCommandInvocation,
     ControlCommandSpec,
@@ -19,6 +20,7 @@ from pal.control.contracts import (
 from pal.shared import EventKind
 from pal.control.presentation import markdown_literal
 from pal.control.native_routes import ControlRouteKind, NativeCommandRegistry
+from pal.control.native_lexer import InteractionKind
 from typing import cast
 
 @dataclass
@@ -83,6 +85,10 @@ class ControlCommandRegistry:
             return None
         return self.commands.get(canonical)
 
+    def configuration_status(self) -> CommandRegistryStatus:
+        with self.lock:
+            return CommandRegistryStatus(tuple(sorted(self.commands)), len(self.aliases))
+
     def list_panel_commands(self) -> list[ControlCommandSpec]:
         with self.lock:
             return [spec for spec in self.commands.values() if spec.show_in_panel]
@@ -114,6 +120,9 @@ class InstalledControlCommands:
 class CommandLexer(Protocol):
     def text(self, text: str) -> tuple[str, tuple[str, ...], str] | None: ...
     def explicit(self, name: str, argv: tuple[str, ...], raw: str) -> tuple[str, tuple[str, ...], str]: ...
+    def event(self, event_kind: str, source_kind: str, payload: dict[str, Any]) -> tuple[str, tuple[str, ...], str] | None: ...
+    def interaction_key(self, key: str) -> tuple[InteractionKind, str]: ...
+    def dispatch(self, payload: dict[str, Any], route: ControlRoute | None) -> ControlAction | None: ...
 
 
 @dataclass
@@ -181,6 +190,8 @@ class ControlPlane(ControlPlanePort):
         return self.registry.list_panel_commands()
 
     def render_panel_text(self) -> str:
+        if isinstance(self.registry, NativeCommandRegistry):
+            return self.registry.native_routes.panel_projection()[0]
         lines = [
             "# Pal Control Panel",
             "",
@@ -191,6 +202,18 @@ class ControlPlane(ControlPlanePort):
             description = spec.description or "No description."
             lines.append(f"- **{markdown_literal(usage)}** — {markdown_literal(description)}")
         return "\n".join(lines).strip()
+
+    def catalog_payload(self) -> dict[str, list[dict[str, str]]]:
+        if isinstance(self.registry, NativeCommandRegistry):
+            _, menu = self.registry.native_routes.panel_projection()
+            return {"commands": [{"command": name, "description": description} for name, description in menu]}
+        commands = []
+        for spec in self.list_panel_commands():
+            command = str(spec.name or "").strip().lower()
+            description = str(spec.description or "").strip()
+            if command and description:
+                commands.append({"command": command, "description": description})
+        return {"commands": commands}
 
     def pin_action(self, action: ControlAction) -> ControlAction:
         if self.registry.native_routes is None or action.delivery is not None:
@@ -236,7 +259,12 @@ class ControlPlane(ControlPlanePort):
         )
 
     def handle_interaction(self, result: InteractionResult) -> ControlAction | None:
-        key = result.action_key.strip()
+        if self.lexer is not None:
+            kind, key = self.lexer.interaction_key(result.action_key)
+        else:
+            key = result.action_key.strip()
+            kind = (InteractionKind.COMMAND if key == "control.command.run" else
+                    InteractionKind.DISPATCH if key == "control.action.dispatch" else InteractionKind.UNKNOWN)
         if self.registry.native_routes is None:
             spec = self.interaction_handlers.get(key)
         else:
@@ -245,7 +273,7 @@ class ControlPlane(ControlPlanePort):
         if spec is not None:
             action = spec.handler(result)
             return _with_interaction_context(action, result) if action is not None else None
-        if key == "control.command.run":
+        if kind is InteractionKind.COMMAND:
             raw_name = str(result.action_args.get("command_name") or "")
             command_name = (_normalize_command_name(raw_name) if self.lexer is None else
                             self.lexer.explicit(raw_name, (), "")[0])
@@ -255,8 +283,9 @@ class ControlPlane(ControlPlanePort):
                 route=result.route, source_kind="interaction")) if command is not None else None
             if action is not None:
                 return _with_interaction_context(action, result)
-        if key == "control.action.dispatch":
-            action = _action_from_payload(dict(result.action_args), route=result.route)
+        if kind is InteractionKind.DISPATCH:
+            action = (self.lexer.dispatch(dict(result.action_args), result.route) if self.lexer is not None
+                      else _action_from_payload(dict(result.action_args), route=result.route))
             if action is not None:
                 return _with_interaction_context(action, result)
         return _with_interaction_context(ControlAction(
@@ -266,17 +295,8 @@ class ControlPlane(ControlPlanePort):
 
     def _parse_invocation(self, event: ControlEvent) -> ControlCommandInvocation | None:
         payload = dict(event.payload or {})
-        command_name = str(payload.get("command_name") or payload.get("command") or "").strip()
-        argv_payload = payload.get("argv")
         if self.lexer is not None:
-            if argv_payload is not None and command_name:
-                # Decode the existing structured channel payload at the edge;
-                # native owns token normalization, whitespace and grammar.
-                arguments = tuple(str(value).strip() for value in list(argv_payload or []) if str(value).strip())
-                raw = str(payload.get("text") or payload.get("raw_text") or f"/{command_name} {' '.join(arguments)}")
-                parsed = self.lexer.explicit(command_name, arguments, raw)
-            else:
-                parsed = self.lexer.text(str(payload.get("text") or command_name))
+            parsed = self.lexer.event(event.event_kind, event.source_kind, payload)
             if parsed is None:
                 return None
             name, argv, raw = parsed
@@ -284,6 +304,8 @@ class ControlPlane(ControlPlanePort):
                 command_name=name, argv=argv, raw_text=raw, route=event.route,
                 source_kind=event.source_kind, origin_event_id=event.event_id,
             )
+        command_name = str(payload.get("command_name") or payload.get("command") or "").strip()
+        argv_payload = payload.get("argv")
         if argv_payload is not None and command_name:
             argv = tuple(str(value).strip() for value in list(argv_payload or []) if str(value).strip())
             raw_text = str(payload.get("text") or payload.get("raw_text") or f"/{command_name} {' '.join(argv)}").strip()

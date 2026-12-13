@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import shutil
+import socket
 import ssl
 import subprocess
 import threading
@@ -91,22 +92,60 @@ def handler():
     release.set()
 
 
-def run(driver, handler, mode, *, tls=None, ca=None, path=None):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    if tls:
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+def run(driver, handler, mode, *, tls=None, ca=None, path=None, socket=None, serve=True):
+    """One driver run against a loopback server or, given ``socket``, a server on that socket file."""
+    server = thread = None
+    if serve:
+        server = _SocketServer(socket, handler) if socket else ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        if tls:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
     try:
-        url = f"{'https' if tls else 'http'}://localhost:{server.server_port}/{path or mode}"
+        url = f"http://pal-model-entry/{path or mode}" if socket else f"{'https' if tls else 'http'}://localhost:{server.server_port}/{path or mode}"
+        environment = {**os.environ, "PAL_HTTP_DRIVER_SOCKET": str(socket)} if socket else None
         result = subprocess.run([str(driver), url, mode, *([str(ca)] if ca else [])],
-                                capture_output=True, text=True, timeout=8)
+                                capture_output=True, text=True, timeout=8, env=environment)
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert result.stdout.strip() == "passed"
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(2)
+        if server:
+            server.shutdown()
+            server.server_close()
+            thread.join(2)
+    return server
+
+
+class _SocketServer(ThreadingHTTPServer):
+    """The same handler, reached over a socket file; it counts the connections it accepted."""
+    address_family = socket.AF_UNIX
+
+    def __init__(self, path, handler):
+        self.connections = 0
+        super().__init__(str(path), handler)
+
+    def get_request(self):
+        self.connections += 1
+        return super().get_request()
+
+    def server_bind(self):
+        self.socket.bind(self.server_address)
+        self.server_name = "pal-model-entry"
+        self.server_port = 0
+
+
+@pytest.mark.parametrize("mode", ["echo", "sse", "reuse"])
+def test_socket_file(driver, handler, tmp_path, mode):
+    # Every URL of the pool is carried over the file; the URL's host is then only a name.
+    server = run(driver, handler, mode, socket=tmp_path / "entry.sock")
+    assert server.connections == 1
+    assert len(handler.seen) == (2 if mode == "reuse" else 1)
+
+
+@pytest.mark.parametrize("named", ["relative.sock", "/" + "a" * 107])
+def test_a_socket_file_that_cannot_be_dialed_refuses_the_pool(driver, named):
+    # Relative, or longer than a socket address: no pool exists to fall back with.
+    run(driver, None, "socket_refused", socket=named, serve=False)
 
 
 @pytest.mark.parametrize("mode", ["echo", "error", "sse", "cancel", "limit", "reuse", "large", "timeout", "idle_progress", "total_progress", "idle_stall", "idle_before_head", "idle_pause", "upload", "upload_empty", "upload_reuse", "upload_cancel"])

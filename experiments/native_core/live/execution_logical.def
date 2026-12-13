@@ -1,0 +1,137 @@
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_create)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StoreNumber>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_context)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_begin_turn)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::BeginTurn)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_turn_context)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::TurnQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_forget_turn)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_set_visible)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::VisibleResults)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_visible)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<std::vector<std::string>>>, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_clear_visible)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_bundle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StateBundle>, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_record)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::DeliveryRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_grant)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<::pal::native_v1::execution::logical::Grant>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::GrantQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<::pal::native_v1::execution::logical::Snapshot>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::FileQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_set_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::SnapshotRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_invalidate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::FileKey)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire_session)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire_results)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::vector<std::string>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::RetireResults)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_state)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StateData>, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::CandidateNumber>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::StateBundle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_install)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::CandidateNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_discard)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::CandidateNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_reset)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_configure)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>, pal::native_v1::execution::file_registry::Configure)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_sync)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>, pal::native_v1::execution::file_registry::Sync)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_begin)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Admission>, pal::native_v1::execution::file_registry::Begin)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_finish)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>, pal::native_v1::execution::file_registry::Finish)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_close)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_scope)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Status, CALLABLE(file_registry_body))
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_commit)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_commit::Result>, pal::native_v1::execution::file_commit::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_io)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_io::Result>, pal::native_v1::execution::file_io::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_read_view)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_read::Result>, pal::native_v1::execution::file_read::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_text)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_text::Result>, pal::native_v1::execution::file_text::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_cancel)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Status, pal::native_v1::execution::file_registry::Cancel)
+END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_mutation)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Result>, pal::native_v1::execution::file_mutation::Request)
+END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_effect)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<std::optional<pal::native_v1::execution::file_registry::Effect>>, pal::native_v1::execution::file_registry::Cancel)
+END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_prepare)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Prepared>, pal::native_v1::execution::file_mutation::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_finish)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Result>, pal::native_v1::execution::file_mutation::HelperCompletion)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_release)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<std::uint64_t>)
+END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_claim)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Claimed>, pal::native_v1::execution::file_mutation::HelperClaim)
+END_MEMBER_CALLABLE_GROUP
+
+#ifdef PAL_NATIVE_FILE_ASYNC_PORTAL
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_submit)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::file_execution::Submission, pal::native_v1::execution::file_execution::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_take)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_execution::Output>, pal::native_v1::execution::file_execution::Ticket)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_feedback)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Status, pal::native_v1::execution::file_execution::Feedback)
+END_MEMBER_CALLABLE_GROUP
+#endif

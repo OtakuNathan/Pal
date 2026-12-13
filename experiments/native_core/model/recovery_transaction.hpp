@@ -206,6 +206,9 @@ class Transaction {
     ir::ResponseRef current_response() const noexcept {
         return current_.response;
     }
+    std::vector<std::string> current_attempt_ids() const {
+        return current_.attempt_ids;
+    }
     bool escalated() const noexcept {
         return escalation_submitted_;
     }

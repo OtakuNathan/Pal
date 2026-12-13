@@ -1,0 +1,80 @@
+[
+  {
+    "alias": "close_checklist",
+    "canonical": "op_checklist_clear",
+    "description": "Purpose: Close or cancel Pal's active checklist without marking unfinished steps completed.\nUse when: The task is complete, cancelled, replaced, or made stale. Closing adds no verification requirement; describe actual execution evidence and the verification scope already performed. Closing an inactive checklist is an idempotent no-op.\nDo not use when: The active task is still expected to continue and checklist work remains in progress.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; ",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "alias": "complete_checklist_step",
+    "canonical": "op_checklist_check",
+    "description": "Purpose: Mark one exact step as completed; checking the last unfinished step automatically closes the checklist.\nUse when: The step is already confirmed complete. Prefer calling alongside the next useful tools in the same response, rather than in a separate bookkeeping round.\nDo not use when: Completion depends on results from tools in the same batch; wait for those results first. No checklist is active.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `read_checklist` (indirect) — The exact remaining step text or overall progress is needed and not already present in the returned plan or current context.\n- `close_checklist` (direct) — Cancel or retire remaining work. Both the last check and a fully completed upsert close automatically.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "step"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "alias": "upsert_checklist",
+    "canonical": "op_checklist_upsert",
+    "description": "Purpose: Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.\nUse when: Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist.\nDo not use when: The active checklist already matches the work.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `complete_checklist_step` (direct) — One concrete checklist step has actually been completed.\n- `read_checklist` (indirect) — Exact step text or remaining progress must be recovered.",
+    "input_schema": {
+      "$defs": {
+        "ChecklistStepModel": {
+          "additionalProperties": false,
+          "properties": {
+            "step": {
+              "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "default": "pending",
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "step"
+          ],
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "items": {
+            "$ref": "#/$defs/ChecklistStepModel"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "type": "object"
+    }
+  }
+]

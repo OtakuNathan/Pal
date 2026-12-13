@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
             m::RegistryCode::abi_mismatch);
         if (mode == "unsupported") {
             auto advanced = *request;
-            advanced.metadata["unsupported"] = true;
+            advanced.request_instructions = "unsupported root instructions";
             auto invalid = run(
                 loop,
                 old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(advanced))),

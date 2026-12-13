@@ -1,5 +1,6 @@
 #pragma once
 #include "compact_run.hpp"
+#include "owner_stamp.hpp"
 #include <cstdint>
 #include <map>
 #include <limits>
@@ -11,11 +12,6 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::history {
-struct OwnerStamp {
-    std::string incarnation, cut_id;
-    std::uint64_t whole = 0, intra = 0, revision = 0, generation = 0;
-    friend bool operator==(OwnerStamp const&, OwnerStamp const&) = default;
-};
 enum class Change : int { promote = 1, install = 2, reset = 3, restore = 4 };
 enum class Status : int {
     ok = 0,
@@ -40,6 +36,15 @@ struct PrepareReceipt {
 struct ReadReceipt {
     Status status;
     std::optional<OwnerStamp> stamp;
+};
+struct AbandonedRunFact {
+    std::string run_id;
+    RunPhase phase;
+};
+struct CheckpointFacts {
+    Status status;
+    std::optional<OwnerStamp> stamp;
+    std::optional<AbandonedRunFact> abandoned;
 };
 struct RunReceipt {
     Status status;
@@ -135,6 +140,24 @@ class CutAuthority final {
         if (!valid(current_))
             return {Status::invalid, {}};
         return {Status::ok, current_};
+    }
+    // Checkpoint the committed cut and live compact identity from this owner,
+    // not a second runtime run object. A prepared cut is not visible yet.
+    [[nodiscard]] CheckpointFacts checkpoint_facts() const {
+        auto receipt = read();
+        if (receipt.status != Status::ok)
+            return {receipt.status, {}, {}};
+        if (!receipt.stamp)
+            return {Status::invalid, {}, {}};
+        if (!active_)
+            return {Status::ok, std::move(receipt.stamp), {}};
+        auto phase = active_->machine.phase();
+        if (phase != RunPhase::running && phase != RunPhase::ready)
+            return {Status::invalid, {}, {}};
+        for (auto const& [id, record] : runs_)
+            if (&record == active_)
+                return {Status::ok, std::move(receipt.stamp), AbandonedRunFact{id, phase}};
+        return {Status::invalid, {}, {}};
     }
     [[nodiscard]] Status open_run(std::string id, OwnerStamp const& expected) {
         if (!on_owner())

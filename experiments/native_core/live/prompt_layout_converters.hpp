@@ -216,11 +216,166 @@ template <> struct py_backend::converter<::pal::native_v1::prompt::RenderGroups>
         return out.release();
     }
 };
+template <> struct py_backend::converter<::pal::native_v1::prompt::L1SurfaceCompileInput> {
+    static optional<::pal::native_v1::prompt::L1SurfaceCompileInput> from(context_t& ctx,
+                                                                          PyObject* raw) {
+        using namespace ::pal::native_v1::prompt;
+        if (!catalog_py_detail::tuple(raw, 3) || !PyBool_Check(PyTuple_GET_ITEM(raw, 2)))
+            return {};
+        auto input = converter<SurfaceCompileInput>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+        auto bodies = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(raw, 1));
+        if (!input || !bodies)
+            return {};
+        return L1SurfaceCompileInput{std::move(*input), std::move(*bodies),
+                                     PyTuple_GET_ITEM(raw, 2) == Py_True};
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::CompiledL1Surface> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::CompiledL1Surface const& value) {
+        using namespace ::pal::native_v1::prompt;
+        py_backend::object_ref sections(history_py_detail::checked(PyTuple_New(4)),
+                                        py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < value.sections.size(); ++i)
+            PyTuple_SET_ITEM(
+                sections.get(), i,
+                history_py_detail::checked(catalog_py_detail::strings_to(ctx, value.sections[i])));
+        py_backend::object_ref states(
+            history_py_detail::checked(PyTuple_New(value.history_states.size())),
+            py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < value.history_states.size(); ++i) {
+            auto const& row = value.history_states[i];
+            PyTuple_SET_ITEM(states.get(), i,
+                             history_py_detail::checked(
+                                 Py_BuildValue("(KN)", static_cast<unsigned long long>(row.ordinal),
+                                               converter<std::string>::to(ctx, row.id))));
+        }
+        py_backend::object_ref instructions(history_py_detail::checked(PyTuple_New(2)),
+                                            py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < value.instructions.size(); ++i)
+            PyTuple_SET_ITEM(instructions.get(), i,
+                             history_py_detail::checked(
+                                 converter<RenderGroups>::to(ctx, value.instructions[i])));
+        return history_py_detail::checked(
+            Py_BuildValue("(NNNNN)", converter<Plan>::to(ctx, value.base.layout),
+                          converter<SurfacePlan>::to(ctx, value.base.surface), sections.release(),
+                          states.release(), instructions.release()));
+    }
+};
 template <> struct py_backend::converter<::pal::native_v1::prompt::Rendered> {
     static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::Rendered const& result) {
         return history_py_detail::checked(Py_BuildValue(
             "(iKN)", static_cast<int>(result.code), static_cast<unsigned long long>(result.ordinal),
             history_py_detail::checked(converter<std::string>::to(ctx, result.text))));
+    }
+};
+
+template <> struct py_backend::converter<::pal::native_v1::prompt::ContextText> {
+    static optional<::pal::native_v1::prompt::ContextText> from(context_t& ctx, PyObject* value) {
+        using namespace catalog_py_detail;
+        if (!tuple(value, 7))
+            return {};
+        std::array<std::string, 4> fields;
+        for (unsigned i = 0; i < fields.size(); ++i) {
+            auto field = text(ctx, PyTuple_GET_ITEM(value, i));
+            if (!field)
+                return {};
+            fields[i] = std::move(*field);
+        }
+        std::array<bool, 3> flags{};
+        for (unsigned i = 0; i < flags.size(); ++i) {
+            auto* field = PyTuple_GET_ITEM(value, i + fields.size());
+            if (!PyBool_Check(field))
+                return {};
+            flags[i] = field == Py_True;
+        }
+        return optional<::pal::native_v1::prompt::ContextText>(
+            {std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]),
+             flags[0], flags[1], flags[2]});
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::ContextTextResult> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::ContextTextResult value) {
+        return catalog_py_detail::strings_to(ctx, value.parts);
+    }
+};
+
+template <> struct py_backend::converter<::pal::native_v1::prompt::UserTextInput> {
+    static optional<::pal::native_v1::prompt::UserTextInput> from(context_t& ctx, PyObject* value) {
+        using namespace ::pal::native_v1::prompt;
+        using namespace catalog_py_detail;
+        if (!PyTuple_CheckExact(value))
+            return {};
+        UserTextInput input;
+        input.rows.reserve(PyTuple_GET_SIZE(value));
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+            auto* row = PyTuple_GET_ITEM(value, i);
+            if (!tuple(row, 2))
+                return {};
+            auto* user = PyTuple_GET_ITEM(row, 0);
+            auto* body = PyTuple_GET_ITEM(row, 1);
+            if (!PyBool_Check(user))
+                return {};
+            if (PyUnicode_CheckExact(body)) {
+                auto string = text(ctx, body);
+                if (!string)
+                    return {};
+                input.rows.push_back({user == Py_True, std::move(*string)});
+            } else if (PyTuple_CheckExact(body)) {
+                UserTextParts parts;
+                parts.reserve(PyTuple_GET_SIZE(body));
+                for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(body); ++j) {
+                    auto* part = PyTuple_GET_ITEM(body, j);
+                    if (PyLong_CheckExact(part)) {
+                        auto n = PyLong_AsSize_t(part);
+                        if (PyErr_Occurred())
+                            return {};
+                        parts.emplace_back(n);
+                    } else {
+                        auto string = text(ctx, part);
+                        if (!string)
+                            return {};
+                        parts.emplace_back(std::move(*string));
+                    }
+                }
+                input.rows.push_back({user == Py_True, std::move(parts)});
+            } else
+                return {};
+        }
+        return optional<UserTextInput>(std::move(input));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::UserTextResult> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::UserTextResult result) {
+        using namespace ::pal::native_v1::prompt;
+        using history_py_detail::checked;
+        py_backend::object_ref out(checked(PyTuple_New(result.groups.size())),
+                                   py_backend::ref_policy::owned);
+        for (std::size_t i = 0; i < result.groups.size(); ++i) {
+            auto& group = result.groups[i];
+            PyObject* content;
+            if (!group.merged)
+                content = Py_NewRef(Py_None);
+            else if (auto* text = std::get_if<std::string>(&*group.merged))
+                content = checked(converter<std::string>::to(ctx, std::move(*text)));
+            else {
+                auto parts = std::get<UserTextParts>(std::move(*group.merged));
+                py_backend::object_ref values(checked(PyTuple_New(parts.size())),
+                                              py_backend::ref_policy::owned);
+                for (std::size_t j = 0; j < parts.size(); ++j) {
+                    auto* ordinal = std::get_if<std::size_t>(&parts[j]);
+                    PyTuple_SET_ITEM(values.get(), j,
+                                     ordinal
+                                         ? checked(PyLong_FromSize_t(*ordinal))
+                                         : checked(converter<std::string>::to(
+                                               ctx, std::get<std::string>(std::move(parts[j])))));
+                }
+                content = values.release();
+            }
+            PyTuple_SET_ITEM(out.get(), i,
+                             checked(Py_BuildValue(
+                                 "(KN)", static_cast<unsigned long long>(group.count), content)));
+        }
+        return out.release();
     }
 };
 

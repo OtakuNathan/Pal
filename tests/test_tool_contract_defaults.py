@@ -6,7 +6,7 @@ import jsonschema
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import generated_tool_models
 from pal.execution.runtime import _invocation_args
 from pal.web_fetch import tool_models

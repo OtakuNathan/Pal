@@ -15,6 +15,16 @@ class BunshinEventPort(Protocol):
     def settle_event(self, event: dict[str, Any], *, accepted: bool, error: str = "") -> bool: ...
 
 
+def delivery_payload(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Only the Manager envelope can name a delivery, its owner and event kind."""
+    payload = dict(item.get("payload") or {})
+    for key in ("delivery_id", "task_id", "workflow_id", "event_kind"):
+        payload[key] = item.get(key) or ""
+    for key in ("bunshin_id", "run_id", "invocation_id", "bunshin_profile", "created_at"):
+        payload.setdefault(key, item.get(key) or "")
+    return payload
+
+
 def terminal_has_user_actions(payload: Mapping[str, Any]) -> bool:
     """A terminal event may still need to close a user interaction or review learning."""
     return bool(payload.get("resolved_interactions") or payload.get("memory_candidates"))

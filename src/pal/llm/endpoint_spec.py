@@ -91,9 +91,11 @@ class LLMEndpointSpec:
         The validated endpoint fields own capacity, supported modalities
         and thinking levels. The raw catalog snapshot remains persisted
         for administration, even when the operator overrides those values.
-        Unknown extensions are deliberately retained for strict admission.
+        The explicit catalog_extension envelope is opaque catalogue data;
+        it is not an image's request capability. Unknown top-level provider
+        capabilities are deliberately retained for strict admission.
         """
-        catalog = {"context_length", "supports_thinking", "supports_tools", "supports_vision"}
+        catalog = {"context_length", "supports_thinking", "supports_tools", "supports_vision", "catalog_extension"}
         return freeze_json_mapping({
             key: value for key, value in self.capabilities_blob.items() if key not in catalog
         })

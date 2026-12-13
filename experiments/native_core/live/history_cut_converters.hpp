@@ -1,4 +1,5 @@
 #pragma once
+#include "history_py_checked.hpp"
 // Included after the pinned Portal Python backend declares converter<T>.
 // Mechanical tuple conversion at the compatibility edge only.
 namespace portal {
@@ -16,11 +17,6 @@ inline optional<std::uint64_t> integer(PyObject* value) {
         return {};
     }
     return optional<std::uint64_t>(n);
-}
-inline PyObject* checked(PyObject* value) {
-    if (!value)
-        throw py_backend::python_error("history Portal conversion failed");
-    return value;
 }
 }
 template <> struct py_backend::converter<HistoryStamp> {
@@ -67,6 +63,22 @@ template <> struct py_backend::converter<HistoryReadReceipt> {
             result.stamp ? converter<HistoryStamp>::to(ctx, *result.stamp) : Py_NewRef(Py_None);
         return history_py_detail::checked(
             Py_BuildValue("(iN)", static_cast<int>(result.status), stamp));
+    }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::CheckpointFacts> {
+    static PyObject* to(context_t& ctx, ::pal::native_v1::history::CheckpointFacts const& result) {
+        py_backend::object_ref stamp(result.stamp ? converter<HistoryStamp>::to(ctx, *result.stamp)
+                                                  : Py_NewRef(Py_None),
+                                     py_backend::ref_policy::owned);
+        py_backend::object_ref run(
+            result.abandoned
+                ? history_py_detail::checked(Py_BuildValue(
+                      "(Ni)", converter<std::string>::to(ctx, result.abandoned->run_id),
+                      static_cast<int>(result.abandoned->phase)))
+                : Py_NewRef(Py_None),
+            py_backend::ref_policy::owned);
+        return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(result.status),
+                                                        stamp.release(), run.release()));
     }
 };
 template <> struct py_backend::converter<HistoryPrepareReceipt> {

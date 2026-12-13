@@ -20,6 +20,9 @@
 #include <string>
 #include <string_view>
 #include <span>
+#include <set>
+#include <array>
+#include <algorithm>
 #include <ranges>
 #include <variant>
 #include <vector>
@@ -100,6 +103,472 @@ struct Replay {
     Json payload = Json::object();
     std::optional<Json> source_payload;
 };
+// An ordered model-strategy event is not a general metadata field.
+// The binding and level are validated by the bound strategy.
+struct EffortUpdate {
+    std::string endpoint_id, model_id, wire_shape, effort, route_origin;
+    bool operator==(EffortUpdate const&) const = default;
+};
+struct EffortBindingIdentity {
+    std::string endpoint_id, model_id, wire_shape, route_origin;
+    bool operator==(EffortBindingIdentity const&) const = default;
+};
+struct MalformedEffortUpdate {
+    // Old records sometimes contain a binding/pin without a level. It is
+    // historical evidence, but cannot authorize a model configuration update.
+    std::optional<EffortBindingIdentity> historical_binding;
+    bool operator==(MalformedEffortUpdate const&) const = default;
+};
+using EffortEvent = std::variant<std::monostate, EffortUpdate, MalformedEffortUpdate>;
+inline Json effort_record(EffortUpdate const& update) {
+    Json value = {{"endpoint_id", update.endpoint_id},
+                  {"model_id", update.model_id},
+                  {"wire_shape", update.wire_shape}};
+    if (!update.route_origin.empty())
+        value["route_origin"] = update.route_origin;
+    value["effort"] = update.effort;
+    return value;
+}
+enum class CacheBoundary { none, continuity_start };
+enum class RecoveryReplay { none, preserve, malformed };
+inline bool legacy_continuity_starts(Json const& value) noexcept {
+    return (value.is_number() && value == 0) || (value.is_boolean() && !value.get<bool>());
+}
+struct MessageModelControls {
+    EffortEvent effort;
+    CacheBoundary cache_boundary = CacheBoundary::none;
+    RecoveryReplay recovery_replay = RecoveryReplay::none;
+    [[nodiscard]] bool has_effort() const noexcept {
+        return !std::holds_alternative<std::monostate>(effort);
+    }
+    bool operator==(MessageModelControls const&) const = default;
+};
+// A normal conversation annotation has a typed string value. Old records
+// containing non-string values keep their original representation for
+// durable roundtrip, including the distinction between null and absent.
+using ConversationAnnotation = std::variant<std::monostate, std::string, Json>;
+struct InterjectionProvenance {
+    std::string message_id;
+    Json source_metadata;
+    std::optional<std::string> conversation_text;
+};
+using InterjectionSources = std::variant<std::monostate, std::vector<InterjectionProvenance>, Json>;
+// The archive reference is a local owner fact. Preserve unknown legacy
+// fields verbatim, but give the only queried operation identity a type.
+struct SummaryArchiveRecord {
+    Json fields;
+    ConversationAnnotation compact_op_id;
+};
+using SummaryArchiveReference = std::variant<std::monostate, SummaryArchiveRecord, Json>;
+// The summary's model input is already in parts. These legacy document
+// fields belong to the durable owner and are not provider grammar. Only
+// the recognized summary kind has native authority; optional document
+// values remain opaque to preserve old checkpoint spelling and precision.
+enum class TextSummaryKind { pal, bunshin };
+struct TextSummaryRecord {
+    TextSummaryKind kind;
+    Json document;
+};
+inline constexpr std::string_view text_summary_schema = "pal.compaction.continuity.v1";
+inline bool text_summary_document_field(std::string_view key) noexcept {
+    return key == "summary" || key == "continuity" || key == "memory_candidates" ||
+           key == "compaction_diagnostics";
+}
+inline bool text_summary_field(std::string_view key) noexcept {
+    return key == "schema" || key == "kind" || text_summary_document_field(key);
+}
+// Historical display provenance, never a source of instruction or tool
+// authority. Non-string legacy spellings remain lossless archival values.
+enum class PromptProvenanceField { skill_id, skill_title, provider, section, title };
+struct PromptProvenanceAnnotation {
+    PromptProvenanceField field;
+    ConversationAnnotation value;
+};
+inline constexpr char const* prompt_provenance_key(PromptProvenanceField field) noexcept {
+    switch (field) {
+    case PromptProvenanceField::skill_id:
+        return "skill_id";
+    case PromptProvenanceField::skill_title:
+        return "title";
+    case PromptProvenanceField::provider:
+        return "source_provider";
+    case PromptProvenanceField::section:
+        return "source_section";
+    case PromptProvenanceField::title:
+        return "source_title";
+    }
+    return nullptr;
+}
+struct PromptProvenanceRecord {
+    // Most messages have no prompt provenance; allocate only when present.
+    std::vector<PromptProvenanceAnnotation> fields;
+    [[nodiscard]] bool present() const noexcept {
+        return !fields.empty();
+    }
+};
+struct ConversationRecord {
+    ConversationAnnotation origin, timestamp, continuity_id;
+    InterjectionSources sources;
+    // Old channel providers could attach these values before ingress
+    // normalized the envelope. They remain opaque archival data.
+    std::optional<Json> legacy_sender, source_metadata, legacy_control;
+    SummaryArchiveReference archive_reference;
+    std::optional<TextSummaryRecord> text_summary;
+    PromptProvenanceRecord prompt;
+    [[nodiscard]] bool present() const noexcept {
+        return origin.index() != 0 || timestamp.index() != 0 || continuity_id.index() != 0 ||
+               sources.index() != 0 || legacy_sender || source_metadata || legacy_control ||
+               archive_reference.index() != 0 || text_summary || prompt.present();
+    }
+};
+inline ConversationAnnotation conversation_annotation(Json value) {
+    if (value.is_string())
+        return std::move(value.get_ref<std::string&>());
+    return value;
+}
+inline bool conversation_truthy(ConversationAnnotation const& annotation) noexcept {
+    if (auto* value = std::get_if<std::string>(&annotation))
+        return !value->empty();
+    auto* value = std::get_if<Json>(&annotation);
+    if (!value || value->is_null())
+        return false;
+    if (value->is_boolean())
+        return value->get<bool>();
+    if (value->is_number())
+        return value->get<double>() != 0;
+    return !value->empty();
+}
+inline void export_conversation_annotation(Json& fields, char const* key,
+                                           ConversationAnnotation const& annotation) {
+    if (auto* value = std::get_if<std::string>(&annotation))
+        fields[key] = *value;
+    else if (auto* legacy = std::get_if<Json>(&annotation))
+        fields[key] = *legacy;
+}
+inline InterjectionSources import_interjection_sources(Json value) {
+    // Noncanonical old values still belong to the record, but do not acquire
+    // the typed provenance contract. Keep them byte-order preserving.
+    if (!value.is_array())
+        return value;
+    for (auto const& item : value) {
+        if (!item.is_object() || (item.size() != 2 && item.size() != 3))
+            return value;
+        auto field = item.begin();
+        if (field.key() != "message_id" || !field->is_string())
+            return value;
+        ++field;
+        if (field.key() != "metadata" || !field->is_object())
+            return value;
+        ++field;
+        if (field != item.end() && (field.key() != "conversation_text" || !field->is_string()))
+            return value;
+    }
+    std::vector<InterjectionProvenance> sources;
+    sources.reserve(value.size());
+    for (auto& item : value) {
+        std::optional<std::string> text;
+        if (auto found = item.find("conversation_text"); found != item.end())
+            text = std::move(found->get_ref<std::string&>());
+        sources.push_back({std::move(item["message_id"].get_ref<std::string&>()),
+                           std::move(item["metadata"]), std::move(text)});
+    }
+    return sources;
+}
+inline void export_interjection_sources(Json& fields, InterjectionSources const& record) {
+    if (auto* legacy = std::get_if<Json>(&record))
+        fields["interjection_sources"] = *legacy;
+    else if (auto* sources = std::get_if<std::vector<InterjectionProvenance>>(&record)) {
+        auto values = Json::array();
+        for (auto const& source : *sources) {
+            Json item = {{"message_id", source.message_id}, {"metadata", source.source_metadata}};
+            if (source.conversation_text)
+                item["conversation_text"] = *source.conversation_text;
+            values.push_back(std::move(item));
+        }
+        fields["interjection_sources"] = std::move(values);
+    }
+}
+inline SummaryArchiveReference import_summary_archive_reference(Json value) {
+    if (!value.is_object())
+        return value;
+    ConversationAnnotation identity;
+    if (auto found = value.find("compact_op_id"); found != value.end()) {
+        identity = conversation_annotation(std::move(*found));
+        value.erase(found);
+    }
+    return SummaryArchiveRecord{std::move(value), std::move(identity)};
+}
+inline void export_summary_archive_reference(Json& fields,
+                                             SummaryArchiveReference const& reference) {
+    if (auto* legacy = std::get_if<Json>(&reference))
+        fields["conversation_history"] = *legacy;
+    else if (auto* record = std::get_if<SummaryArchiveRecord>(&reference)) {
+        auto value = record->fields;
+        export_conversation_annotation(value, "compact_op_id", record->compact_op_id);
+        fields["conversation_history"] = std::move(value);
+    }
+}
+inline void export_conversation_record(Json& fields, ConversationRecord const& record) {
+    export_conversation_annotation(fields, "conversation_origin", record.origin);
+    export_conversation_annotation(fields, "conversation_timestamp", record.timestamp);
+    export_conversation_annotation(fields, "continuity_id", record.continuity_id);
+    export_interjection_sources(fields, record.sources);
+    if (record.legacy_sender)
+        fields["from_user_id"] = *record.legacy_sender;
+    if (record.source_metadata)
+        fields["source_metadata"] = *record.source_metadata;
+    if (record.legacy_control)
+        fields["control_payload"] = *record.legacy_control;
+    export_summary_archive_reference(fields, record.archive_reference);
+    for (auto const& annotation : record.prompt.fields)
+        if (auto key = prompt_provenance_key(annotation.field))
+            export_conversation_annotation(fields, key, annotation.value);
+    if (record.text_summary) {
+        fields["schema"] = text_summary_schema;
+        fields["kind"] = record.text_summary->kind == TextSummaryKind::pal ? "pal" : "bunshin";
+        for (auto it = record.text_summary->document.begin();
+             it != record.text_summary->document.end(); ++it)
+            fields[it.key()] = *it;
+    }
+}
+// Provider commitment is local settlement evidence, not provider input.
+enum class AssistantItemKind { message, reasoning, tool_call, unknown };
+struct ProviderItemReceipt {
+    std::string item_id;
+    AssistantItemKind kind;
+};
+using ProviderItemReceipts = std::vector<ProviderItemReceipt>;
+// Empty is distinct from absent (legacy interrupted-response repair uses
+// that distinction). Noncanonical old values retain their exact spelling
+// without acquiring typed settlement authority.
+using ProviderCommitRecord = std::variant<std::monostate, ProviderItemReceipts, Json>;
+inline std::string_view receipt_kind(AssistantItemKind kind) noexcept {
+    switch (kind) {
+    case AssistantItemKind::message:
+        return "message";
+    case AssistantItemKind::reasoning:
+        return "reasoning";
+    case AssistantItemKind::tool_call:
+        return "tool_call";
+    case AssistantItemKind::unknown:
+        return "unknown";
+    }
+    return {};
+}
+inline Json export_provider_commitments(ProviderCommitRecord const& record) {
+    if (auto* raw = std::get_if<Json>(&record))
+        return *raw;
+    auto rows = Json::array();
+    if (auto* items = std::get_if<ProviderItemReceipts>(&record))
+        for (auto const& item : *items)
+            rows.push_back({{"item_id", item.item_id}, {"item_kind", receipt_kind(item.kind)}});
+    return rows;
+}
+// Context provenance is a sparse typed History owner record. Old
+// noncanonical spellings are retained as opaque evidence, not authority.
+enum class ContextField {
+    authored,
+    scope_turn,
+    key,
+    kind,
+    history_fact,
+    source_call,
+    source_name,
+    source_revision,
+    withdrawn,
+    title,
+    action,
+    event_id,
+    replaces_revision,
+    checklist_active,
+    remaining,
+    remaining_count
+};
+enum class ContextAuthor { absent, yes, no, malformed };
+struct ContextProjectionFacts {
+    ContextAuthor author;
+    bool scope_empty, tool_context, invalid;
+};
+using ContextValue = std::variant<bool, std::string, std::uint64_t, std::vector<std::string>, Json>;
+struct ContextEntry {
+    ContextField field;
+    ContextValue value;
+};
+inline constexpr char const* context_field_key(ContextField field) noexcept {
+    switch (field) {
+    case ContextField::authored:
+        return "pal_authored";
+    case ContextField::scope_turn:
+        return "scope_turn_id";
+    case ContextField::key:
+        return "context_key";
+    case ContextField::kind:
+        return "context_kind";
+    case ContextField::history_fact:
+        return "history_fact";
+    case ContextField::source_call:
+        return "source_tool_call_id";
+    case ContextField::source_name:
+        return "source_tool_name";
+    case ContextField::source_revision:
+        return "source_revision";
+    case ContextField::withdrawn:
+        return "withdrawn";
+    case ContextField::title:
+        return "context_title";
+    case ContextField::action:
+        return "context_action";
+    case ContextField::event_id:
+        return "event_id";
+    case ContextField::replaces_revision:
+        return "replaces_revision";
+    case ContextField::checklist_active:
+        return "checklist_active";
+    case ContextField::remaining:
+        return "remaining";
+    case ContextField::remaining_count:
+        return "remaining_count";
+    }
+    return nullptr;
+}
+inline constexpr std::array context_fields{ContextField::authored,
+                                           ContextField::scope_turn,
+                                           ContextField::key,
+                                           ContextField::kind,
+                                           ContextField::history_fact,
+                                           ContextField::source_call,
+                                           ContextField::source_name,
+                                           ContextField::source_revision,
+                                           ContextField::withdrawn,
+                                           ContextField::title,
+                                           ContextField::action,
+                                           ContextField::event_id,
+                                           ContextField::replaces_revision,
+                                           ContextField::checklist_active,
+                                           ContextField::remaining,
+                                           ContextField::remaining_count};
+inline constexpr bool context_detail(ContextField field) noexcept {
+    return field >= ContextField::source_revision;
+}
+inline constexpr bool context_boolean(ContextField field) noexcept {
+    return field == ContextField::authored || field == ContextField::withdrawn ||
+           field == ContextField::checklist_active;
+}
+inline constexpr bool context_number(ContextField field) noexcept {
+    return field == ContextField::source_revision || field == ContextField::replaces_revision ||
+           field == ContextField::remaining_count;
+}
+inline constexpr bool context_list(ContextField field) noexcept {
+    return field == ContextField::remaining;
+}
+inline ContextValue import_context_value(ContextField field, Json raw) {
+    if (context_boolean(field)) {
+        if (raw.is_boolean())
+            return raw.get<bool>();
+    } else if (context_number(field)) {
+        if (raw.is_number_unsigned())
+            return raw.get<std::uint64_t>();
+        if (raw.is_number_integer() && raw.get<std::int64_t>() >= 0)
+            return static_cast<std::uint64_t>(raw.get<std::int64_t>());
+    } else if (context_list(field)) {
+        if (raw.is_array() && std::all_of(raw.begin(), raw.end(),
+                                          [](auto const& value) { return value.is_string(); })) {
+            std::vector<std::string> values;
+            values.reserve(raw.size());
+            for (auto& value : raw)
+                values.push_back(std::move(value.get_ref<std::string&>()));
+            return values;
+        }
+    } else if (raw.is_string()) {
+        return std::move(raw.get_ref<std::string&>());
+    }
+    return raw;
+}
+struct ContextIdentityRecord {
+    std::vector<ContextEntry> fields;
+    [[nodiscard]] auto find(ContextField field) const noexcept {
+        return std::find_if(fields.begin(), fields.end(),
+                            [field](auto const& entry) { return entry.field == field; });
+    }
+    [[nodiscard]] bool contains(ContextField field) const noexcept {
+        return find(field) != fields.end();
+    }
+    [[nodiscard]] ContextAuthor author() const noexcept {
+        auto entry = find(ContextField::authored);
+        if (entry == fields.end())
+            return ContextAuthor::absent;
+        if (auto* flag = std::get_if<bool>(&entry->value))
+            return *flag ? ContextAuthor::yes : ContextAuthor::no;
+        return ContextAuthor::malformed;
+    }
+    // Scoped synchronous use only; MessageView exposes owning facts below.
+    [[nodiscard]] std::optional<std::string_view> text(ContextField field) const noexcept {
+        auto entry = find(field);
+        if (entry != fields.end())
+            if (auto* text = std::get_if<std::string>(&entry->value))
+                return *text;
+        return {};
+    }
+    [[nodiscard]] std::optional<std::uint64_t> number(ContextField field) const noexcept {
+        auto entry = find(field);
+        if (entry != fields.end())
+            if (auto* number = std::get_if<std::uint64_t>(&entry->value))
+                return *number;
+        return {};
+    }
+    [[nodiscard]] std::optional<std::vector<std::string>> strings(ContextField field) const {
+        auto entry = find(field);
+        if (entry != fields.end())
+            if (auto* list = std::get_if<std::vector<std::string>>(&entry->value))
+                return *list;
+        return {};
+    }
+    [[nodiscard]] bool truthy(ContextField field) const noexcept {
+        auto entry = find(field);
+        if (entry == fields.end())
+            return false;
+        if (auto* flag = std::get_if<bool>(&entry->value))
+            return *flag;
+        if (auto* text = std::get_if<std::string>(&entry->value))
+            return !text->empty();
+        if (auto* number = std::get_if<std::uint64_t>(&entry->value))
+            return *number != 0;
+        if (auto* list = std::get_if<std::vector<std::string>>(&entry->value))
+            return !list->empty();
+        auto* raw = std::get_if<Json>(&entry->value);
+        if (!raw || raw->is_null())
+            return false;
+        if (raw->is_boolean())
+            return raw->get<bool>();
+        if (raw->is_number())
+            return raw->get<double>() != 0;
+        if (raw->is_string())
+            return !raw->get_ref<std::string const&>().empty();
+        return !raw->empty();
+    }
+};
+inline void export_context_identity(Json& out, ContextIdentityRecord const& context) {
+    for (auto const& entry : context.fields)
+        if (auto key = context_field_key(entry.field))
+            std::visit([&](auto const& value) { out[key] = value; }, entry.value);
+}
+// Diagnostics and noncanonical old record spelling are not wire authority.
+struct MessageOwnerRecord {
+    std::optional<Json> provider_diagnostics;
+    std::optional<Json> legacy_effort_record;
+    std::optional<Json> legacy_continuity_record;
+    ConversationRecord conversation;
+    ContextIdentityRecord context;
+    std::optional<ContextProjectionFacts> context_projection;
+    ProviderCommitRecord committed_items;
+    std::optional<Json> legacy_recovery_replay;
+    // Adaptation is evidence of the response hook, not provider wire input.
+    std::variant<std::monostate, bool, Json> protocol_adaptation;
+    [[nodiscard]] bool protocol_adapted() const noexcept {
+        auto* value = std::get_if<bool>(&protocol_adaptation);
+        return value && *value;
+    }
+};
 struct Message {
     Role role = Role::user;
     std::vector<Part> parts;
@@ -110,7 +579,160 @@ struct Message {
     std::optional<Replay> replay;
     Json metadata = Json::object();
     Scope instruction_scope = Scope::persistent;
+    MessageOwnerRecord owner{};
+    MessageModelControls controls{};
 };
+enum class SemanticLocal { none, text_summary, native_window, generated_closure };
+inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
+    // L1 settlement synthesizes an ordinary assistant text message after a
+    // closed tool exchange. The author flag belongs only to that owner.
+    if (message.role == Role::assistant && message.semantic_kind == "runtime_generated_closure" &&
+        !message.replay && message.parts.size() == 1 &&
+        std::holds_alternative<Text>(message.parts.front())) {
+        if (message.owner.context.author() == ContextAuthor::yes)
+            return SemanticLocal::generated_closure;
+    }
+    if (message.role != Role::assistant || message.semantic_kind != "runtime_context_summary")
+        return SemanticLocal::none;
+    if (message.replay)
+        return message.replay->payload.contains("_pal_compaction") ? SemanticLocal::native_window
+                                                                   : SemanticLocal::none;
+    if (message.owner.conversation.text_summary)
+        return SemanticLocal::text_summary;
+    auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
+    if (schema == message.metadata.end() || !schema->is_string() ||
+        *schema != text_summary_schema || kind == message.metadata.end() || !kind->is_string() ||
+        (*kind != "pal" && *kind != "bunshin"))
+        return SemanticLocal::none;
+    return SemanticLocal::text_summary;
+}
+inline bool prompt_provenance_kind(std::string_view kind) noexcept {
+    return kind == "runtime_context_skill" || kind == "pal_prompt_context" || kind == "reference";
+}
+inline Status import_context_identity(Message& message) {
+    auto& context = message.owner.context;
+    for (auto field : context_fields) {
+        // Revision and Checklist detail keys are scoped to actual prompt context.
+        // The same generic names on arbitrary plugin/ordinary records stay opaque.
+        if (context_detail(field) && message.semantic_kind != "pal_prompt_context")
+            continue;
+        auto found = message.metadata.find(context_field_key(field));
+        if (found == message.metadata.end())
+            continue;
+        if (context.contains(field))
+            return Error{ErrorKind::schema, "duplicate context identity record"};
+        auto raw = std::move(*found);
+        message.metadata.erase(found);
+        context.fields.push_back({field, import_context_value(field, std::move(raw))});
+    }
+    std::sort(context.fields.begin(), context.fields.end(),
+              [](auto const& a, auto const& b) { return a.field < b.field; });
+    return {};
+}
+// The legacy metadata map is the input of this converter only.
+inline Status import_conversation_record(Message& message) {
+    if (auto error = import_context_identity(message))
+        return error;
+    auto import = [&](char const* key, ConversationAnnotation& destination) -> Status {
+        auto found = message.metadata.find(key);
+        if (found == message.metadata.end())
+            return {};
+        if (destination.index() != 0)
+            return Error{ErrorKind::schema, "duplicate conversation record"};
+        destination = conversation_annotation(std::move(*found));
+        message.metadata.erase(found);
+        return {};
+    };
+    if (auto error = import("conversation_origin", message.owner.conversation.origin))
+        return error;
+    if (auto error = import("conversation_timestamp", message.owner.conversation.timestamp))
+        return error;
+    if (auto error = import("continuity_id", message.owner.conversation.continuity_id))
+        return error;
+    auto& prompt = message.owner.conversation.prompt.fields;
+    auto import_prompt = [&](PromptProvenanceField field) -> Status {
+        auto found = message.metadata.find(prompt_provenance_key(field));
+        if (found == message.metadata.end())
+            return {};
+        if (std::any_of(prompt.begin(), prompt.end(),
+                        [field](auto const& entry) { return entry.field == field; }))
+            return Error{ErrorKind::schema, "duplicate prompt provenance record"};
+        prompt.push_back({field, conversation_annotation(std::move(*found))});
+        message.metadata.erase(found);
+        return {};
+    };
+    if (message.semantic_kind == "runtime_context_skill") {
+        if (auto error = import_prompt(PromptProvenanceField::skill_id))
+            return error;
+        if (auto error = import_prompt(PromptProvenanceField::skill_title))
+            return error;
+    }
+    if (prompt_provenance_kind(message.semantic_kind)) {
+        if (auto error = import_prompt(PromptProvenanceField::provider))
+            return error;
+        if (auto error = import_prompt(PromptProvenanceField::section))
+            return error;
+        if (auto error = import_prompt(PromptProvenanceField::title))
+            return error;
+    }
+    std::sort(prompt.begin(), prompt.end(),
+              [](auto const& a, auto const& b) { return a.field < b.field; });
+    auto import_legacy = [&](char const* key, std::optional<Json>& destination) -> Status {
+        auto found = message.metadata.find(key);
+        if (found == message.metadata.end())
+            return {};
+        if (destination)
+            return Error{ErrorKind::schema, "duplicate legacy channel record"};
+        destination.emplace(std::move(*found));
+        message.metadata.erase(found);
+        return {};
+    };
+    if (auto error = import_legacy("from_user_id", message.owner.conversation.legacy_sender))
+        return error;
+    if (auto error = import_legacy("source_metadata", message.owner.conversation.source_metadata))
+        return error;
+    if (auto error = import_legacy("control_payload", message.owner.conversation.legacy_control))
+        return error;
+    auto kind = semantic_local_kind(message);
+    if (message.owner.conversation.text_summary) {
+        for (auto it = message.metadata.begin(); it != message.metadata.end(); ++it)
+            if (text_summary_field(it.key()))
+                return Error{ErrorKind::schema, "duplicate text summary record"};
+    } else if (kind == SemanticLocal::text_summary) {
+        TextSummaryRecord record{message.metadata.at("kind") == "pal" ? TextSummaryKind::pal
+                                                                      : TextSummaryKind::bunshin,
+                                 Json::object()};
+        for (auto it = message.metadata.begin(); it != message.metadata.end();) {
+            if (text_summary_document_field(it.key())) {
+                record.document[it.key()] = std::move(*it);
+                it = message.metadata.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        message.metadata.erase("schema");
+        message.metadata.erase("kind");
+        message.owner.conversation.text_summary.emplace(std::move(record));
+    }
+    if (kind == SemanticLocal::text_summary || kind == SemanticLocal::native_window) {
+        if (auto found = message.metadata.find("conversation_history");
+            found != message.metadata.end()) {
+            if (message.owner.conversation.archive_reference.index() != 0)
+                return Error{ErrorKind::schema, "duplicate conversation archive reference"};
+            message.owner.conversation.archive_reference =
+                import_summary_archive_reference(std::move(*found));
+            message.metadata.erase(found);
+        }
+    }
+    if (auto found = message.metadata.find("interjection_sources");
+        found != message.metadata.end()) {
+        if (message.owner.conversation.sources.index() != 0)
+            return Error{ErrorKind::schema, "duplicate interjection provenance"};
+        message.owner.conversation.sources = import_interjection_sources(std::move(*found));
+        message.metadata.erase(found);
+    }
+    return {};
+}
 enum class MetadataSelection { all, model };
 inline bool history_local_field(std::string_view key) noexcept {
     return key == "conversation_origin" || key == "conversation_timestamp" ||
@@ -119,43 +741,38 @@ inline bool history_local_field(std::string_view key) noexcept {
            key == "control_payload"; // historical channel ingress fields; never provider data
 }
 // Authored context metadata controls local visibility, never provider grammar.
+inline ContextAuthor context_author(Message const& message) noexcept {
+    return message.owner.context_projection ? message.owner.context_projection->author
+                                            : message.owner.context.author();
+}
+inline bool context_scope_empty(Message const& message) noexcept {
+    if (message.owner.context_projection)
+        return message.owner.context_projection->scope_empty;
+    auto scope = message.owner.context.text(ContextField::scope_turn);
+    return scope && scope->empty();
+}
 inline bool authored_prompt_context(Message const& message) noexcept {
-    auto flag = message.metadata.find("pal_authored");
     return (message.role == Role::user || message.role == Role::developer) &&
-           message.semantic_kind == "pal_prompt_context" && flag != message.metadata.end() &&
-           flag->is_boolean() && flag->get<bool>();
-}
-inline bool authored_context_field(std::string_view key) noexcept {
-    return key == "pal_authored" || key == "scope_turn_id" || key == "context_key" ||
-           key == "context_kind" || key == "context_title" || key == "context_action" ||
-           key == "source_revision" || key == "withdrawn" || key == "event_id" ||
-           key == "replaces_revision" || key == "history_fact" || key == "checklist_active" ||
-           key == "remaining" || key == "remaining_count";
-}
-inline bool adapted_tool_inventory(Message const& message) noexcept {
-    auto flag = message.metadata.find("protocol_tool_inventory_adapted");
-    return message.role == Role::assistant && flag != message.metadata.end() &&
-           flag->is_boolean() && flag->get<bool>();
+           message.semantic_kind == "pal_prompt_context" &&
+           context_author(message) == ContextAuthor::yes;
 }
 // Tool-authored user contexts carry arbitrary plugin satellites. Their
 // exact call-derived identity separates them from provider control fields.
+// This is historical provenance only, not tool or file-access authority.
 inline bool authored_tool_context(Message const& message) noexcept {
+    if (message.owner.context_projection)
+        return message.owner.context_projection->tool_context;
     if (message.role != Role::user || message.replay)
         return false;
-    if (message.semantic_kind != "reference") {
-        auto flag = message.metadata.find("pal_authored");
-        if (message.semantic_kind != "runtime_context_skill" || flag == message.metadata.end() ||
-            !flag->is_boolean() || !flag->get<bool>())
-            return false;
-    }
-    auto call = message.metadata.find("source_tool_call_id"),
-         name = message.metadata.find("source_tool_name");
-    if (call == message.metadata.end() || name == message.metadata.end() || !call->is_string() ||
-        !name->is_string())
+    auto const& context = message.owner.context;
+    if (message.semantic_kind != "reference" && (message.semantic_kind != "runtime_context_skill" ||
+                                                 context.author() != ContextAuthor::yes))
         return false;
-    auto source = std::string_view(call->get_ref<std::string const&>());
-    if (source.empty() || name->get_ref<std::string const&>().empty())
+    auto call = context.text(ContextField::source_call),
+         name = context.text(ContextField::source_name);
+    if (!call || !name || call->empty() || name->empty())
         return false;
+    auto source = *call;
     auto identity = std::string_view(message.message_id);
     constexpr std::string_view prefix = "tool-context:";
     if (!identity.starts_with(prefix))
@@ -174,48 +791,36 @@ inline bool authored_tool_context(Message const& message) noexcept {
             return false;
     return true;
 }
-// Background observations preserve delivery provenance in the history
-// owner, not in the provider payload. Do not classify arbitrary metadata
-// or replay-bearing messages as local just because a plugin supplied it.
-inline bool authored_runtime_artifact(Message const& message) noexcept {
-    return message.role == Role::user && message.semantic_kind == "runtime_context_artifact" &&
-           !message.replay;
+// Generic owner annotations are never protocol authority. The model
+// projection carries only the dedicated typed strategy controls.
+inline bool invalid_model_context(Message const& message) noexcept {
+    if (message.owner.context_projection)
+        return message.owner.context_projection->invalid;
+    if ((message.semantic_kind == "reference" ||
+         message.semantic_kind == "runtime_context_skill") &&
+        (message.owner.context.contains(ContextField::source_call) ||
+         message.owner.context.contains(ContextField::source_name)))
+        return !authored_tool_context(message);
+    if (message.semantic_kind == "runtime_generated_closure") {
+        auto author = message.owner.context.author();
+        return message.role != Role::assistant || message.replay || message.parts.size() != 1 ||
+               !std::holds_alternative<Text>(message.parts[0]) ||
+               (author != ContextAuthor::absent && author != ContextAuthor::yes);
+    }
+    return message.semantic_kind == "runtime_context_artifact" &&
+           (message.role != Role::user || message.replay);
 }
-inline bool runtime_artifact_field(std::string_view key) noexcept {
-    return key == "delivery_failed" || key == "event_id" || key == "event_kind" ||
-           key == "origin_turn" || key == "session_id" || key == "source" ||
-           key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
-}
-enum class SummaryLocal { none, text, native_window };
-inline SummaryLocal summary_local_kind(Message const& message) noexcept {
-    if (message.role != Role::assistant || message.semantic_kind != "runtime_context_summary")
-        return SummaryLocal::none;
-    if (message.replay)
-        return message.replay->payload.contains("_pal_compaction") ? SummaryLocal::native_window
-                                                                   : SummaryLocal::none;
-    auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
-    if (schema == message.metadata.end() || !schema->is_string() ||
-        *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
-        !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
-        return SummaryLocal::none;
-    return SummaryLocal::text;
-}
-inline bool summary_local_field(SummaryLocal kind, std::string_view key) noexcept {
-    if (kind == SummaryLocal::text)
-        return key == "schema" || key == "kind" || key == "summary" || key == "continuity" ||
-               key == "memory_candidates" || key == "compaction_diagnostics" ||
-               key == "conversation_history";
-    if (kind == SummaryLocal::native_window)
-        return key == "compact_source_ids" || key == "retained_result_refs" ||
-               key == "conversation_history";
-    return false;
-}
-inline bool model_local_field(Message const& message, std::string_view key) noexcept {
-    return authored_tool_context(message) || history_local_field(key) ||
-           (authored_context_field(key) && authored_prompt_context(message)) ||
-           (runtime_artifact_field(key) && authored_runtime_artifact(message)) ||
-           summary_local_field(summary_local_kind(message), key) ||
-           (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
+// A detached model-value copy carries only the derived admission/cache
+// facts; it cannot accidentally export the original local context record.
+inline MessageOwnerRecord projected_context_owner(Message const& message) {
+    MessageOwnerRecord out;
+    if (message.owner.context_projection)
+        out.context_projection = message.owner.context_projection;
+    else if (!message.owner.context.fields.empty())
+        out.context_projection =
+            ContextProjectionFacts{context_author(message), context_scope_empty(message),
+                                   authored_tool_context(message), invalid_model_context(message)};
+    return out;
 }
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
 // The shared lifetime pin is independent of Lease's access authority.
@@ -295,16 +900,10 @@ class MetadataView {
     using Source = std::variant<JsonRead, LocalRead, BatchSource>;
     Source source_;
     MetadataSelection selection_;
-    bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
+    bool tool_context_ = false;
     friend struct MessageView;
-    SummaryLocal summary_ = SummaryLocal::none;
-    bool visible(std::string_view key) const noexcept {
-        return selection_ == MetadataSelection::all ||
-               (!tool_context_ && !history_local_field(key) &&
-                !(authored_ && authored_context_field(key)) &&
-                !(runtime_artifact_ && runtime_artifact_field(key)) &&
-                !(adapted_ && key == "protocol_tool_inventory_adapted") &&
-                !summary_local_field(summary_, key));
+    bool visible(std::string_view) const noexcept {
+        return selection_ == MetadataSelection::all;
     }
     template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
         using R = std::invoke_result_t<F, Message const&>;
@@ -324,13 +923,8 @@ class MetadataView {
             [fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.metadata); });
     }
     void classify() noexcept {
-        read_message([this](Message const& message) {
-            authored_ = authored_prompt_context(message);
-            adapted_ = adapted_tool_inventory(message);
-            tool_context_ = authored_tool_context(message);
-            runtime_artifact_ = authored_runtime_artifact(message);
-            summary_ = summary_local_kind(message);
-        });
+        read_message(
+            [this](Message const& message) { tool_context_ = authored_tool_context(message); });
     }
 
   public:
@@ -357,23 +951,9 @@ class MetadataView {
         return tool_context_;
     }
     std::size_t size() const {
-        return read_fields([this](Json const& fields) {
-            if (selection_ == MetadataSelection::all)
-                return fields.size();
-            std::size_t count = 0;
-            for (auto it = fields.begin(); it != fields.end(); ++it)
-                count += visible(it.key());
-            return count;
-        });
-    }
-    [[nodiscard]] bool continuity_start() const noexcept {
-        if (tool_context_)
-            return false;
-        return read_fields([](Json const& fields) {
-            auto value = fields.find("continuity_part_index");
-            return value != fields.end() && ((value->is_number() && *value == 0) ||
-                                             (value->is_boolean() && !value->get<bool>()));
-        });
+        if (selection_ != MetadataSelection::all)
+            return 0;
+        return read_fields([](Json const& fields) { return fields.size(); });
     }
     [[nodiscard]] bool contains(std::string_view key) const {
         return visible(key) &&
@@ -411,15 +991,9 @@ class MetadataView {
             key, false, [](Json const& value) { return value.is_boolean() && value.get<bool>(); });
     }
     Json materialize() const {
-        return read_fields([this](Json const& fields) {
-            if (selection_ == MetadataSelection::all)
-                return fields;
-            Json out = Json::object();
-            for (auto it = fields.begin(); it != fields.end(); ++it)
-                if (visible(it.key()))
-                    out[it.key()] = it.value();
-            return out;
-        });
+        if (selection_ != MetadataSelection::all)
+            return Json::object();
+        return read_fields([](Json const& fields) { return fields; });
     }
 };
 struct MessageView {
@@ -455,6 +1029,241 @@ struct MessageView {
                     std::terminate(); // callers must first test replay presence
                 return fn(*value);
             });
+    }
+    [[nodiscard]] bool valid_model_controls() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            return !message.controls.effort.valueless_by_exception() &&
+                   (message.controls.cache_boundary == CacheBoundary::none ||
+                    message.controls.cache_boundary == CacheBoundary::continuity_start) &&
+                   (message.controls.recovery_replay == RecoveryReplay::none ||
+                    message.controls.recovery_replay == RecoveryReplay::preserve ||
+                    message.controls.recovery_replay == RecoveryReplay::malformed);
+        });
+    }
+    [[nodiscard]] ContextAuthor context_author() const noexcept {
+        return metadata.read_message(
+            [](Message const& message) { return ir::context_author(message); });
+    }
+    [[nodiscard]] bool context_scope_empty() const noexcept {
+        return metadata.read_message(
+            [](Message const& message) { return ir::context_scope_empty(message); });
+    }
+    [[nodiscard]] bool valid_owner_context() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            if (message.owner.context_projection &&
+                (!message.owner.context.fields.empty() ||
+                 std::any_of(context_fields.begin(), context_fields.end(), [&](auto field) {
+                     return (!context_detail(field) ||
+                             message.semantic_kind == "pal_prompt_context") &&
+                            message.metadata.contains(context_field_key(field));
+                 })))
+                return false;
+            std::set<ContextField> seen;
+            for (auto const& entry : message.owner.context.fields) {
+                auto key = context_field_key(entry.field);
+                if (!key || !seen.insert(entry.field).second || message.metadata.contains(key) ||
+                    entry.value.valueless_by_exception())
+                    return false;
+                if (context_detail(entry.field) && message.semantic_kind != "pal_prompt_context")
+                    return false;
+                if (!std::holds_alternative<Json>(entry.value)) {
+                    if (context_boolean(entry.field) != std::holds_alternative<bool>(entry.value) ||
+                        context_number(entry.field) !=
+                            std::holds_alternative<std::uint64_t>(entry.value) ||
+                        context_list(entry.field) !=
+                            std::holds_alternative<std::vector<std::string>>(entry.value))
+                        return false;
+                }
+            }
+            return true;
+        });
+    }
+    [[nodiscard]] bool has_invalid_context_identity() const noexcept {
+        return metadata.read_message(
+            [](Message const& message) { return invalid_model_context(message); });
+    }
+    [[nodiscard]] bool valid_owner_replay_controls() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            if (message.owner.legacy_recovery_replay &&
+                (message.controls.recovery_replay != RecoveryReplay::malformed ||
+                 *message.owner.legacy_recovery_replay == true))
+                return false;
+            if (message.controls.recovery_replay != RecoveryReplay::none &&
+                message.metadata.contains("preserve_replay_for_output_recovery"))
+                return false;
+            if (!std::holds_alternative<std::monostate>(message.owner.protocol_adaptation) &&
+                (message.role != Role::assistant ||
+                 message.metadata.contains("protocol_tool_inventory_adapted")))
+                return false;
+            return !message.owner.protocol_adaptation.valueless_by_exception();
+        });
+    }
+    [[nodiscard]] RecoveryReplay recovery_replay() const noexcept {
+        return metadata.read_message(
+            [](Message const& message) { return message.controls.recovery_replay; });
+    }
+    [[nodiscard]] bool continuity_start() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            return message.controls.cache_boundary == CacheBoundary::continuity_start;
+        });
+    }
+    [[nodiscard]] bool has_effort_update() const noexcept {
+        return metadata.read_message(
+            [](Message const& message) { return message.controls.has_effort(); });
+    }
+    [[nodiscard]] bool malformed_effort_update() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            return std::holds_alternative<MalformedEffortUpdate>(message.controls.effort);
+        });
+    }
+    template <class R, class F> [[nodiscard]] R read_effort(R absent, F fn) const {
+        static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> &&
+                      !std::ranges::borrowed_range<R>);
+        return metadata.read_message(
+            [absent = std::move(absent), fn = std::move(fn)](Message const& message) mutable -> R {
+                if (auto* update = std::get_if<EffortUpdate>(&message.controls.effort))
+                    return fn(*update);
+                return std::move(absent);
+            });
+    }
+    [[nodiscard]] bool same_model_controls(MessageView other) const noexcept {
+        return metadata.read_message([&](Message const& a) {
+            return other.metadata.read_message(
+                [&](Message const& b) { return a.controls == b.controls; });
+        });
+    }
+    [[nodiscard]] Json effort_identity() const {
+        return metadata.read_message([](Message const& message) -> Json {
+            if (auto* update = std::get_if<EffortUpdate>(&message.controls.effort))
+                return effort_record(*update);
+            if (auto* malformed = std::get_if<MalformedEffortUpdate>(&message.controls.effort)) {
+                Json invalid = Json::object();
+                if (malformed->historical_binding) {
+                    auto const& binding = *malformed->historical_binding;
+                    invalid = {{"endpoint_id", binding.endpoint_id},
+                               {"model_id", binding.model_id},
+                               {"wire_shape", binding.wire_shape}};
+                    if (!binding.route_origin.empty())
+                        invalid["route_origin"] = binding.route_origin;
+                }
+                return invalid; // still no valid level
+            }
+            return nullptr;
+        });
+    }
+    // Legacy envelope export. An all-record view preserves its extension
+    // data for the old detached ABI; the model view has no generic metadata.
+    [[nodiscard]] Json semantic_fields() const {
+        auto fields = metadata.materialize();
+        if (has_effort_update())
+            fields["pal_effort_update"] = effort_identity();
+        if (continuity_start())
+            fields["continuity_part_index"] = 0;
+        auto recovery = recovery_replay();
+        if (recovery != RecoveryReplay::none)
+            fields["preserve_replay_for_output_recovery"] = recovery == RecoveryReplay::preserve;
+        return fields;
+    }
+    // Cold compatibility export only. The ordinary metadata projection
+    // does not expose the provider diagnostics.
+    [[nodiscard]] Json legacy_owner_fields() const {
+        auto fields = semantic_fields();
+        if (metadata.selection_ == MetadataSelection::all)
+            return metadata.read_message(
+                [fields = std::move(fields)](Message const& message) mutable {
+                    export_conversation_record(fields, message.owner.conversation);
+                    export_context_identity(fields, message.owner.context);
+                    if (message.owner.legacy_recovery_replay)
+                        fields["preserve_replay_for_output_recovery"] =
+                            *message.owner.legacy_recovery_replay;
+                    if (auto* adapted = std::get_if<bool>(&message.owner.protocol_adaptation))
+                        fields["protocol_tool_inventory_adapted"] = *adapted;
+                    else if (auto* raw = std::get_if<Json>(&message.owner.protocol_adaptation))
+                        fields["protocol_tool_inventory_adapted"] = *raw;
+                    if (!std::holds_alternative<std::monostate>(message.owner.committed_items))
+                        fields["committed_items"] =
+                            export_provider_commitments(message.owner.committed_items);
+                    if (message.owner.provider_diagnostics)
+                        fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
+                    if (message.owner.legacy_effort_record)
+                        fields["pal_effort_update"] = *message.owner.legacy_effort_record;
+                    if (message.owner.legacy_continuity_record)
+                        fields["continuity_part_index"] = *message.owner.legacy_continuity_record;
+                    return std::move(fields);
+                });
+        return fields;
+    }
+    [[nodiscard]] bool valid_owner_commitments() const {
+        return metadata.read_message([](Message const& message) {
+            if (auto* items = std::get_if<ProviderItemReceipts>(&message.owner.committed_items)) {
+                if (message.role != Role::assistant || message.metadata.contains("committed_items"))
+                    return false;
+                std::set<std::string_view> ids;
+                for (auto const& item : *items)
+                    if (item.item_id.empty() || receipt_kind(item.kind).empty() ||
+                        !ids.insert(item.item_id).second)
+                        return false;
+            }
+            return !message.owner.committed_items.valueless_by_exception();
+        });
+    }
+    template <class Check> [[nodiscard]] bool valid_legacy_effort_spelling(Check check) const {
+        return metadata.read_message([check = std::move(check)](Message const& message) mutable {
+            return !message.owner.legacy_effort_record ||
+                   check(message.controls.effort, *message.owner.legacy_effort_record);
+        });
+    }
+    [[nodiscard]] bool valid_legacy_continuity_spelling() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            return !message.owner.legacy_continuity_record ||
+                   (legacy_continuity_starts(*message.owner.legacy_continuity_record) ==
+                    (message.controls.cache_boundary == CacheBoundary::continuity_start));
+        });
+    }
+    [[nodiscard]] bool valid_owner_diagnostics() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            return !message.owner.provider_diagnostics ||
+                   (message.role == Role::assistant &&
+                    message.owner.provider_diagnostics->is_object() &&
+                    !message.metadata.contains("provider_response_metadata"));
+        });
+    }
+    [[nodiscard]] bool valid_owner_prompt_provenance() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            std::optional<PromptProvenanceField> prior;
+            for (auto const& entry : message.owner.conversation.prompt.fields) {
+                auto key = prompt_provenance_key(entry.field);
+                if (!key || entry.value.index() == 0 || (prior && entry.field <= *prior) ||
+                    message.metadata.contains(key))
+                    return false;
+                bool skill = entry.field == PromptProvenanceField::skill_id ||
+                             entry.field == PromptProvenanceField::skill_title;
+                if (skill ? message.semantic_kind != "runtime_context_skill"
+                          : !prompt_provenance_kind(message.semantic_kind))
+                    return false;
+                prior = entry.field;
+            }
+            return true;
+        });
+    }
+    [[nodiscard]] bool valid_owner_summary() const noexcept {
+        return metadata.read_message([](Message const& message) {
+            auto const& record = message.owner.conversation.text_summary;
+            if (!record)
+                return true;
+            if (message.role != Role::assistant ||
+                message.semantic_kind != "runtime_context_summary" || message.replay ||
+                !record->document.is_object() ||
+                (record->kind != TextSummaryKind::pal && record->kind != TextSummaryKind::bunshin))
+                return false;
+            for (auto it = record->document.begin(); it != record->document.end(); ++it)
+                if (!text_summary_document_field(it.key()))
+                    return false;
+            for (auto it = message.metadata.begin(); it != message.metadata.end(); ++it)
+                if (text_summary_field(it.key()))
+                    return false;
+            return true;
+        });
     }
     [[nodiscard]] bool same_replay_storage(MessageView other) const noexcept {
         return read_optional_replay([&](std::optional<Replay> const& left) {
@@ -688,7 +1497,6 @@ class ActiveInput {
 
 // Provider-neutral semantic assistant fragments. These are immutable
 // detached values, not transport state or execution authority.
-enum class AssistantItemKind { message, reasoning, tool_call, unknown };
 struct AssistantItemCommit {
     std::string item_id;
     AssistantItemKind kind;
@@ -756,7 +1564,6 @@ struct Request {
     Policy policy;
     std::optional<std::string> model_hint;
     std::string logical_scope_id;
-    Json metadata = Json::object();
     std::string request_instructions;
     // If present, messages is the mutable/current R projection only.
     // The sealed L chain is not rescanned at the request boundary.
@@ -853,6 +1660,7 @@ class NativeValues final {
 [[nodiscard]] Result<Message> decode_message(Json);
 [[nodiscard]] Result<Json> encode_message(Message const&);
 [[nodiscard]] Result<Json> encode_message(MessageView);
+[[nodiscard]] Result<Json> encode_semantic_message(MessageView);
 [[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_messages(MessageBatch const&);
 [[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint = 0);

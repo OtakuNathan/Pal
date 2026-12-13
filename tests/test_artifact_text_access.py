@@ -11,7 +11,7 @@ import pytest
 
 from pal.artifact import (ArtifactManager, ArtifactRepository, ArtifactRecordModel,
                           ArtifactRepresentationModel, ArtifactHotStateModel)
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.foundation import PalV2Database
 from pal.shared.tool_protocol import new_tool_call

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import hashlib
-import math
 from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
@@ -21,8 +19,11 @@ from pal.memory.swap_store import SwapStore
 from pal.memory.swap_state import binding_ready
 from pal.foundation.workers import join_owned_task, run_worker
 from pal.memory.dreaming.clustering import MergeTree, discover_clusters, semantic_document
-from pal.memory.dreaming.contracts import DreamingConfig, DreamingFailureNotice
-from pal.memory.persistence.checkpoint import atomic_json
+from pal.memory.dreaming.contracts import DreamingConfig
+from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
+from pal.memory.persistence.atomic_json import atomic_json
+from pal.llm.portable_text import PortableTextModel
+from pal.memory.dreaming.verification import verify_candidate
 from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
 
 
@@ -119,31 +120,8 @@ class DreamingService:
                 db.execute("UPDATE dreaming_runs SET report_json=? WHERE run_id=?", (json.dumps(report), run_id))
 
     def reconcile_failure_reminders(self):
-        if self.host is None:
-            return
-        with self.storage.connection() as db:
-            rows = db.execute("SELECT run_id,status,report_json FROM dreaming_runs "
-                              "WHERE json_extract(report_json,'$.failure_reminder.scheduled')=0").fetchall()
-        for row in rows:
-            report = json.loads(row["report_json"])
-            error = str(report.get("background_error") or report.get("post_publish_error") or report.get("error") or "Dreaming failed")
-            summary = next((line.strip() for line in reversed(error.splitlines()) if line.strip()), "Dreaming failed")
-            notice = DreamingFailureNotice(
-                run_id=row["run_id"], failed_at=report["failed_at"],
-                error=summary[:1024], log_path=report["failure_log"],
-                published=row["status"] == "completed", service_ready=not bool(self.activation_error),
-            )
-            try:
-                from pal.memory.dreaming.failure_reminders import schedule_failure_reminder
-                task_id = schedule_failure_reminder(self.host, notice)
-                if task_id is None:
-                    continue  # Optional proactive plugin may be attached later.
-                report["failure_reminder"] = {"scheduled": True, "proactive_id": task_id}
-                report.pop("failure_reminder_error", None)
-            except Exception as exc:
-                report["failure_reminder_error"] = exception_report(exc)
-            with self.storage.connection(write=True) as db:
-                db.execute("UPDATE dreaming_runs SET report_json=? WHERE run_id=?", (json.dumps(report), row["run_id"]))
+        if self.host is not None:
+            reconcile_failure_reminders(self.storage, self.host, service_ready=not bool(self.activation_error))
 
     def recover_interrupted_runs(self):
         with self.storage.connection() as db:
@@ -299,7 +277,7 @@ class DreamingService:
         try:
             self._resolve_main_provider()
             source = self.provider.repository
-            pipeline = DreamingPipeline(llm=self.llm, config=config, storage=self.storage)
+            pipeline = DreamingPipeline(model=PortableTextModel(self.llm), config=config, storage=self.storage)
             with self.storage.connection(write=True) as connection:
                 connection.execute("UPDATE dreaming_runs SET config_json=?,source_generation=? WHERE run_id=?",
                     (json.dumps(asdict(config)), source.generation_id, run_id))
@@ -412,60 +390,7 @@ class DreamingService:
             await join_owned_task(asyncio.create_task(finish()))
 
     def _verify(self, provider, clusters, replacements):
-        repo = provider.repository
-        expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
-        for replacement in replacements:
-            expected.difference_update(replacement["source_refs"])
-            expected.add(replacement["new_ref"])
-        actual = {row["document_id"] for row in repo.list_projection_rows()}
-        if actual != expected or actual.intersection(self.storage.deleted_refs()):
-            raise RuntimeError("candidate coverage or deletion validation failed")
-        for ref in actual:
-            metadata = repo.get_embedding(f"{ref}:primary")
-            document = repo.get_document(ref)
-            source_hash = hashlib.sha256(document["search_text"].encode("utf-8")).hexdigest() if document else None
-            if metadata is None or metadata.source_text_hash != source_hash:
-                provider._mark_document_pending(ref)
-        provider.refresh_indexes(limit=8)
-        while repo.list_pending_embeddings(limit=8):
-            result = provider.refresh_indexes(limit=8)
-            if not result.get("refreshed"):
-                raise RuntimeError("candidate embedding preparation failed")
-        if repo.list_failed_embeddings(limit=1):
-            raise RuntimeError("candidate has failed embeddings")
-        for ref in actual:
-            document = repo.get_document(ref)
-            if not document or not document["summary"].strip() or not document["search_text"].strip():
-                raise RuntimeError("candidate contains an invalid document")
-            for metadata in repo.Embedding.select().where(repo.Embedding.document_id == ref):
-                blob = repo.get_vector_blob(metadata.embedding_id)
-                if metadata.index_status != "ready" or blob is None:
-                    raise RuntimeError("candidate index is incomplete")
-                from pal.memory.repository import deserialize_vector
-                vector = deserialize_vector(blob)
-                profile = provider._embedding_profile()
-                if (metadata.source_text_hash != hashlib.sha256(document["search_text"].encode("utf-8")).hexdigest()
-                        or metadata.provider_id != provider._embedding_provider_id()
-                        or metadata.model_name != provider._embedding_model_name()
-                        or any(getattr(metadata, key) != value for key, value in profile.items())
-                        or not vector or not all(math.isfinite(value) for value in vector)
-                        or repo.Vector.get_by_id(metadata.embedding_id).dimension != len(vector)):
-                    raise RuntimeError("candidate vector does not match its document or embedding profile")
-                repo.ensure_vec_index_synced(provider_id=metadata.provider_id, model_name=metadata.model_name,
-                                             dimension=len(vector))
-            from pal.shared.text_search import jieba_search_terms
-            if ref not in repo.list_fts_term_candidates(jieba_search_terms(document["search_text"])[:24], limit=max(12, len(actual))):
-                raise RuntimeError("candidate lexical retrieval failed")
-        if repo.database.execute_sql("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise RuntimeError("candidate integrity check failed")
-        private = self.storage.open(repo.generation_id, read_only=True)
-        try:
-            reader = replace(provider, repository=private, service=MemoryService(), read_only=True)
-            for ref in actual:
-                if reader.repository.get_document(ref) is None:
-                    raise RuntimeError("candidate private read failed")
-        finally:
-            private.close()
+        verify_candidate(self.storage, provider, clusters, replacements)
 
     async def dry_run(self, target_root: Path, *, config=None):
         config = config or self.config

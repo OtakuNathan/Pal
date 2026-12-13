@@ -125,6 +125,103 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(host, host.stem)
         check(host_safety, host_safety.stem, extra_support=host)
+        call_phase = SPEC / "ModelGenerationCallPhase.tla"
+        call_safety = SPEC / "ModelGenerationCallSafety.tla"
+        call_emitter = work / call_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="generation_call_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", call_emitter)
+        run(sys.executable, tool, "generate", "--emitter", call_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(call_phase, call_phase.stem)
+        check(call_safety, call_safety.stem, extra_support=call_phase)
+        budget_phase = SPEC / "ModelGenerationBudgetPhase.tla"
+        budget_safety = SPEC / "ModelGenerationBudgetSafety.tla"
+        budget_emitter = work / budget_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="generation_budget_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", budget_emitter)
+        run(sys.executable, tool, "generate", "--emitter", budget_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Ready", "Compact", "Refused"}')
+        check(budget_phase, budget_phase.stem)
+        check(budget_safety, budget_safety.stem, extra_support=budget_phase)
+        budget_mutants = (
+            ("generation_budget_unadmitted", r'/\ ~sent /\ state="Ready"', r'/\ ~sent', "AdmittedOnly"),
+            ("generation_budget_foreign_seed", r"/\ usedSeed'=seed", "", "ExactSeed"),
+            ("generation_budget_foreign_count", r"/\ countedSeed'=seed", "", "ExactSeed"),
+            ("generation_budget_foreign_join", r"/\ joinReceipt'=1", "", "PhysicalJoin"),
+            ("generation_budget_retire_counting", r'/\ state # "Counting"', "", "NoRetiredCount"),
+            ("generation_budget_missing_verdict", r"""/\ event'=IF observed="none" THEN "Refuse" ELSE observed""", r"/\ event'=" + '"Fits"', "CountVerdict"),
+        )
+        for name, before, after, invariant in budget_mutants:
+            path = work / name
+            path.mkdir()
+            source = budget_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / budget_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=budget_phase)
+        carrier_safety = SPEC / "ModelGenerationCallCarrierSafety.tla"
+        check(carrier_safety, carrier_safety.stem, extra_support=call_phase)
+        carrier_mutants = (
+            ("generation_carrier_close_busy", r'/\ root="none" /\ ~recovery', r'/\ ~recovery', "NoClosedOutstanding"),
+            ("generation_carrier_close_recovery", r'/\ root="none" /\ ~recovery', r'/\ root="none"', "NoClosedOutstanding"),
+            ("generation_carrier_foreign_join", r"/\ receipt'=1", "", "ExactJoin"),
+            ("generation_carrier_recovery_before_join", r"/\ joined /\ ~recoveryStarted", r"/\ ~recoveryStarted", "RecoveryAfterJoin"),
+        )
+        for name, before, after, invariant in carrier_mutants:
+            path = work / name
+            path.mkdir()
+            source = carrier_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / carrier_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=call_phase)
+        call_mutants = (
+            ("generation_call_unpermitted_refresh", r"/\ permitted /\ ~observed", r"/\ ~observed", "RefreshAuthorized"),
+            ("generation_call_after_observation", r"/\ permitted /\ ~observed", r"/\ permitted", "NoRefreshAfterObservation"),
+            ("generation_call_without_stale", r"/\ stale /\ proof'=stale", r"proof'=stale", "RefreshAuthorized"),
+            ("generation_call_before_join", "  /\\ joined\n", "", "SuccessJoined"),
+            ("generation_call_foreign_terminal", r"/\ usedCall'=1 /\ usedGeneration'=pinned",
+             r"/\ usedGeneration'=pinned", "ExactCall"),
+            ("generation_call_stale_terminal", r"/\ usedCall'=1 /\ usedGeneration'=pinned",
+             r"/\ usedCall'=1", "ExactCall"),
+        )
+        for name, before, after, invariant in call_mutants:
+            path = work / name
+            path.mkdir()
+            source = call_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / call_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=call_phase)
+        terminal_join = SPEC / "ModelGenerationTerminalJoinSafety.tla"
+        check(terminal_join, terminal_join.stem, extra_support=host)
+        terminal_mutants = (
+            ("generation_terminal_before_join", r"IF joined /\ usedOwner'=1 /\ usedRoot'=1",
+             r"IF usedOwner'=1 /\ usedRoot'=1", "AdmittedAfterJoin"),
+            ("generation_terminal_foreign_root", r" /\ usedRoot'=1", "", "ExactTerminal"),
+            ("generation_terminal_foreign_owner", r" /\ usedOwner'=1", "", "ExactTerminal"),
+            ("generation_terminal_reused_receipt", r" /\ ~consumed", "", "OneSettlement"),
+        )
+        for name, before, after, invariant in terminal_mutants:
+            path = work / name
+            path.mkdir()
+            source = terminal_join.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / terminal_join.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=host)
         heartbeat_host = SPEC / "NativeKeepaliveHostSafety.tla"
         check(heartbeat_host, heartbeat_host.stem, extra_support=(modules[1], host))
         heartbeat_source = heartbeat_host.read_text()
@@ -476,6 +573,46 @@ def main() -> int:
             "--check", "--terminals", '{"Completed", "Aborted"}')
         check(recovery_phase, recovery_phase.stem)
         check(recovery_safety, recovery_safety.stem, extra_support=recovery_phase)
+        catalogue_usage = SPEC / "CatalogueTerminalUsageSafety.tla"
+        check(catalogue_usage, catalogue_usage.stem, extra_support=(host, recovery_phase))
+        logical_usage = SPEC / "ModelLogicalUsageReceiptSafety.tla"
+        check(logical_usage, logical_usage.stem)
+        logical_usage_mutants = (
+            ("logical_usage_foreign_owner", r"owner'=1 /\ receipt'=expected", r"receipt'=expected", "ExactReceipt"),
+            ("logical_usage_wrong_receipt", r" /\ receipt'=expected /\ receipt' ", r" /\ receipt' ", "ExactReceipt"),
+            ("logical_usage_missing_physical", r"receipt' \subseteq (successful \ used)",
+             r"receipt' \subseteq (Ids \ used)", "PhysicalAlreadyAccounted"),
+            ("logical_usage_reused_receipt", r"(successful \ used)", "successful", "OneLogicalSuccess"),
+        )
+        for name, before, after, invariant in logical_usage_mutants:
+            path = work / name
+            path.mkdir()
+            source = logical_usage.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / logical_usage.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
+        catalogue_usage_mutants = (
+            ("catalogue_usage_before_join", r"/\ rootJoined /\ kind", r"/\ kind", "JoinedBeforePublication"),
+            ("catalogue_usage_before_final", r'  /\ (kind#"length" \/ recoveryState="Completed")', "", "FinalBeforePublication"),
+            ("catalogue_usage_stale", r" /\ revision=1 /\ responses=1", r" /\ responses=1", "ExactCatalogue"),
+            ("catalogue_usage_multiple", r" /\ responses=1 /\ kind", r" /\ kind", "SinglePhysicalResponse"),
+            ("catalogue_usage_missing_report", r"scoped /\ reported /\ revision=1", r"scoped /\ revision=1", "UsageEligible"),
+        )
+        for name, before, after, invariant in catalogue_usage_mutants:
+            path = work / name
+            path.mkdir()
+            source = catalogue_usage.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / catalogue_usage.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=(host, recovery_phase))
         recovery_mutants = (
             ("recovery_stale_ticket", r"/\ receipt=ticket /\ lastReceipt'=receipt",
              r"/\ lastReceipt'=receipt", "ExactReceipt"),
@@ -836,6 +973,19 @@ def main() -> int:
         check(poll_safety, poll_safety.stem, extra_support=poll)
         reclaim = SPEC / "ObservationReclaimSafety.tla"
         check(reclaim, reclaim.stem, extra_support=poll)
+        native_receipts = SPEC / "NativeOperationReceiptSafety.tla"
+        check(native_receipts, native_receipts.stem, extra_support=poll)
+        reused = work / "native_operation_reuse_before_producer_join"
+        reused.mkdir()
+        source = native_receipts.read_text()
+        guard = r'/\ state="Idle" /\ consumed=joined /\ nextTicket<=MaxTicket'
+        if source.count(guard) != 1:
+            raise AssertionError("native operation reuse gate missing or ambiguous")
+        (reused / native_receipts.name).write_text(source.replace(guard, r'/\ state="Idle" /\ nextTicket<=MaxTicket', 1))
+        (reused / "NativeOperationReceiptSafety.cfg").write_text(
+            "SPECIFICATION SafetySpec\nCONSTANT MaxTicket=3\n"
+            "INVARIANT NoOverlappingOperation\nCHECK_DEADLOCK FALSE\n")
+        check(reused / native_receipts.name, reused.name, invariant="NoOverlappingOperation", extra_support=poll)
         premature = work / "observation_reclaim_before_join"
         premature.mkdir()
         source = reclaim.read_text()
@@ -1209,6 +1359,29 @@ def main() -> int:
             check(module, name, invariant=invariant, extra_support=path / phase.name)
         compact_owner = SPEC / "CompactCountOwnership.tla"
         check(compact_owner, compact_owner.stem, extra_support=phase)
+        physical = SPEC / "CompactPhysicalJoinSafety.tla"
+        check(physical, physical.stem, extra_support=phase)
+        path = work / "compact_unjoined_publication"
+        path.mkdir()
+        source = physical.read_text()
+        before = 'Control ==\n  /\\ ~retired /\\ carrier=0'
+        after = 'Control ==\n  /\\ ~retired'
+        if source.count(before) != 1:
+            raise AssertionError("compact physical join mutant did not select one guard")
+        module = path / physical.name
+        module.write_text(source.replace(before, after, 1))
+        module.with_suffix(".cfg").write_text("SPECIFICATION SpecJoined\nINVARIANT NoUnjoinedPublication\nCHECK_DEADLOCK FALSE\n")
+        check(module, "compact_unjoined_publication", invariant="NoUnjoinedPublication", extra_support=phase)
+        path = work / "compact_abandoned_resubmit"
+        path.mkdir()
+        before = '/\\ ~retired /\\ carrier=0 /\\ ~abandoned /\\ state \\in PhysicalStages'
+        after = '/\\ ~retired /\\ carrier=0 /\\ state \\in PhysicalStages'
+        if source.count(before) != 1:
+            raise AssertionError("compact abandoned carrier mutant did not select one guard")
+        module = path / physical.name
+        module.write_text(source.replace(before, after, 1))
+        module.with_suffix(".cfg").write_text("SPECIFICATION SpecJoined\nINVARIANT NoDuplicateSubmission\nCHECK_DEADLOCK FALSE\n")
+        check(module, "compact_abandoned_resubmit", invariant="NoDuplicateSubmission", extra_support=phase)
         for name, before, after, invariant in (
             ("compact_stale_owner_count", "IF live /\\ receipt=active", "IF live /\\ receipt[2]=active[2]", "AppliedExact"),
             ("compact_wrong_target_count", "IF live /\\ receipt=active",

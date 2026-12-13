@@ -2,17 +2,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Protocol
 
 from pal.shared import IntrospectionPort, PromptFragmentProvider
 from pal.shared.ports import PortKey
 from pal.shared.timers import TimerScopePort
-from pal.core.module_background import ModuleBackgroundWork
+from pal.core.module_background import BackgroundWorkPort, ModuleBackgroundWork
 from pal.shared.registration import OwnerRelation, OwnershipEvent, owner_relation, reduce_ownership
 
 if TYPE_CHECKING:
     from pal.core.module_publication import ModulePublicationObserver
-    from pal.control.configuration_contracts import ConfigurationHandler
+    from pal.control.configuration_contracts import ConfigurationHandler, ConfigurationPublication
     from pal.control.contracts import ControlCommandSpec, ControlCommandLease, ControlInteractionSpec
     from pal.core.control_action_registry import ControlActionSpec, ControlObserver
     from pal.core.runtime_state import RuntimeStatePort
@@ -45,6 +45,7 @@ class ModuleHandle:
     module_observer: ModulePublicationObserver | None = None
     timer_scope: TimerScopePort | None = None
     control_published: bool = field(default=False, init=False, repr=False)
+    configuration_publication: ConfigurationPublication | None = field(default=None, init=False, repr=False, compare=False)
     control_command_lease: ControlCommandLease | None = field(default=None, init=False, repr=False)
     native_control_mount: int | None = field(default=None, init=False, repr=False)
     provider_refs: list[str] = field(default_factory=list)
@@ -60,7 +61,17 @@ class ModuleHandle:
     execution_extension: Any | None = None
     channel_extension: Any | None = None
     runtime_state_port: "RuntimeStatePort | None" = None
-    background_work: ModuleBackgroundWork = field(default_factory=ModuleBackgroundWork, init=False, repr=False)
+    background_work: BackgroundWorkPort = field(default_factory=ModuleBackgroundWork, init=False, repr=False)
+
+class ModuleRegistryPort(Protocol):
+    @property
+    def modules(self) -> Mapping[str, ModuleHandle]: ...
+    def register(self, handle: ModuleHandle) -> None: ...
+    def unregister(self, module_id: str, *, expected: ModuleHandle) -> ModuleHandle | None: ...
+    def get(self, module_id: str) -> ModuleHandle | None: ...
+    def is_current(self, handle: ModuleHandle) -> bool: ...
+    def require(self, module_id: str) -> ModuleHandle: ...
+
 
 @dataclass
 class ModuleRegistry:

@@ -19,17 +19,23 @@ inline bool eligible(CacheMarkerEvidence const& evidence, ir::Json const& body) 
         return false;
     return true;
 }
-inline bool prove_compact(CacheMarkerEvidence const& old, CacheMarkerEvidence const& next) {
-    if (old.mode != next.mode || old.gateway != next.gateway || old.root != next.root ||
-        old.cache_key != next.cache_key || old.points.empty())
-        return false;
+inline std::optional<std::string> compact_proof_error(CacheMarkerEvidence const& old,
+                                                      CacheMarkerEvidence const& next) {
+    if (old.mode != next.mode || old.gateway != next.gateway || old.root != next.root)
+        return "Responses compact marker policy changed";
+    if (old.cache_key != next.cache_key)
+        return "Responses compact cache affinity changed";
+    if (old.points.empty())
+        return "Responses compact previous marker missing";
     auto previous = old.points.back();
     for (auto const& point : next.points)
         if (point.root == previous.root && point.item == previous.item &&
-            point.lane == previous.lane && point.block == previous.block &&
-            point.fingerprint == previous.fingerprint)
-            return true;
-    return false;
+            point.lane == previous.lane && point.block == previous.block)
+            return point.fingerprint == previous.fingerprint
+                       ? std::nullopt
+                       : std::optional<std::string>(
+                             "Responses compact marked prefix bytes changed");
+    return "Responses compact previous marker not retained";
 }
 inline ShapeResult<WirePair> assemble(ir::Json const& body, std::span<WireSplice const> splices,
                                       WireStorage& storage) {

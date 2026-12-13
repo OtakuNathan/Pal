@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.runtime import PalCore
+from tests.legacy_host.runtime import PalCore
 from pal.execution import register_with_core
 from pal.execution.contracts import CapabilityCall
 from pal.packages.jobs import PackageJobs
@@ -20,7 +20,8 @@ from pal.shared.tool_protocol import new_tool_call
 
 
 def test_completion_program_returns_committable_turn_outcome():
-    from pal.core.turns import EffectResult, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, background_observation_program
+    from pal.core.turns import EffectResult, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect
+    from tests.legacy_host.turn_programs import background_observation_program
     from pal.foundation import EventEnvelope
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory import L1MessageKind

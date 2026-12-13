@@ -13,8 +13,8 @@ from pathlib import Path
 
 from pal.skill.models import SkillModel
 from pal.skill.tools import SkillUpdateTool
-from pal.core.runtime import PalCore
-from pal.core.capabilities import register_with_core as register_core_with_core
+from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.execution import CapabilityCall, register_with_core as register_execution_with_core
 from pal.execution.tool_facade import CompleteResult, EffectKind, Idempotency, RetryPolicy
 from pal.foundation import PalV2Database

@@ -7,8 +7,8 @@ import pytest
 
 from pal.control.runtime_contracts import ControlBusyError
 from pal.core.core_events import MEMORY_SLEEP
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_control_transactions import NativeControlTransactions
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_control_transactions import NativeControlTransactions
 from pal.memory import MemoryService
 from pal.shared.maintenance import MaintenanceToken
 from tests.test_compaction_fixtures import _settled_transcript

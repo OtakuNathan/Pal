@@ -89,7 +89,7 @@ def test_policy_menu_text_fallback_reports_disabled_state():
 def test_model_panel_markdown_preserves_literal_ids_and_groups_providers():
     from types import SimpleNamespace
     from telegramify_markdown import convert
-    from pal.llm.control_presentation import build_model_panel_interaction
+    from tests.legacy_host.llm_control_presentation import build_model_panel_interaction
 
     endpoints = [
         SimpleNamespace(provider=provider, model_id=model, endpoint_id=f"{provider}-{model}",

@@ -34,10 +34,54 @@ template <class T> T no_lane() noexcept {
     else if constexpr (std::is_same_v<T, budget::GenerationBudget> ||
                        std::is_same_v<T, budget::PreparedGeneration>)
         return {budget::Code::closed, "native model host unavailable"};
+    else if constexpr (std::is_same_v<T, budget::TerminalUsageReceipt>)
+        return {{budget::Code::closed, "native model host unavailable"}};
     else if constexpr (std::is_same_v<T, budget::CountPlan>)
         return {{{budget::Code::closed, "native model host unavailable"}, {}}, {}};
     else if constexpr (std::is_same_v<T, budget::Planned>)
         return {{budget::Code::closed, "native model host unavailable"}, {}};
+    else if constexpr (std::is_same_v<T, settings::Reply>)
+        return {settings::Code::unavailable};
+    else if constexpr (std::is_same_v<T, settings::EffortResolution> ||
+                       std::is_same_v<T, settings::EffortBatchResolution> ||
+                       std::is_same_v<T, settings::SelectionReceipt> ||
+                       std::is_same_v<T, settings::SnapshotReceipt> ||
+                       std::is_same_v<T, cache_configuration::Receipt>)
+        return {{settings::Code::unavailable}};
+    else if constexpr (std::is_same_v<T, GenerationCallReceipt>)
+        return {GenerationCallCode::closed};
+    else if constexpr (std::is_same_v<T, HostCatalogReceipt> ||
+                       std::is_same_v<T, HostCatalogReplayReceipt> ||
+                       std::is_same_v<T, HostGenerationPolicyReceipt> ||
+                       std::is_same_v<T, HostCatalogueRouteReceipt> ||
+                       std::is_same_v<T, HostCatalogueBindingReceipt> ||
+                       std::is_same_v<T, HostCatalogueViewReceipt> ||
+                       std::is_same_v<T, HostCatalogueCacheReceipt> ||
+                       std::is_same_v<T, HostCatalogueReminderReceipt> ||
+                       std::is_same_v<T, HostCatalogueMetadataReceipt> ||
+                       std::is_same_v<T, HostCatalogueEffortReceipt> ||
+                       std::is_same_v<T, HostCatalogueOutputReceipt> ||
+                       std::is_same_v<T, HostCatalogueSettingsReceipt> ||
+                       std::is_same_v<T, HostCatalogueEffortReadReceipt>)
+        return {HostCatalogCode::closed};
+    else if constexpr (std::is_same_v<T, HostPersistedCatalogueReceipt>)
+        return HostPersistedCatalogueReceipt(HostCatalogReceipt{HostCatalogCode::closed});
+    else if constexpr (std::is_same_v<T, HostEndpointPolicyInventory>)
+        return {HostEndpointPolicyCode::closed};
+    else if constexpr (std::is_same_v<T, HostCatalogueSwitchReceipt>)
+        return {{HostCatalogCode::closed}};
+    else if constexpr (std::is_same_v<T, HostCataloguePrepared>)
+        return {{HostCatalogCode::closed}};
+    else if constexpr (std::is_same_v<T, HostSelectionReceipt>)
+        return {HostSelectionCode::closed};
+    else if constexpr (std::is_same_v<T, usage::Reply>)
+        return {usage::Code::unavailable};
+    else if constexpr (std::is_same_v<T, endpoints::DeclarationInventory> ||
+                       std::is_same_v<T, endpoints::Inventory> ||
+                       std::is_same_v<T, endpoints::RevisionInventory>)
+        return {settings::Code::unavailable, 0, "native model owner unavailable"};
+    else if constexpr (std::is_same_v<T, budget::SwitchAssessmentReply>)
+        return {budget::Code::closed, "native model host unavailable"};
     else if constexpr (std::is_same_v<T, budget::Reply>)
         return {budget::Code::closed, "native model host unavailable"};
     else if constexpr (std::is_same_v<T, compact::Step>)
@@ -49,13 +93,15 @@ template <class T> T no_lane() noexcept {
     else if constexpr (std::is_same_v<T, reminder::Receipt>)
         return {reminder::Code::closed};
     else if constexpr (std::is_same_v<T, HostCacheLifetimeReply> ||
-                       std::is_same_v<T, HostBindingPolicyReply>)
+                       std::is_same_v<T, HostBindingPolicyReply> ||
+                       std::is_same_v<T, HostTypedBindingPolicyReply>)
         return {{RegistryCode::closed}};
     else if constexpr (std::is_same_v<T, PollStatus>)
         return {PollCode::unavailable};
     else if constexpr (std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken> ||
                        std::is_same_v<T, ObservedPoll> || std::is_same_v<T, DelayOpened> ||
-                       std::is_same_v<T, DelayTaken>)
+                       std::is_same_v<T, DelayTaken> || std::is_same_v<T, ModelAsyncOpened> ||
+                       std::is_same_v<T, ModelAsyncTaken>)
         return {{PollCode::unavailable}};
     else
         return T(host_failure(FailureKind::unavailable, Extent::not_submitted,

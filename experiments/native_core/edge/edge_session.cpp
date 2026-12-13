@@ -456,7 +456,10 @@ class EdgeSession final : public PythonEdge, public GatePort {
                     try {
                         owner_->cancel_generation(lease);
                     } catch (...) {
-                        // Abandonment is best effort; the terminal still settles.
+                        // Portal teardown is independent of the provider submission receipt.
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        unresolved_.push_back({FaultKind::transport, Extent::uncertain,
+                                               "generation draft cleanup was not confirmed"});
                     }
                 }
                 continue;
@@ -573,11 +576,40 @@ class EdgeSession final : public PythonEdge, public GatePort {
         }
     }
 
+    // Commit a private handle or observe abandonment at the same lock boundary.
+    // A cancelled draft proves submission, but never grants Accept. Faults from
+    // the owner already carry their own submission extent and bypass this path.
+    Terminal<Generate> stage_generation(Generate::Result result, LeaseKey key) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto const* draft = std::get_if<DraftRef>(&result);
+        if (cancelled_.contains(key)) {
+            if (draft)
+                return Fault{FaultKind::cancelled, Extent::applied,
+                             "generation abandoned after provider submission"};
+            Fault fault{FaultKind::cancelled, Extent::uncertain,
+                        "generation abandoned without submission evidence"};
+            unresolved_.push_back(fault);
+            return fault;
+        }
+        if (draft)
+            live_drafts_[draft->value] = std::move(key);
+        else if (auto const* failure = std::get_if<TerminalFailure>(&result))
+            live_texts_[failure->explanation.value] = std::move(key);
+        return result;
+    }
+
     template <class Op>
     void complete(Work& work, Terminal<Op> terminal,
                   std::function<void(Terminal<Op>)> const& finish) {
         if (work.delivered) {
             return;
+        }
+        if constexpr (std::is_same_v<Op, Generate>) {
+            if (auto* result = std::get_if<Generate::Result>(&terminal)) {
+                auto key = key_of(std::get<Request<Generate>>(work.effect).ticket.owner);
+                terminal = stage_generation(std::move(*result), std::move(key));
+            } else
+                record_unresolved<Generate>(terminal);
         }
         work.delivered = true;
         {
@@ -587,13 +619,13 @@ class EdgeSession final : public PythonEdge, public GatePort {
             }
         }
         done_cv_.notify_all();
-        try {
-            record_unresolved<Op>(terminal);
-            Ticket ticket{};
-            std::visit([&ticket](auto const& request) { ticket = request.ticket; }, work.effect);
-            retire_handles<Op>(terminal, ticket);
-        } catch (...) {
-            // Bookkeeping never erases an already observed terminal.
+        if constexpr (!std::is_same_v<Op, Generate>) {
+            try {
+                record_unresolved<Op>(terminal);
+                retire_handles<Op>(terminal, std::get<Request<Op>>(work.effect).ticket);
+            } catch (...) {
+                capture_lost_.store(true, std::memory_order_relaxed);
+            }
         }
         if (finish) {
             finish(std::move(terminal));
@@ -611,7 +643,8 @@ class EdgeSession final : public PythonEdge, public GatePort {
             }
         }
         Terminal<Op> terminal = call_owner(input, ticket);
-        if constexpr (!std::is_same_v<Op, CloseTurn>) {
+        // Generate is fenced at handle publication under the cancellation lock.
+        if constexpr (!std::is_same_v<Op, CloseTurn> && !std::is_same_v<Op, Generate>) {
             if (!cancelled_before && is_cancelled(ticket.owner)) {
                 // A cancellation landed while this operation ran: its late data must
                 // not publish, and the crossing extent is no longer provable.
@@ -714,14 +747,7 @@ class EdgeSession final : public PythonEdge, public GatePort {
     template <class Op> void retire_handles(Terminal<Op> const& terminal, Ticket const& ticket) {
         LeaseKey const owner_key = key_of(ticket.owner);
         std::lock_guard<std::mutex> lock(mutex_);
-        if constexpr (std::is_same_v<Op, Generate>) {
-            if (auto const* result = std::get_if<Generate::Result>(&terminal)) {
-                if (auto const* draft = std::get_if<DraftRef>(result))
-                    live_drafts_[draft->value] = owner_key;
-                else if (auto const* failure = std::get_if<TerminalFailure>(result))
-                    live_texts_[failure->explanation.value] = owner_key;
-            }
-        } else if constexpr (std::is_same_v<Op, Preflight>) {
+        if constexpr (std::is_same_v<Op, Preflight>) {
             if (auto const* result = std::get_if<Preflight::Result>(&terminal))
                 if (auto const* failure = std::get_if<TerminalFailure>(result))
                     live_texts_[failure->explanation.value] = owner_key;

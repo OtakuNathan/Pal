@@ -7575,3 +7575,1928 @@ Evidence: `/var/tmp/pal-user-async-admission.oy9ypb`,
 `/var/tmp/pal-timer-async-admission.wQWm8D`,
 `/var/tmp/pal-live-spsc-mailbox.VIeBK1`, and
 `/var/tmp/pal-final-lockfree-ci.ZOCjkF`.
+
+### Independent cold L1 restoration cost (0a8f483b)
+
+Added `history/benchmark_cold_restore.py` to measure the actual detached
+MemoryRuntimeStatePort prepare/install operation using separate source
+trees and processes, without bootstrap, network, real checkpoints, or
+tool execution. It verifies provenance, the selected native contracts,
+identical input digests and identical persisted common output (only the
+three intentionally retired empty L2 fields are excluded). The explicit
+full export used to establish parity runs **after** all timed and settled
+memory measurements, so a diagnostic export cannot inflate them.
+
+Three sequential alternating pairs used legacy `27874658`, development
+`0a8f483b`, and the isolated passive-owner build
+`build/native-cutover-channel-record` (extension SHA-256
+`f08d48c17e308926d83e4762b5d7f9e30b9592caad89fa5b02188ede3c380e13`).
+96 turns, 1,536 text messages, 8,192 text bytes per message, with an
+explicit saved L/R cut and nonempty background handoff ledger.
+Every input and common output matched all 12,864,401 bytes
+(SHA-256 `102b3dcc058bdd3e1d6d0706d38d1f63181145b4ad4cb1958514758b99f8a0b6`).
+Native did not create any compatibility record views.
+
+| Median | Legacy | Native |
+| --- | ---: | ---: |
+| Prepare/install wall ms | 14.66 | 64.35 |
+| CPU ms | 14.66 | 64.35 |
+| Baseline RSS KiB | 54472 | 67924 |
+| Settled RSS KiB | 67892 | 123176 |
+| Baseline PSS KiB | 37418 | 46399 |
+| Settled PSS KiB | 50838 | 101455 |
+| Settled minus baseline PSS KiB | 13420 | 55056 |
+
+The native cold import at this still-Python edge is **not** a performance
+win: its measured latency is about 4.4x and its additional retained
+process PSS about 4.1x. Those figures include allocator retention and
+are not live-allocation counts. This workload starts with a Python
+decoded value, so the legacy implementation can share immutable input
+strings; the native path must own its separately converted values.
+Do not extrapolate this to warm generation or attribute all retained
+bytes to one data structure without a separate allocation/ownership
+profile. The earlier ABI 44 whole-process result and this cold-only
+regression are compatible observations on different workloads.
+
+TODO after the complete ownership boundary is in place: measure the
+native journal-to-history cold path without intermediate Python
+materialization, profile the raw/semantic records and temporary buffers,
+and rerun this fixture plus paired warm/runtime benchmarks. Keep exact
+saved-cut, draft, and metadata semantics; do not remove validation or
+trade away correctness to improve this measurement. This evidence does
+not close the complete native startup or Memory Owner gate.
+
+### Packed cold history value contract (614e0059)
+
+The normal detached history import now requires
+`HISTORY_COLD_RECORD_ENABLED=3`. The Portal converter receives one
+owning MessagePack value (record inventory and optional saved cut).
+The persistence SAX reader has a shared implementation with the
+existing sorted checkpoint decoder and an ordered IR instantiation.
+The text and packed adapters share the cold record/default/repair
+converter and the exact candidate/cut validator; the packed reader
+uses the durable journal's byte, depth and node bounds. No per-record
+JSON serialization is required on the ordinary facade. Explicit
+frozen in-memory containers are converted only when the packer needs
+their value representation. This does not change protected output
+reference ownership, parked continuation admission, or publication
+topology. The remaining Python module DTO and its packing step are
+explicit debt; this is not direct journal-to-table ownership.
+
+Validation, from actual rebuilt passive-owner overlay:
+- 319 focused Python tests passed, including old/foreign image refusal,
+  exact text/packed ordered values and cut, malformed/binary/duplicate/
+  nonfinite input, retry after refusal, foreign-owner rejection,
+  frozen containers, and journal/history/metadata/manifest contracts.
+- 38 of these are independent legacy differential tests against
+  `27874658`, with both native exception-disabled driver input formats.
+  `native_resident_manifest_test` passed.
+- Actual TurnPublication suite: 5 safety configurations passed and all
+  15 expected mutants detected. Generated topology unchanged.
+- Projected overlay domain mypy: 120 selected files passed. Broader
+  architecture checks exposed the existing file-subsystem import cycle.
+  The separate external Memory port fixture had not declared the
+  already-required handoff property; `49e13ce8` corrects that fixture
+  without weakening property admission (10 port-contract tests passed).
+  The file-subsystem cycle remains an open gate.
+- Unsuppressed standalone Memcheck: valid packed record, 0 invalid
+  accesses, 0 definite/indirect/possible bytes lost, 200 bytes still
+  reachable in Lease registry; malformed packed input freed all heap
+  blocks, 0 errors. Not a whole-process leak claim.
+
+Repeated the previous 96-turn/1,536-message cold-only comparison
+after the final build. Source `49e13ce8`, isolated passive-owner overlay
+artifact SHA-256
+`9b056f6c8a904a53239c70bbd38668aaec96f384b3f70bb90ac8a84842094d77`.
+Three sequential alternating pairs with independent `27874658`
+legacy matched identical 12,864,401-byte input/output facts, same
+digest as the preceding experiment.
+
+| Median | Legacy | Native packed |
+| --- | ---: | ---: |
+| Prepare/install wall ms | 14.91 | 53.83 |
+| CPU ms | 14.92 | 53.83 |
+| Baseline RSS KiB | 54432 | 67984 |
+| Settled RSS KiB | 67816 | 111836 |
+| Baseline PSS KiB | 37873 | 47394 |
+| Settled PSS KiB | 51272 | 91406 |
+| Settled minus baseline PSS KiB | 13399 | 44012 |
+
+Relative to the earlier native text-contract result, measured wall time
+decreased about 16% and additional PSS about 20%. The cold path is
+still slower and heavier than legacy, so the earlier TODO (remove the
+intermediate DTO from the actual ownership graph, then measure retained
+allocation and whole-resident effects) remains. No live runtime or
+deployment was touched, and the phase-4/overall cutover gate is not
+closed.
+
+### Native admitted history detachment at startup (40e4680a)
+
+`RESIDENT_MANIFEST_ENABLED=4` and `HISTORY_COLD_RECORD_ENABLED=4`
+join the actual mapped-journal recovery path to the native History
+candidate without decoding L1 into the Python module DTO. The manifest
+first checks the original authenticated sequence/digest and exact
+or compatible module inventory, then detaches the original record
+inventory as bounded bytes. The native reference inspector validates
+original messages and returns only explicit retention references, before
+draft normalization. The small legacy reference DTO converter preserves
+first-insertion/last-value ordering and legacy conversions; it also
+preserves the explicit historical replay identity check. The actual
+result-store reference validation and protection method is unchanged.
+The native history table consumes the same record bytes with the small
+saved-root value. All modules still prepare before install; no new
+state-machine topology, continuation admission, tool authorization or disk
+schema is introduced.
+
+Evidence from the rebuilt passive-owner overlay:
+- 390 focused Python tests passed, including 38 independent legacy
+  converter tests (both driver formats), original reference inventory
+  equality with the legacy-exact reference reader, and a standalone
+  reference inspector check.
+- The private startup fixture uses a real encrypted mapped journal and
+  native Memory/History candidates, with old and current memory schema.
+  It forbids whole native envelope reads, Python L1 construction/packing,
+  and the old Python reference scanner. It verifies the protection-before-
+  prepare order, restores an interrupted record, and durably rebases.
+  The fixture still has a Python outer runtime, not a full independent
+  resident acceptance.
+- The independent native manifest driver verifies an upgraded detached
+  shell, exact record bytes and refusal of a missing history inventory.
+  CTest passed. Unsuppressed Memcheck freed all manifest-driver heap
+  blocks (0 errors); the standalone original-reference inspector had
+  0 definite/indirect/possible loss and 0 errors, with 200 reachable
+  Lease registry bytes.
+- Actual snapshot transaction TLC: 2 safe configurations, 2 expected
+  counterexamples detected. Projected overlay mypy: 120 files passed.
+  Existing unrelated file-subsystem import/type debt remains open.
+
+Added a separate `--wire` workload to the cold benchmark. Unlike the
+previous DTO-only timings, it starts with an identical already encoded
+synthetic MessagePack snapshot in each process and measures envelope
+conversion, original reference inspection and prepare/install. It does
+not measure disk authentication/I/O or actual result-store operations.
+Three sequential pairs at 96 turns, 1,536 messages and 8,192 text bytes per
+message matched identical input wire and all 12,864,401 common output
+bytes. Legacy source `27874658`, native source `40e4680a`, isolated
+passive-owner extension SHA-256
+`eb081da4dcb11102822769c5131091f34d3a7d811cd2e13c4763d390a188d676`.
+
+| Median | Legacy wire | Native detached wire |
+| --- | ---: | ---: |
+| Wall ms | 24.07 | 114.51 |
+| CPU ms | 24.07 | 114.44 |
+| Baseline RSS KiB | 55164 | 69180 |
+| Settled RSS KiB | 70240 | 131544 |
+| Baseline PSS KiB | 38630 | 48916 |
+| Settled PSS KiB | 53652 | 111231 |
+| Settled minus baseline PSS KiB | 15022 | 62315 |
+
+This structural change does not establish a cold performance improvement.
+The manifest encodes separate values and the native reference inspector
+and table still each decode the detached inventory. Sharing a native
+prepared value through this boundary, and distinguishing live ownership
+from allocator retention, remains integration/performance debt.
+The wire workload cannot be compared directly to the prior DTO-only
+wall/CPU sample. No production activation, full-resident cutover or
+whole-resident memory/performance claim is made.
+
+### Committed model catalogue inspection (1434124f, model host ABI 124)
+
+The passive model catalogue view is now a native model-owner-lane
+contract, `MODEL_CATALOGUE_VIEW_ENABLED=1`. It returns the committed
+generation, selected and effective identities, and exact ordered
+endpoint/model/shape identities. Pending catalogue/selection publication
+and stale generation refuse explicitly. The Python inspection adapter
+joins the existing endpoint presentation DTOs to those identities; it
+no longer independently resolves the active model or orders the native
+catalogue. A missing/mismatched presentation identity is an error,
+not an empty inventory. The older portable composition retains its
+independent resolver. No refresh, settings mutation, endpoint activation,
+provider I/O or tool permission is performed by the view. No state
+transition topology changed.
+
+Actual passive-owner overlay evidence:
+- Rebuilt extension links `libpal_native_model_host.so.124`, rather than
+  the preceding ABI. Extension SHA-256
+  `4419dba96834f32588d8a1775e62219855b75cf82c77bfa73e24bfc726574e3a`;
+  host image SHA-256
+  `11766ef2005273df076928ed576f936a7af7a4588e190edb64c2137828ebb62e`.
+- 98 model selection, settings, inspection, usage and existing contract
+  regression tests passed. One unrelated preexisting navigation-doc
+  assertion failed: `src/pal/execution/README.md:45` contains the retired
+  `file_edit` spelling, present in the unchanged HEAD file. This broader
+  gate is therefore not claimed green.
+- Independent legacy process at `27874658` matches the emitted endpoint
+  metadata, selection and labels in all three initial-selection cases
+  (current, missing, and none), using identical synthetic endpoint data.
+  Native tests poison Python resolver methods and its local scalar
+  selection, verify a single committed catalogue read, unchanged
+  SQLite state, and refusal when a presentation identity is absent.
+- 320 strict-native and independent four-shape protocol/SDK cases passed
+  using the rebuilt host boundary. No remote provider credentials or
+  external endpoint calls were used by the passive catalogue tests.
+- New standalone exception-disabled catalogue driver passed CTest,
+  exercising committed versus pending values, stale reads, invalid
+  candidate, retired selection and empty selection. Unsuppressed
+  Memcheck freed all 19 allocations, zero errors.
+- Projected overlay domain mypy: 120 source files passed. No existing
+  formal transition relation was altered.
+
+This removes the duplicate passive catalogue decision, not the entire
+Python LLMRuntime owner. Channel/presentation conversion is retained.
+The independent resident graph and remaining phase gates are still open.
+
+### Generation-owned native cache declarations (efe3a9f9, model host ABI 125)
+
+The strict catalogue now prepares and commits its immutable declared
+cache-policy snapshot with the same generation as endpoint identities.
+The cold converter contributes the existing open prompt-cache options,
+provider and base URL, never credential values or a second provider
+policy. The native owner supplies the legacy-compatible origin and
+generation fields and preserves open JSON values; model-specific
+interpretation remains in the assembly/shape images. Missing cache
+declarations in explicit legacy low-level fixtures cannot author a
+native cache receipt. The strict production configuration always
+contributes the declaration and requires the new contract.
+
+`snapshot_turn_settings()` consumes the same native catalogue settings
+receipt for both effort and cache policy, with no second cache snapshot
+read or Python reconstruction. Standalone cache-policy reads use
+`MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED=1` and the exact committed
+generation. A pending selection cannot change that declaration; direct
+cache reads are still valid while settings capture correctly refuses
+its pending transaction. Candidate catalogue refusal cannot publish a
+new snapshot. No new routing, generation, permission, or state-machine
+transition is introduced.
+
+Evidence from the rebuilt passive-owner overlay:
+- 239 focused endpoint-configuration, selection, effort, cache-policy,
+  native model and inspection regression cases passed before the final
+  pending-selection clarification.
+- **337 tests passed on the final rebuilt image**, covering selection,
+  effort and all four strict-native/independent shape SDK corpora.
+  The native cache case additionally checks failed candidate retention,
+  detached DTO mutation, generation replacement, independence from
+  mutable facade config and no second policy read in turn-settings
+  capture. It compares the refreshed public cache values against the
+  independent `27874658` legacy process.
+- The final pending-selection regression verifies the prior cache facts
+  remain identical while a local settings capture returns busy.
+- C++ exception-disabled catalogue CTest passed, with arbitrary
+  nested/large-integer JSON values, old and new generations, invalid
+  declarations and missing legacy declarations. Unsuppressed Memcheck
+  reported 0 errors, 0 definite/indirect/possible loss; 200 bytes retained
+  by the Lease-backed JSON reader.
+- Projected overlay mypy: 120 selected source files passed. Existing
+  formal transitions were not altered; no new TLC model is claimed.
+
+The actual final extension depends on `libpal_native_model_host.so.125`.
+Extension SHA-256
+`88ae06d85a0ccb0c83161436fcd89b750e6b89bd702620654efdcae0569e6deb`;
+host SHA-256
+`b6fb190fc6fd0fa588181f698e2babe6b5433ba9aa3f797a9238b6e9aab10b69`.
+This is another real native model-owner configuration boundary, not
+completion of the remaining high-level turn/model/Resident Owner gates.
+No live runtime activation or remote CI was performed.
+
+### Committed public model metadata (51e0ed93, model host ABI 126)
+
+The strict native catalogue now publishes the public model instruction,
+effort and replay presentation facts with the admitted configuration.
+The new passive receipt includes the exact generation, committed
+selection and requested endpoint metadata. Candidate preparation
+requires the ordered replay presentation to contain exactly the
+existing admitted guard set, without duplicate rows. No replay guard
+or provider invocation behavior is changed. Public metadata reads
+consume the committed facts instead of re-querying the bound strategy
+or reconstructing compatibility in Python. The presentation facade
+still joins the corresponding endpoint DTO by identity.
+
+Evidence from the rebuilt passive-owner overlay:
+
+- **333 focused tests passed**: native selection service, native binding
+  policy and native effort batch. The new committed metadata regression
+  includes invalid candidate retention, stale generation, absent and
+  explicitly selected endpoints, independence from facade order and
+  previous Python policy readers, and missing presentation refusal.
+  The pinned independent legacy process (27874658) matches public
+  payloads after excluding the intentional native projection marker
+  and the native append-relation field if absent on the legacy side.
+- **320 strict-native and independent SDK shape tests passed**.
+- Exception-disabled standalone catalogue CTest passed. It checks
+  ordered binding facts, wrong-set refusal without publication, stale
+  and missing endpoint reads, and missing legacy declarations.
+- Unsuppressed standalone Memcheck: zero definite, indirect or possible
+  loss, zero memory errors; 200 bytes still reachable from the
+  Lease-backed JSON reader. No whole-resident leak verdict is claimed.
+- Projected overlay domain mypy: 120 source files passed.
+- No change to generated transition topology; no new TLC proof is claimed.
+
+The actual built extension links `libpal_native_model_host.so.126`.
+Host SHA-256
+`8d33859e01cdbd2e884479c0ab2f977b10c99a0da35f04b56eb7311170a45c3e`;
+extension SHA-256
+`e3a156fc9fa66c4a3946ca672e9e010249637c2d9b5df018450a02cf93e9544b`.
+These tests establish a passive catalogue ownership change, not a
+fully independent native Resident or an updated whole-process
+performance result. No live activation or remote CI was performed.
+
+### Direct detached native memory metadata restoration (606c8c00)
+
+`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=3` adds direct packed
+checkpoint restore to the existing resident-affine metadata owner.
+The same checkpoint decoder and owner validation prepare a complete
+native candidate before publication. The Python adapter sends a
+bounded header (history body remains opaque) and consumes only the
+typed status; it does not construct an intermediate compaction receipt
+ledger or send a second replace command. Both opaque legacy projection
+and retired projection validation retain the existing explicit modes.
+No dispatch, authorization, state-machine relation, or schema changes.
+
+Evidence from the rebuilt passive-owner overlay:
+
+- **149 memory/metadata/cold history/mapped journal/archive checkpoint
+  tests passed; 26 runtime state/manifest/profile tests passed.**
+  The detached restore regression forbids the former codec DTO reader,
+  with_snapshot and typed replace path. Invalid metadata or retired
+  projection values leave the live owner unchanged. Recovered ledger
+  fields match the independent pinned legacy 27874658 process.
+- The private mapped startup fixture recovers nonempty metadata and
+  interrupted history with the old materialization routes forbidden,
+  for both exact and readable older schemas. No live user process or
+  actual external provider is involved.
+- Exception-disabled standalone CTest passed, including malformed
+  packed wire, invalid receipt, wrong thread/version, normalization and
+  prior candidate retention. Unsuppressed Memcheck: all 427 allocations
+  freed, 0 bytes in use, 0 errors.
+- Projected overlay contract mypy: 120 selected source files passed.
+  No topology change; no fresh TLC claim.
+
+Actual extension SHA-256
+`857805a857ab51e4380b305c9b3cad4be15dca087f7102b13264f28bf31b2623`.
+The ledger remains a passive native owner. This removes the restore
+round-trip, not the Python outer snapshot coordinator or all of the
+checkpoint capture DTO boundary. No new performance claim or live
+activation is made.
+
+### Detached native memory metadata capture (ddbb2102)
+
+`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=4` now captures an
+immutable owning write value directly from the resident-affine ledger,
+with the existing typed history cut facts. Portal holds a detached
+capsule; the journal converter copies an owning native write value into
+the existing FF storage operation. Neither a naked borrow into the
+live ledger nor a mutable Python copy survives the boundary. Explicit
+portable tuple fixtures remain admitted by the same schema writer.
+The normal native checkpoint and archive capture no longer read the
+whole ledger as CompactionReceipt DTOs or re-author WriteQuery in Python.
+A later owner mutation or owner destruction cannot change the capture;
+an explicit portable reader can still serialize the detached value.
+There is no change to existing journal admission, reference protections,
+effect ordering, authorization or generated lifecycle topology.
+
+- **177 focused tests passed:** native metadata owner/codec, cold history,
+  mapped journal, native archive checkpoint, runtime state, native
+  manifest and profile. The real journal fixture covers blocking and
+  async storage, ordinary and archive capture, forbids both Python ledger
+  export and WriteQuery authoring, and publishes the original captured
+  state after live metadata advances. Portable journal reads match the
+  established schema; unchanged writes and rebases retain prior
+  behavior; duplicate metadata authority is refused.
+- Explicit native capture tests cover owner mutation/destruction,
+  wrong thread and version refusal, unattached cut and exact receipt.
+  Native restore still matches the independent pinned legacy process.
+- Exception-disabled standalone metadata driver passed CTest;
+  unsuppressed Memcheck: all 622 allocations freed, 0 bytes at exit,
+  0 errors.
+- Projected domain contract mypy: 120 source files passed.
+  No generated state-machine relation has changed.
+
+Actual extension SHA-256:
+`78b5d57218628b8fe359eb30e8a3d9f61b3b28f4158212e37cb8a5327b4e8f94`.
+This closes both normal capture and restore DTO round-trips for the
+metadata ledger, not the entire native checkpoint coordinator.
+No live activation, full resident completion or performance claim.
+
+### Native prompt contribution identity registry (98196f0c)
+
+Native bootstrap now requires `PROMPT_FRAGMENT_REGISTRY_ENABLED=1`.
+The passive native owner owns contribution provider/module identities,
+insertion order, duplicate refusal and exact withdrawal. The Python
+adapter retains the actual callback objects and joins them by identity;
+the native committed inventory, not callback-map iteration order,
+determines prompt fragment collection order. Explicit portable profiles
+retain their original registry. Contribution content and the existing
+plugin lifecycle/action boundaries are unchanged.
+
+An initial resident-thread-only Portal binding correctly refused
+existing plugin teardown, which uses a Python worker after quiescence.
+Two bootstrap shutdown regressions failed. The corrected binding
+explicitly separates the resident-affine standalone value owner
+from its existing-language adapter. The adapter uses the owning
+interpreter's GIL and a shared-mode Lease for serialized synchronous
+value access, without any new lock or thread. It does not release the
+GIL during access and refuses an incompatible interpreter/free-threaded
+adapter contract. No asynchronous callback or native thread borrows
+the adapter value. Existing plugin lifecycle serialization is
+unchanged; final native composition must bind the resident-affine
+value owner directly.
+
+Acceptance on the rebuilt extension:
+
+- **89 focused tests passed**: native registry, portable prompt
+  infrastructure, native layout, frozen preamble, native metadata
+  owner and profile. The passive fixture compares five inventories
+  against the independent pinned Python legacy 27874658 process;
+  verifies duplicate refusal, exact withdrawal, empty buckets, native
+  order despite callback-map reorder, and callback identity refusal.
+- Corrected actual private bootstrap and shutdown pass, including
+  the prior two failed tests. The worker withdrawal fixture tests
+  the same interpreter serialized boundary. No live Pal activation.
+- Exception-disabled standalone layout/registry driver passed CTest,
+  including direct wrong-thread and version refusals. Unsuppressed
+  Memcheck: 88 allocations, 88 frees, zero live blocks or errors.
+- Projected contract mypy: 120 files passed. No generated state
+  machine changed.
+- Actual architecture gate: 13 passed, 1 failed. A full SCC comparison
+  using the unchanged test's AST import rules found the same 13-node
+  File subsystem SCC before and after this change, not a new cycle.
+  This does not certify the repository-wide no-cross-module-dependency
+  completion gate.
+
+Actual extension SHA-256
+`b5f4d22bbdd5edd6ce4e27935040c73551a0c31892978092a54e3376a6e82c90`.
+Neither the independent full native prompt/turn owner nor the complete
+plugin lifecycle owner is claimed. No full-resident performance result.
+
+### Detached checkpoint recovery ledger envelope (d2645524)
+
+`RESIDENT_MANIFEST_ENABLED=5` and
+`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=5` complete the ordinary
+native cold recovery ledger boundary. The admitted envelope detaches
+L1 records and the entire remaining memory ledger (including unknown
+fields and historical retired projections) before converting the
+module shell to Python. The small history root, when present, remains
+the history owner's explicit descriptor. The same original native
+reference inspector, protection order, candidate preparation and
+publication transaction are retained. The detached ledger goes
+directly into a new native metadata candidate without Python
+unpack/pack, and its dedicated contract rejects embedded L1 or a
+second history root. The explicit whole-envelope reader remains
+available for portable schema fixtures. No durable format or
+generated lifecycle topology change.
+
+- **183 focused tests passed**: native manifest, metadata owner and
+  codec, cold history, mapped journal, archive checkpoint, runtime
+  state, profile and native prompt registry. The native manifest
+  fixture retains opaque unknown fields in the ledger, not the shell;
+  the owner refuses these and malformed retired projections instead
+  of silently discarding them. Duplicate shell/ledger authority,
+  reserved L1/root fields in the detached ledger and wrong owner
+  composition are explicit refusals without live publication.
+- The private mapped startup fixture recovers nonempty ledger and
+  history for exact and readable older schema, forbidding both the
+  previous Python metadata header encoder and decoder. Its shell
+  inspection allows only the cut descriptor; original reference
+  protection still precedes candidate preparation.
+- Independent wire comparison against pinned legacy 27874658 used
+  matching packed input (12 turns, 96 messages, 1,024 bytes per
+  message) and verified all 116,396 common output bytes; parity true.
+  This small workload is semantic evidence only, not a performance
+  improvement or whole-process memory claim.
+- The two exception-disabled manifest and metadata owner CTests
+  passed. Unsuppressed Memcheck: 7,485/7,485 and 686/686
+  allocations/frees respectively, zero live blocks and memory errors.
+- Projected contract mypy: 120 source files passed; authoritative
+  broader File subsystem typing and architecture debt remains.
+
+Actual extension SHA-256
+`2ad5623f3a5c3be15dc6b347435e039c6af32691418618fd29f813e8b0fc0fa5`.
+No live activation, full resident completion or new TLC claim.
+
+### Complete committed public model presentation (290d2131, model host ABI 127)
+
+`MODEL_CATALOGUE_METADATA_ENABLED=2` joins the complete public metadata
+presentation to the existing committed model policy receipt. The cold
+spec adapter provides display limits, modality lists, stream/tool/vision
+flags, ordered thinking levels, and the opaque already validated open
+capability document. The native candidate checks the typed presentation
+shape and its consistency with declared effort and vision facts. Display
+limits use exact decimal spelling; the opaque capability JSON is kept
+lossless rather than converting large values to native floating point.
+The detached Python presentation adapter decodes the document but does
+not resolve the endpoint, re-evaluate provider strategy, or derive actual
+admission. The existing replay guard and all provider operation behavior
+are unchanged. Legacy explicit low-level declarations cannot provide
+a complete public metadata receipt.
+
+- **391 focused tests passed**: native selection, binding policy,
+  effort batch and endpoint configuration service. The new receipt
+  test forbids resolver and strategy reads, native-direct
+  recomputation and output-limit calculation after publication.
+  A removed or mutated presentation DTO cannot change committed
+  metadata. Invalid candidate facts are refused without publication.
+  A catalogue refresh publishes the changed facts together with its
+  new generation; the old generation refuses. The added refresh
+  assertion passed in a separate focused rerun.
+- Independent legacy 27874658 compares public metadata for selected,
+  explicit, and absent routes. An open catalogue value of 2^1200
+  survives exactly (no numeric narrowing); intentional native
+  projection/explicit effort-relation fields are accounted separately.
+- **320 strict-native and independent SDK shape tests passed**.
+- Exception-disabled standalone catalogue CTest passed, covering
+  typed presentation mismatch and opaque large numeric lexemes.
+  Unsuppressed Memcheck: 0 definite/indirect/possible loss,
+  0 errors, 200 bytes retained by the existing Lease JSON reader.
+- Projected contract mypy: 120 source files passed. No formal topology
+  change.
+
+Actual extension links `libpal_native_model_host.so.127`.
+Host SHA-256
+`6a029166aab92dba3a49ce0d44595014d461f3473f56f08a2ab8304fb00a8d6c`;
+extension SHA-256
+`4986e1cb13107ed1e8cf68efeecfff55ad9fa9ea954997a90e7db4ba63b4d4fc`.
+This closes the read-only public model metadata join, not the whole
+native model invocation/turn owner. No live activation or performance
+claim.
+
+### Complete passive native catalogue inventory (75ca3f97, model host ABI 128)
+
+`MODEL_CATALOGUE_VIEW_ENABLED=2` and
+`MODEL_CATALOGUE_METADATA_ENABLED=3` publish the complete public
+inventory and detailed metadata in one admitted catalogue generation.
+The native descriptor validates the public list-only fields and joins
+them to the already checked model identity and presentation limits.
+The inventory receipt contains only the previously exposed inspection
+fields, not URLs, credential references, authentication or opaque
+capabilities. Python constructs a detached NativeEndpointPresentation
+DTO, which is deliberately not a usable endpoint binding. It no longer
+joins, orders or filters the Python resolver inventory on this read.
+This does not change any provider invocation, route admission or
+replay guard.
+
+- **405 focused tests passed** (selection, native binding/effort,
+  endpoint configuration and usage); **320 strict/independent shape
+  corpus tests passed**. An additional 4 focused final regressions
+  passed with non-default display name, signed priority, vision flag,
+  missing/mutated Python resolver inventory and explicit generation
+  refresh, verifying updated metadata and list together. Independent
+  Python legacy 27874658 matches the public inspection payloads.
+- Exception-disabled standalone catalogue CTest passed with exact
+  signed priority and no credential/URL/capability fields in list.
+  Unsuppressed Memcheck reports 0 memory errors and 0 definite,
+  indirect or possible loss; 200 bytes remain reachable in the
+  existing Lease-backed JSON reader.
+- Projected domain mypy: 120 files passed. Actual import/port gates:
+  13 passed, 1 existing File cycle failed; complete SCC inventory
+  unchanged (9 nodes, 21 internal edges). No formal topology change.
+
+Actual extension depends on `libpal_native_model_host.so.128`.
+Host SHA-256
+`cc84d32f5d7c06607d2e619fd0d4a3797b2dd31499d3ea7dbed5cae0d1ce2df3`;
+extension SHA-256
+`f9b9059e1301de69ccd306605d513da8675c6ed44adfbdaebf198ab15ef795db`.
+This completes the passive metadata/list read boundary, not the
+remaining high-level Model Service generation/compaction owner.
+No live activation, full-resident acceptance or performance claim.
+
+### Packed History recovery codec and independent cold owner graph
+
+Implementation: acd7eae1. Rebuilt the existing ABI 128 checked
+exception-disabled extension and independent turn-table driver in
+build/native-cutover-channel-record (scoped frozen overlay
+build/native-cutover-source-f101cfff).
+
+- CTest 3/3: native_turn_table_test, native_checkpoint_owner_graph_test,
+  native_history_shape_repair_test. The new private fixture uses an
+  authenticated journal, manifest, metadata owner and real History
+  candidate; typed root versus prior text adapter produces the same
+  prepared stamp and published records. Authenticated malformed cut and
+  ledger, packed decode refusal and abort are exercised.
+- Focused pytest 254 passed, no skips (History, Memory metadata, manifest,
+  runtime state, resident checkpoint, independent legacy cold record
+  comparison).
+- Memcheck of --checkpoint-graph: 15,099 allocs / 15,097 frees, zero
+  definite/indirect/possible loss, 200 bytes still reachable (Lease
+  cache), zero invalid-access errors. ldd contains no libpython.
+- No formal topology change. No live activation or full resident
+  acceptance; the Python outer restore coordinator is still present.
+
+### Skill/prompt provenance owner track
+
+Implementation 15dee4c6. Rebuilt the exception-disabled checked IR,
+extension, host, all four shapes, model assemblies and test fixtures
+in build/native-cutover-channel-record (scoped source overlay
+build/native-cutover-source-f101cfff).
+
+- Focused pytest **378 passed**, no skips: canonical IR including 12
+  new round-trip/type cases, real native strict model fixtures, History,
+  previous ABI refusal, independent legacy wire/cold-record differential,
+  L/R projections. Existing forged authored-context guard still refuses.
+- CTest **10/10**, including actual four shape images, SDK and image
+  corpus, shape validation, cold owner graph and history repair.
+- All four shape lifecycle Memchecks zero definite/indirect/possible
+  loss and access errors, 5,582 still reachable bytes per image.
+  Standalone table Memcheck 811,509 allocs / 811,507 frees, zero
+  definite/indirect/possible loss and access errors, 4,424 reachable.
+  No whole-process leak-freedom claim.
+- Actual extension and all rebuilt shape images link IR SONAME 32.
+  Prior ABI 91 shape fixture was retained with IR SONAME 31; the new
+  host rejects the old shape before mount. New compatible assembly
+  and common strategy are provided in this fixture to isolate the
+  shape ABI refusal from missing image paths.
+- Extension SHA256 24f2803550f294bb84f2fdd50e4a72c347d73ce128c50bc181abf2dd8e4fa8b3;
+  host SHA256 7625ebef38637cf70187f09bf85ee691a8e5045b37066f0b67fe37cc172a52b3;
+  IR SHA256 5c7c5f3d8ef051d7f00626dcd47f65165581b8a77843d688f5a08a7c4c00cd8d.
+  No formal topology change; no live activation.
+
+### Complete native packed HistoryRoot detachment
+
+Implementation 7c762f06. Scoped source overlay
+build/native-cutover-source-f101cfff, artifact
+build/native-cutover-channel-record (IR SONAME 32, host SONAME 129,
+manifest feature 6 and History cold-record feature 5).
+
+- Focused pytest **205 passed**, no skips: manifest and legacy coercion,
+  cold record restore, exact owner refusal, native profile flags, archive,
+  memory metadata, identity repository/projection, runtime state and
+  checkpoint, pinned legacy cold-history differential. In particular
+  the native detached recovery test forbids Python root conversion.
+- CTest **6/6**, real journal, native manifest, identity repository,
+  History table/repair and native checkpoint owner graph.
+- Native checkpoint graph Memcheck 15,269 allocs / 15,267 frees,
+  zero definite/indirect/possible loss and errors, 200 reachable bytes.
+- Projected mypy contracts **120 files**, zero errors.
+- Executed the existing independent resident oracle's run_checkout
+  harness against the pinned legacy checkout and scoped native build
+  source, using separate private roots, fresh host startup, two user
+  turns and a think command, shutdown/restart, a third turn, local
+  SSE fixture and exact conversation marker checks. Both return
+  (3, gpt-6.2-sol, {effort: low}). This is a direct harness run with
+  a projected build overlay, not a claim of the clean-source pytest
+  fixture's provenance gate or of the remaining full resident cutover.
+  Log: checkpoint-root-owner-private-restart.log.
+- Extension SHA256 2013d908f1702c8d1e6c23f256d698f8fa85a2a405765d2c7325e4d67d8f9334.
+  No new state topology, no production activation.
+
+### Typed cold history reference receipt
+
+Implementation 04a28453, scoped source overlay
+build/native-cutover-source-f101cfff and extension in
+build/native-cutover-channel-record, Manifest feature 7.
+
+- Focused pytest 116 passed, no skips: native manifest, cold restore,
+  memory ledger, resident checkpoint, profile, complete history.
+  New actual native receipt test forbids legacy dictionary conversion
+  on canonical refs and checks original reference inventory parity,
+  dedup order and exclusion of unrelated structured fields.
+- Standalone cold record and independent legacy differential 39 passed,
+  no skips. Typed inspector legacy export preserves original values.
+- CTest 3/3: native table, cold checkpoint graph, real shape repair.
+- Native checkpoint graph Memcheck 15,221 allocs / 15,219 frees,
+  zero definite/indirect/possible loss and access errors, 200 reachable.
+- Scoped mypy contracts 120 files, zero errors. Existing private
+  socket restart harness passed native startup/two user turns/think/
+  shutdown/restart/third turn using only synthetic local fixture.
+- Extension SHA256 61c9b7e99c74ef703ae40433a8255de53c6060e8d9ae72d99facafe2a517330b.
+  No topology change, production activation, or full-resident claim.
+
+### Native published continuity identity
+
+Implementation a66dcaf3. Checked exception-disabled native extension
+in build/native-cutover-channel-record, scoped source overlay
+build/native-cutover-source-f101cfff, history cold record feature 6.
+
+- Focused pytest 329 passed, no skips: native TurnTable, cold import,
+  native compact install, frozen span, HistoryRoot authority, archive,
+  native profile, continuity L/R and runtime snapshot manifest. New
+  test changes the summary through direct native publication and confirms
+  the Python view reflects it; unchanged identity must not read a record.
+- Independent standalone CTest 3/3: table including summary index
+  prepare/publish/abort/replace/reset/cold, checkpoint owner graph,
+  actual shape repair.
+- Standalone table Memcheck 813,351 allocs / 813,349 frees, zero
+  definite/indirect/possible loss and access errors, 4,424 reachable
+  (same two cache allocations as the prior standalone table run).
+- Scoped mypy 120 files zero errors; native private socket host start,
+  conversation, think update, shutdown/restart and follow-up pass the
+  previous independent harness's concrete expected observations.
+- Extension SHA256 24abbb2f81be4220161d8fb4e6326ce5689085a3b404d19779becfd0084b613e.
+  Existing generated record publication topology unchanged; no live activation.
+
+### Native summary presentation
+
+Implementation c54e4403, checked source overlay
+build/native-cutover-source-f101cfff and build
+build/native-cutover-channel-record. History cold-record feature 7.
+
+- Focused pytest 359 passed, no skips. Covers native table/compact/
+  freeze and history owner, manifest/cold restore/legacy summary,
+  ordinary native L/R postcompact projection and portable behavior.
+  New tests forbid the general Python message decoder on native cold
+  summary restore and full turn reads on exact native summary view,
+  verify Unicode/old markup and legacy metadata spelling, and compare
+  good/bad native window summary outcomes to the portable profile.
+- Standalone CTest 3/3: native table (read identity/current/retired
+  token), actual cold graph and shape repair.
+- Standalone table Memcheck 813,272 allocs / 813,270 frees, no
+  definite/indirect/possible loss or invalid access errors, 4,424
+  reachable bytes in the existing two cache allocations.
+- Projected mypy 120 files, zero errors. Extension SHA256
+  44d3111e2fd02ac6209ef941af68d4fca9b9705246e89e0f02ee55cc63aef5b5.
+  No new state topology, no production activation or full-resident claim.
+
+### Native L1 section and instruction ledger
+
+Implementation 5938bb0e. Scoped checked source overlay
+build/native-cutover-source-f101cfff and build
+build/native-cutover-channel-record, prompt surface contract 2.
+
+- Focused pytest **222 passed**, no skips: native prompt layout and
+  fragment registry, native TurnTable, frozen preamble, runtime prompt
+  facts and prefix stability. Cold and warm native inventories match
+  complete-layout views; the test forbids a second native grouping/
+  surface operation and checks warm instruction bodies are absent.
+  Older surface contracts 0 and 1 refuse at construction.
+- Standalone native_prompt_layout_test 1/1, including invalid cold and
+  warm body inventories and section/opaque state placement.
+- Standalone layout driver Memcheck: 129 allocations, 129 frees; zero
+  bytes in use at exit, zero errors. Scoped mypy 120 source files,
+  zero errors.
+- Existing private socket host synthetic provider: ordinary conversation,
+  think change, clean shutdown/restart and follow-up return the recorded
+  observation (3, gpt-6.2-sol, effort=low). Not production dogfood.
+- Extension SHA256
+  c64e6f803183b62ba5efcbe943b84390f8108b4490fa5f317b039c9e827eaaa9.
+  No new state topology, no disk or model DSO ABI change, no activation.
+
+### Independent detached native Memory/History preparation
+
+Implementation fcb9667e. Checked source overlay
+build/native-cutover-source-f101cfff. Existing rich checked build
+build/native-cutover-channel-record:
+
+- CTest 7/7: bootstrap config, authenticated checkpoint, new complete
+  Memory/History preparation command, runtime config, native TurnTable,
+  checkpoint owner graph and actual history shape repair. The new graph
+  calls the real composition on authenticated journal receipts and
+  compares exact records and cut to the existing recovered table.
+  Invalid cut or ledger, legacy reference, unregistered replay shape
+  and missing-root promotion are explicit cases; canonical reference
+  evidence is retained but no referenced file is opened.
+- Existing minimal bootstrap Release profile build/native-cutover-bootstrap
+  (without full owner/IR): 3/3 configuration and journal CTests.
+- Fresh independent Release build/native-cutover-bootstrap-recovery
+  (APP=OFF, LIVE=OFF, HTTP=OFF, BOOTSTRAP=ON, RESIDENT_OWNER=ON,
+  IR=ON, MODEL_NOEXCEPT=ON, Lease checks enabled). Built pal-native with
+  no Python runtime in the graph, then passed the same real CLI
+  encrypted base/delta and descriptor refusal fixtures using invalid
+  Python paths. No undefined CPython symbols or libpython dependency.
+  Binary SHA256:
+  99cf10638404a1cba8e24dcc2e6deba21fe1cc5f4b355e58aef7858d857dd9a0.
+- Memcheck of rich checked actual CLI: 7,338 allocs / 7,336 frees.
+  Of independent native graph test: 29,030 allocs / 29,028 frees.
+  Both report zero definite/indirect/possible loss and zero errors;
+  200 bytes still reachable in the existing two Lease cache allocations.
+- Cold preparation only. No Python API/extension version change, no new
+  formal state relation, no full runtime restore claim or live activation.
+
+### Independent actual native ModelHostPort consumer
+
+Implementation 1fae21fc, source overlay
+build/native-cutover-source-f101cfff, rich checked build
+build/native-cutover-channel-record (same IR SONAME 32, host SONAME 129).
+
+- Focused pytest 52 passed, no skips, for actual model host and native
+  API-key access fixtures. Updated the stale request-metadata refusal
+  expectation to verify the actual identical provider body while keeping
+  the expected-wire and binding refusal cases. New independently authored
+  native ActiveInput fixture refused stale catalogue and missing measured
+  active pin, sent exactly one ordinary text request, and joined the
+  complete terminal receipt. Exact completion wire user text and
+  max_tokens=64 verified.
+- CTest 4/4: model settings store, usage ledger, catalogue view and actual
+  shared host delay lifecycle.
+- Independent Release build/native-cutover-bootstrap-recovery with
+  APP=OFF, LIVE=OFF, HTTP=ON, checked IR/model NOEXCEPT and Lease
+  enabled. The shared host and actual port driver, default/common
+  strategy and three required shape images built. Independent driver
+  CTest 1/1; selected provider/replacement/retry fixtures 5/5, synthetic
+  API-key standalone fixture 1/1. Both exact typed tests rerun on the final
+  fixture. Invalid Python paths in the independent typed driver process;
+  no libpython/undefined CPython symbols in driver or shared host.
+- Actual typed independent driver Memcheck: 6,910 allocations, 6,906
+  frees. Zero definite/indirect/possible loss and memory-access errors,
+  528 bytes still reachable (four Lease caches).
+- Independent driver SHA256
+  907d770a63289d70bede5cc030a14fd38f3a3b94e26dc75a396044a8c1715b29;
+  actual shared host SHA256
+  7625ebef38637cf70187f09bf85ee691a8e5045b37066f0b67fe37cc172a52b3.
+- Existing private socket host synthetic provider conversation,
+  think change, shutdown/restart and follow-up retain the observed
+  tuple (3, gpt-6.2-sol, effort=low). No new state topology, ABI change,
+  real provider operation or production activation. Whole resident
+  compatibility and independent graph are still incomplete.
+
+### Native nonblocking model operation receipts
+
+Implementation 0c0942e9, scoped checked source overlay
+build/native-cutover-source-f101cfff, rich build
+build/native-cutover-channel-record and independent build
+build/native-cutover-bootstrap-recovery, IR SONAME 32 / model host
+SONAME 129 (additive native port symbols).
+
+- Focused pytest **54 passed**, no skips: actual model host, typed
+  synchronous and two asynchronous model-only synthetic provider
+  paths (ordinary JSON and SSE), existing poll/transport/generation
+  lifecycles and native API-key fixtures. The new native consumer
+  awaits libuv readiness and takes exact operation tickets; checks
+  capacity, wrong owner, cross-host/stale tickets, stale catalogue,
+  absent measured active pin, cancellation/physical join, unread
+  shutdown receipt, exact text/delta and one actual provider request.
+- Rich CTest 5/5, independent CTest 2/2 (including deliberately
+  abandoned exact operation receipt after producer join); independent
+  selected typed/replacement/retry 7/7 and synthetic API-key fixture
+  1/1. Independent APP/LIVE disabled and HTTP enabled.
+- Pinned Jacquard generated ModelObservationSlot relation conformance
+  and actual TLC 4/4: ModelObservationSlot, ModelObservationSafety,
+  ObservationReclaimSafety and NativeOperationReceiptSafety.
+  Removing the consumed=joined guard produces the expected bounded
+  NoOverlappingOperation counterexample. These are declared topology
+  and receipt safety properties, not verification of arbitrary C++
+  payload guards.
+- Independent async SSE driver Memcheck: 7,222 allocations, 7,218
+  frees, zero definite/indirect/possible loss or access errors; 768
+  bytes still reachable in four Lease caches. Binary SHA256:
+  driver c3c6a8b98b801aa54cfe729d3b36c1d6f140ab4b51af371429f9bf73ecf374bf;
+  shared host d5c071b7d9e89191a7127866269c777931e2b637fb5c4ccde420bf39fab136fe;
+  rich extension 6b01bd9f5bda3b0ef29f76bc4dd7852c8fb649a0abedd5f0f36c2eb075877ad5.
+- Existing private socket host synthetic conversation, think change,
+  shutdown/restart and follow-up retained observation (3, gpt-6.2-sol,
+  effort=low). No live activation or complete runtime composition.
+
+### 2026-12-07 — Native Memory checkpoint owner (1fcd80df)
+
+- Rich targeted pytest: 354 passed, no skips; HistoryCut/facade,
+  native profile, metadata, cold history, frozen span, history authority,
+  manifest, turn table and resident checkpoint. Rich CTest 6/6,
+  independent APP/LIVE-off CTest 1/1. Scoped overlay mypy 120 sources.
+- The independent driver uses actual encrypted FF storage receipts;
+  verifies base, delta, unchanged checkpoint, stale writer, authenticated
+  restart, direct cut diagnostic, exact ticket and table identity,
+  explicit reference refusal and failure invalidation.
+- Generated journal phase and slot relations conformed; actual pinned
+  TLC seven models and fourteen expected mutants, including new
+  NativeMemoryCheckpointSafety and missing graph/clean receipt guards.
+  These are bounded companion invariants, not arbitrary C++ proof.
+- Independent driver Memcheck: 26,017 allocations, 26,015 frees;
+  zero definite/indirect/possible loss or access errors, 328 bytes
+  still reachable in two Lease caches, unsuppressed.
+  Driver SHA256 ed619c27f7f17d4ca1dd729fb65a26c2d7d9b0e3aeefbdc38a625a566882d3d8;
+  rich extension a17c57baf33fc48023812825e336b7c1743bed36ac1a16ee27992158bfca62af.
+- Private socket/restart fixture retained observation
+  (3, gpt-6.2-sol, effort=low). Scope is Memory-only and no-reference
+  persistence plus existing compatibility facade; full resident graph
+  checkpoint and production activation remain open.
+
+### 2026-12-07 — Native retained prompt / model / memory (30f8a917)
+
+- Rich targeted pytest 353 passed, no skips: History, frozen span,
+  prompt fragment/layout, cold history, profile, visibility, authority,
+  boundary/admission, Memory metadata and resident checkpoint.
+  Rich CTest 5/5; independent CTest 2/2. Independent selected model host
+  and actual new composition JSON/SSE tests 5 passed.
+- Actual independent ModelHostPort, History owner and FF checkpoint
+  libraries, APP/LIVE disabled, exception-disabled compilation and no
+  CPython link. Private explicit text conversation verifies exact
+  settled pin reuse across R replacement, wrong table/selection and
+  mismatched active pin refusals, preservation of model refusal,
+  authenticated restart and unchanged prior provider wire prefix.
+  Exactly two provider requests; no tools and no automatic resubmission.
+- TurnPublication generated relation conformance, actual pinned TLC
+  five existing bounded models and fifteen expected mutants; new
+  projection freshness guards are directly exercised by the C++
+  consumer, not claimed as arbitrary C++ verification by TLC.
+- Independent stream restart Memcheck: 22,261 allocs, 22,257 frees, 2,119,681 bytes allocated.
+  Zero definite/indirect/possible loss or access errors;
+  528 bytes still reachable in four caches (unsuppressed).
+  Driver SHA256 312fc8190368d43149d95751e55b5eef22b883db4587a2426ffc07e4048289dd;
+  rich extension 4a777e3e77c25d82685a51180730bb65770039a80a616a750139f3025f0aed06.
+  This is not whole-resident acceptance or production activation.
+
+### 2026-12-07 — Native fixed prompt epoch (3118f38c)
+
+- Rich targeted pytest 303 passed, no skips: native table, layout,
+  fragment registry, frozen preamble, prompt lifecycle/infrastructure,
+  repository guidance, cold history/span, independent JSON/SSE restart.
+  Rich CTest 5/5; independent CTest 2/2 and selected five model/consumer
+  tests passed. Independent legacy renderer subprocess for both JSON/SSE
+  verified exact system/developer instruction markup before shape merge,
+  using pinned checkout 27874658.
+- New native epoch library participates in the actual independent
+  model/history/checkpoint composition. No hand-authored prompt metadata
+  or CPython business owner. Cold abort does not pin; warm system/persona
+  body omission, stable pin reuse with changed dynamic guidance,
+  explicit runtime reminder placement, ordinary promotion preserving
+  epoch, and changed compact-generation observation refusing stale
+  preparation. Invalid author/UTF-8 inputs typed refused. The cut
+  generation exercise is a detached authority test, not physical compact.
+- Generated HistoryCutTxn and TurnPublication relation conformance
+  checked. Three actual TLC models and five expected mutants;
+  PromptEpochSafety cross-owner companion rejects missing epoch guard,
+  missing active revision guard and warm thaw. Bounded invariants,
+  not a proof of arbitrary C++ guards or physical history.
+- Independent stream restart Memcheck: 27,898 allocs, 27,894 frees, 2,567,967 bytes allocated.
+  Zero definite/indirect/possible lost bytes or access errors;
+  528 bytes still reachable in four caches, unsuppressed.
+  Driver SHA256 7786d1e28e8bdba15687d14985719a3448399b1700bf4678777d99af749f7c42;
+  rich extension 0ab304122cb909c469225715e99229e45ed24a148a5d72ee4406cd1c20b0685c.
+  No whole-resident activation or acceptance claim.
+
+### 2026-12-07 — Native ordinary-dialogue owner (e5e0cb3e)
+
+- Rich focused pytest 317 passed, no skips: native History/table,
+  cold restore, Memory metadata, prompt layout/epoch, resident
+  checkpoint and new actual independent dialogue and prompt composition.
+  Rich CTest 7/7. Independent APP/LIVE-off dialogue tests 4/4, active
+  restore CTest 1/1. The private fixture drives only libuv readiness and
+  explicit human text; actual model/History/Prompt/checkpoint lifecycle
+  resides in the new native library, with no CPython link.
+- Ordinary JSON/SSE: exactly two provider requests, one clarification
+  superseding an unsubmitted preparation, native prefix promotion,
+  authenticated restart and byte-equivalent prior prompt/history
+  prefix. Stale exact ticket, foreign owner, busy closure and stop
+  during persistence refused.
+- Failure sequence: stale catalogue and stop before submit send no
+  provider request; actual 429, unsolicited response and stop after
+  admission each physically join, close/persist history and do not
+  automatically resend. Subsequent explicit user input and restart
+  work. Duplicate input and stale epoch are refused. The actual
+  concurrent-writer checkpoint conflict reports not_applied/stale,
+  preserves the other head, fences further dialogue, and retains
+  distinct accepted response and failed persistence evidence. Unfinished
+  restored active record refused without changing its durable head.
+- Pinned Jacquard generated DialoguePhase relation check and actual
+  DialoguePhase/DialogueSafety TLC 2/2; bounded safety 1179 distinct
+  states, five expected mutant counterexamples: wrong ticket, stale
+  preparation, open after stop, accept without join and save without
+  closure. The declared bounded properties are not proof of arbitrary
+  C++ or full Resident behavior.
+- Independent unsuppressed Memcheck: stream/restart 24,275 allocations,
+  24,271 frees, 528 bytes still reachable; failure/restart 53,194
+  allocations, 53,190 frees, 656 bytes still reachable. Both zero
+  definite/indirect/possible loss and access errors.
+  Driver SHA256 e850804443b3316abca7a9e8a399d8185f7e0330fae2c2286b3a84bc25eead5c;
+  rich extension 0ab304122cb909c469225715e99229e45ed24a148a5d72ee4406cd1c20b0685c.
+  No production activation, external tool authority change or whole
+  Resident acceptance.
+
+### 2026-12-07 — Native dialogue controls and replay binding (956bb4fe)
+
+- Actual independent APP/LIVE-off dialogue integration: 5 pytest;
+  typed retained model host generation: 3 pytest, 33 deselected;
+  CTest 3/3. Rich focused model, history, catalogue, projection and
+  dialogue tests: 322 pytest (43 driver plus 279 edge regressions),
+  no skips; CTest 6/6. Rich extension links actual host SONAME 130.
+- Private human control fixture: separate settings observation,
+  read-only cold/warm advice, exact confirmation, compatible same-model
+  switch, incompatible cross-shape compact recommendation, stale permit,
+  wrong selected route and conflicting mount replay options. No request
+  on advice or rejected preparation. Actual three provider requests
+  with high/low/low effort, prior fixed prefix retained; actual failed
+  external SQLite CAS fences generation until settings recapture;
+  encrypted restart preserves selected endpoint and low effort.
+- Generated DialoguePhase relation conformance; pinned TLC 3/3,
+  DialogueSafety 1341 and DialogueControlSafety 2406 distinct states.
+  Nine expected mutant counterexamples, including wrong confirmation,
+  incompatible confirmation, stale turn advice, and advice writing
+  the setting. Formal properties are bounded; runtime guards and
+  provider effects remain independently tested.
+- Actual controls/restart Memcheck: 47,712 allocations, 47,708 frees,
+  6,005,273 bytes allocated; zero definite/indirect/possible lost bytes,
+  zero access errors, 656 bytes still reachable in four caches,
+  unsuppressed. Independent driver SHA256
+  24d119b4535ccc47234e9ca40786c27adbecccfe7cc52e926e8a0b468168f8fd;
+  rich extension SHA256
+  90fd9bef81dacf2286487cdcafcf84a721d42157ba82b74c9785ec2325601021.
+  No whole-resident or production activation claim.
+
+### 2026-12-07 — Bound cold endpoint source (66a520ca)
+
+- Actual independent dialogue tests 5/5, selected prompt/model host
+  5 pytest (33 deselected), CTest 4/4. Rich focused 43 driver and
+  46 edge/strict/catalogue/settings/history-admission pytest passed
+  (89 total, no skips), CTest 5/5. The edge extension links host
+  SONAME 131; shape and IR ABIs unchanged.
+- Candidate-level tests verify mandatory bound source, exact model
+  identity, object options and replay agreement, owner/digest
+  refusal, pre-commit invisibility, generation replacement and
+  removal. Actual private dialogue control sequence mounts from the
+  native catalogue without accepting a per-turn source; an invalid
+  cold configuration leaves the current generation intact and creates
+  no user history record. A valid replacement advances the generation,
+  sends the new fixture header on the second request, and preserves
+  correct history and selected effort on authenticated restart.
+  The synthetic provider observes exactly three requests and source
+  headers first/second/second; no tool surface.
+- Reuses existing generated DialoguePhase and catalogue publication
+  topology; the previous 3-model TLC and 9-mutant verification is
+  unchanged. Structural and effect guards are tested separately.
+- Unsuppressed controls/restart Memcheck 42,514 allocations, 42,510
+  frees, 5,691,761 bytes allocated; zero definite/indirect/possible
+  lost bytes and zero access errors; 656 bytes still reachable.
+  Driver SHA256
+  b4c19859fd680b8f8cc970932b1406667fb65d12c83d3764d6642f5c1159f49e;
+  rich extension SHA256
+  8a542ea726017a47be85bb77466f86919c5bb5244ff622d0cce3d80a2b5835d3.
+  No complete production startup or activation claim.
+
+### 2026-12-07 — Bound selection access (a39dc7e8)
+
+- Actual independent APP/LIVE-off dialogue and prompt composition:
+  7 pytest, CTest 5/5. Rich build 43 driver plus 61 edge/strict model,
+  catalogue, settings, selection and history admission pytest, no skips;
+  CTest 6/6. The rich extension links host SONAME 132.
+- Cold candidate guard covers absent access, wrong assembly and URL,
+  exact owner/digest, generation replacement and removal. Actual host
+  test refuses an explicit mismatched access source and foreign bound
+  selection before access/settings settlement; exact descriptor reaches
+  the actual unconfigured settings guard. Existing private B/C switch
+  and A compact recommendation, CAS conflict, hot configuration update
+  and authenticated restart remain passing. The producer supplies no
+  model hint or switch access descriptor; provider request fixture
+  observes the same three model/effort/header sequences.
+- Reuses the existing generated DialoguePhase and selection/publication
+  relation; no new state transition. Previous three TLC models and nine
+  mutants remain the bounded relation evidence.
+- Unsuppressed controls/restart Memcheck: 42,723 allocations, 42,719
+  frees, 5,718,007 bytes allocated; zero definite/indirect/possible
+  lost bytes, zero access errors, 656 bytes still reachable.
+  Independent driver SHA256
+  875b2f4788ae4f62db37ddd9d90d37b401d61b6c143a1edf2a57f8308a4836d0;
+  rich extension SHA256
+  1c41adbeeafabd848c7f8727c2a5aeee65118049b5b8c00be05248c3f23f1f53.
+  No production activation or whole-resident acceptance claim.
+
+### 2026-12-07 — Native persisted endpoint declaration inventory (86594d24)
+
+- Independent APP/LIVE-off actual ModelHost/IR/Dialogue tests 93 pytest
+  and CTest 5/5. Rebuilt actual exception-disabled shape validation
+  driver: 220 offline SDK-recorded scalar/batch/automatic/parser tests.
+  Rich 129 driver/IR plus 61 strict/settings/catalogue/selection/history
+  pytest (190 total), no skips; CTest 5/5. Rich extension links host
+  SONAME 133, IR SONAME 32, unchanged image value layout.
+- Separate pinned legacy repository creates the private real schema and
+  endpoint rows for all four shapes; native Model owner reads them
+  through its actual SQLite connection. Native public fields and raw
+  capability meaning agree with legacy. The post-legacy image and
+  discovery split is compared against the current Python specification.
+  Exact wide opaque lexical values beyond double range retained, while
+  invalid active numeric policy refuses. Malformed opaque syntax,
+  escaped duplicate top-level keys, invalid surrogate, trailing input,
+  invalid image/alias and levels/capacity refuse the whole inventory.
+  Disabled invalid rows remain excluded from enabled-only reads.
+- Unsuppressed Memcheck: valid inventory 2,687 allocations, 2,683
+  frees, 523,175 bytes allocated; invalid inventory 2,034 allocations,
+  2,030 frees, 477,140 bytes allocated. Both zero definite/indirect/
+  possible loss and access errors; 528 bytes still reachable.
+  Native Model driver SHA256
+  c7ba3ed82558ae633db12e503fd2c54e5919e7bd1f5b99ce75e8c5cc0c07f8eb;
+  IR SHA256 2a9cadafdc8ba61da5fda440b9d65b68d502cd8a9176ea598e0254de9c290a9c;
+  rich extension SHA256
+  3fd468bcdf66a5ba05b5622259fa582a9d7aa9c552f843019d7b855e54c0bfef.
+- No new state machine or transition topology. Structural configuration
+  read only; full assembly policy compilation, catalogue publication
+  from persisted declarations, and production startup not yet claimed.
+
+### 2026-12-07 — Selected native endpoint policy inventory (c23563e9)
+
+- Independent actual APP/LIVE-off Model/Dialogue 9 pytest, 6 CTest
+  (including rebuilt registry no-exceptions driver). Rich focused
+  actual model/endpoint declaration, binding policy/cache, selection,
+  settings, strict/history and dialogue tests: 417 passed, no skips;
+  CTest 5/5. Rich extension links host SONAME 134.
+- Separate pinned legacy repository creates real schema and four
+  shape rows. Actual native selected SO route window, input maximum
+  and standard allowance and durable replay origins agree with
+  legacy; explicit image replay contract matches the later current
+  Python contract. Exact raw stamp changes for discovery/display
+  edits while semantic binding stamp stays constant. Registered
+  assembly revision changes only affected policy stamps.
+- Missing/duplicate registration and persisted selection mismatch
+  refuse. Wrong image kind and wrong declared assembly identity
+  refuse before description; actual SO refusal preserves its safe
+  diagnostic. Disallowed effort vocabulary and output beyond actual
+  physical capacity refuse the entire candidate. No settings writes
+  or provider I/O. No new state transition.
+- Unsuppressed Memcheck complete selected inventory 9,478 allocations,
+  9,474 frees, 927,032 bytes allocated; refused inventory 8,362
+  allocations, 8,358 frees, 850,200 bytes allocated. Both zero
+  definite/indirect/possible loss and access errors, 528 bytes still
+  reachable in four caches. Native driver SHA256
+  354ba14ed36987bd3d92999d789d8808fde6be191ca4f3eac6e3c768b0096b16;
+  rich extension SHA256
+  b62b13323e291f4e022355e8ab81a890803ede5526eab54e599573328f5194d9.
+  This is the actual cold compiler inventory; complete bound
+  catalogue publication and independent production startup are
+  separate remaining gates.
+
+### 2026-12-07 — Persisted bound native catalogue (2d0565ec)
+
+- Independent real APP/LIVE-off Model/Dialogue 11 pytest, 6 CTest
+  (rebuilt registry no-exceptions test), 220 rebuilt offline SDK/DFA
+  cases. Rich 47 driver plus 372 binding policy/cache, strict model,
+  settings, selection and catalogue/history regressions (419 total),
+  no skips, CTest 6/6. The initial rich mixed-artifact run started
+  before the extension finished linking and correctly refused old
+  ABI 92/93 image mismatch; the complete coherent rebuilt run passes.
+  Actual extension links host SONAME 135; model images 93, IR 32.
+- Actual stored catalogue publication: three SO descriptors checked,
+  selected model's real cold strategy compiles access-reference options,
+  cache policy, history/instruction facts and replay family. Native
+  catalogue matches independent legacy accepted identities for same
+  model, cross-model reviewed GPT family, credential isolation and
+  historical alias, including active endpoint precedence. Invalid
+  candidate preserves previous generation, stale update refuses,
+  replacement invalidates old exact binding. Public wide-capability
+  JSON remains exact.
+- Actual private persisted Dialogue: C++ reads the same DB schema,
+  sets existing synthetic secret-store access, commits bound sources,
+  obtains current native binding, sends two ordinary local mock
+  requests and observes exact synthetic Authorization and high/low
+  effort. User confirmation of compatible endpoint switch after first
+  generation persists, authenticated restart uses the selected endpoint
+  and previous history prefix. No Python runtime business owner,
+  model-generated tool call, automatic resend or external provider.
+- Generated DialoguePhase conformance and actual TLC 3 safe bounded
+  models/9 expected mutants rerun. No new state topology. Runtime
+  payload/descriptor validation and publication tested independently.
+- Unsuppressed Memcheck actual persisted dialogue/selection/restart:
+  29,394 allocations, 29,386 frees, 3,244,486 bytes allocated; zero
+  definite/indirect/possible loss/access errors, 2,548 bytes still
+  reachable. Actual cold accepted/refused descriptor inventory:
+  10,536/9,191 allocations, 10,532/9,187 frees, zero loss/access errors,
+  528 bytes still reachable in each.
+  Driver SHA256 86cfade80bea4547b8eaaafe2c9b6bc86c7edbd8e1f5f0f2593632b10224ccf3;
+  model host driver
+  f89058876fbb0e2461389d566b3b24f1e748b0a567055a116cd83cedfce9502f;
+  rich extension
+  000f207034f94390adae5670167e485c585c6b34828a3befedd25e216b002273.
+  No production whole-resident activation or performance claim.
+
+### 2026-12-07 — Actual independent dialogue executable (e302f9df)
+
+- Independent APP=OFF, LIVE=OFF, BOOTSTRAP=ON, MODEL_NOEXCEPT=ON.
+  `pal-native` links actual host SONAME 135 and IR 32; `ldd` shows no
+  CPython or missing libraries. Isolated subprocess uses an invalid
+  PYTHONHOME/PYTHONPATH and only the localhost synthetic provider with
+  a synthetic credential; no actual provider or live runtime touched.
+- 7 focused dialogue pytest, 6 CTest (configuration/checkpoint/restore,
+  registry noexcept, prompt epoch, active restore), diagnostic-only
+  minimal CLI 2 CTest. The initial CTest attempt lacked the independently
+  configured checkpoint fixture executable; built that target and all
+  six passed on the final binary. Prior generated Jacquard and actual TLC
+  3 model/9 mutant verification unchanged (no transition edits).
+- Actual CLI tests show fixed cold/warm advice, no generation on unknown
+  commands or stale confirmation, explicit high effort, compatible
+  switch confirmation, authenticated restart with low effort, exact
+  earlier wire message prefix, and terminal HTTP 429 without resend.
+  Malformed deployment/configuration and oversized stdin refused.
+- Unsuppressed Memcheck on six separate CLI invocations: zero definite,
+  indirect or possible loss, zero access errors. Successful first
+  dialogue process 15,369 allocs/15,361 frees, 1,603,148 bytes allocated,
+  2,548 bytes reachable; restart 18,161/18,153, 1,694,708 bytes allocated,
+  2,548 reachable. Malformed startup 200 bytes reachable each; oversized
+  stdin 528; terminal provider refusal 2,548. No suppressions.
+  Final executable SHA256
+  ca76892a96a1d8994a966bda04248f9e032937adde005c061d503cb04ee87bf6.
+- No new state machine. Full production resident, compact, channel and
+  extension acceptance, cross-version full workload performance and
+  activation remain distinct gates.
+
+### 2026-12-07 — Native compact source capture (38b16af3)
+
+- Independent actual DialogueOwner uses native committed cut/epoch,
+  existing preamble seal and exact frozen L ranges. Current successor
+  reuses that seal and R, no facade JSON preamble or legacy digest.
+  Source validation checks record-header facts as well as existing
+  frozen-message proof. Native persisted dialogue and restart fixture:
+  empty refusal, direct sealed-part identity, exact L/R separation,
+  repeated capture, metadata-only change detected while the old
+  frozen-message proof still matches, changed cut rejected.
+- Seven focused dialogue pytest; seven CTest (relevant standalone table
+  and checkpoint graph, prompt epoch, active restore and bootstrap).
+  No new generated transitions or ABI layout. Actual compact execution
+  and archive/install still uncomposed.
+- Memcheck actual persisted dialogue with the new compact captures:
+  31,077 allocations, 31,069 frees, 3,359,157 bytes allocated; zero
+  definite/indirect/possible loss, zero errors, 2,548 bytes still
+  reachable. Driver SHA256
+  aba5b006beb098ccdd98340df5e810d55236954bd74ee1806a66882c9edb4511.
+
+### 2026-12-07 — Native compact archive staging (3a8c62d8)
+
+- Actual independent MemoryCheckpoint on the existing FF archive lane;
+  authenticated restored graph, current READY run and exact cut/source
+  proof required. Archive reference and encrypted prepared batch authored
+  by the existing redaction/calendar/outbox owners. Physical transport
+  and durable outcome remain distinct; only committed successful outcome
+  yields detached stage evidence. No new transition topology.
+- Actual private persisted dialogue fixture rejects absent/running/wrong
+  candidate, stale cut/pin and invalid timezone. Real filesystem
+  obstruction fails with not-applied extent; explicit subsequent stage
+  succeeds. Wrong/duplicate tickets and overlapping restore/save/
+  stage/close refuse. Actual authenticated outbox contains the exact four
+  visible user/reply rows, source stamp and operation; checkpoint sequence
+  and history remain unchanged, calendar publication absent.
+- 7 focused dialogue pytest, 8 CTest (Memory owner, bootstrap/config/
+  checkpoint/restore, table/checkpoint graph, prompt epoch and active
+  restore). Unsuppressed Memcheck actual persisted dialogue plus archive
+  stage/refusal: 39,275 allocs, 39,259 frees, 5,953,311 bytes allocated,
+  zero definite/indirect/possible loss/access errors, 3,660 reachable.
+  Driver SHA256
+  939324894aeccc14f5f183d4ec723030943e5ae0b4737de566319b1f314c8ca0.
+  Staging is not installation or reconciliation, and no live activation.
+
+### 2026-12-07 — Native text compact install and continuity (bd5b0768)
+
+- Actual MemoryCheckpoint staged archive receipt retained by the owner;
+  exact source, ready run, candidate digest and no-reference closed
+  graph verified. Typed seed and unchanged R use the same Table
+  compact publication implementation, generated cut/run commit and
+  prepared metadata owner. In-memory and durable result distinct.
+- Native ordinary Model/Prompt composition now includes the existing
+  cached continuity seal (also switch advice). Actual post-compact
+  restart initially omitted the summary, exposing the old Python
+  contribution dependency. Rebuilt native integration sends summary
+  exactly once, no old full text, and preserves selected endpoint/effort.
+  The completion wire coalesces adjacent user messages; semantic L/R
+  remain separate. Direct typed partial-cut table fixture retains R token.
+- Private persisted dialogue supplies a validated text document directly,
+  not a model compact generation: missing archive, malformed/changed
+  candidate refusals; real durable install sequence 3; restored summary
+  metadata and archive identity, compatible switch advice, third ordinary
+  request and durable sequence 4. 9 pytest (7 dialogue + 2 Prompt/Model)
+  and 9 CTest. No model image ABI or host SONAME changes.
+- Actual TLC native compact run suite 4 safe models and 7 expected
+  mutants. CompactInstallDurability composes generated run, table, cut
+  and archive/journal slot relations, tests archive-before-install,
+  exact-source, atomic memory publication, durable-after-install and
+  storage exclusion. Mutants demonstrate missing stage/source/durable
+  guards cause counterexamples. It does not prove runtime payload or
+  physical I/O; actual private integration checks those separately.
+- Unsuppressed Memcheck actual persisted compact/install/restart/resume:
+  57,432 allocs, 57,416 frees, 7,626,918 bytes allocated; zero definite/
+  indirect/possible loss or access errors, 3,788 reachable. Driver SHA256
+  dcdad1477b6fb3ebbce76f8f97cc7256028262472d9882b61eb63979adc01240.
+  Compact model dispatch, opaque window install, checkpoint failure
+  orchestration and archive reconciliation remain separate gates.
+
+### 2026-12-07 — Native checkpoint-bound archive reconciliation (c5accfa3)
+
+- Joined native table/cut observation and authenticated journal head/
+  shared directory fence through actual archive effects. Typed archive
+  membership reuses per-record identities, not packed snapshot or
+  compatibility JSON. Restored current-format baseline, stale head and
+  busy lock refusal; no active compact run or legacy synthesized cut.
+- Native current-only archive stage refuses unfinished/ambiguous old
+  layouts, initializes strictly fresh marker atomically with no-replace
+  publication/fsync, validates actual calendar-version staged record.
+  Old facade archive operation remains distinct. Initial integrated test
+  exposed missing marker -> old-format stage -> legacy reconciliation
+  refusal; corrected current-only path, not a fallback.
+- Actual private compact install checkpoint 3, real exclusive core lock
+  obstruction, other writer advances checkpoint 4, stale head rejected
+  with outbox intact, authenticated reread. Real calendar path obstruction
+  retains archive, explicit subsequent reconciliation produces four
+  exact unique daily rows and retires the outbox. Repeat unchanged bytes;
+  actual native restored ordinary request/checkpoint 5.
+- Independent 9 focused pytest, 9 CTest; rich 169 archive/calendar,
+  checkpoint/lane/outbox/plan/range/frozen archive, portable transaction
+  and mapped journal pytest, no skips; 4 selected CTest (archive outbox,
+  journal, table and checkpoint graph). Actual rich binding rebuilt.
+- Actual generated journal/slot verification and TLC 8 safe models,
+  17 expected mutants. New ArchiveCheckpointFence composes generated
+  slot with abstract exact-head lock; stale guard, writer-during-effect
+  and effect-without-guard mutants rejected. Actual runtime lock and
+  authentication checked independently. No new state machine topology.
+- Unsuppressed Memcheck actual compact/archive/reconciliation/resume:
+  69,959 allocs/69,943 frees, 9,588,013 bytes allocated; zero definite,
+  indirect or possible loss, zero access errors, 3,788 bytes reachable.
+  Independent driver SHA256
+  b603cd9b4e812c74cf894b4bfe005e8fea27d012660af8ca450b12979bfd392d;
+  rich extension
+  99c7954c914181b2c0a25b59a65f2f3a8c93693450f8b2ccbc6fc76ba1309674.
+  No live activation, model provider compaction and full graph still open.
+
+### Semantic compact candidate generation
+
+- Actual selected assembly catalogue publishes semantic/opaque strategy
+  plus the visible-size estimate ceiling, under the committed binding.
+  An independent pinned legacy model-adapter comparison verifies the
+  selected mode (including nonnative Responses models).
+- Native semantic projection uses frozen L and a one-message suffix;
+  actual bound preparation/opening refuses wrong mode, a nonempty tool
+  choice, and a substituted detached seal before submission. Actual
+  completed text is physically closed before checkpoint validation.
+- Private integration: two ordinary turns, an actual model-generated
+  semantic candidate, durable compact installation, authenticated archive
+  reconciliation, restart and a third ordinary turn. The fixture asserts
+  wire prefix, one compact instruction, empty tool surface, selected
+  credential and effort. This does not yet wire compact into the live
+  DialogueOwner command lifecycle or implement opaque compact execution.
+- Independent 11 pytest, 5 selected CTest; matching rich extension 402
+  focused model-contract pytest, no skips. Host SONAME 136, IR 32,
+  unchanged image ABI. Unsuppressed Memcheck: 74,571 allocs, 74,555 frees,
+  10,314,940 allocated bytes; zero definite/indirect/possible losses
+  and memory-access errors, 3,788 reachable bytes.
+- Independent driver SHA256
+  b0a0bf54739e4666bbd31c16a5d2fb95a3bc0fb00f96f9a73ff77542b5c5880e;
+  rich extension SHA256
+  944de703d7721c285feb1af46e9f558bb8838d28428f46cc68bb9795ab8441f7.
+  No new generated topology or production activation.
+
+### Explicit native dialogue compact and crash-left archive recovery
+
+- The actual exception-disabled standalone DialogueOwner and its
+  `pal-native dialogue` libuv consumer compose selected assembly binding,
+  sealed semantic preparation, one model round and physical join,
+  candidate validation, archive stage, in-memory installation, durable
+  checkpoint and authenticated reconciliation. Exact outer/inner
+  ticket checks remain enforced. Only human text/control enters this
+  independent composition; no implicit generation/retry or tool execution.
+- The generated DialoguePhase relation now includes compact phase
+  exclusivity and authenticated startup reconciliation. Pinned
+  `check_dialogue.py` verified generated-relation conformance and ran
+  actual TLC: 5 safe models and 18 expected counterexamples. New guard
+  mutants cover wrong compact/restore receipt, archive before join,
+  install without stage, reconciliation without durable save, premature
+  Ready, legacy archive admission, and skipping current restore recovery.
+- Actual standalone private provider integration rejects empty compact,
+  rejects an invalid candidate without installing, then performs two
+  successful semantic compacts across three processes. Summary-only
+  compact refuses without submission. The original and replacement
+  continuity each occur once; daily archive has four distinct message
+  IDs with no duplicate retired history. Actual native owner fixture
+  injects calendar obstruction at admitted save, proves durable checkpoint
+  with incomplete reconciliation, startup refusal with retained outbox,
+  exact startup reconciliation after obstruction removal, two unique
+  archived messages and resumed dialogue. Incomplete reconciliation is
+  tested by its actual stage, not solely its low-level receipt code.
+- Independent Release build with APP/LIVE disabled: 13 focused pytest
+  (no skips), 6 CTest. Final CLI test rerun 2/2 after move-only cleanup.
+  Host SONAME 136 and IR 32 unchanged; no linked libpython.
+- Unsuppressed Memcheck on the exact final CLI across three processes
+  (20,240 / 24,273 / 19,925 allocs) and the actual owner
+  archive-failure/recovery fixture (33,280 allocs): all zero definite,
+  indirect or possible lost bytes and zero access errors; 2,676–3,532
+  reachable bytes per process. Final CLI SHA256
+  238118807cf2c631879b0eab35680f551fb0b6f7308e9fa6161625250d4bdb5b;
+  driver SHA256
+  e1de4721561204be331b5d906380572ae80920ff3cbf314e393b3381a2227503.
+  This acceptance is not opaque-window execution, full production
+  graph acceptance, or production activation.
+
+### Catalogue-bound native opaque compact model program
+
+- Model host SONAME 137; image ABI 93/IR 32 unchanged. The native
+  async operation uses the existing CompactAdmission/physical carrier
+  program. Actual selected binding supplies mount, origin and
+  configuration-derived native adapter identity; the attempt retains
+  its original measured L seal and rechecks current binding on every
+  drive. No new state-machine topology or Python runtime input.
+- Independent actual model-port fixture (synthetic bound loopback
+  declaration, real Responses shape/default assembly/common strategy):
+  count/compact/successor-count all physically joined, exact returned
+  output and bound marker, no tools. Wrong mode, source/tool surface,
+  substituted projection and simultaneously substituted seed+projection,
+  auxiliary-as-generation and premature advance refuse. Source count,
+  provider 429, unsolicited historical tool output and successor count
+  failure all have exact joined terminal/finish behavior. No provider
+  request after early refusals; no retry of submitted compact. Cold
+  persisted official-route strategy is separately checked against the
+  pinned legacy oracle. Native Unicode 15.1 Nd table (680 code points)
+  compared against every Unicode scalar in the pinned interpreter.
+- Independent focused pytest 26/26 and selected CTest 6/6. Rebuilt
+  matching rich extension 408 focused model-contract pytest plus all
+  16 existing catalogue/portable compact differential and failure cases;
+  no skips in the selected sets. Actual generated compact admission
+  relation conformance and the compact block of the pinned
+  `check_model_registry.py`: 5 safe TLC models, 18 expected mutants.
+- Unsuppressed Memcheck of success, invalid returned historical
+  tool output and successor count refusal: 10,331 / 7,432 / 10,207
+  allocations; zero definite/indirect/possible loss and zero access
+  errors, 528 reachable bytes per process.
+- Independent driver SHA256
+  84fe817d5759efb01b717e8f94f0060b02a5557cbb33dda91ccd90715c08b7c0;
+  rich extension SHA256
+  a4fea7c270d9489df0d1d73af8bf786635c240b8438df24c257e97e4c62d321a.
+  Native opaque Memory installation and full resident external admission
+  remain outstanding. No production activation.
+
+### Actual standalone opaque Compact, installation and restart
+
+- Native Dialogue now consumes both committed compact modes. The
+  opaque branch uses the actual async model attempt/physical receipts,
+  retires the attempt before candidate publication, and records explicit
+  finish disposition on failure. Exact cached source count can settle
+  without a new carrier. The generated consumer relation separates
+  driving/observing/joining/failure settlement from archive publication.
+- Common Memory installation handles distinct semantic text and opaque
+  candidate values under one READY cut/staged archive/checkpoint protocol.
+  Model-owned materialization transfers detached Replay IR; Memory
+  recomputes its full route/marker/output digest, checks native marker
+  identity and bound count, and rejects tampered or cross-kind candidate
+  substitution before table/cut mutation. No new host/image ABI.
+- Actual private `pal-native dialogue` with test-only loopback assembly
+  and real Responses shape/access/common strategy: two opaque compacts,
+  three separate processes, HTTP 429 and successor-count refusal paths,
+  exact source-count reuse following explicit retry after 429, joined
+  failure with unchanged checkpoint, no automatic resubmission. Both
+  old and replacement opaque replay occur once at the correct boundary;
+  exactly four distinct original daily message IDs archived. Cross-shape
+  read-only advice correctly requires handoff/compact without target
+  submission; actual think high persists through further compaction and
+  restart. Existing semantic archive obstruction and startup recovery
+  fixture still passes.
+- Independent 15 focused pytest, 6 selected CTest, no skips. Actual
+  generated DialoguePhase relation conformance and pinned TLC 6 safe
+  models, 23 expected mutants (new exact ticket, live carrier advance,
+  archive before final, early Ready, repeated submission). Abstract
+  count effects may settle by exact cached evidence; provider admission
+  has its separately verified generated machine.
+- Final independent exception-disabled binaries, APP/LIVE off, model
+  host 137 and IR 32, no linked libpython. Unsuppressed Memcheck of
+  final opaque/control fixtures (six processes) and actual semantic
+  owner archive failure/recovery: zero definite, indirect or possible
+  lost bytes and zero access errors, approximately 2.7–3.6 KiB
+  reachable per process. Hashes: CLI
+  5f059aa6d82f5a5db04f3ed5631d8be85aacbd5af8983ef7ef227deaa0e96416;
+  dialogue driver
+  ac2a9024ec4066dac8d5f6315e3d53fbd27e05a0f33569142e60a41001afaae4;
+  private test-only assembly
+  650b770e33b0ff8d13c7be148e1498ae66f2f8e948bf2c643dba81a857fc9675.
+  Portable cross-shape handoff and full production native owner graph
+  remain separate unclosed gates. No production activation.
+
+### Explicit incompatible model handoff (host SO 138)
+
+- Human advice/confirmation now distinguishes direct selection and
+  portable compact-required selection. Actual durable source settings
+  must match the original advice before model submission. A semantic
+  request on an otherwise opaque-mode source retains the exact source
+  seal and target catalogue binding/budget; host preparation and bound
+  generation revalidate the target. The portable history installation,
+  archive reconciliation and post-commit fresh target assessment
+  precede the original native selection CAS. Shape/image ABI unchanged.
+- Independent loopback Responses-to-Completion CLI fixtures cover
+  summary-only restored opaque history, source provider 429 (no retry
+  unless explicitly confirmed again), and an external settings edit
+  after submission (no overwrite, committed checkpoint retained).
+  Target wire includes portable continuity once and no source opaque
+  replay; actual target generation and restart both work. No duplicate
+  archived original messages. No official-provider or production run.
+- Focused independent exception-disabled Release: 18 pytest, 6 CTest.
+  Generated relation conformance and actual pinned TLC: 7 safe models,
+  28 expected counterexamples (5 new explicit handoff guard mutants).
+  Rich checked edge rebuilt: 408 focused model tests and 16 pinned
+  portable-compaction differential cases, no skips.
+- Unsuppressed Valgrind Memcheck of 13 actual CLI processes spanning
+  those three handoff scenarios: zero definite, indirect or possible
+  lost bytes and zero access errors. Final independent CLI dynamically
+  loads model host 138 and IR 32, no libpython. CLI SHA256
+  1ea0f7e2622cb1912b5cc431f5e9a7fbf503b0062042451e91f63b03173974ae;
+  native dialogue driver SHA256
+  6168dca6d633ba644e5afc3d52b60ff19494ad5cc6779b8b81f45cd88c1c395f.
+  This verifies the explicit ordinary-human handoff; the complete
+  production graph and final release gates are still unclosed.
+
+### Native persisted Identity and shared cold prompt renderer
+
+- Independent v2 dialogue manifest omits the system literal and reads
+  the existing native identity storage/projection. Warm L1 owns the
+  frozen preamble; the replacement profile is detached until a joined
+  successful Compact. Ordinary warm turns perform no identity DB
+  reads or fixed-body copies. Compatible model controls do not require
+  a pending profile read. Confirmed handoff keeps the old source seal
+  and evaluates the prospective fixed body against the actual target
+  after the durable compact; oversize target refuses the selection.
+- Exact cold read-only renderer vs committed PromptPlan message records
+  compared by the native prompt driver (including IDs). Profile fixture
+  exercises malformed startup, changed persisted profile, failed compact,
+  continued old preamble, successful semantic compact/new preamble,
+  restart, compatible direct switch with malformed pending profile and
+  refused explicit refresh. Cross-shape fixture exercises successful
+  portable profile handoff and target fixed-budget overflow. Actual
+  opaque replay suppression of plaintext fixed instructions is retained;
+  same-opaque-window persona refresh remains unverified.
+- Independent exception-disabled Release: 21 focused pytest, 6 CTest.
+  Rich edge identity repository/projection and prompt-layout regressions:
+  60 pytest and 2 CTest. No skipped selected tests. Generated
+  DialoguePhase conformance and pinned TLC rerun: 7 safe models and 28
+  expected mutant counterexamples. No new machine topology.
+- Unsuppressed Memcheck: 8 actual separate CLI processes, zero
+  definite, indirect or possible lost bytes; zero memory access errors.
+  CLI SHA256
+  197b1d58e876a29d561d37acd25038845a95c9aa82600b26d375d87139ca8aa3;
+  prompt model driver SHA256
+  5cd0a8939998b6a5eaa5f2e36558a5103ed910e70456014e18999c1c0eeaa548;
+  dialogue driver SHA256
+  f1c25193550d52ac027e6b63de67d4fe5fdbedf3ca6df0cf83c2bb7375ca1f85.
+  Host/image/IR ABI unchanged. Identity DB reads are synchronous
+  cold/control operations in this private CLI; no production graph,
+  channel integration or release acceptance is inferred.
+
+### Exact fixed successor for native opaque Compact (host SO 139)
+
+- Bound no-pending-R opaque Compact now retains the exact detached
+  prospective fixed input in preparation/seed/attempt and verifies
+  both source and successor identities. Source uses the old committed
+  preamble. Successor verification splices the new opaque marker
+  onto the retained prospective fixed range; shape encoding suppresses
+  only unchanged covered fixed items. No handwritten phase or change
+  to the shape/image/IR ABI. Bound attempts refuse legacy public manual
+  begin and direct effects from preparation, including before startup.
+- Actual model host fixture: missing/nonfixed successor refused;
+  same-content independently sealed successor and replaced source
+  refused; changed fixed body appears in the successor count while
+  unchanged fixed body is suppressed. Existing explicit settlement
+  and refusal paths retained.
+- Actual independent v2 CLI loopback fixture: a persisted persona
+  change while the old epoch is fixed, opaque Compact with changed
+  successor, explicit successor-count refusal and retry. The verified
+  successor input exactly equals the next actual generation prefix
+  after restart (with unchanged persisted profile data); old prefix
+  remains after failed compaction and no original daily message ID
+  is duplicated. Durable retention of the accepted prospective
+  preamble against an intervening profile edit is a separate gate.
+- Final independent exception-disabled Release: 23 dialogue/prompt/
+  policy pytest, 6 bound opaque model-host pytest, 6 CTest. Rich
+  rebuilt ABI 139 edge: 409 focused model pytest and 16 pinned
+  portable legacy compaction differential cases. No skips.
+- Generated DialoguePhase and CompactAdmissionPhase relation
+  conformance, pinned actual TLC: 13 safe models, 32 expected mutants.
+  The new abstract fixed-successor model checks exact start, build,
+  joined count identity and publication after count; C++ fixtures
+  verify real typed pin/receipt guards.
+- Unsuppressed Memcheck 4 actual CLI processes and 3 model-host driver
+  processes: zero definite, indirect or possible lost bytes, zero
+  memory access errors. Independent CLI links host 139, IR 32 and
+  no libpython. SHA256 CLI
+  e51986e5de12215eba74c0ea073593cf48901c6749225c650fbfcb8bf822e442;
+  model host driver
+  5d261942bff28a91a9697bb5217c0cd49991b8c0b69f2b7b1731afc94a386ea6;
+  dialogue driver
+  389da600bb71aaf256b585339907659864c474d9ebdc07cf50d79308fd588586.
+  No production activation or full production graph acceptance.
+
+### Durable next-epoch preamble in native compact publication
+
+- Native Prompt constructs fixed messages for the actual next committed
+  cut generation and obtains initial instruction baseline from the
+  existing History planner. The staged archive receipt retains that
+  candidate, independently of the old source. Native History installs
+  it in the existing summary prompt-context record, with the table/cut/
+  ledger and authenticated checkpoint. No host/image/IR ABI or storage
+  schema revision, no new runtime phase. Returned archive receipt
+  mutation cannot replace the owner's candidate.
+- Actual native driver compares exact successor message records and
+  the initial-source baseline to normal cold PromptPlan, refuses a
+  wrong successor epoch before archive effect, validates staged receipt
+  isolation, and verifies the committed pin/ledger after authenticated
+  restore and subsequent ordinary generation. Existing archive
+  obstruction and stale-head checks retained.
+- Actual private v2 CLI tests semantic, opaque and portable handoff
+  compact; valid or malformed persona DB edits after successful
+  compact but before first next-epoch generation/restart do not thaw
+  the preamble. Failed compact retains old epoch; opaque verified
+  successor count input equals next actual shape input prefix.
+  Warm restore skips the profile-body read; temporary cold author
+  copies are retired after publication. Direct compatible controls
+  keep the committed pin even when pending identity is invalid.
+- Final independent exception-disabled Release: 23 focused pytest,
+  8 CTest. Rebuilt rich edge history/restore/checkpoint/prompt/archives:
+  283 focused pytest and 3 CTest, no skips. Generated Dialogue and
+  CompactAdmission phase conformance and pinned TLC: 14 safe models,
+  37 expected mutants (including the new staged/installed/restore/
+  generation fixed-identity and unjoined-save guard checks).
+- Unsuppressed Valgrind Memcheck of the final CLI profile fixtures and
+  persisted native storage driver: zero definite, indirect, possible
+  lost bytes and zero memory access errors. CLI links host 139, IR 32,
+  no libpython. Final SHA256 CLI
+  1513ddfe57e379b4363884a7658e107bc20f5c623d34645c2713a659c914b7c7;
+  dialogue driver
+  acd6af8883adcfaf5197e1cd5f2d9614c8d78deb8d1a56df493c38a4143d00f1;
+  prompt driver
+  a9e25ac491910a1b4f64f9e376429761d390c705645c641dab04f36aabca2798.
+  No full production graph acceptance or live activation.
+
+### Persistent independent native ingress loop
+
+- The ordinary human stdin adapter now has one bounded resident-affine
+  input mailbox on the same libuv loop that watches actual native
+  receipt fds. Input callbacks only collect bytes; one-line FIFO
+  consumption/classification remains outside the callbacks and behind
+  the existing business receipt join. No new tool or autonomous input
+  surface. No host/image/IR ABI change.
+- Actual delayed loopback provider fixture fills the mailbox beyond
+  the OS pipe capacity before releasing the first request, observes
+  finite backpressure, and verifies no overlap, FIFO reply/control
+  behavior and exact checkpoint sequence. Real regular file input
+  exercises UTF-8 split over an 8 KiB read boundary, EOF without newline
+  and early file-close settlement. Real pseudo-TTY fixture verifies
+  original descriptor status flag restoration, and malformed UTF-8,
+  NUL, over-limit input and empty /dev/null paths retain their
+  refusal/closure semantics.
+- Final independent exception-disabled Release: 24 focused pytest,
+  8 CTest, no skips. Actual generated DialogueIngressPhase conformance
+  plus existing Dialogue and CompactAdmission relations, pinned TLC:
+  16 safe models and 41 expected mutants. New ingress safety model
+  covers bounded FIFO, full-buffer resume, exclusive business consumer
+  and physical join; 270 distinct states. It abstracts the byte framing
+  and actual libuv effects, covered by the physical executable fixtures.
+- Unsuppressed Valgrind Memcheck of 14 actual CLI processes (pipe, TTY,
+  file/early exit, malformed input, semantic and opaque compact/restart):
+  zero definite, indirect or possible lost bytes and zero memory
+  access errors. Final CLI SHA256
+  9f471fb55b53a0e145ee69332ba327b77843b2636fde0de7571803c9bf121f69,
+  links host 139, IR 32 and no libpython. This is independent local
+  ingress acceptance, not production Channel Hub/MPSC or full native
+  graph acceptance. No live activation.
+
+### Typed independent human dialogue session
+
+- The independent native session owns manual control routing, the
+  one-use confirmation ticket, identity and typed receipt joins.
+  Both the CLI and the direct native fixture link the same
+  exception-disabled library. Input/output presentation remains
+  outside the session. Literal slash-looking assistant output stays
+  ordinary text, not a control invocation.
+- Final focused independent suite: 26 pytest, 8 CTest; existing rich
+  control boundary regression: 56 pytest. Generated HumanSessionPhase
+  conformance and pinned TLC: 18 safe models, 46 expected mutant
+  counterexamples across the dialogue/compact/ingress/session suite.
+- Unsuppressed Memcheck: 5 focused tests, 10 actual processes, zero
+  definite, indirect or possible lost bytes and zero memory access
+  errors. Final independent CLI SHA256
+  cddd101e693dd979cb4a416c8235d4ece3353fea56200c04d90a94e0a337462d,
+  direct driver SHA256
+  0573ae8c9c665fde095ef49407caa3bab5c04f28f52ca399e083e8785019eb6f.
+  Host ABI 139 and IR ABI 32 unchanged; no libpython dependency.
+- This verifies the independent ordinary human session, not production
+  channel composition or full native cutover. No live activation.
+
+### Typed cold dialogue configuration admission
+
+- Immutable native configuration receipt checks load and parse evidence,
+  numeric ranges and conversion to integer milliseconds for both ordinary
+  and Compact deadlines. The actual CLI rejects invalid configuration
+  before model or durable-storage startup. The private CLI fixture checks
+  zero provider submissions and byte-identical runtime-root files after
+  a refused zero Compact deadline, then continues normal dialogue.
+- Actual independent exception-disabled Release: 22 dialogue pytest and
+  11 focused CTest passed. The configuration driver covers missing
+  defaults, retained immutable evidence, malformed/field diagnostics,
+  each scalar refusal, millisecond boundary and zero recovery/margin.
+  A broader preliminary CTest selection included three unbuilt drivers
+  (identity projection, memory metadata, resident noexcept); these were
+  not run and are not part of the 11 reported passes. No new transition
+  topology; existing generated relations unchanged.
+- Unsuppressed Memcheck: configuration driver plus seven CLI processes,
+  zero definite, indirect or possible lost bytes and zero memory access
+  errors. CLI SHA256
+  0ee8d889dd00596675bc86fd00ebb62ef10244017f4f2ab14490b35e4b77389c.
+  No live activation or full production acceptance.
+
+### Independent ordinary-human host composition
+
+- The CLI and direct native driver now link the same startup composition.
+  The direct fixture verifies missing deployment and late missing-image
+  refusal with cleanup receipts, contention on the actual root lock,
+  foreign-thread and reentrant close/input refusal, two actual local
+  provider responses and the authenticated recovered checkpoint after
+  closing/reopening the same root. No tool surface. The generated
+  DialoguePhase/HumanSessionPhase relations are unchanged.
+- Final exception-disabled independent Release: 23 dialogue pytest,
+  11 focused CTest; unsuppressed Memcheck on the actual direct host
+  fixture and CLI failure/startup/recovery paths: 2 pytest, 8 processes,
+  zero definite, indirect or possible lost bytes and zero memory
+  access errors. CLI SHA256
+  4a49cbde28edf604531c2963279d5ebacd26adea9abc0a9e0ae309c0ba9895b2,
+  direct driver SHA256
+  be8a3d029e45158025ddd353917f6357357cd80bf0c2c68599c66d7e944776a1.
+  Host ABI 139 and IR ABI 32; no libpython. Independent host only,
+  no production graph acceptance or live activation.
+
+### Explicit isolated NativeBootstrap installation
+
+- Actual rich exception-disabled build aggregate target
+  `pal-native-bundle` completed. Private CMake component install and
+  relocation test passed. Separately rebuilt the diagnostic-only
+  profile and passed all three bootstrap config/checkpoint/bundle
+  CTests. No interpreter is needed at runtime.
+- Relocated the full artifact to a private directory whose name
+  contains a space; disallowed loader overrides. The installed CLI
+  RUNPATH is `$ORIGIN/../lib/pal-native`; ldd resolved host ABI 139
+  and IR ABI 32 exclusively from that relocated artifact. All nine
+  installed images were byte-identical to the actual built images;
+  their loaded native IR dependencies resolve from the same installed
+  directory. No missing dependencies or libpython.
+- Actual installed Linux CLI: 5 loopback pytest fixtures passed
+  (ordinary history/recovery, explicit Compact, persisted identity,
+  bounded ingress, and manual model/effort control). The installed
+  ordinary manual-control fixture also passed unsuppressed Memcheck,
+  zero definite/indirect/possible lost bytes and zero access errors.
+  Size of staged rich artifact: 17 MiB (including all images,
+  excluding system libraries). Installed CLI SHA256
+  e70d7789eb58f551ac0ed150aaf54ca74b4e23e7eb4723c6418ebf780335125f;
+  Model Host SHA256
+  4bc18732c4bb0aae7e86f39a587b29f153b8438b8a266e0eb0dde955fde4868e;
+  IR SHA256
+  2a9cadafdc8ba61da5fda440b9d65b68d502cd8a9176ea598e0254de9c290a9c.
+  macOS relocation is not verified on this Linux host. This is an
+  independently installable ordinary-dialogue artifact, not full
+  production graph acceptance or runtime activation.
+
+### Actual separately pinned legacy ordinary-dialogue comparison
+
+- `test_native_dialogue_legacy_oracle.py` launches the actual legacy
+  Python socket runtime from clean source revision
+  278746586f47da59a16db6e36b60e8378a3792bf; the runner also asserts
+  that its imported Pal source is within that checkout. The independent
+  native CLI is the host ABI 139 / IR ABI 32 candidate. Both use private
+  roots with a detached identical initial SQLite configuration and a
+  synthetic local completion provider. No real provider or credentials.
+- Final focused verification: 1 passed (no skip), two legacy runtime
+  processes and two native host processes. First and second ordinary
+  human replies, explicit `/think high` without provider submission,
+  normal shutdown and third ordinary reply after reopening. Both
+  dispatch precisely three actual requests, with identical ordered
+  exact human/assistant text parts; both persist the selected endpoint
+  and high effort. Native restore sequence is 2; the legacy runtime
+  reports actual L1 checkpoint save at each shutdown.
+- Intentional scope difference: legacy sends its fixed tool declarations
+  despite the fixture endpoint declaring no tool support; native
+  ordinary-dialogue composition does not expose tools. The provider
+  returns only text. No tool behavior, whole prompt byte parity,
+  full production service equivalence or latency/RSS comparison claimed.
+  No runtime activation.
+
+### Independent legacy model-control and portable compact handoff
+
+- Extended the pinned full legacy socket / actual native CLI oracle to
+  three focused cases. Same-model endpoint alias uses the legacy panel
+  revision and native explicit advice/confirm during a live process;
+  observed original active selection and effort before confirm,
+  three ordinary submissions on each implementation. Distinct model
+  IDs under the same completion shape require Compact after history;
+  observed legacy confirm/think panel sequence and native compact
+  advice/confirm, exactly four provider requests on each:
+  source generation, source Compact, target generation, target
+  generation after restart. Native successful selection receipt
+  proves compact checkpoint 2; restart restores sequence 3.
+- All three cases passed, no skips. Advice-only and compatible
+  selection do not submit to the provider. Actual provider wire
+  confirms correct model IDs and unchanged user/assistant text in
+  ordinary generation; after handoff the accepted same continuity
+  summary replaces the discarded first exchange. Both independently
+  persist active endpoint and selected effort. The distinct-model
+  compact comparison covers the common local semantic contract, not
+  full compact prompt byte identity or cross-shape/opaque parity.
+  No tool calls or live activation.
+
+### Actual cross-shape legacy/native ordinary handoff comparison
+
+- Pinned independent legacy runtime versus native host ABI 139 / IR 32:
+  six actual ordinary-control scenarios passed, including all three
+  Completion-to-Responses/Anthropic/Gemini-full transitions. Each
+  cross-shape scenario has exactly four generations on both cores,
+  zero read-only provider count requests, and the native actual
+  SQLite observation before confirmation proves no selection change.
+  Actual endpoint paths, distinct model ID, exact authored text
+  parts, summary publication, discarded old source and durable
+  selection/effort all agree through restart.
+- Rebuilt actual shape image offline driver and ran official-SDK,
+  independent wire-recording and actual four DSO stream corpus
+  regressions: 401 passed, no skips. These decode recorded values
+  without executing tool calls.
+- Unsuppressed Memcheck on the actual native three cross-shape
+  scenarios: 3 pytest, 6 native processes (handoff and restart),
+  zero definite/indirect/possible lost bytes, zero access errors.
+  No production activation. Gemini fixture selects full history,
+  not the stateful parent-book assembly; no claim of complete
+  stateful/opaque provider strategy or production tool parity.
+
+### Native exact complete-module checkpoint storage
+
+- The actual exception-disabled MemoryCheckpoint writer now accepts an
+  exact current descriptor inventory containing Memory schema 6. Other
+  owners contribute detached packed module objects; the Memory writer
+  contributes its own current history and metadata. The private real
+  driver refuses missing, duplicate, foreign, wrong-current-schema,
+  empty and Memory-override values without submitting any FF operation.
+  It also refuses an unknown current Memory schema before opening a
+  journal. Correct module-set order is irrelevant to no-op detection.
+- Actual encrypted full/delta saves and reads: sequence 1 complete
+  snapshot; sequence 1 no-op with reordered contributions; sequence 2
+  changed passive module only; malformed packed module object produces
+  not-applied receipt and fences observation; authenticated recovery
+  still has sequence 2 and both passive module values; omitted
+  contributions after restore refuse; combined history/module update
+  commits sequence 3 and is recovered by a separate native reader.
+  Wrong expected module graph cannot recover that checkpoint. Existing
+  result-reference retention refusal is unchanged.
+- Final independent Release: 13 selected CTest and 29 dialogue/actual
+  legacy-oracle pytest passed, no skips. Existing generated journal and
+  snapshot-transaction relation conformance with pinned TLC: 10 safe
+  models, 19 expected counterexamples. No new transition topology.
+- Unsuppressed Memcheck of actual multi-module driver: zero definite,
+  indirect or possible lost bytes, zero access errors (200 bytes still
+  reachable). Final CLI SHA256
+  901f88b454f2616c21b8c29878db4a8008d5918c29b5c3069929f840785fa560;
+  multi-module driver SHA256
+  45f738707405f545b79a6b0af895e8e9fd70ed16124af5498aac9d0b9f2967ad.
+  This is native storage admission and durable recovery, not proof that
+  every production module owner has been captured or installed. No
+  production activation.
+
+### Native passive Checklist owner and durable snapshot
+
+- Built the actual exception-disabled native Checklist owner and
+  linked it into the existing native Memory checkpoint driver.
+  Direct fixture covers Unicode whitespace/code-point bounds,
+  duplicate and invalid status refusal, exact mark/idempotence,
+  complete-and-clear, prepared restore, moved-from prepared refusal,
+  wrong-thread read refusal and malformed plan preserving live state.
+  Independent clean pinned legacy owner snapshot comparison passed.
+- The actual multi-module journal fixture now captures native
+  Checklist state alongside Memory and a passive profile contribution.
+  On authenticated recovery installs an actual prepared Checklist,
+  changes one item, commits together with the next History delta and
+  observes the completed item in a separate cold read. The previous
+  strict module-set and corrupt-payload refusals remain tested.
+- Final focused independent build: 4 CTest, 15 pytest (one actual
+  legacy/native checklist oracle plus existing Python checkpoint
+  recovery regressions) all passed. Unsuppressed Memcheck on the
+  actual value and multi-module drivers: zero definite, indirect
+  or possible lost bytes and zero memory access errors. No new
+  transition topology or live activation. The production Python
+  Checklist facade is not yet bound to this new owner.
+
+### Native Checklist Portal facade and selection
+
+- Actual rich Portal extension built with the existing isolated source
+  overlay excluding the unrelated incomplete File async edge. Host
+  ABI 139 / IR 32. Native facade has only its owning Portal object;
+  existing plugin creation selects its factory once. The actual
+  existing module registration, checkpoint-state port prepare/reset/
+  install, Unicode/value comparison, cross-Python-worker calls and
+  one-use capsule rejection passed. No change to tool capabilities.
+- 52 focused pytest passed against the actual rich extension,
+  including existing Checklist and checkpoint recovery regressions.
+  Independent native build: 3 CTest and 1 pinned legacy oracle passed.
+  Standalone Checklist value driver Memcheck clean. The ordinary
+  Python portable suite separately passed 49 tests.
+- Unsuppressed Python allocator Memcheck (PYTHONMALLOC=malloc)
+  cannot claim whole-process zero leaks. Actual facade exercise
+  reported 1,313,196 definitely lost bytes / 22,602 blocks; the
+  same extension and facade import-only baseline independently
+  reported 1,313,392 / 22,605. Direct extension import-only baseline
+  reported 174,470 definite bytes / 3,168 blocks and 432 possible
+  bytes / 6 blocks. Direct native Portal exercise with 20 and 200
+  complete create/replace/prepare/install/stale-token/destroy cycles
+  both reported exactly 174,611 definite bytes / 3,171 blocks and
+  432 possible bytes / 6 blocks. Stack comparison puts the fixed
+  delta in CPython allocations, no growth over 10x operation count.
+  These baseline losses are not suppressed or counted as a full
+  process pass.
+- Domain/port static tests: 13 passed; the remaining import-cycle
+  check failed on the existing file_edit / native_file_text /
+  native_logical_state / native_file_async cycle. Independently
+  reproduced the same cycle against a clean archived parent source.
+  Full production build/graph and release gates remain open.
+
+### Complete-module Compact publication barrier
+
+- Fixed semantic and opaque Compact's shared native install path to
+  prepare the exact complete current module set before table/cut
+  publication. The same typed prepared values are consumed by the
+  durable save. Individual malformed packed module objects and
+  missing/foreign/wrong-schema contributions refuse before mutation;
+  physical journal failure still uses the existing fencing contract.
+- Actual multi-module encrypted journal driver stages a real native
+  archive, rejects missing and malformed module contributions with
+  no ticket, unchanged cut/history/READY run and sequence 3, then
+  installs with the actual completed/cleared native Checklist and
+  new passive profile. Exact save and archive reconciliation join
+  sequence 4; independent cold recovery sees the compact seed,
+  updated metadata epoch and cleared Checklist. No fabricated
+  successful receipts.
+- Final independent exception-disabled build: 14 focused CTest and
+  29 actual dialogue/legacy-oracle pytest passed. Full pinned
+  dialogue generated-relation checker: 18 safe models and 47
+  expected counterexamples, including new InstallAfterModules
+  mutant. This is abstract guard evidence, not arbitrary payload
+  validation proof. Unsuppressed Memcheck of actual multi-module
+  compact driver found zero definite, indirect or possible losses
+  and zero memory access errors. No live activation.

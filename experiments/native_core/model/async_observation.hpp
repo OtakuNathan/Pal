@@ -164,10 +164,10 @@ class PollWake {
 // its storage; the producer receives only a ticketed completion port.
 // Removing the public registry entry does not reclaim the channel until
 // the producer has release-published its final access.
-class AsyncObservation {
+template <class Value> class AsyncChannel {
     struct Receipt {
         PollTicket ticket;
-        Observed value;
+        Value value;
     };
     static_assert(std::is_nothrow_move_constructible_v<Receipt>);
     const std::thread::id owner_ = std::this_thread::get_id();
@@ -183,14 +183,14 @@ class AsyncObservation {
 
   public:
     class Producer {
-        AsyncObservation* channel_; // stable SPSC port, retained by owner until exact join
+        AsyncChannel* channel_; // stable SPSC port, retained by owner until exact join
         PollTicket ticket_;
-        friend class AsyncObservation;
-        Producer(AsyncObservation* channel, PollTicket ticket) noexcept
+        friend class AsyncChannel;
+        Producer(AsyncChannel* channel, PollTicket ticket) noexcept
             : channel_(channel), ticket_(ticket) {}
 
       public:
-        void complete(Observed value) const noexcept {
+        void complete(Value value) const noexcept {
             channel_->complete(ticket_, std::move(value));
         }
     };
@@ -222,7 +222,7 @@ class AsyncObservation {
     bool refuse(PollTicket ticket) noexcept {
         return on_owner() && slot_.write([ticket](PollSlot& slot) { return slot.refuse(ticket); });
     }
-    void complete(PollTicket ticket, Observed value) noexcept {
+    void complete(PollTicket ticket, Value value) noexcept {
         if (ticket.value <= last_producer_join_.load(std::memory_order_relaxed))
             std::terminate();
         if (!receipts_.try_emplace(Receipt{ticket, std::move(value)}))
@@ -232,10 +232,27 @@ class AsyncObservation {
         // public handle. This is the final channel access by the producer.
         last_producer_join_.store(ticket.value, std::memory_order_release);
     }
-    PollTaken take(PollTicket ticket) noexcept {
-        return take_observed(ticket).raw();
+    struct Taken {
+        PollStatus status{};
+        std::optional<Value> value{};
+    };
+    // A reusable operation slot cannot be reissued until both sides have
+    // joined the prior receipt, even if the consumer observed readiness first.
+    bool reusable() const noexcept {
+        if (!on_owner())
+            return false;
+        return !broken_ && last_producer_join_.load(std::memory_order_acquire) == last_consumed_ &&
+               bool(slot_.read([](PollSlot const& slot) { return slot.preview(); }).status);
     }
-    ObservedPoll take_observed(PollTicket ticket) noexcept {
+    bool pending_receipt() const noexcept {
+        if (!on_owner())
+            std::terminate();
+        return last_producer_join_.load(std::memory_order_acquire) != last_consumed_ ||
+               slot_.read([](PollSlot const& slot) {
+                   return slot.preview().status.code == PollCode::busy;
+               });
+    }
+    Taken take_value(PollTicket ticket) noexcept {
         if (!on_owner())
             return {{PollCode::wrong_owner}};
         auto matched = slot_.read([ticket](PollSlot const& slot) { return slot.match(ticket); });
@@ -274,6 +291,18 @@ class AsyncObservation {
         if (!on_owner())
             return {PollCode::wrong_owner};
         return slot_.write([](PollSlot& slot) { return slot.close(); });
+    }
+};
+// The existing per-stream Python-facing observation adapter uses exactly
+// the same generated slot, wake and bounded receipt transport.
+class AsyncObservation final : public AsyncChannel<Observed> {
+  public:
+    PollTaken take(PollTicket ticket) noexcept {
+        return take_observed(ticket).raw();
+    }
+    ObservedPoll take_observed(PollTicket ticket) noexcept {
+        auto result = take_value(ticket);
+        return {result.status, std::move(result.value)};
     }
 };
 }

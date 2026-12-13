@@ -53,7 +53,8 @@ inline bool plain_json(Json const& v) {
 // Use the library's MessagePack lexer, but bound the DOM construction
 // before descending into nesting and reject duplicate keys, binary values,
 // invalid UTF-8 and nonfinite numbers without a throwing parser path.
-class ValueReader {
+template <class Value = Json> class ValueReader {
+    using Json = Value;
     struct Frame {
         Json value;
         std::optional<std::string> key;
@@ -102,25 +103,25 @@ class ValueReader {
     bool boolean(bool v) {
         return add(v);
     }
-    bool number_integer(Json::number_integer_t v) {
+    bool number_integer(typename Json::number_integer_t v) {
         return add(v);
     }
-    bool number_unsigned(Json::number_unsigned_t v) {
+    bool number_unsigned(typename Json::number_unsigned_t v) {
         return add(v);
     }
-    bool number_float(Json::number_float_t v, Json::string_t const&) {
+    bool number_float(typename Json::number_float_t v, typename Json::string_t const&) {
         return std::isfinite(v) && add(v);
     }
-    bool string(Json::string_t& v) {
+    bool string(typename Json::string_t& v) {
         return valid_utf8(v) && add(std::move(v));
     }
-    bool binary(Json::binary_t&) {
+    bool binary(typename Json::binary_t&) {
         return false;
     }
     bool start_object(std::size_t elements) {
         return start(Json::object(), elements);
     }
-    bool key(Json::string_t& v) {
+    bool key(typename Json::string_t& v) {
         if (stack_.empty() || !stack_.back().value.is_object() || stack_.back().key ||
             !valid_utf8(v) || stack_.back().value.contains(v))
             return false;
@@ -144,13 +145,13 @@ class ValueReader {
                                         : Outcome<Json>{{Code::invalid}};
     }
 };
-inline Outcome<Json> decode_value(Bytes input) {
+template <class Value = Json> inline Outcome<Value> decode_value(Bytes input) {
     if (input.empty() || input.size() > max_record)
         return {{Code::invalid}};
-    ValueReader reader;
-    bool ok = Json::sax_parse(input, &reader, Json::input_format_t::msgpack, true);
+    ValueReader<Value> reader;
+    bool ok = Value::sax_parse(input, &reader, Value::input_format_t::msgpack, true);
     OPENSSL_cleanse(input.data(), input.size());
-    return ok ? reader.finish() : Outcome<Json>{{Code::invalid}};
+    return ok ? reader.finish() : Outcome<Value>{{Code::invalid}};
 }
 inline Outcome<Bytes> encode_value(Json const& value) {
     if (!plain_json(value))
@@ -166,6 +167,37 @@ inline bool nonempty(Json const& object, std::string_view name) {
            !found->get_ref<std::string const&>().empty() &&
            found->get_ref<std::string const&>().find_first_not_of(" \t\r\n") != std::string::npos;
 }
+// Snapshot identities have always rejected blank strings at the Python
+// edge, including Unicode whitespace. Preserve that cold disk contract
+// when the journal becomes the sole validation authority.
+inline bool snapshot_identity_text(std::string_view text) noexcept {
+    while (!text.empty()) {
+        auto first = static_cast<unsigned char>(text.front());
+        if ((first >= 0x09 && first <= 0x0d) || (first >= 0x1c && first <= 0x20)) {
+            text.remove_prefix(1);
+            continue;
+        }
+        if (text.starts_with("\xc2\x85") || text.starts_with("\xc2\xa0")) {
+            text.remove_prefix(2);
+            continue;
+        }
+        if (text.size() >= 3) {
+            auto second = static_cast<unsigned char>(text[1]),
+                 third = static_cast<unsigned char>(text[2]);
+            if ((first == 0xe1 && second == 0x9a && third == 0x80) ||
+                (first == 0xe2 && second == 0x80 &&
+                 ((third >= 0x80 && third <= 0x8a) || third == 0xa8 || third == 0xa9 ||
+                  third == 0xaf)) ||
+                (first == 0xe2 && second == 0x81 && third == 0x9f) ||
+                (first == 0xe3 && second == 0x80 && third == 0x80)) {
+                text.remove_prefix(3);
+                continue;
+            }
+        }
+        return true;
+    }
+    return false;
+}
 inline bool unsigned_number(Json const& value) {
     return value.is_number_unsigned() ||
            (value.is_number_integer() && value.get<std::int64_t>() >= 0);
@@ -174,9 +206,12 @@ inline bool identity(Json const& value, bool indexed) {
     if (!value.is_object() || value.size() != (indexed ? 7 : 8))
         return false;
     for (auto name : {"schema_version", "logical_coroutine_id", "workflow_id", "stage_key",
-                      "runtime_spec_hash"})
-        if (!nonempty(value, name))
+                      "runtime_spec_hash"}) {
+        auto found = value.find(name);
+        if (found == value.end() || !found->is_string() ||
+            !snapshot_identity_text(found->get_ref<std::string const&>()))
             return false;
+    }
     auto fence = value.find("producer_fencing_token"), modules = value.find("modules");
     if (fence == value.end() || !unsigned_number(*fence) || fence->get<std::uint64_t>() == 0 ||
         modules == value.end() || !modules->is_object() || value["schema_version"] != "1" ||
@@ -303,7 +338,9 @@ inline bool validate_indexed(Json const& value) {
     }
     return true;
 }
-inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence) {
+enum class SnapshotReadView { durable, resident_recovery };
+inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence,
+                                      SnapshotReadView view = SnapshotReadView::durable) {
     if (!sequence || !identity(value, true))
         return {{Code::invalid}};
     value["sequence"] = sequence;
@@ -327,6 +364,18 @@ inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence) {
         turn.erase("message_order");
         turn.erase("message_records");
         turn["messages"] = std::move(messages.value);
+        // Resident recovery never reinstates an in-flight continuation. Only
+        // the detached recovery view is amended; the durable index stays exact.
+        if (view == SnapshotReadView::resident_recovery) {
+            auto state = turn.find("state");
+            if (state != turn.end() && *state == "active") {
+                *state = "interrupted";
+                auto metadata = turn.find("metadata");
+                if (metadata == turn.end() || !metadata->is_object())
+                    turn["metadata"] = Json::object();
+                turn["metadata"]["interrupt_reason"] = "resident process restart";
+            }
+        }
     }
     payload->erase("turn_order");
     payload->erase("turn_records");

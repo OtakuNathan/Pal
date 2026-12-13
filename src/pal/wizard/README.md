@@ -27,6 +27,21 @@ Boundary:
 - it does not publish capabilities into `Execution`
 - it does not participate in the in-process `MainLoop`
 
+## Native model bindings
+
+Interactive setup and `pal setup --llm --runtime-root <dir>` ask for a
+bundled assembly when an endpoint lacks a native declaration. Review the
+displayed assembly, common strategy and replay contract before saving.
+Only listed logical image names are accepted. Keep an existing declaration
+to preserve a custom deployment. The model host still checks the actual
+installed images and endpoint policy during catalogue preparation.
+
+Adding a replay contract changes the route identity. For an existing
+runtime, perform the change offline. The history guard can require a
+semantic handoff first when the resident or Bunshin still needs the old
+binding. Setup preserves unspecified token limits on existing rows.
+Cancelling before saving leaves endpoint declarations unchanged.
+
 ## LLM thinking configuration
 
 Setup collects the exact endpoint-supported thinking levels and one default
@@ -82,3 +97,29 @@ After saving endpoint metadata, send `/refresh_llm_endpoint` in Pal. New Python
 implementation code requires a host restart first; configuration refresh alone
 cannot load it. Subsequent token renewals and reauthorization of the same saved
 registration are picked up on the next request without a restart.
+
+## First native start
+
+After confirmation, full interactive setup prepares the initial Memory
+generation before creating the main database. On a fresh root, it also
+publishes a fixed list of bundled tool providers in
+`config/native_tool_providers.json`. The list includes the Memory and
+plugin management facades. The resident still checks installed manifests,
+bindings and lifecycle constraints at startup.
+
+Existing SQLite runtimes, Memory trees and role roots skip this step.
+An existing `config/` or `plugins/` directory preserves the operator's
+provider selection, including an intentionally absent provider file.
+Narrow LLM setup and upgrades do not enable providers. Existing runtimes
+missing their committed Memory binding still need offline repair before
+native startup. Setup never synthesizes a replacement for that binding.
+
+## First-run resident tools
+
+On a new root the setup wizard offers two independent choices, both off
+by default. Local execution enables file reads, edits, writes and local
+commands with the service user's permissions. Memory writes enable
+remember, update and forget. The wizard records accepted providers in
+`config/native_tool_providers.json` before creating the runtime database.
+Re-running setup preserves the existing provider selection, including an
+intentionally absent manifest. Role roots keep their own capability lists.

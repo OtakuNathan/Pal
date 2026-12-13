@@ -72,6 +72,72 @@ from tests.test_native_frozen_span import native_root  # noqa: E402,F401
 from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 
+
+@pytest.mark.parametrize("mode", ["--typed-catalogue", "--typed-async", "--typed-async-stream"])
+def test_standalone_typed_catalogue_generation_uses_actual_model_port(mode):
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    if not driver.exists():
+        pytest.skip("native model host driver not built")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            response = {"id": "provider", "model": "offline", "choices": [{"index": 0,
+                "message": {"role": "assistant", "content": "native typed answer"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 4}}
+            if mode == "--typed-async-stream":
+                frames = [
+                    {"id": "provider", "model": "offline", "choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}]},
+                    {"choices": [{"index": 0, "delta": {"content": "native "}}]},
+                    {"choices": [{"index": 0, "delta": {"content": "typed answer"}}]},
+                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                    {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}},
+                ]
+                data = b"".join(f"data: {json.dumps(frame)}\n\n".encode() for frame in frames) + b"data: [DONE]\n\n"
+            else:
+                data = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream" if mode == "--typed-async-stream" else "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # No request JSON or Python model runtime is supplied to the
+        # executable; only the offline shape and fixture address.
+        result = subprocess.run([str(driver), mode, str(root / "pal_model_openai_completion.so"),
+                                 f"http://127.0.0.1:{server.server_port}/v1"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=15,
+                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        response = json.loads(result.stdout)
+        assert response["message"]["parts"][0]["text"] == "native typed answer"
+        assert response["message"]["message_id"] == "typed-response"
+        assert len(seen) == 1  # stale catalogue admission never reached the provider
+        path, wire = seen[0]
+        assert path == "/v1/chat/completions" and wire["model"] == "offline"
+        assert wire["messages"] == [{"role": "user", "content": [{"type": "text", "text": "typed native user"}]}]
+        assert wire["max_tokens"] == 64
+        assert bool(wire.get("stream")) == (mode == "--typed-async-stream")
+        assert not wire.get("tools")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
 def test_portal_native_model_host_owns_generation_and_submission(native_module):
     from dataclasses import replace
     from pal.llm.native_model_service import (
@@ -123,11 +189,9 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
                 host.mount(host.prepare_endpoint_plan(replace(config, connection_scope="")))
         else:
             host.mount(config)
-        with pytest.raises(NativeModelError) as unsupported:
-            host.generate("endpoint", replace(request(), metadata={"unknown_native_feature": True}),
-                          "refused", stream=False, timeout_ms=3000)
-        assert unsupported.value.failure.kind is FailureKind.UNSUPPORTED
-        assert not seen
+        # Local request annotations are no longer model feature admission.
+        # A later actual send must match the otherwise identical plain request.
+        owner_annotated = replace(request(), metadata={"unknown_native_feature": True})
         with pytest.raises(NativeModelError) as mismatch:
             host.generate("endpoint", request(), "mismatch", stream=False, timeout_ms=3000,
                           expected_wire={"different": True})
@@ -137,7 +201,7 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         assert isinstance(host.next(prepared.stream_id), NativeCancelled)
         host.close_stream(prepared.stream_id)
         assert not seen
-        old_receipt = host.generate("endpoint", request(), "old", stream=False, timeout_ms=3000)
+        old_receipt = host.generate("endpoint", owner_annotated, "old", stream=False, timeout_ms=3000)
         old = old_receipt.stream_id
         assert old_receipt.wire_bytes > 0
         host.mount(replace(config, base_url=base + "/new/v1"))
@@ -217,6 +281,8 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         assert [(path.split("/")[1], header) for path, _, header in seen] == [
             ("poll", "one"), ("old", "one"), ("new", "one"), ("atomic-a", "a"), ("atomic-b", "b"),
         ]
+        assert seen[1][1] == seen[2][1]  # owner metadata never entered the provider document
+        assert "unknown_native_feature" not in json.dumps(seen[1][1])
         assert host.shutdown()
         with pytest.raises(NativeModelMountError) as retired:
             host.mount(config)
@@ -1357,3 +1423,356 @@ def test_standalone_logical_retry_pins_original_model_and_joins_carriers(mode):
         server.shutdown()
         server.server_close()
         worker.join(2)
+
+
+@pytest.mark.parametrize("mode,paths", [
+    ("success", ["input_tokens", "compact", "input_tokens"]),
+    ("changed", ["input_tokens", "compact", "input_tokens"]),
+    ("source", ["input_tokens"]),
+    ("submit", ["input_tokens", "compact"]),
+    ("output", ["input_tokens", "compact"]),
+    ("successor", ["input_tokens", "compact", "input_tokens"]),
+])
+def test_standalone_bound_opaque_compact_program(mode, paths, tmp_path):
+    import sqlite3
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    if not driver.exists():
+        pytest.skip("native model host driver not built")
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.executescript("""
+            CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,setting_value TEXT NOT NULL,updated_at TEXT NOT NULL);
+            INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','endpoint','initial');
+            INSERT INTO pal_runtime_settings VALUES('think_level:endpoint','low','initial');
+        """)
+    seen = []
+    output = [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "ordinary fixture question"}]},
+        {"type": "compaction", "id": "cmp_fixture", "encrypted_content": "SYNTHETIC_OPAQUE_" * 10},
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            compact = self.path.endswith("/compact")
+            status = 429 if compact and mode == "submit" else 200
+            if status == 429:
+                payload = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
+            elif compact:
+                candidate = output + ([{"type": "function_call", "name": "fixture_noop", "call_id": "inert", "arguments": "{}"}] if mode == "output" else [])
+                payload = {"output": candidate, "usage": {"input_tokens": 80, "output_tokens": 41}}
+            else:
+                refuse = mode == "source" or (mode == "successor" and any(p.endswith("/compact") for p, _ in seen))
+                payload = {"object": "response.input_tokens", "input_tokens": 100_000 if refuse else 41}
+            data = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        command = [str(driver), "--bound-opaque", str(root / "pal_model_openai_response.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", mode, str(db)]
+        memcheck = os.environ.get("PAL_NATIVE_OPAQUE_MEMCHECK") == "1"
+        if memcheck:
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+        assert result.returncode == 0, (result.stdout, result.stderr, seen)
+        if memcheck:
+            print(result.stderr)
+        assert [p for p, _ in seen] == ["/v1/responses/" + path for path in paths]
+        assert all(body["model"] == "offline" and not body.get("tools") for _, body in seen)
+        assert "ordinary fixture question" in json.dumps(seen[0][1]) and "ordinary fixture answer" in json.dumps(seen[0][1])
+        if mode in ("success", "changed"):
+            receipt = json.loads(result.stdout)
+            assert receipt["output"] == output
+            assert receipt["marker"]["input_token_upper_bound"] == 41
+            assert "fixed native preamble" in json.dumps(receipt["prefix"])
+            assert "SYNTHETIC_OPAQUE_" in json.dumps(seen[2][1])
+            assert "ordinary fixture answer" not in json.dumps(seen[2][1])
+            assert "fixed native preamble" not in json.dumps(seen[2][1])
+            assert ("new native preamble" in json.dumps(seen[2][1])) == (mode == "changed")
+        else:
+            assert json.loads(result.stdout)["failed"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_standalone_native_compact_unicode_decimal_table():
+    import unicodedata
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    driver = Path(root) / "native_model_host_driver"
+    if not driver.exists():
+        pytest.skip("native model host driver not built")
+    # The native data is explicitly pinned to Unicode 15.1. For other
+    # interpreter versions compare the stable assigned set only.
+    result = subprocess.run([str(driver), "--compact-decimals"], capture_output=True, text=True,
+                            timeout=10, check=True, env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python"})
+    native = {cp for lo, hi in json.loads(result.stdout) for cp in range(lo, hi + 1)}
+    expected = {cp for cp in range(0x110000) if chr(cp).isdecimal()}
+    if unicodedata.unidata_version == "15.1.0":
+        assert native == expected
+    else:
+        assert {cp for cp in native if unicodedata.category(chr(cp)) != "Cn"} <= expected
+        assert {cp for cp in range(128) if chr(cp).isdecimal()} <= native
+    assert len(native) == 680
+
+
+def test_native_ordinary_join_owns_cache_reminder_observation(tmp_path):
+    """The actual bound Human generation uses the native observation book."""
+    import sqlite3
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    if not driver.is_file():
+        pytest.skip("native model host driver not built")
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE pal_runtime_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        connection.execute("INSERT INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','endpoint','fixture-time')")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            assert self.path.endswith("/chat/completions") and not body.get("tools")
+            if len(seen) == 4:
+                status, response = 500, {"error": {"message": "private fixture failure"}}
+            else:
+                status, response = 200, {"id": f"fixture-{len(seen)}", "model": "offline", "choices": [{
+                    "index": 0, "message": {"role": "assistant", "content": "fixture answer"}, "finish_reason": "stop"}]}
+                if len(seen) != 3:
+                    response["usage"] = {"prompt_tokens": 50000, "completion_tokens": 3}
+            data = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        images = tmp_path / "images"
+        images.mkdir()
+        for name in ("openai_completion", "default_assembly", "common_strategies"):
+            artifact = root / f"pal_model_{name}.so"
+            assert artifact.is_file()
+            (images / artifact.name).symlink_to(artifact)
+        command = [str(driver), "--human-reminder-generation", str(images / "pal_model_openai_completion.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", str(db)]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect,possible",
+                       "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            print(result.stderr)
+        assert result.returncode == 0 and "native joined cache reminder passed" in result.stdout, (result.stdout, result.stderr)
+        assert len(seen) == 4
+        assert [body["messages"][-1]["content"] for body in seen] == [
+            [{"type": "text", "text": value}] for value in ("ordinary", "side", "unreported", "failed")]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("shape,paid", [("openai_response", True), ("anthropic_messages", True), ("anthropic_messages", False)])
+def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path, shape, paid):
+    """Retain an actual image carrier; do not send any background renewal."""
+    import sqlite3
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE pal_runtime_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        connection.execute("INSERT INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','endpoint','fixture-time')")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            assert self.path.endswith("/messages" if shape == "anthropic_messages" else "/responses") and not body.get("tools")
+            n = len(seen)
+            if n == 6:
+                status, response = 500, {"error": {"message": "private fixture failure"}}
+            elif shape == "anthropic_messages":
+                status, response = 200, {"id": f"msg_{n}", "type": "message", "model": "offline", "role": "assistant",
+                                         "content": [{"type": "text", "text": "fixture answer"}], "stop_reason": "end_turn",
+                                         "stop_sequence": None}
+                if n != 4:
+                    response["usage"] = {"input_tokens": 1000, "output_tokens": 3, "cache_read_input_tokens": 40000,
+                                         "cache_creation_input_tokens": 9000}
+            else:
+                status, response = 200, {"id": f"resp_{n}", "object": "response", "model": "offline", "status": "completed",
+                             "output": [{"type": "message", "id": f"msg_{n}", "role": "assistant", "status": "completed",
+                                         "content": [{"type": "output_text", "text": "fixture answer", "annotations": []}]}]}
+                if n != 4:
+                    response["usage"] = {"input_tokens": 50000, "output_tokens": 3,
+                                         "input_tokens_details": {"cached_tokens": 40000, "cache_write_tokens": 9000}}
+            data = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        images = tmp_path / "images"
+        images.mkdir()
+        for name in (shape, "fixture_cache_assembly", "common_strategies"):
+            artifact = root / f"pal_model_{name}.so"
+            assert artifact.is_file()
+            (images / artifact.name).symlink_to(artifact)
+        mode = "--human-paid-generation" if shape == "openai_response" else "--human-paid-anthropic" if paid else "--human-unpriced-anthropic"
+        command = [str(driver), mode, str(images / f"pal_model_{shape}.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", str(db)]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            print(result.stderr)
+        assert result.returncode == 0 and "native joined paid cache passed" in result.stdout, (result.stdout, result.stderr)
+        assert len(seen) == 6  # exactly the six explicit ordinary/side requests
+        assert "PING" not in json.dumps(seen)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("shape,outcome", [
+    ("openai_response", "success"), ("anthropic_messages", "success"), ("openai_response", "hot_preflight"),
+    ("openai_response", "hot_submit"), ("openai_response", "hot_mismatch"),
+    ("openai_response", "hot_expire"), ("openai_response", "hot_disable"),
+    ("openai_response", "hot_cancel"), ("openai_response", "hot_close"), ("openai_response", "hot_drain"),
+    ("anthropic_messages", "hot_submit"), ("anthropic_messages", "hot_mismatch"),
+    ("openai_response", "missing_usage"), ("anthropic_messages", "provider_failure"),
+    ("openai_response", "cancel"), ("anthropic_messages", "drain"),
+])
+def test_native_paid_heartbeat_transaction(tmp_path, shape, outcome):
+    """A due, exact paid account admits at most one fixed loopback request."""
+    import sqlite3
+    import time
+
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE pal_runtime_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        connection.execute("INSERT INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','endpoint','fixture-time')")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            heartbeat = len(seen) == 2
+            compact = len(seen) == 3
+            assert not body.get("tools")
+            if compact:
+                assert outcome == "hot_submit" and "Produce a bounded continuity checkpoint" in json.dumps(body)
+            if heartbeat and outcome in {"cancel", "drain"}:
+                time.sleep(.3)
+            if shape == "anthropic_messages":
+                assert self.path.endswith("/messages")
+                assert body["max_tokens"] == (0 if heartbeat else 64)
+                response = {"id": f"msg_{len(seen)}", "type": "message", "model": "offline", "role": "assistant",
+                            "content": [] if heartbeat else [{"type": "text", "text": "fixture answer"}],
+                            "stop_reason": "end_turn", "stop_sequence": None,
+                            "usage": {"input_tokens": 1000, "output_tokens": 0 if heartbeat else 3,
+                                      "cache_read_input_tokens": 49000 if heartbeat else 40000,
+                                      "cache_creation_input_tokens": 0 if heartbeat else 9000}}
+            else:
+                assert self.path.endswith("/responses")
+                assert body["max_output_tokens"] == (16 if heartbeat else 64)
+                response = {"id": f"resp_{len(seen)}", "object": "response", "model": "offline", "status": "completed",
+                            "output": [{"type": "message", "id": f"msg_{len(seen)}", "role": "assistant", "status": "completed",
+                                        "content": [{"type": "output_text", "text": "PING" if heartbeat else "fixture answer", "annotations": []}]}],
+                            "usage": {"input_tokens": 50000, "output_tokens": 1 if heartbeat else 3,
+                                      "input_tokens_details": {"cached_tokens": 49000 if heartbeat else 40000,
+                                                               "cache_write_tokens": 0 if heartbeat else 9000}}}
+            status = 200
+            if heartbeat and outcome == "missing_usage":
+                response.pop("usage")
+            if heartbeat and outcome == "provider_failure":
+                status, response = 503, {"type": "error", "error": {"type": "overloaded_error", "message": "private fixture"}}
+            data = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        images = tmp_path / "images"
+        images.mkdir()
+        for name in (shape, "fixture_cache_assembly", "common_strategies"):
+            artifact = root / f"pal_model_{name}.so"
+            assert artifact.is_file()
+            (images / artifact.name).symlink_to(artifact)
+        mode = "--human-paid-heartbeat-anthropic" if shape == "anthropic_messages" else "--human-paid-heartbeat"
+        command = [str(driver), mode, str(images / f"pal_model_{shape}.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", str(db), outcome]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=40)
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            print(result.stderr)
+        assert result.returncode == 0 and "native paid heartbeat transaction passed" in result.stdout, (result.stdout, result.stderr)
+        assert len(seen) in ({1, 2} if outcome in {"cancel", "drain"} else {3} if outcome == "hot_submit" else {2})
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
