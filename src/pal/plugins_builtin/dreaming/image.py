@@ -93,27 +93,17 @@ class DreamingImage:
                         tuple(documents[key] for key in references))
                 for name, kind, members, references in json.loads(response)]
 
-    def level(self, clusters: list[Cluster], lookup, prior=None, replacements=()):
-        if prior is None:
-            buckets = [[i, cluster.kind, [[doc["document_id"]] for doc in cluster.members]]
-                       for i, cluster in enumerate(clusters)]
-            successors = None
-        else:
-            buckets = [[i, clusters[i].kind, [[doc["document_id"] for doc in node.members] for node in nodes]]
-                       for i, nodes in prior]
-            successors = {ref: item["new_ref"] for item in replacements for ref in item["source_refs"]}
-        request = json.dumps({"buckets": buckets, "successors": successors}, ensure_ascii=False, allow_nan=False)
-        result = []
-        for index, entries in json.loads(self._invoke(4, request)):
-            bucket = clusters[index]
-            nodes = []
-            for name, refs in entries:
-                members = tuple(lookup(ref) for ref in refs)
-                if any(doc is None for doc in members):
-                    raise RuntimeError("dreaming merge tree lost a source or successor")
-                nodes.append(Cluster(name, bucket.kind, members, bucket.references))
-            result.append((index, nodes))
-        return result
+    def frontier(self, clusters: list[Cluster], documents: dict, *, preview: bool, prior=None,
+                 results=(), replacements=()) -> tuple[dict, list[Cluster]]:
+        roots = ([[group.kind, [doc["document_id"] for doc in group.members]] for group in clusters]
+                 if prior is None else [group.kind for group in clusters])
+        payload = {"frame": prior, "roots": roots, "after": list(documents),
+                   "results": [[row.cluster_id, row.notes, [merge.source_refs for merge in row.merges]]
+                               for row in results], "writes": replacements, "preview": preview}
+        frame = json.loads(self._invoke(32, json.dumps(payload, ensure_ascii=False, allow_nan=False)))
+        batch = [Cluster(name, clusters[index].kind, tuple(documents[ref] for ref in refs), clusters[index].references)
+                 for index, nodes in frame["nodes"] for name, refs in nodes]
+        return frame, batch
 
     def enrich(self, cluster: Cluster, result: ClusterResult) -> ClusterResult:
         return ClusterResult.model_validate_json(self._invoke(5, self._request(cluster, result)))

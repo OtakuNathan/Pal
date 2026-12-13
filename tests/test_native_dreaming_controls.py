@@ -592,17 +592,31 @@ print(json.dumps(result))
         neighbors = {ref: edges.get(ref, []) for ref in docs}
         groups = image.seed(docs, neighbors, lambda *_: False, 5)
         actual = [describe(groups)]
-        tree = image.level(groups, docs.get)
-        with pytest.raises(RuntimeError, match="lost a source"):
-            image.level(groups, docs.get, tree, changes)
-        docs["继任"] = {"document_id": "继任"}
-        while tree:
-            actual.append(describe(node for _, nodes in tree for node in nodes))
-            tree = image.level(groups, docs.get, tree, changes)
+        from types import SimpleNamespace
+
+        seed_doc = docs["a"]
+        frame, batch = image.frontier(groups, docs, preview=True)
+        assert frame["input_records"] == len(docs)
+        while batch:
+            actual.append(describe(batch))
+            results = [SimpleNamespace(cluster_id=node.cluster_id, notes=[], merges=[]) for node in batch]
+            if changes:
+                first = next(index for index, node in enumerate(batch)
+                             if {doc["document_id"] for doc in node.members} == {"a", "b"})
+                results[first].merges.append(SimpleNamespace(source_refs=["b", "a"]))
+                results[first].notes.append("paired")
+                with pytest.raises(RuntimeError, match="lost a source"):
+                    image.frontier(groups, docs, preview=True, prior=frame, results=results, replacements=changes)
+                del docs["a"], docs["b"]
+                docs["继任"] = {"document_id": "继任"}
+            frame, batch = image.frontier(groups, docs, preview=True, prior=frame,
+                                          results=results, replacements=changes)
             changes = []
+        assert frame["notes"] == [{"cluster_id": actual[1][first][0], "notes": ["paired"], "level": 1}]
+        assert frame["outcome"] == "preview" and frame["merged_groups"] == 1
         assert actual == expected
         with pytest.raises(ValueError, match="invalid Dreaming"):
-            image.seed({"a": docs["a"]}, {"a": ["missing"]}, lambda *_: False, 5)
+            image.seed({"a": seed_doc}, {"a": ["missing"]}, lambda *_: False, 5)
     finally:
         image.close()
 
@@ -932,3 +946,46 @@ def test_native_catalogue_calendar_cannot_overwrite_concurrent_change(tmp_path, 
         catalog.configure({"enabled": True, "cron": "30 2 * * *"})
     settings, due = catalog.schedule()
     assert settings["neighbors"] == 8 and not settings["enabled"] and due is None
+
+
+def test_native_frontier_binds_reviewed_sources_and_completed_groups(attempt_image):
+    from types import SimpleNamespace
+    from pal.memory.dreaming.clustering import Cluster
+
+    image = attempt_image
+    docs = {key: {"document_id": key} for key in "abcdx"}
+    groups = [Cluster("first", "fact", tuple(docs[k] for k in "abcd")),
+              Cluster("second", "fact", (docs["x"],))]
+    frame, batch = image.frontier(groups, docs, preview=False)
+    results = [SimpleNamespace(cluster_id=node.cluster_id, notes=[], merges=[]) for node in batch]
+    results[0].merges = [SimpleNamespace(source_refs=["b", "a"])]
+    receipt = {"source_refs": ["b", "a"], "new_ref": "y"}
+    after = {key: {"document_id": key} for key in "cdxy"}
+
+    def advance(writes):
+        return image.frontier(groups, after, preview=False, prior=frame, results=results, replacements=writes)
+
+    for wrong in ([], [receipt, receipt], [dict(receipt, source_refs=["a", "b"])],
+                  [dict(receipt, new_ref="x")], [dict(receipt, new_ref="a")]):
+        with pytest.raises(RuntimeError, match="coverage changed"):
+            advance(wrong)
+    for wrong_sources in (["a", "a"], ["a", "c"]):
+        results[0].merges[0].source_refs = wrong_sources
+        with pytest.raises(RuntimeError, match="coverage changed"):
+            advance([dict(receipt, source_refs=wrong_sources)])
+    results[0].merges[0].source_refs = ["b", "a"]
+    results.reverse()
+    with pytest.raises(ValueError, match="frontier"):
+        advance([receipt])
+    results.reverse()
+    second, remaining = advance([receipt])
+    assert second["settled"] == ["x"]
+    node, = remaining
+    assert [row["document_id"] for row in node.members] == ["y", "c", "d"]
+    kept = [SimpleNamespace(cluster_id=node.cluster_id, notes=["keep"], merges=[])]
+    with pytest.raises(RuntimeError, match="coverage changed"):
+        image.frontier(groups, {k: after[k] for k in "cdy"}, preview=False, prior=second, results=kept)
+    final, empty = image.frontier(groups, after, preview=False, prior=second, results=kept)
+    assert not empty and final["outcome"] == "merged" and final["replacements"] == [receipt]
+    assert final["notes"] == [{"level": 2, "cluster_id": node.cluster_id, "notes": ["keep"]}]
+    assert final["settled"] == sorted(after)

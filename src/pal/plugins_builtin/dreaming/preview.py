@@ -13,38 +13,31 @@ from pal.shared.isolated_text import IsolatedTextModel
 
 
 async def review_tree(root, source_id, storage, generation, pipeline, config, *, image: DreamingImage, changes=None):
-    merged = []
-    notes = []
     documents = image.snapshot(storage.root.parent, generation)
     clusters = image.discover(storage, generation, documents, config, pipeline.config_fingerprint)
-    tree = image.level(clusters, documents.get)
-    expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
-    originals = frozenset(expected)
-    level = 0
-    while tree:
-        batch = [node for _, nodes in tree for node in nodes]
-        level += 1
+    originals = frozenset(documents)
+    previewing = changes is not None
+    frame, batch = image.frontier(clusters, documents, preview=previewing)
+    while batch:
         await image.source_guard(root, source_id, refs=originals)
         results = await pipeline.process(batch)
-        notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
-        if changes is not None:
-            before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
         replacements = (image.merge(storage.root.parent, generation, batch, results)
                         if any(item.merges for item in results) else [])
+        before = documents if changes is not None else None
         if replacements:
             documents = image.snapshot(storage.root.parent, generation)
-        merged.extend(replacements)
-        for item in replacements:
-            expected.difference_update(item["source_refs"])
-            expected.add(item["new_ref"])
-            if changes is not None:
+        frame, batch = image.frontier(clusters, documents, preview=previewing, prior=frame,
+                                      results=results, replacements=replacements)
+        if changes is not None and before is not None:
+            for item in replacements:
                 changes.append({"before": [before[key] for key in item["source_refs"]], "after": documents[item["new_ref"]]})
-        tree = image.level(clusters, documents.get, tree, replacements)
+        del before
     await image.source_guard(root, source_id, refs=originals)
-    if expected != set(documents):
-        raise RuntimeError("Dreaming review coverage changed")
     pipeline.assert_configuration()
-    return clusters, merged, notes, documents
+    report = dict(outcome=frame["outcome"], processed_groups=frame["groups"], merged_groups=frame["merged_groups"],
+                  notes=frame["notes"], usage=pipeline.usage, endpoints=pipeline.endpoints,
+                  config_fingerprint=pipeline.config_fingerprint)
+    return frame, report, documents
 
 
 async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str, *,
@@ -65,10 +58,7 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     generation = await image.preview_candidate(root, source_id, run_id)
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     changes = []
-    clusters, _, notes, _ = await review_tree(root, source_id, storage, generation, pipeline, config, image=image, changes=changes)
-    report = {"outcome": "preview" if changes else "no_changes", "processed_groups": len(clusters),
-              "merged_groups": len(changes), "notes": notes, "usage": pipeline.usage,
-              "endpoints": pipeline.endpoints, "config_fingerprint": pipeline.config_fingerprint}
+    _, report, _ = await review_tree(root, source_id, storage, generation, pipeline, config, image=image, changes=changes)
     result = {"dry_run": True, "run_id": run_id, "source_generation": source_id, "report": report,
               "report_path": str(storage.root / "report.json"), "comparison_path": str(storage.root / "comparison.json")}
     atomic_json(storage.root / "comparison.json", {"run_id": run_id, "generation_id": source_id,

@@ -55,11 +55,9 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
         diagnostic = await image.refresh(root, generation, embedding, bind=True)
         if diagnostic is not None:
             diagnostics.append(diagnostic)
-        clusters, replacements, notes, documents = await review_tree(root, source, storage, generation, pipeline, config, image=image)
-        report = dict(outcome="merged" if replacements else "no_changes", processed_groups=len(clusters),
-                      merged_groups=len(replacements), notes=notes, usage=pipeline.usage, endpoints=pipeline.endpoints,
-                      config_fingerprint=pipeline.config_fingerprint, preparation_diagnostics=diagnostics,
-                      input_records=sum(len(group.members) for group in clusters), groups=len(clusters))
+        frame, report, documents = await review_tree(root, source, storage, generation, pipeline, config, image=image)
+        replacements = frame["replacements"]
+        report.update(preparation_diagnostics=diagnostics, input_records=frame["input_records"], groups=frame["groups"])
         if replacements:
             await image.verify(root, generation, embedding, documents)
             report.update(replacements=replacements, generation_id=generation, review_attempt=attempt.updated_at)

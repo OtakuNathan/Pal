@@ -8,6 +8,7 @@
 #include "dreaming_neighbors.hpp"
 #include "dreaming_cache.hpp"
 #include "dreaming_plan.hpp"
+#include "dreaming_frontier.hpp"
 #include "dreaming_image.hpp"
 #include "pal_native/text_trim.hpp"
 #include <nlohmann/json.hpp>
@@ -282,6 +283,7 @@ static Receipt invoke(Action action, std::string body) noexcept {
   if(action == Action::discover) return neighbors::discover_all(std::move(input));
   if(action == Action::seed) return plan::seed(std::move(input));
   if(action == Action::tree) return plan::tree(std::move(input));
+  if(action == Action::frontier) return frontier::reduce(std::move(input));
   if(action == Action::policy || action == Action::fits || action == Action::batch || action == Action::review) return model_policy(action, std::move(input));
   return transform(action, std::move(input));
 }

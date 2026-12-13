@@ -1176,6 +1176,15 @@ projection shares the SQLite indexer's lexical preparation. Only text needing
 dictionary segmentation crosses the jieba boundary. The archive writer
 rechecks the provider, generation and exact revision rows in its transaction.
 
+The same native tree reduction drives a private preview and a scheduled
+review. It accepts ordered cluster IDs, approved source lists, private
+write receipts and the next snapshot's document IDs. Every source must
+belong to its reviewed node and may be consumed once. Every new ID must
+be fresh. Documents in completed groups remain part of the coverage check
+until the final level. Only IDs, notes and receipts pass through this
+reduction. The adapter retains the original reference documents and joins
+the preview's before and after bodies after each successful reduction.
+
 A dry run creates one private generation under
 `memory/dry_runs/<id>/memory/generations/preview`. Its separate catalogue
 has no published head. SQLite backup copies the borrowed source directly to

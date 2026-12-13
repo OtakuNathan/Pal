@@ -85,7 +85,7 @@ def check_commands(prefix: Path) -> None:
         raise ValueError("native executable lacks resident or evaluation command")
 
     probe = """
-import importlib.util, sys
+import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("_pal_bunshin_guards", sys.argv[1])
 guards = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guards)
@@ -123,6 +123,15 @@ for _ in range(2):
         pass
     else:
         raise SystemExit("Dreaming accepted an unbound candidate pin")
+    try:
+        invoke(31, "{}")
+    except ValueError:
+        pass
+    else:
+        raise SystemExit("Dreaming accepted an unbound catalogue request")
+    frame = json.loads(invoke(32, json.dumps(dict(frame=None, roots=[], results=[], writes=[], after=[], preview=True))))
+    if frame["nodes"] or frame["outcome"] != "no_changes" or frame["input_records"] != 0:
+        raise SystemExit("invalid Dreaming review frontier")
     plan = invoke(22, "")
     plan(None)
     invoke(0, "")
