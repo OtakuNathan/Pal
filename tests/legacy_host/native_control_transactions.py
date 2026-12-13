@@ -10,8 +10,8 @@ from typing import Any, TypeVar
 from pal.control.runtime_contracts import ControlBusyError
 from pal.core.core_events import MEMORY_SLEEP
 from pal.core.main_context import MainContext
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_control_admission import NativeControlLease
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_control_admission import NativeControlLease
 from pal.core.turn_executor import TurnExecutor
 from pal.llm.compaction_engine import CompactionRunResult
 from pal.memory.contracts import MEMORY

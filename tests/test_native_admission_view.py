@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_control_transactions import NativeControlTransactions
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_control_transactions import NativeControlTransactions
 from tests.test_native_live_bridge import AsyncOwner, native_module, until  # noqa: F401
 
 

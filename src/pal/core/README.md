@@ -2,7 +2,8 @@
 
 The Python ownership notes below describe the historical in-process runtime.
 The installed resident uses the independent native graph. Its Python composition
-fixtures now live under `tests/legacy_host/`. See `../bootstrap/README.md`.
+fixtures, including the pilot selection and Python effect bridge, live under
+`tests/legacy_host/`. Keep them out of the wheel. See `../bootstrap/README.md`.
 
 Owns:
 - event main loop

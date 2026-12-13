@@ -5,7 +5,7 @@ from pal.channel.ingress import ChannelIngressCompiler
 from pal.channel.runtime import ChannelRuntime
 from pal.channel.source import ChannelEventSource
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
-from pal.core.native_event_owner import NativeEventOwner
+from tests.legacy_host.native_event_owner import NativeEventOwner
 from pal.foundation import EventEnvelope
 from pal.shared import ChannelEnvelope, EndpointConfig, EventKind, ResponseHandle
 from tests.core_factory import build_context
@@ -130,7 +130,7 @@ from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 
 def test_native_owner_reference_provenance_and_refusal(native_module):
-    from pal.core.native_event_owner import NativeOwnerReferences
+    from tests.legacy_host.native_event_owner import NativeOwnerReferences
     from pal.control.contracts import ControlAction
     from pal.shared import SourceKind
 

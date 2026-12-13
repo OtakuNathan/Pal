@@ -177,7 +177,7 @@ class OperatorProvider:
 
 @pytest.mark.parametrize("native_core", [False, True], ids=["python-oracle", "native"])
 def test_private_native_operator_think_and_model_switch(native_module, tmp_path, monkeypatch, native_core):
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     for variable in _PILOTS.values():
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PAL_OPERATOR_FIXTURE_KEY", "synthetic-local-key")

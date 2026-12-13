@@ -426,7 +426,7 @@ def test_native_live_cache_configuration_uses_same_policy_owner(native_module, t
 
     from pal.cache_reminder import settings
     from pal.control.configuration import configuration_endpoint
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.foundation.sidecar import SidecarRpcClient
     from pal.packages.process import runtime_lease
     from tests.legacy_host.runtime_app import open_runtime

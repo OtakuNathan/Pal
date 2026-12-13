@@ -17,7 +17,7 @@ from tests.test_native_vision_projection import LocalImageProvider
 
 
 def test_complete_native_profile_is_required(tmp_path):
-    from pal.core.native_profile import select_native_profile
+    from tests.legacy_host.native_profile import select_native_profile
     from tests.test_native_profile import module
     base = module()
     assert not select_native_profile(base, tmp_path, {}).model_required

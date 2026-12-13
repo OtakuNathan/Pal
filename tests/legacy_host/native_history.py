@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import cast
 
-from pal.core.native_profile import NativeCompositionProfile
+from tests.legacy_host.native_profile import NativeCompositionProfile
 from pal.foundation.native_contracts import require_native_version
 from pal.memory.history_owner import HistoryOwnerFactory, native_history_owner_factory
 from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata

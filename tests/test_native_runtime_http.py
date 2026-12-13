@@ -143,7 +143,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
     thread.start()
     monkeypatch.setenv("PAL_NATIVE_HTTP_PILOT", "1")
     if default_profile:
-        from pal.core.native_profile import _PILOTS
+        from tests.legacy_host.native_profile import _PILOTS
         for variable in _PILOTS.values():
             monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PAL_TEST_LOCAL_NATIVE_KEY", "local-test-only")
@@ -169,7 +169,7 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
         startup = None
         if not default_profile:
             from tests.legacy_host.native_startup import NativeStartupSelection
-            from pal.core.native_profile import select_native_profile
+            from tests.legacy_host.native_profile import select_native_profile
             root = provisioned.registration.runtime.runtime_root
             profile = select_native_profile(native_module, root, os.environ)
             assert profile.mode == "pilot"
@@ -369,7 +369,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     # resident silently switching implementation.
     if not expected_native:
         from tests.legacy_host.native_startup import NativeStartupSelection
-        from pal.core.native_profile import _PILOTS
+        from tests.legacy_host.native_profile import _PILOTS
         for variable in _PILOTS.values():
             monkeypatch.delenv(variable, raising=False)
         monkeypatch.setattr(native_module, "MODEL_API_KEY_ACCESS_ENABLED", 0)
@@ -1119,8 +1119,8 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         pytest.skip("native tool result publication required")
     native_batch_pins = bool(getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False))
     from pal.llm.ir import LLMMessageIR, NativeTerminalParts, NativeToolCallSequence
-    from pal.core.native_effect_values import ReceiptKind
-    import pal.core.native_bridge as native_bridge
+    from tests.legacy_host.native_effect_values import ReceiptKind
+    import tests.legacy_host.native_bridge as native_bridge
     pinned_output = bool(getattr(native_module, "NATIVE_ACCEPTED_OUTPUT_ENABLED", False))
     native_finalization = bool(getattr(native_module, "TURN_FINALIZATION_OWNER_ENABLED", False))
     if stagnation and not native_finalization:
@@ -1372,7 +1372,7 @@ def test_default_native_tool_context_batch_keeps_user_authority(native_module, t
 
 @pytest.mark.parametrize("input_path", ["registered", "mixed", "multipart", "cold"])
 def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_module, tmp_path, monkeypatch, input_path):
-    import pal.core.native_effects as effects
+    import tests.legacy_host.native_effects as effects
     from pal.memory.persistence.journal import ResidentJournalStore
     from pal.shared import EventKind
 
@@ -1387,7 +1387,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
             pytest.fail("Python constructed the native opening turn")
         return portable_begin(service, turn_id, **kwargs)
     monkeypatch.setattr(MemoryService, "begin_l1_turn", guard_opening)
-    from pal.core.native_event_owner import NativeEventOwner
+    from tests.legacy_host.native_event_owner import NativeEventOwner
     from pal.shared import ChannelEnvelope
     registered = []
     register = NativeEventOwner.register_event
@@ -1451,7 +1451,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
                 monkeypatch.setattr(effects._RegisteredUserRoute, "read_message",
                     lambda *_: pytest.fail("materialized the registered opening or prefix in Python"))
     if input_path == "mixed":
-        from pal.core.native_bridge import NativeResidentBridge
+        from tests.legacy_host.native_bridge import NativeResidentBridge
         pin = NativeResidentBridge.pin_user_body
         def mixed(bridge, envelope):
             return None if envelope.event.payload.text == "second interjection" else pin(bridge, envelope)

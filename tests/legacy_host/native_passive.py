@@ -20,9 +20,9 @@ from pal.control.configuration_registry import ConfigurationRoster
 from pal.control.native_lexer import NativeCommandLexer
 from pal.control.native_scope import NativeControlScope
 from pal.control.native_routes import NativeControlRoutes
-from pal.core.native_module_lifecycle import NativeLifecycleDirectory
-from pal.core.native_module_publication import NativeModulePublications
-from pal.core.native_module_roster import NativeModuleRegistry
+from tests.legacy_host.native_module_lifecycle import NativeLifecycleDirectory
+from tests.legacy_host.native_module_publication import NativeModulePublications
+from tests.legacy_host.native_module_roster import NativeModuleRegistry
 from pal.core.native_runtime_config import NativeRuntimeConfiguration
 from pal.core.prompt_fragment_registry import NativePromptFragmentRegistry
 from pal.identity.native_service import NativeIdentityService, native_identity_service_factory

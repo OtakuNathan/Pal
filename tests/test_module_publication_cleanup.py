@@ -18,7 +18,7 @@ def handle(name):
 def publications(request):
     if request.param == "legacy":
         return ModulePublications()
-    from pal.core.native_module_publication import NativeModulePublications
+    from tests.legacy_host.native_module_publication import NativeModulePublications
     return NativeModulePublications(request.getfixturevalue("native_module"))
 
 

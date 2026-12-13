@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from pal.core.module_registry import ModuleHandle, ModuleRegistry
-from pal.core.native_module_roster import NativeModuleRegistry
+from tests.legacy_host.native_module_roster import NativeModuleRegistry
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
@@ -81,7 +81,7 @@ def test_roster_requires_exact_version_and_contract(native_module):
 def test_roster_bootstrap_composition_and_shutdown(native_module, tmp_path, monkeypatch):
     import asyncio
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():
@@ -209,7 +209,7 @@ def test_native_module_background_work_matches_legacy_gate(native_module, seed):
 
 
 def test_native_module_work_prevents_unload_and_stale_reopening(native_module):
-    from pal.core.native_module_roster import NativeModuleBackgroundWork
+    from tests.legacy_host.native_module_roster import NativeModuleBackgroundWork
 
     registry = NativeModuleRegistry(native_module)
     old = ModuleHandle("fixture", "fixture")

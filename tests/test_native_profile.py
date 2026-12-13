@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.native_profile import _EXECUTION, _PILOTS, select_native_profile
+from tests.legacy_host.native_profile import _EXECUTION, _PILOTS, select_native_profile
 
 
 def module(**overrides):

@@ -117,7 +117,7 @@ def test_native_channel_data_cold_constructor(native_module, tmp_path, monkeypat
 @pytest.mark.parametrize("existing", [False, True])
 def test_native_startup_transfers_one_actual_endpoint_owner(native_module, tmp_path, monkeypatch, existing):
     import asyncio
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from tests.legacy_host.runtime_app import open_runtime
     from pal.wizard import WizardService
 

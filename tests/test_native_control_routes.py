@@ -210,7 +210,7 @@ def test_native_panel_refuses_stale_catalogue(native_module):
 
 def test_actual_native_bootstrap_uses_native_panel_projection(native_module, tmp_path, monkeypatch):
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

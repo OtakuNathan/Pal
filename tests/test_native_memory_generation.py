@@ -158,7 +158,7 @@ def test_create_initial_native(native_module, tmp_path, monkeypatch):
 @pytest.mark.parametrize("partial", ["catalogue", "candidate"])
 def test_actual_native_startup_resumes_unpublished_import(native_module, tmp_path, monkeypatch, partial):
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
     for variable in _PILOTS.values():
         monkeypatch.delenv(variable, raising=False)

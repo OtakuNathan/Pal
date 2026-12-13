@@ -281,8 +281,8 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
     pss_samples: list[int] = []
     rss_samples: list[int] = []
     with (root / "benchmark.log").open("w") as log:
-        from pal.core.native_profile import _PILOTS
-        environment = {name: value for name, value in os.environ.items() if name not in _PILOTS.values()}
+        environment = {name: value for name, value in os.environ.items()
+                       if not (name.startswith("PAL_NATIVE_") and name.endswith("_PILOT"))}
         environment.update(PAL_BENCHMARK_LOCAL_KEY="local-only-benchmark", NO_PROXY="127.0.0.1,localhost",
                            no_proxy="127.0.0.1,localhost")
         command = resident_command(root, backend)

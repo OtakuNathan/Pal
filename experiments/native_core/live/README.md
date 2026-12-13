@@ -216,12 +216,14 @@ an explicit legacy/isolated adapter, not a retry route.
   Owner destruction without explicit join diagnoses lost issued effects and
   joins the native worker rather than waiting for a vanished interpreter.
 
-The production Python adapters are `pal.core.native_bridge.NativeResidentBridge`
-and `pal.core.native_effects.NativeRoundEffects`. The first integrates the wake
+The historical mixed-host test adapters live in
+`tests.legacy_host.native_bridge.NativeResidentBridge` and
+`tests.legacy_host.native_effects.NativeRoundEffects`. The first integrates the wake
 descriptor with the owning asyncio loop. The second retains original events,
 delivery bindings and private prepared generation handles while calling the
-existing production prompt, model, Execution, Memory, history and channel
-owners. Neither is a second resident scheduler.
+historical prompt, model, Execution, Memory, history and channel owners.
+These adapters ship only in the checkout. The installed resident uses
+the standalone bootstrap and never imports the test host.
 
 `NativeTimerScheduler` implements the existing `TimerScopePort` contract over
 native deadlines. With `NativeEventOwner` enabled the resident schedules each

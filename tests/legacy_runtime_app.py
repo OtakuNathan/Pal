@@ -103,7 +103,7 @@ class PalRuntimeApp:
                     name="pal.shutdown_checkpoint",
                 )
 
-        from pal.core.native_foreground import current_foreground
+        from tests.legacy_host.native_foreground import current_foreground
         foreground = current_foreground.get()
         if foreground is not None:
             loop.add_reader(foreground.incoming.fileno(), foreground.receive_signals, request_stop, self._schedule_debug_dump)

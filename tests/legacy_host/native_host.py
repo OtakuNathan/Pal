@@ -18,21 +18,21 @@ from pal.control.runtime_contracts import BackgroundObservation, BackgroundObser
 from pal.control.service import ControlPlane
 from pal.core.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
 from pal.core.contracts import CoreSnapshot
-from pal.core.native_control_requests import NativeControlRequests
+from tests.legacy_host.native_control_requests import NativeControlRequests
 from pal.core.control_runtime import ResidentControlRuntimeBusiness
 from pal.core.mailbox import Mailbox
 from pal.core.main_context import MainContext
 from pal.core.memory_maintenance import SLEEP_REPLY
-from pal.core.native_module_lifecycle import NativeLifecycleDirectory, NativeModuleLifecycle
+from tests.legacy_host.native_module_lifecycle import NativeLifecycleDirectory, NativeModuleLifecycle
 from pal.core.module_registry import ModuleHandle
 from pal.core.native_backend import load_native_extension
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_control_view import ControlProbe
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_control_view import ControlProbe
 from tests.legacy_host.native_btw import NativeBtwSession
-from pal.core.native_control_admission import NativeControlLease
-from pal.core.native_control_transactions import NativeContextChange, NativeControlTransactions
-from pal.core.native_effects import NativeRoundEffects
-from pal.core.native_event_owner import NativeEventOwner, NativeOwnerReferences
+from tests.legacy_host.native_control_admission import NativeControlLease
+from tests.legacy_host.native_control_transactions import NativeContextChange, NativeControlTransactions
+from tests.legacy_host.native_effects import NativeRoundEffects
+from tests.legacy_host.native_event_owner import NativeEventOwner, NativeOwnerReferences
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
 from pal.core.resident_agent_services import ResidentAgentServices
 from pal.core.resident_control_delivery import ResidentControlDelivery

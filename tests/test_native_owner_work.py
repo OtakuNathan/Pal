@@ -9,8 +9,8 @@ import pytest
 from pal.channel.ingress import ChannelIngressCompiler
 from pal.channel.runtime import ChannelRuntime
 from pal.channel.source import ChannelEventSource
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_event_owner import NativeEventOwner
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_event_owner import NativeEventOwner
 from pal.foundation import EventEnvelope
 from pal.shared import EventKind
 from tests.core_factory import build_context, build_core

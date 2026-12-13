@@ -149,7 +149,7 @@ def test_native_registry_requires_bound_contract():
 def test_native_bootstrap_binds_prompt_registry_without_starting_runtime(native_module, tmp_path, monkeypatch):
     import asyncio
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

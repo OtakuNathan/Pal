@@ -18,12 +18,12 @@ from pal.control.runtime_contracts import (
 )
 from pal.foundation.diagnostics import exception_report
 from pal.foundation import EventEnvelope
-from pal.core.native_event_owner import NativeEventOwner, OwnerDispatchResult, OwnerEventBatch
-from pal.core.native_control_admission import NativeControlAdmission, NativeControlLease, NativeControlTransport
-from pal.core.native_control_view import Activity, Busy, ControlProbe, ControlStatus, legacy_probe
-from pal.core.native_timers import NativeTimerScheduler, NativeTimerTransport
+from tests.legacy_host.native_event_owner import NativeEventOwner, OwnerDispatchResult, OwnerEventBatch
+from tests.legacy_host.native_control_admission import NativeControlAdmission, NativeControlLease, NativeControlTransport
+from tests.legacy_host.native_control_view import Activity, Busy, ControlProbe, ControlStatus, legacy_probe
+from tests.legacy_host.native_timers import NativeTimerScheduler, NativeTimerTransport
 from pal.core.native_backend import load_native_extension
-from pal.core.native_effect_values import Receipt, effect_receipt, fault_receipt, owner_receipt
+from tests.legacy_host.native_effect_values import Receipt, effect_receipt, fault_receipt, owner_receipt
 from pal.llm.ir import LLMMessageIR, MessageRole
 from pal.memory.native_ingress import RegisteredMemberWire, registered_interjection_member
 from pal.shared.payloads import extract_text_from_payload
@@ -148,7 +148,7 @@ class NativeResidentBridge:
         self._typed_owner = False
         if transport is None:
             module = load_native_extension()
-            from pal.core.native_foreground import current_foreground
+            from tests.legacy_host.native_foreground import current_foreground
             foreground = current_foreground.get() if event_owner is not None and not transient else None
             transport = (foreground.open(module, queued_users, queued_events) if foreground is not None
                          else module.LiveSession(queued_users, queued_events, event_owner is not None, not transient))

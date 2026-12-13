@@ -10,7 +10,7 @@ from tests.legacy_host.native_history import NativeHistoryBindings
 from tests.legacy_host.native_passive import NativePassiveOwners
 from tests.legacy_host.native_persistence import NativePersistenceBindings
 from pal.core.native_backend import load_native_extension
-from pal.core.native_profile import NativeCompositionProfile, observe_native_default, require_default_environment
+from tests.legacy_host.native_profile import NativeCompositionProfile, observe_native_default, require_default_environment
 from pal.core.native_prompt_layout import NativePromptLayout
 from pal.llm.native_model_service import NativeModelDataContract
 

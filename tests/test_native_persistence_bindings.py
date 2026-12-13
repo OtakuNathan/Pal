@@ -6,7 +6,7 @@ import pytest
 
 from tests.legacy_host.native_persistence import NativePersistenceBindings
 from tests.legacy_host.native_startup import NativeStartupSelection
-from pal.core.native_profile import _PILOTS, NativeCompositionProfile
+from tests.legacy_host.native_profile import _PILOTS, NativeCompositionProfile
 from pal.memory.persistence.native_journal import NativeJournalContract, NativeMappedJournalStore
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
@@ -130,7 +130,7 @@ def test_default_partial_subsystem_profile_refused_before_native_storage(native_
 def test_default_startup_rejects_inconsistent_model_profile(native_module, tmp_path, monkeypatch, field):
     from dataclasses import replace
     from tests.legacy_host.native_passive import NativePassiveOwners
-    from pal.core.native_profile import select_native_profile
+    from tests.legacy_host.native_profile import select_native_profile
 
     profile = select_native_profile(native_module, tmp_path, {})
     assert profile.model_required and profile.direct
@@ -153,7 +153,7 @@ def test_native_startup_rejects_non_native_profile(native_module, tmp_path, monk
 @pytest.mark.parametrize("value", ["0", "1", ""])
 def test_default_startup_refuses_ambient_pilot_before_loading_native_image(tmp_path, monkeypatch, value):
     from tests.legacy_host import native_startup
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     clear_pilots(monkeypatch)
     variable = _PILOTS["http"]
     monkeypatch.setenv(variable, value)
@@ -167,7 +167,7 @@ def test_default_startup_refuses_ambient_pilot_before_loading_native_image(tmp_p
 
 
 def test_explicit_pilot_binding_does_not_replace_default_selection(native_module, tmp_path, monkeypatch):
-    from pal.core.native_profile import _PILOTS, select_native_profile
+    from tests.legacy_host.native_profile import _PILOTS, select_native_profile
     clear_pilots(monkeypatch)
     root = tmp_path / "absent"
     profile = select_native_profile(native_module, root, {_PILOTS["http"]: "1"})

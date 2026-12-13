@@ -131,7 +131,7 @@ def test_native_bootstrap_binds_metadata_owner_without_starting_runtime(native_m
     import asyncio
 
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

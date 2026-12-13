@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from enum import IntEnum
 from typing import Any, TypeAlias
 
-from pal.core.native_event_owner import OwnerDispatchResult, OwnerEventBatch, OwnerEventReference
+from tests.legacy_host.native_event_owner import OwnerDispatchResult, OwnerEventBatch, OwnerEventReference
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
 
 

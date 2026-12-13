@@ -147,7 +147,7 @@ def test_native_port_roster_required_at_real_bootstrap(native_module, tmp_path, 
     import asyncio
     from tests.legacy_host.service import compose_runtime
     from pal.core.module_registry import ModuleHandle
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

@@ -222,7 +222,7 @@ def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_modul
     import asyncio
     from tests.legacy_host.service import compose_runtime
     from pal.control.contracts import ControlRoute
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
     from pal.memory.proposals import MemoryProposalBatch
     from pal.wizard import WizardService

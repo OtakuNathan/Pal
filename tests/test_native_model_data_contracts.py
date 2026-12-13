@@ -44,7 +44,7 @@ from tests.test_native_model_settings import prepare_database, rows
 def test_default_model_data_abi_refuses_before_memory_migration(native_module, tmp_path, monkeypatch,
                                                          field, value, diagnostic):
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.memory.storage import MemoryStorage
     from pal.wizard import WizardService
 

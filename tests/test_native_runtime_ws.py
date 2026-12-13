@@ -61,7 +61,7 @@ def test_native_ws_through_runtime(native_module, tmp_path, monkeypatch):
                         priority=0, enabled=True, capabilities_blob={})
             RuntimeSettingRepository().set_active_llm_endpoint_id("test-local")
             from tests.legacy_host.native_startup import NativeStartupSelection
-            from pal.core.native_profile import select_native_profile
+            from tests.legacy_host.native_profile import select_native_profile
             root = provisioned.registration.runtime.runtime_root
             profile = select_native_profile(native_module, root, os.environ)
             assert profile.mode == "pilot"

@@ -10,7 +10,7 @@ import pytest
 from pal.core.lifecycle_owner import ModuleLifecycleOwnerRegistry, ModuleLifecycleOwnerResult
 from pal.core.module_lifecycle import ModuleLifecycle
 from pal.core.module_registry import ModuleHandle, ModuleRegistry
-from pal.core.native_module_lifecycle import Action, NativeLifecycleDirectory, NativeModuleLifecycle
+from tests.legacy_host.native_module_lifecycle import Action, NativeLifecycleDirectory, NativeModuleLifecycle
 from pal.shared import RuntimeStatus
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
@@ -176,7 +176,7 @@ def test_native_lifecycle_missing_conversion_receipt_is_honest(native_module):
 def test_native_lifecycle_actual_root_composition(native_module, tmp_path, monkeypatch):
     import asyncio
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

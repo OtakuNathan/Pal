@@ -166,6 +166,11 @@ def audit_sources(root: Path) -> SourceAudit:
     for retired in (
         "bootstrap/service.py", "bootstrap/native_startup.py", "bootstrap/native_history.py",
         "bootstrap/native_passive.py", "bootstrap/native_persistence.py", "core/native_host.py",
+        "core/native_bridge.py", "core/native_control_admission.py", "core/native_control_requests.py",
+        "core/native_control_transactions.py", "core/native_control_view.py", "core/native_effect_values.py",
+        "core/native_effects.py", "core/native_event_owner.py", "core/native_foreground.py",
+        "core/native_module_lifecycle.py", "core/native_module_publication.py", "core/native_module_roster.py",
+        "core/native_profile.py", "core/native_timers.py",
         "core/native_btw.py", "core/debug_dump.py", "runtime_app.py", "tool_efficiency_benchmark.py",
     ):
         path = "src/pal/" + retired

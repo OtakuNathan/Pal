@@ -37,7 +37,7 @@ def test_native_core_host_real_channel_and_package_source_control_port(native_mo
         evidence_dir=str(tmp_path/'evidence'),capacity=8,resume=False)),Gates())
     owner=session.ports._round_host()
     context=owner.context
-    from pal.core.native_module_lifecycle import NativeLifecycleDirectory
+    from tests.legacy_host.native_module_lifecycle import NativeLifecycleDirectory
     assert not context.lifecycle_owner_registry.owners
     context.lifecycle_owner_registry = NativeLifecycleDirectory(native_module)
     channel=session.ports.outbox
@@ -184,7 +184,7 @@ def test_native_host_startup_retains_due_callbacks_until_service_activation(nati
     from pal.core.runtime_config import RuntimeConfig
     from tests.core_factory import build_context
     async def run():
-        from pal.core.native_module_lifecycle import NativeLifecycleDirectory
+        from tests.legacy_host.native_module_lifecycle import NativeLifecycleDirectory
         context=build_context(lifecycle_owner_registry=NativeLifecycleDirectory(native_module)); core=NativeCoreHost(context,RuntimeConfig.defaults())
         context.port_registry.register(CORE_CONTROL,core.control_runtime)
         fired=asyncio.Event()
@@ -211,7 +211,7 @@ def test_native_invoke_defers_revoked_alias_to_execution():
     """Accepted tool batches retain a paired result for a withdrawn tool."""
     import asyncio
     from types import SimpleNamespace
-    from pal.core.native_effects import NativeRoundEffects
+    from tests.legacy_host.native_effects import NativeRoundEffects
     from pal.shared.tool_protocol import ToolCallIR
 
     async def run():
@@ -241,7 +241,7 @@ def test_native_invocation_position_is_the_exact_owner_view():
     import asyncio
     from types import SimpleNamespace
     import pytest
-    from pal.core.native_effects import NativeRoundEffects
+    from tests.legacy_host.native_effects import NativeRoundEffects
     from pal.core.turns import NativeToolPosition
     from pal.shared.tool_protocol import ToolCallIR
 

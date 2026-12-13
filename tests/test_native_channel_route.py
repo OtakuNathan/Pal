@@ -105,7 +105,7 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
     from pal.llm.native_settings import NativeRuntimeSettingsRepository
     from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
     from pal.llm.native_usage import NativeUsageLedger
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

@@ -16,7 +16,7 @@ from pal.control import ControlPlane, register_with_core as register_control_wit
 from pal.control.configuration import CoreConfigurationService
 from pal.core.runtime import PalCore
 from tests.legacy_host.native_host import NativeCoreHost
-from pal.core.native_profile import NativeCompositionProfile
+from tests.legacy_host.native_profile import NativeCompositionProfile
 from pal.core.capabilities import register_with_core as register_core_with_core
 from tests.legacy_host.registration import register_native_with_core
 from pal.core.runtime_config import RuntimeConfig

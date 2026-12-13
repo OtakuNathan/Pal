@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_effect_values import ReceiptKind, effect_receipt, fault_receipt
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_effect_values import ReceiptKind, effect_receipt, fault_receipt
 from tests.test_native_live_bridge import AsyncOwner, native_module, until  # noqa: F401
 
 
@@ -61,7 +61,7 @@ def test_native_effect_mailbox_never_serializes_json(native_module, monkeypatch)
         pytest.skip("typed native terminal contract required")
     if not getattr(native_module, "NOTICE_VALUES_ENABLED", False):
         pytest.skip("typed native mailbox contract required")
-    import pal.core.native_bridge as bridge_module
+    import tests.legacy_host.native_bridge as bridge_module
     old = bridge_module.json.dumps
     old_loads = bridge_module.json.loads
 
@@ -93,8 +93,8 @@ def test_native_effect_mailbox_never_serializes_json(native_module, monkeypatch)
 def test_native_owner_mailbox_never_serializes_json(native_module, monkeypatch):
     if not getattr(native_module, "OWNER_VALUES_ENABLED", False):
         pytest.skip("typed native owner receipt required")
-    from pal.core.native_event_owner import OwnerEventBatch, OwnerEventReference, OwnerDispatchResult
-    import pal.core.native_bridge as bridge_module
+    from tests.legacy_host.native_event_owner import OwnerEventBatch, OwnerEventReference, OwnerDispatchResult
+    import tests.legacy_host.native_bridge as bridge_module
 
     old = bridge_module.json.dumps
     def no_terminal_json(value, *args, **kwargs):
@@ -179,7 +179,7 @@ def test_invalid_receipt_is_one_uncertain_fault_not_an_effect_replay(native_modu
 def test_invalid_native_batch_capsule_settles_as_one_uncertain_fault(native_module, monkeypatch):
     if not getattr(native_module, "NATIVE_BATCH_PIN_ENABLED", False):
         pytest.skip("native accepted batch pin required")
-    import pal.core.native_bridge as bridge_module
+    import tests.legacy_host.native_bridge as bridge_module
 
     original = bridge_module.effect_receipt
     def malformed(operation, terminal):

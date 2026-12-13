@@ -8,7 +8,7 @@ import pytest
 
 from pal.core.module_publication import ModulePublications
 from pal.core.module_registry import ModuleHandle
-from pal.core.native_module_publication import NativeModulePublications
+from tests.legacy_host.native_module_publication import NativeModulePublications
 from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_module_publication_cleanup import Projection
 
@@ -106,7 +106,7 @@ def test_native_reentrant_mutation_refused_without_losing_outer_plan(native_modu
 def test_native_publication_bound_by_actual_bootstrap(native_module, tmp_path, monkeypatch):
     import asyncio
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

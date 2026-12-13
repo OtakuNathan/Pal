@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 
 from pal.control.contracts import ControlDelivery, ControlRoute
 from pal.core.contracts import PendingControlRequest
-from pal.core.native_bridge import NativeResidentBridge
-from pal.core.native_control_requests import NativeControlRequests
+from tests.legacy_host.native_bridge import NativeResidentBridge
+from tests.legacy_host.native_control_requests import NativeControlRequests
 from tests.test_native_live_bridge import AsyncOwner, native_module  # noqa: F401
 
 

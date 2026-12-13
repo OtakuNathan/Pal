@@ -146,7 +146,7 @@ def test_native_l3_missing_receipts_reconcile_exact_bindings(native_module):
 
 def test_actual_native_bootstrap_binds_l3_directory(native_module, tmp_path, monkeypatch):
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
 
     for variable in _PILOTS.values():

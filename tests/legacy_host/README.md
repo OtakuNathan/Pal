@@ -2,6 +2,11 @@
 
 These historical implementation notes describe test-only Python composition.
 Production launch and evaluation use the independent installed executable.
+This fixture owns the pilot profile and the Python adapters for the mixed
+foreground loop, effect receipts, timers, event delivery, module publication
+and control transactions. Run it from a checkout with the mixed extension.
+The packaged CLI has no route into these modules. Keep the independent
+oracle on its pinned legacy checkout.
 
 Owns:
 - in-process runtime composition

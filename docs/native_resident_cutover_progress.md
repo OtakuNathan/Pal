@@ -25362,3 +25362,55 @@ Neither original verdict changed. Strict traces still differ in internal
 events and links. All 13 observed projections still differ at the system
 prompt and prefix. The receipt diagnostic covers this pinned offline
 matrix only and cannot establish production or arbitrary trace parity.
+
+### Stage 6 — clean release rehearsal at 4753214c
+
+This revision precedes the next fixture relocation. A clean detached tree
+built the NativeBootstrap graph with the pinned Portal headers. All 110
+C++ compile commands for pal-native-bundle used -O3 and -fno-exceptions.
+Checked Lease was enabled. The shipped wheel and two provider wheels came
+from scripts/build_package.sh. Installed the core wheel and native component
+from the extracted archive in a separate venv. No setup, provider activation
+or service operation ran. All 17 installed inventory hashes and all nine
+generated model image names matched. See build/cutover-ci-4753214c/release.sha256
+and package.log. The package is an unpublished test artifact.
+
+- 132 CTests, 33 boundary and packaging tests, 153 mypy files and both
+  repository TLC shards passed (81 positive, 82 negative and 10 witness).
+- The installed CLI passed 25 independent legacy resident comparisons
+  and 18 dialogue/control cases using 27874658. The initial four wire
+  checks failed before native_model_projection_driver finished building.
+  All four passed in the subsequent 424-case wire and shape run.
+- The four native lifecycle drivers passed Valgrind with default
+  suppressions disabled, zero errors and three standard descriptors only.
+  Both installed plugin cases still failed with three definite losses
+  totalling 240 bytes each, using the published extension hash 50e82496…
+  described in [the dependency differential](native_plugin_memcheck.md).
+- A detached human-format rehearsal formatted and checked 971 files.
+  No review branch or release was created.
+- The separate mixed host requires the documented Portal Python patch.
+  Building it against the unpatched pin failed on the bool converter.
+  The local headers used in the passing build were hashed before and
+  after compilation. A clean 7ae55b01 export plus the repository patch
+  (SHA-256 9a9d344a1c3782506ed02d777af83802fc452120dfd1dc2fd23c079aa10318c0)
+  matched the entire local portal/ include tree byte for byte. No sibling
+  checkout was modified. The standalone build used the unpatched pin.
+
+### Stage 6 — remove the mixed effect bridge from the production wheel
+
+Moved 14 Python modules (3,972 lines) for the old resident bridge, pilot
+selection, effects, timers, event ownership, module roster and controls
+to tests/legacy_host. The benchmark filters pilot variables without loading
+the old profile. The production source gate rejects the retired paths.
+The moved typed fixtures remain in the mypy contract list. This does not
+yet remove the separate historical Python TurnExecutor and PalCore classes.
+
+The wheel build from the staged tree passed its source and provider checks.
+The pal/ inventory decreased from 1,064 to 1,050 entries, exactly those 14
+modules. Mypy passed on 153 files. The 42 affected test files passed 662
+cases and skipped two that needed the separate strategy image. After building
+it, both hot-refresh cases and all 30 effect-value cases passed. This uses
+the matching mixed extension built from the unchanged C++ sources at
+4753214c. The two independent mixed-host comparisons on that earlier
+checkout also passed. Full native TLC inventory found that the umbrella
+runner did not invoke the switch and removal modes of check_package_job.py.

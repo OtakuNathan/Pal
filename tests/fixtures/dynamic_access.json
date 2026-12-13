@@ -439,10 +439,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/core/native_module_lifecycle.py:NativeLifecycleDirectory.perform:getattr(observed, 'reload_module', None)": {
-    "count": 1,
-    "reason": "Optional reload_module capability on an observed plugin module; absence keeps the module mounted without reload."
-  },
   "src/pal/core/prompt_debug_log.py:summarize_last_provider_payload:getattr(invoker, 'last_payload_summary', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."

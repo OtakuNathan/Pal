@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from pal.core.native_profile import NativeCompositionProfile
+from tests.legacy_host.native_profile import NativeCompositionProfile
 from pal.core.native_resident_manifest import NativeResidentManifest
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox

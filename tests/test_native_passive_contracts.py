@@ -117,7 +117,7 @@ def test_bootstrap_missing_passive_abi_refuses_before_storage_migration(native_m
 def test_default_native_history_and_memory_contracts_refuse_before_storage(native_module, tmp_path, monkeypatch,
                                                                           field, value, diagnostic):
     from tests.legacy_host.service import compose_runtime
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.memory.storage import MemoryStorage
     from pal.wizard import WizardService
 
@@ -184,7 +184,7 @@ def test_bound_history_and_memory_factories_do_not_reinspect_mutable_module(nati
 
 def test_history_binding_allows_portable_table_only_in_explicit_pilot():
     from tests.legacy_host.native_history import NativeHistoryBindings
-    from pal.core.native_profile import NativeCompositionProfile
+    from tests.legacy_host.native_profile import NativeCompositionProfile
     from pal.memory.turn_storage import PythonTurnTable
 
     module = SimpleNamespace()
@@ -205,7 +205,7 @@ def test_history_binding_allows_portable_table_only_in_explicit_pilot():
 ])
 def test_strict_history_refuses_claimed_but_missing_table_method(native_module, monkeypatch, missing, diagnostic):
     from tests.legacy_host.native_history import NativeHistoryBindings
-    from pal.core.native_profile import NativeCompositionProfile
+    from tests.legacy_host.native_profile import NativeCompositionProfile
 
     constructor = native_module.HistoryTable
 

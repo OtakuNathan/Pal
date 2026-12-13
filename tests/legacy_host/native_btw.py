@@ -10,9 +10,9 @@ from pal.core.agent_turn_runtime import AgentTurnGuardHost
 from pal.core.native_backend import load_native_extension
 from pal.core.tool_stagnation import NativeToolStagnationGuard
 from pal.core.core_events import TURN_END, TURN_START
-from pal.core.native_bridge import NativeLease, NativeResidentBridge
-from pal.core.native_control_admission import NativeControlLease
-from pal.core.native_effects import NativeRoundEffects
+from tests.legacy_host.native_bridge import NativeLease, NativeResidentBridge
+from tests.legacy_host.native_control_admission import NativeControlLease
+from tests.legacy_host.native_effects import NativeRoundEffects
 from pal.core.turns import ExternalTurnContext
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_reason

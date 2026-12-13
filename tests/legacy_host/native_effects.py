@@ -1,4 +1,4 @@
-"""Production business effects for the externally scheduled resident.
+"""Historical Python effect handlers for mixed-host regression tests.
 
 No MainLoop, TurnManager, Python TurnProgram or admission queue lives here.
 The owner retains domain objects and immutable channel binding references;
@@ -16,12 +16,12 @@ from pal.core.agent_turn_runtime import AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START, TURN_INPUT_ADMITTED
 from pal.core.interjection import interjection_input, prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
 from pal.core.native_backend import load_native_extension
-from pal.core.native_bridge import NativeInputFull, NativeLease
+from tests.legacy_host.native_bridge import NativeInputFull, NativeLease
 from pal.core.turn_executor import PreparedLLMRound, RoundResourcePort
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, NativeToolPosition, ToolCallEffect
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_reason, exception_report
-from pal.core.native_effect_values import read_accepted_output
+from tests.legacy_host.native_effect_values import read_accepted_output
 from pal.llm.ir import LLMMessageIR, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeToolCallSequence
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.prompt_context import completed_tool_contexts, completed_tool_context_candidates
@@ -31,7 +31,7 @@ from pal.shared import ChannelStreamUpdateKind, EventKind, LLMFinishReason, LLMP
 from pal.shared.agent_io import ChannelEnvelope, ChannelStreamUpdate, TurnDeliveryBinding
 
 if TYPE_CHECKING:
-    from pal.core.native_bridge import NativeResidentBridge
+    from tests.legacy_host.native_bridge import NativeResidentBridge
 
 
 def _ok(**fields: Any) -> dict[str, Any]:

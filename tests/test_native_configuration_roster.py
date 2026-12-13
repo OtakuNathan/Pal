@@ -83,7 +83,7 @@ def test_actual_native_bootstrap_configuration_replacement_refuses_queued_old_bi
 
     from tests.legacy_host.service import compose_runtime
     from pal.core.module_registry import ModuleHandle
-    from pal.core.native_profile import _PILOTS
+    from tests.legacy_host.native_profile import _PILOTS
     from pal.wizard import WizardService
     from tests.lifecycle_gate_observer import observe_queued_readers
 
