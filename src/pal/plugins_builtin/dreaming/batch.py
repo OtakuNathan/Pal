@@ -5,9 +5,9 @@ import asyncio
 from dataclasses import replace
 import json
 
-from pal.foundation.diagnostics import diagnostic_text, exception_reason
+from pal.foundation.diagnostics import diagnostic_text
 from pal.memory.dreaming.contracts import (
-    BatchResult, ClusterResult, ReviewResult, DreamingCapacityError, DreamingOutputLimitError, keep_result,
+    ClusterResult, DreamingCapacityError, DreamingOutputLimitError,
 )
 from pal.memory.mutations import content_hash
 from pal.plugins_builtin.dreaming.image import DreamingImage
@@ -50,17 +50,18 @@ class NativePipeline:
     def _pending(self, clusters):
         self.assert_configuration()
         orders = self.image.pending(self.storage, ((self.fingerprint(row), row) for row in clusters))
-        results, pending = {}, []
+        results, pending, groups = {}, [], []
         for cluster, order in zip(clusters, orders, strict=True):
-            if order is None:
+            if "group" in order:
+                groups.append(order["group"])
                 pending.append(cluster)
             elif "cached" in order:
                 results[cluster.cluster_id] = ClusterResult.model_validate_json(order["cached"])
             else:
-                result = keep_result(cluster, order["keep"])
-                self._save(cluster, result, {"no_changes": True})
+                result = ClusterResult.model_validate(order["result"])
+                self._save(cluster, result, order["record"])
                 results[cluster.cluster_id] = result
-        return results, pending
+        return results, pending, groups
 
     def _request(self, payload, *, kind, review=False, correction=""):
         head = self._heads["review" if review else kind]
@@ -100,23 +101,22 @@ class NativePipeline:
         return response.text
 
     async def process(self, clusters, *, progress=None):
-        results, pending = self._pending(clusters)
+        results, pending, groups = self._pending(clusters)
         resume = self.image.open_plan()
         try:
-            await self._drive(resume, pending, results, len(clusters), progress)
+            await self._drive(resume, pending, groups, results, len(clusters), progress)
         finally:
             # Cancellation and storage errors retire the plan before plugin unload.
             resume(None)
         self.assert_configuration()
         return [results[c.cluster_id] for c in clusters]
 
-    async def _drive(self, resume, pending, results, total, progress):
+    async def _drive(self, resume, pending, groups, results, total, progress):
         receipt = {"ticket": 0, "event": "start", "limit": self.config.max_clusters_per_request,
-                   "kinds": [item.kind for item in pending]}
-        parsed = {}
-        candidate = None
+                   "groups": groups}
         while True:
-            step = json.loads(resume(json.dumps(receipt)))
+            step = json.loads(resume(json.dumps(receipt, ensure_ascii=False, allow_nan=False)))
+            del receipt
             if step["progress"] and progress is not None:
                 progress(len(results), total, dict(self.usage))
             op = step["op"]
@@ -127,12 +127,9 @@ class NativePipeline:
                 raise ValueError(f"dreaming {step['decision']} failed structural validation")
             batch = pending[step["begin"]:step["end"]]
             item = batch[0]
-            if op == "inspect":
-                candidate = self.image.enrich(item, parsed.pop(item.cluster_id))
-                event = "candidate" if candidate.merges else "unchanged"
-            elif op == "commit":
-                for cluster in batch:
-                    result = keep_result(cluster, step["keep"]) if step["keep"] else candidate
+            if op == "commit":
+                for cluster, row in zip(batch, step["results"], strict=True):
+                    result = ClusterResult.model_validate(row)
                     record = step["record"]
                     if record is not None:
                         self._save(cluster, result, record)
@@ -141,33 +138,22 @@ class NativePipeline:
             elif "request" in step:
                 order = step["request"]
                 reviewing = order["review"]
-                payload = ({"input": item.payload(), "candidate": candidate.model_dump()} if reviewing
+                payload = ({"input": item.payload(), "candidate": ClusterResult.model_validate(step["candidate"]).model_dump()} if reviewing
                            else {"clusters": [row.payload() for row in batch]})
                 if not order["submit"]:
                     fits = await self._fits(payload, kind=order["kind"], review=reviewing)
                     event = "fits" if fits else "full"
                 else:
                     try:
-                        text = await self._generate(payload, kind=order["kind"], review=reviewing,
-                                                    correction=order["correction"])
+                        extra["text"] = await self._generate(
+                            payload, kind=order["kind"], review=reviewing, correction=order["correction"])
                     except DreamingCapacityError as exc:
                         extra["detail"] = str(exc)
                         event = "capacity"
                     else:
-                        # Only malformed model output is eligible for correction.
-                        try:
-                            if reviewing:
-                                review = ReviewResult.model_validate_json(text)
-                                extra["record"] = review.model_dump()
-                                event = "reviewed"
-                            else:
-                                output = BatchResult.model_validate_json(text)
-                                self.image.validate_batch(batch, output.clusters)
-                                parsed = {row.cluster_id: row for row in output.clusters}
-                                event = "parsed"
-                        except ValueError as exc:
-                            extra["detail"] = exception_reason(exc)
-                            event = "invalid"
+                        event = "generated"
+                        if not reviewing:
+                            extra["clusters"] = self.image.sources(batch)
             else:
                 raise RuntimeError("unknown Dreaming plan action")
             receipt = {"ticket": step["ticket"], "event": event, **extra}

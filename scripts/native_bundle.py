@@ -147,9 +147,15 @@ for _ in range(2):
     if json.loads(invoke(35, json.dumps(dict(path="probe", rows=[])))) != []:
         raise SystemExit("invalid Dreaming cache disposition")
     plan = invoke(22, "")
-    order = json.loads(plan(json.dumps(dict(ticket=0, event="start", limit=1, kinds=["fact"]))))
+    order = json.loads(plan(json.dumps(dict(ticket=0, event="start", limit=1, groups=[dict(kind="fact", cluster_id="c", refs=["a"])]))))
     if order["request"] != dict(kind="fact", review=False, submit=False, correction=""):
         raise SystemExit("invalid Dreaming measure order")
+    submit = json.loads(plan(json.dumps(dict(ticket=order["ticket"], event="fits"))))
+    cluster = dict(kind="fact", cluster_id="c", members=[dict(document_id="a", document_kind="fact", scope="global")])
+    raw = json.dumps(dict(clusters=[dict(cluster_id="c", keep_refs=["a"], merges=[])]))
+    ready = json.loads(plan(json.dumps(dict(ticket=submit["ticket"], event="generated", text=raw, clusters=[cluster]))))
+    if ready["op"] != "commit" or ready["results"][0]["keep_refs"] != ["a"] or ready["record"] != {"no_changes": True}:
+        raise SystemExit("invalid Dreaming native response disposition")
     plan(None)
     invoke(0, "")
 """

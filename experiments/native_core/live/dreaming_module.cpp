@@ -6,7 +6,7 @@
 #include <sys/stat.h>
 namespace {
 using namespace pal::native_v1::dreaming;
-constexpr auto tag = "pal.dreaming.v3";
+constexpr auto tag = "pal.dreaming.v4";
 struct Mount {
   void* handle{};
   Contract contract{};
@@ -30,7 +30,7 @@ struct Mount {
   }
 };
 void release(PyObject* capsule) noexcept { delete static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag)); }
-constexpr auto plan_tag = "pal.dreaming.batch.v3";
+constexpr auto plan_tag = "pal.dreaming.batch.v4";
 struct BoundPlan {
   PyObject* owner;
   std::unique_ptr<BatchPlan> plan;
@@ -82,7 +82,7 @@ PyObject* open_plan(PyObject* owner) noexcept {
   Py_DECREF(capsule);
   return step;
 }
-constexpr auto pin_tag = "pal.dreaming.pin.v3";
+constexpr auto pin_tag = "pal.dreaming.pin.v4";
 struct BoundPin {
   PyObject* owner;
   std::unique_ptr<CandidatePin> pin;
@@ -197,10 +197,10 @@ PyObject* open_image(PyObject*, PyObject*) noexcept {
     PyErr_SetString(PyExc_ImportError, "Missing Dreaming image");
     return nullptr;
   }
-  auto entry = reinterpret_cast<Entry>(dlsym(owner->handle, "pal_dreaming_v3"));
+  auto entry = reinterpret_cast<Entry>(dlsym(owner->handle, "pal_dreaming_v4"));
   Dl_info loaded{};
   auto* table = entry && dladdr(reinterpret_cast<void*>(entry), &loaded) && loaded.dli_fname && path == loaded.dli_fname ? entry() : nullptr;
-  if(!table || table->version != 3 || table->size != sizeof(Contract) || !table->invoke || !table->plan || !table->pin) {
+  if(!table || table->version != 4 || table->size != sizeof(Contract) || !table->invoke || !table->plan || !table->pin) {
     PyErr_SetString(PyExc_ImportError, "Incompatible Dreaming image");
     return nullptr;
   }

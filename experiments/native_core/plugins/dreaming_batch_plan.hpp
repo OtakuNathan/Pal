@@ -1,27 +1,25 @@
 #pragma once
-#include "dreaming_image.hpp"
+#include "dreaming_output.hpp"
+#include <set>
 #include "../history/dreaming_batch.hpp"
 #include <nlohmann/json.hpp>
 #include <vector>
 #include <utility>
 
 namespace pal::native_v1::dreaming::batch {
-inline std::optional<bool> approval(nlohmann::json review) {
-  if(!review.is_object() || !review["approved"].is_boolean() || !review["issues"].is_array()) return {};
-  for(auto const& issue : review["issues"])
-    if(!issue.is_string()) return {};
-  return review["approved"].get<bool>() && review["issues"].empty();
-}
-
-// One plan owns one level of the merge tree. Ranges refer to the ordered,
-// immutable list of cache misses. Neither request bodies nor model outputs
-// are retained across suspensions here.
+// One plan owns the ordered identities of one level and at most one
+// normalized batch. Source documents and provider text never survive resume.
 class Plan final : public BatchPlan {
   using J = nlohmann::json;
   struct Range {
     std::size_t first, last;
   };
-  std::vector<bool> facts_;
+  struct Group {
+    std::string id, kind;
+    std::vector<std::string> refs;
+  };
+  std::vector<Group> groups_;
+  Candidates candidates_;
   std::vector<Range> retry_;
   std::size_t limit_{}, next_{}, item_{};
   Range batch_{};
@@ -37,25 +35,79 @@ class Plan final : public BatchPlan {
     bool review = *target == State::ReviewBudget || *target == State::Review;
     bool submit = *target == State::Merge || *target == State::Review;
     if(review || submit || *target == State::Probe || *target == State::Budget) {
-      if(range.first >= range.last || range.last > facts_.size()) return invalid();
-      step["request"] = {{"kind", facts_[range.first] ? "fact" : "case"}, {"review", review}, {"submit", submit}, {"correction", std::move(correction)}};
+      if(range.first >= range.last || range.last > groups_.size()) return invalid();
+      step["request"] = {{"kind", groups_[range.first].kind}, {"review", review}, {"submit", submit}, {"correction", std::move(correction)}};
     }
+    if(review) step["candidate"] = candidates_[item_ - batch_.first];
     phase_ = *target;
     ++ticket_;
     return {Status::ok, step.dump()};
   }
   Receipt commit(Event event, Range range, J record, std::string keep = {}) {
     if(advance(phase_, event) != State::Commit) return {Status::unavailable, "Dreaming disposition refused"};
+    if(range.first >= range.last || range.last > groups_.size()) return invalid();
+    if(keep.empty() && (range.last != range.first + 1 || range.first - batch_.first >= candidates_.size())) return invalid();
     phase_ = State::Commit;
     J step{{"ticket", ++ticket_}, {"op", "commit"}, {"begin", range.first}, {"end", range.last}, {"progress", false}};
     step["record"] = std::move(record);
-    step["keep"] = std::move(keep);
+    auto results = J::array();
+    for(auto i = range.first; i < range.last; ++i) {
+      auto& group = groups_[i];
+      if(keep.empty()) results.push_back(std::move(candidates_[i - batch_.first]));
+      else results.push_back(keep_result(group.id, std::move(group.refs), keep));
+    }
+    step["results"] = std::move(results);
     return {Status::ok, step.dump()};
   }
   Range one() const { return {item_, item_ + 1}; }
+  Receipt inspect(Event event) {
+    auto offset = item_ - batch_.first;
+    if(offset >= candidates_.size() || advance(phase_, event) != State::Inspect) return invalid();
+    phase_ = State::Inspect;
+    corrections_ = 0;
+    if(candidates_[offset].at("merges").empty()) return commit(Event::Unchanged, one(), {{"no_changes", true}});
+    return issue(Event::Candidate, "review_budget", one());
+  }
+  Receipt correct(std::string detail) {
+    bool review = phase_ == State::Review;
+    if(++corrections_ < 3) return issue(Event::Correct, review ? "review" : "merge", review ? one() : batch_, "correct", false, std::move(detail));
+    return issue(Event::Invalid, "failed", {}, review ? "review" : "output");
+  }
+  Receipt generated(J value) {
+    if(!value["text"].is_string()) return invalid();
+    // nlohmann accepts a BOM and treats a raw NUL as end of input.
+    // The model contract requires one complete JSON document.
+    auto const& raw = value["text"].get_ref<std::string const&>();
+    auto response = raw.starts_with("\xEF\xBB\xBF") || raw.find('\0') != raw.npos ? J(nullptr) : J::parse(raw, nullptr, false);
+    if(phase_ == State::Review) {
+      auto result = approval(response);
+      if(!result) return correct("expected only approved (boolean) and issues (array of strings)");
+      if(*result) return commit(Event::Approved, one(), std::move(response));
+      return commit(Event::Rejected, one(), std::move(response), "Independent review did not confirm a faithful duplicate merge");
+    }
+    auto& clusters = value["clusters"];
+    if(!clusters.is_array() || clusters.size() != batch_.last - batch_.first) return invalid();
+    for(std::size_t i = 0; i < clusters.size(); ++i) {
+      auto index = batch_.first + i;
+      auto const& group = groups_[index];
+      auto& cluster = clusters[i];
+      if(!cluster.is_object() || cluster["cluster_id"] != group.id || cluster["kind"] != group.kind) return invalid();
+      auto& members = cluster["members"];
+      if(!members.is_array() || members.size() != group.refs.size()) return invalid();
+      for(std::size_t j = 0; j < members.size(); ++j)
+        if(!members[j].is_object() || members[j]["document_id"] != group.refs[j]) return invalid();
+    }
+    auto output = decode(std::move(clusters), std::move(response));
+    if(auto* failure = std::get_if<Receipt>(&output)) {
+      if(failure->status == Status::invalid) return correct(std::move(failure->text));
+      return std::move(*failure);
+    }
+    candidates_ = std::get<Candidates>(std::move(output));
+    return inspect(Event::Parsed);
+  }
   Receipt pack(bool progress) {
     next_ = batch_.last;
-    if(next_ < facts_.size() && batch_.last - batch_.first < limit_ && facts_[next_] == facts_[batch_.first])
+    if(next_ < groups_.size() && batch_.last - batch_.first < limit_ && groups_[next_].kind == groups_[batch_.first].kind)
       return issue(Event::Extend, "probe", {batch_.first, next_ + 1}, "", progress);
     return issue(Event::Measure, "budget", batch_, "", progress);
   }
@@ -66,7 +118,7 @@ class Plan final : public BatchPlan {
       retry_.pop_back();
       return issue(Event::Measure, "budget", batch_, "", progress);
     }
-    if(next_ == facts_.size()) return issue(Event::Finish, "done", {}, "", progress);
+    if(next_ == groups_.size()) return issue(Event::Finish, "done", {}, "", progress);
     batch_ = {next_, next_ + 1};
     return pack(progress);
   }
@@ -74,6 +126,7 @@ class Plan final : public BatchPlan {
     auto target = advance(phase_, event);
     if(target != State::Ready) return {Status::unavailable, "Dreaming batch handoff refused"};
     phase_ = *target;
+    candidates_.clear();
     return select(progress);
   }
 
@@ -84,13 +137,24 @@ public:
     auto event = value["event"].get<std::string>();
     switch(phase_) {
     case State::Ready: {
-      if(ticket_ || event != "start" || !value["limit"].is_number_unsigned() || value["limit"] == 0 || !value["kinds"].is_array()) return invalid();
-      std::vector<bool> facts;
-      for(auto const& kind : value["kinds"]) {
+      if(ticket_ || event != "start" || !value["limit"].is_number_unsigned() || value["limit"] == 0 || value["limit"] > 3 || !value["groups"].is_array())
+        return invalid();
+      std::vector<Group> groups;
+      std::set<std::string> unique;
+      for(auto& group : value["groups"]) {
+        if(!group.is_object() || !group["cluster_id"].is_string() || group["cluster_id"] == "") return invalid();
+        auto const& kind = group["kind"];
         if(kind != "fact" && kind != "case") return invalid();
-        facts.push_back(kind == "fact");
+        auto id = group["cluster_id"].get<std::string>();
+        if(!unique.emplace(id).second) return invalid();
+        auto& refs = group["refs"];
+        if(!string_list(refs) || refs.empty()) return invalid();
+        std::set<std::string> seen;
+        for(auto const& ref : refs)
+          if(ref == "" || !seen.insert(ref.get<std::string>()).second) return invalid();
+        groups.push_back({std::move(id), kind.get<std::string>(), refs.get<std::vector<std::string>>()});
       }
-      facts_ = std::move(facts);
+      groups_ = std::move(groups);
       limit_ = value["limit"].get<std::size_t>();
       return select(false);
     }
@@ -108,11 +172,6 @@ public:
         return commit(Event::Oversized, batch_, {{"oversized", true}}, "Complete group exceeds request budget");
       }
       return issue(Event::Submit, "merge", batch_);
-    case State::Inspect:
-      if(event != "unchanged" && event != "candidate") return invalid();
-      corrections_ = 0;
-      if(event == "unchanged") return commit(Event::Unchanged, one(), {{"no_changes", true}});
-      return issue(Event::Candidate, "review_budget", one());
     case State::ReviewBudget:
       if(event == "full") return commit(Event::Oversized, one(), {{"oversized", true}}, "Complete transformation exceeds review budget");
       if(event == "fits") return issue(Event::Submit, "review", one());
@@ -120,12 +179,7 @@ public:
     case State::Merge:
     case State::Review: {
       bool review = phase_ == State::Review;
-      if(event == "invalid") {
-        if(value.contains("detail") && !value["detail"].is_string()) return invalid();
-        if(++corrections_ < 3)
-          return issue(Event::Correct, review ? "review" : "merge", review ? one() : batch_, "correct", false, value.value("detail", std::string{}));
-        return issue(Event::Invalid, "failed", {}, review ? "review" : "output");
-      }
+      if(event == "generated") return generated(std::move(value));
       if(event == "capacity") {
         if(!value["detail"].is_string()) return invalid();
         if(review || batch_.last - batch_.first == 1) {
@@ -139,18 +193,11 @@ public:
         retry_.push_back({batch_.first, mid});
         return replan(Event::Split, false);
       }
-      if(review) {
-        if(event != "reviewed") return invalid();
-        auto result = approval(value["record"]);
-        if(!result) return invalid();
-        if(*result) return commit(Event::Approved, one(), std::move(value["record"]));
-        return commit(Event::Rejected, one(), std::move(value["record"]), "Independent review did not confirm a faithful duplicate merge");
-      } else if(event == "parsed") return issue(Event::Parsed, "inspect", one());
       return invalid();
     }
     case State::Commit:
       if(event != "settled") return invalid();
-      if(++item_ < batch_.last) return issue(Event::NextItem, "inspect", one());
+      if(++item_ < batch_.last) return inspect(Event::NextItem);
       return replan(Event::NextBatch, !oversized_);
     default:
       return invalid();

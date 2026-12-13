@@ -108,8 +108,12 @@ static Receipt model_policy(Action action, J input) noexcept {
     if(!approved) return invalid("invalid independent review");
     return decision(*approved);
   }
-  auto& clusters = input["clusters"];
-  auto& results = input["results"];
+  auto checked = batch::prepare(std::move(input["clusters"]), std::move(input["results"]), Action::validate);
+  if(auto* error = std::get_if<Receipt>(&checked)) return std::move(*error);
+  return {Status::ok, {}};
+}
+batch::Prepared batch::prepare(J clusters, J results, Action operation) noexcept {
+  Candidates candidates;
   if(!clusters.is_array() || clusters.empty() || !results.is_array() || clusters.size() != results.size())
     return invalid("batch must return each supplied cluster exactly once");
   std::map<std::string, J> indexed;
@@ -123,10 +127,15 @@ static Receipt model_policy(Action action, J input) noexcept {
     J row = J::object();
     row["cluster"] = std::move(cluster);
     row["result"] = std::move(match.mapped());
-    auto validation = transform(Action::validate, std::move(row));
+    auto validation = transform(operation, std::move(row));
     if(validation.status != Status::ok) return validation;
+    if(operation == Action::enrich) {
+      auto candidate = J::parse(validation.text, nullptr, false);
+      if(!candidate.is_object()) return Receipt{Status::unavailable, "invalid enriched Dreaming candidate"};
+      candidates.push_back(std::move(candidate));
+    }
   }
-  return {Status::ok, {}};
+  return candidates;
 }
 // One SQLite statement observes the head, optional private generation and
 // tombstones at the same revision. No transaction survives a model await.
@@ -281,10 +290,15 @@ static Receipt pending(J input) noexcept {
       orders.push_back({{"cached", std::move(cached.text)}});
       continue;
     }
-    auto disposition = transform(Action::classify, std::move(row));
+    auto disposition = transform(Action::classify, row);
     if(disposition.status != Status::ok) return disposition;
-    if(disposition.text.empty()) orders.push_back(nullptr);
-    else orders.push_back({{"keep", std::move(disposition.text)}});
+    std::vector<std::string> refs;
+    for(auto const& doc : row["cluster"]["members"]) refs.push_back(str(doc, "document_id"));
+    if(disposition.text.empty()) {
+      J group{{"cluster_id", std::move(name)}, {"kind", row["cluster"]["kind"]}, {"refs", std::move(refs)}};
+      orders.push_back({{"group", std::move(group)}});
+    } else
+      orders.push_back({{"result", batch::keep_result(std::move(name), std::move(refs), std::move(disposition.text))}, {"record", {{"no_changes", true}}}});
   }
   if(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) return cache::failure();
   return {Status::ok, orders.dump()};
@@ -406,7 +420,7 @@ static Receipt transform(Action action, J input) noexcept {
       };
       if(!extend(entry)) return invalid("invalid merged retrieval fields");
       for(auto const& key : refs)
-        if(!extend(docs.find(key.get<std::string>())->second)) return invalid("invalid source retrieval fields");
+        if(!extend(docs.find(key.get<std::string>())->second)) return {Status::unavailable, "invalid source retrieval fields"};
       entry["search_text"] = std::move(text);
       entry["topics"] = topics;
       continue;
@@ -469,8 +483,8 @@ static PinResult pin_candidate(std::string body) noexcept {
   if(checked.status != Status::ok) return checked;
   return std::make_unique<Reader>(std::move(reader));
 }
-extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v3() noexcept {
-  static constexpr Contract table{3, sizeof(Contract), invoke, batch::make_plan, pin_candidate};
+extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v4() noexcept {
+  static constexpr Contract table{4, sizeof(Contract), invoke, batch::make_plan, pin_candidate};
   return &table;
 }
 }

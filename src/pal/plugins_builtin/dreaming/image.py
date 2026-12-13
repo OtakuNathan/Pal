@@ -82,8 +82,11 @@ class DreamingImage:
                  "overhead": overhead, "user": len(request.user), "system": len(request.system)}
         return json.loads(self._invoke(19, json.dumps(facts)))
 
+    def sources(self, batch: list[Cluster]) -> list[dict]:
+        return [self._group(item, None)["cluster"] for item in batch]
+
     def validate_batch(self, batch: list[Cluster], results: list[ClusterResult]) -> None:
-        request = {"clusters": [self._group(item, None)["cluster"] for item in batch],
+        request = {"clusters": self.sources(batch),
                    "results": [item.model_dump() for item in results]}
         self._invoke(20, json.dumps(request, ensure_ascii=False, allow_nan=False))
 

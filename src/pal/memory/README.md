@@ -1160,9 +1160,22 @@ Its Jacquard batch plan issues measurement, generation and correction
 orders for cache misses. The adapter calls the isolated text port, passes
 the same immutable measured request to generation and returns completion
 facts. The image accounts for usage and distinguishes truncated, failed
-and complete responses. The adapter still hosts JSON schema validation,
-diagnostic redaction, physical timeouts and cancellation. No read transaction
-or model response is retained by the plan across model calls.
+and complete responses. Dreaming ABI v4 consumes raw model text. The
+image validates the strict output schema, fills declared defaults, checks
+primary member coverage, enriches retrieval fields and orders candidates
+by input identity. Only the active batch of up to three normalized
+candidates remains in the plan during review. Source documents, raw
+responses and read transactions are released before a model call.
+
+Review requests carry detached copies of the candidate. The original
+stays in the image until a disposition is issued. A failed review retains
+the originals. Capacity failures without a completed check have no cache
+record. Invalid model output consumes a bounded correction attempt.
+Corrections use fixed diagnostics without copying rejected model text.
+A mismatched ticket, source order or group identity fails the adapter
+call without consuming a correction. The adapter supplies plugin data
+objects, diagnostic redaction, physical timeouts and cancellation.
+Update the loader, image and plugin facade together for this protocol.
 
 ### Native Dreaming catalogue
 
@@ -1200,7 +1213,7 @@ the candidate. The SQLite plugin purges inherited tombstones before discovery.
 An existing workspace is rejected, including one left by a failed run.
 The preview never migrates or publishes the active generation.
 
-During a real review, Dreaming ABI v3 holds the candidate's shared
+During a real review, Dreaming ABI v4 holds the candidate's shared
 `readers.lock` through the final review receipt. The native owner checks the
 head and private generation after acquiring the lock. An active pin keeps the
 plugin image loaded. Cancellation joins pending acquisition before releasing

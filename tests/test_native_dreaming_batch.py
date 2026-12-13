@@ -28,9 +28,12 @@ def test_plan_rejects_stale_receipts_and_pins_image(attempt_image):
     def step(ticket, event, **payload):
         return json.loads(plan(json.dumps(dict(ticket=ticket, event=event, **payload))))
 
-    with pytest.raises(ValueError):
-        step(0, "start", limit=0, kinds=[])
-    assert step(0, "start", limit=3, kinds=["fact", "case"])["op"] == "budget"
+    group = dict(kind="fact", cluster_id="one", refs=["a"], members=[dict(document_id="a")])
+    groups = [group, dict(kind="case", cluster_id="two", refs=["b"])]
+    for limit, rows in [(0, []), (4, groups), (3, [group, group])]:
+        with pytest.raises(ValueError):
+            step(0, "start", limit=limit, groups=rows)
+    assert step(0, "start", limit=3, groups=groups)["op"] == "budget"
     with pytest.raises(RuntimeError, match="busy"):
         attempt_image.close()
     with pytest.raises(ValueError):
@@ -38,13 +41,16 @@ def test_plan_rejects_stale_receipts_and_pins_image(attempt_image):
     with pytest.raises(ValueError):
         step(1, "approved")
     assert step(1, "fits")["op"] == "merge"
+    for event in ("invalid", "parsed", "reviewed"):
+        with pytest.raises(ValueError):
+            step(2, event, detail="bypass")
     with pytest.raises(ValueError):
-        step(2, "invalid", detail={})
-    retry = step(2, "invalid", detail="missing field")
+        step(2, "generated", text="{}", clusters=[groups[1]])
+    retry = step(2, "generated", text="PRIVATE MODEL TEXT", clusters=[group])
     assert retry["decision"] == "correct"
-    assert retry["request"] == dict(kind="fact", review=False, submit=True, correction="missing field")
-    assert step(3, "invalid")["decision"] == "correct"
-    assert step(4, "invalid")["op"] == "failed"
+    assert retry["request"]["correction"] and "PRIVATE" not in str(retry)
+    assert step(3, "generated", text="[]", clusters=[group])["decision"] == "correct"
+    assert step(4, "generated", text="null", clusters=[group])["op"] == "failed"
     with pytest.raises(ValueError):
         step(5, "parsed")
     plan(None)
@@ -306,3 +312,96 @@ def test_cache_read_failure_never_issues_partial_keep(attempt_image):
         assert pipeline.usage["calls"] == 0
     finally:
         case.tearDown()
+
+
+def test_plan_owns_review_candidate_and_binds_original_member_order(attempt_image):
+    plan = attempt_image.open_plan()
+
+    def step(ticket, event, **payload):
+        return json.loads(plan(json.dumps(dict(ticket=ticket, event=event, **payload))))
+
+    def source(name, refs):
+        return dict(cluster_id=name, kind="fact", members=[
+            dict(document_id=ref, document_kind="fact", scope="global", topics=[ref], search_text=ref)
+            for ref in refs])
+
+    try:
+        groups = [dict(cluster_id="first", kind="fact", refs=["a", "b"]),
+                  dict(cluster_id="second", kind="fact", refs=["c"])]
+        batch = [source("first", "ab"), source("second", "c")]
+        assert step(0, "start", groups=groups, limit=2)["op"] == "probe"
+        assert step(1, "fits")["op"] == "budget"
+        assert step(2, "fits")["op"] == "merge"
+        entry = dict(title="title", summary="summary", search_text="index", topics=[])
+        merge = dict(source_refs=["a", "b"], entry=entry, reason="duplicate")
+        merged = dict(cluster_id="first", keep_refs=[], merges=[merge])
+        kept = dict(cluster_id="second", keep_refs=["c"], merges=[])
+        raw = json.dumps(dict(clusters=[kept, merged]))
+        with pytest.raises(ValueError):
+            step(3, "generated", clusters=[source("first", "ba"), batch[1]], text=raw)
+        budget = step(3, "generated", clusters=batch, text=raw)
+        assert budget["op"] == "review_budget"
+        original = budget["candidate"]
+        assert original["merges"][0]["entry"]["topics"] == ["a", "b"]
+        assert original["merges"][0]["entry"]["situation_text"] == ""
+        request = step(4, "fits")
+        assert request["candidate"] == original
+        request["candidate"]["merges"].clear()
+        for ticket, bad in [(5, dict(approved=1, issues=[])), (6, dict(approved=True, issues=[], extra=True))]:
+            retry = step(ticket, "generated", text=json.dumps(bad))
+            assert retry["decision"] == "correct" and retry["candidate"] == original
+        approved = step(7, "generated", text='{"approved":true,"issues":[]}')
+        assert approved["op"] == "commit" and approved["results"] == [original]
+        following = step(8, "settled")
+        assert following["results"] == [dict(kept, notes=[])]
+        assert step(9, "settled")["op"] == "done"
+    finally:
+        plan(None)
+
+
+def test_native_output_matches_strict_schema_before_enrichment(attempt_image):
+    from copy import deepcopy
+    from pal.memory.dreaming.contracts import BatchResult
+
+    members = [dict(document_id=ref, document_kind="fact", scope="global", topics=[], search_text=ref)
+               for ref in ("a", "b")]
+    group = dict(cluster_id="one", kind="fact", refs=["a", "b"])
+    cluster = dict(cluster_id="one", kind="fact", members=members)
+    entry = dict(title="t", summary="s", search_text="x", topics=[])
+    merge = dict(source_refs=["a", "b"], entry=entry, reason="duplicate")
+    row = dict(cluster_id="one", keep_refs=[], merges=[merge])
+    baseline = dict(clusters=[row])
+
+    def generate(text):
+        plan = attempt_image.open_plan()
+        try:
+            plan(json.dumps(dict(event="start", ticket=0, groups=[group], limit=1)))
+            plan(json.dumps(dict(event="fits", ticket=1)))
+            wire = dict(event="generated", ticket=2, text=text, clusters=[cluster])
+            return json.loads(plan(json.dumps(wire)))
+        finally:
+            plan(None)
+
+    raw = json.dumps(baseline)
+    assert generate(raw)["op"] == "review_budget"
+    for invalid in (raw + "\x00trailing", "\ufeff" + raw):
+        with pytest.raises(ValueError):
+            BatchResult.model_validate_json(invalid)
+        assert generate(invalid)["decision"] == "correct"
+    for path in ((), ("clusters", 0), ("clusters", 0, "merges", 0), ("clusters", 0, "merges", 0, "entry")):
+        sample = deepcopy(baseline)
+        fields = sample
+        for key in path:
+            fields = fields[key]
+        for field in (*fields, "extra"):
+            original = fields.get(field)
+            for bad in (None, False, 1, [4], {}):
+                fields[field] = bad
+                text = json.dumps(sample)
+                with pytest.raises(ValueError):
+                    BatchResult.model_validate_json(text)
+                assert generate(text)["decision"] == "correct", (path, field, bad)
+            del fields[field]
+            if field != "extra":
+                assert generate(json.dumps(sample))["decision"] == "correct"
+                fields[field] = original
