@@ -211,6 +211,10 @@ public:
     if(!initialize()) return {};
     return ports_->create_bunshin_review_source(std::move(root));
   }
+  std::function<bool(std::string)> observation_port(std::string root) noexcept override {
+    if(!initialize()) return {};
+    return ports_->observation_port(std::move(root));
+  }
   ArchiveTokenizer archive_tokenizer() noexcept override {
     if(!initialize()) return {};
     return ports_->archive_tokenizer();

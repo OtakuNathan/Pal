@@ -88,6 +88,8 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     menu = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
     menu_button = [item for item in messages if item["event"] == "telegram_command_menu_button"]
+    if mode in ("normal", "derived"):
+        assert any(row["event"] == "telegram_typing" for row in messages), (messages, result.stderr)
     if mode == "startup-failure":
         assert not menu and not menu_button
         assert result.returncode == 1 and not seen, (messages, result.stderr)
@@ -1067,3 +1069,47 @@ def test_model_card_replacement_only_resends_on_proven_stale_target(deleted):
         assert bot.send_message.await_count == 1
     assert bot.edit_message_text.await_count == 1
     assert cards.callback((100, 7, 200), 41, first) is None
+
+
+@pytest.mark.parametrize("status", ["success", "failed", "interrupted"])
+def test_native_telegram_turn_observations(tmp_path, status):
+    import json
+    from pal.shared.native_observations import post_core_observation
+
+    root = tmp_path / "runtime"
+    _endpoint_row(_seed(root, "http://127.0.0.1:1"))
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None)
+    binding = PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1")
+    physical = module.TelegramPhysical(binding, queue.offer)
+    endpoint = physical.endpoint
+    empty = dict(turns=[], failures=[], safe_modes=[], sleeping=False)
+    turn = dict(turn_id="test", endpoint_id=binding.endpoint, reply_target=dict(chat_id=43, thread_id=9))
+    active = dict(empty, turns=[turn])
+
+    def post(topic, event, **extra):
+        assert post_core_observation(str(root), json.dumps(dict(topic=topic, event=event, **extra))) == 1
+
+    async def run():
+        endpoint.start_async = AsyncMock()
+        endpoint.stop_async = AsyncMock()
+        endpoint._authorized = endpoint._polling_running = True
+        action = AsyncMock()
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(send_chat_action=action))
+        post("runtime.snapshot", empty)
+        await physical.start()
+        post("turn.start", turn, state=active)
+        post("turn.start", turn)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        action.assert_awaited_once_with(chat_id=43, action="typing", message_thread_id=9)
+        assert endpoint._typing_owners == {"43:9": {"turn:test"}}
+        post("turn.end", dict(turn_id="test", status=status), state=empty)
+        await asyncio.sleep(0)
+        assert not endpoint._typing_owners
+        await physical.stop()
+        post("turn.start", turn, state=active)
+        await asyncio.sleep(0)
+        assert not endpoint._typing_owners
+
+    asyncio.run(run())

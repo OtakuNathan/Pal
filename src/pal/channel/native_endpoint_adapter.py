@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from pal.channel.native_turn_observer import TurnObserver
+
 from pal.channel.native_physical_provider import IngressOffer, PhysicalBinding
 from pal.channel.native_physical_queue import NativeBody, NativeFrame
 from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
@@ -50,6 +52,12 @@ class NativeEndpointAdapter:
         self._render = render
         self._previous_classification = endpoint.defer_control_classification
         self._bound = False
+        self._observations: TurnObserver | None = None
+
+    def _unobserve(self) -> None:
+        if self._observations:
+            self._observations.close()
+            self._observations = None
 
     def _ingress(self, endpoint: ChannelEndpointQueueBase, envelope: ChannelEnvelope) -> bool:
         if endpoint is not self.endpoint or not self._bound:
@@ -67,6 +75,7 @@ class NativeEndpointAdapter:
         self.endpoint.physical_ingress_only = True
         self._bound = True
         await self.endpoint.start_async()
+        self._observations = TurnObserver(self.binding.runtime_root, self.endpoint)
 
     async def render(self, handle: ResponseHandle, frames: tuple[NativeFrame, ...], kind: str) -> None:
         if not self._bound or handle.endpoint_id != self.binding.endpoint:
@@ -76,11 +85,13 @@ class NativeEndpointAdapter:
         await self._render(handle, frames, kind)
 
     async def quiesce(self) -> None:
+        self._unobserve()
         pending = self.endpoint.quiesce_delivery_async()
         if pending is not None:
             await pending
 
     async def stop(self) -> None:
+        self._unobserve()
         await self.endpoint.stop_async()
         if self._bound:
             # Do not silently withdraw another owner's hook.

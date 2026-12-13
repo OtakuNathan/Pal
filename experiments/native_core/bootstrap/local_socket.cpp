@@ -824,6 +824,7 @@ public:
     struct Prefix {
       std::size_t peer, frames = 0;
       WireBatch ack;
+      std::vector<std::string> admitted;
     };
     std::vector<Prefix> prefixes;
     std::vector<std::string> texts;
@@ -834,7 +835,7 @@ public:
       if(!peer || peer->retire_after_output) continue;
       bool original = peer->scope == route.scope;
       if(!original && (!credits || !peer->outbox.available())) continue;
-      Prefix prefix{index, 0, {}};
+      Prefix prefix{index, 0, {}, {}};
       auto collect = [&](Parsed const& parsed) {
         auto* value = std::get_if<Request>(&parsed);
         if(!value || value->interaction || value->text.empty() || value->text.size() > room || texts.size() >= 64 ||
@@ -846,6 +847,7 @@ public:
         if(!bytes || (original ? joined_ack_.size() : 0) + prefix.ack.size() + bytes->size() > max_preview) return false;
         prefix.ack.insert(prefix.ack.end(), bytes->begin(), bytes->end());
         room -= value->text.size();
+        prefix.admitted.push_back(value->id);
         texts.push_back(value->text);
         return true;
       };
@@ -872,6 +874,7 @@ public:
           fail();
           return results;
         }
+      for(auto& id : prefix.admitted) port->admitted(std::move(id));
       if(peer->scope == route.scope) {
         // The original peer can have an in-flight preview. Its acknowledgements
         // share its terminal write and physical receipt, with distinct IDs.

@@ -100,6 +100,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
       bool held = false, broken = false;
       std::uint64_t ticket = 0;
       std::optional<Owner::ReviewResult> result;
+      std::vector<std::pair<std::string, bool>> sleep;
       Owner owner(
           loop, root,
           [&](n::ReceiptSink<n::ControlClaimReceipt> sink) {
@@ -124,7 +125,11 @@ int swap_worker(std::string root, std::string id, std::string mode) {
             ++mounts;
             return held;
           },
-          [&](auto...) { broken = true; }, [] {}, [&] { broken = true; });
+          [&](auto...) { broken = true; }, [] {}, [&] { broken = true; },
+          [&](std::string component, bool active) {
+            if(held != active) broken = true;
+            sleep.emplace_back(std::move(component), active);
+          });
       auto run = candidate.evidence.run;
       if(owner.schedule_review({run, selected->generation, std::move(facet),
                                 [&](std::uint64_t key) {
@@ -152,6 +157,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
       owner.stop();
       uv_run(&loop, UV_RUN_DEFAULT);
       const bool started = mode != "generation-bg-stop-wait";
+      if(started ? sleep != std::vector<std::pair<std::string, bool>>{{"dreaming:" + run, true}, {"dreaming:" + run, false}} : !sleep.empty()) broken = true;
       if(broken || held || owner.busy() || terminal != 1 || claims != (started ? 2u : 0u) || releases != claims || result->claimed != started ||
          result->released != started || result->work_error)
         return false;

@@ -1,5 +1,6 @@
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
+#include "core_events.hpp"
 #include "../prompt/core_guidance.hpp"
 #include "../kernel/stagnation.hpp"
 #include "../model/human_prompt_debug.hpp"
@@ -239,6 +240,8 @@ class DialogueTextEffects::Impl {
     std::string prefix;
     std::optional<Fault> refusal;
     std::optional<DialogueFault> evidence;
+    std::vector<std::string> admissions;
+    void admitted(std::string id) noexcept override { admissions.push_back(std::move(id)); }
     RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point, std::string key)
         : owner(std::move(access)), ticket(point), prefix(std::move(key)) {}
     bool publish(std::vector<std::string> messages) noexcept override {
@@ -289,6 +292,39 @@ class DialogueTextEffects::Impl {
   std::unique_ptr<DialogueTextSink> sink_;
   std::unique_ptr<ToolExecutionPort> tool_port_;
   TurnFailureObserver failure_observer_;
+  CoreEvents events_;
+  ir::Json turn_event_, tool_event_, side_event_;
+  static ir::Json route_event(std::string id, channel::UserRoute route) {
+    auto target = ir::Json::parse(route.reply_target, nullptr, false);
+    // Non-JSON local destinations are opaque transport handles.
+    if(!target.is_object()) target = ir::Json::object();
+    return {{"turn_id", std::move(id)},
+            {"endpoint_id", std::move(route.endpoint)},
+            {"scope_key", std::move(route.scope)},
+            {"channel_kind", std::move(route.channel)},
+            {"reply_target", std::move(target)}};
+  }
+  void input_admitted(std::string id) {
+    if(turn_event_.is_null()) return;
+    auto reply = turn_event_["reply_target"].value("request_id", ir::Json(""));
+    events_.fire("turn.input_admitted", {{"turn_id", turn_event_["turn_id"]},
+                                         {"endpoint_id", turn_event_["endpoint_id"]},
+                                         {"request_id", std::move(id)},
+                                         {"reply_endpoint_id", turn_event_["endpoint_id"]},
+                                         {"reply_request_id", std::move(reply)},
+                                         {"scope_key", turn_event_["scope_key"]}});
+  }
+  void end_event(std::string status) {
+    if(turn_event_.is_null()) return;
+    turn_event_["status"] = std::move(status);
+    events_.fire("turn.end", std::exchange(turn_event_, nullptr));
+  }
+  void tool_done(bool ok) {
+    if(tool_event_.is_null()) return;
+    tool_event_["ok"] = ok;
+    if(!ok) events_.fire("turn.tool_call_failed", tool_event_);
+    events_.fire("turn.tool_call_after", std::exchange(tool_event_, nullptr));
+  }
   turn_guard::Guard stagnation_{turn_guard::Policy{}};
   std::optional<DialogueTextRecipe> recipe_;
   std::optional<Active> active_;
@@ -364,9 +400,13 @@ class DialogueTextEffects::Impl {
       if(diagnostic) evidence.close_fault = diagnostic->kind;
       failure_observer_(std::move(evidence));
     }
+    end_event(kind == ExitKind::interrupted                                                                                                    ? "interrupted"
+              : kind == ExitKind::completed && !diagnostic && !(terminal && (terminal->failure || terminal->cleanup || terminal->persistence)) ? "success"
+                                                                                                                                               : "failed");
     if(active_) sink_->settled({active_->binding, active_->message, kind, memory, checkpoint, std::move(diagnostic), std::move(terminal)});
   }
   void fault_pending(Fault value) {
+    tool_done(false);
     if(!pending_) return;
     auto request = std::move(*pending_);
     pending_.reset();
@@ -437,6 +477,14 @@ class DialogueTextEffects::Impl {
     if(!side) return;
     side_wait_.reset();
     if(side->stop_failure) result = std::move(*side->stop_failure);
+    if(!side->private_output && !side_event_.is_null()) {
+      auto* step = std::get_if<DialogueStep>(&result);
+      auto* terminal = step ? std::get_if<DialogueTurn>(step) : nullptr;
+      side_event_["status"] = terminal && terminal->cancelled                                                  ? "interrupted"
+                              : terminal && !terminal->failure && !terminal->cleanup && !terminal->persistence ? "success"
+                                                                                                               : "failed";
+      events_.fire("turn.end", std::exchange(side_event_, nullptr));
+    }
     side->done(std::move(result));
     if(catalogue_join_) {
       auto joined = std::exchange(catalogue_join_, {});
@@ -696,6 +744,7 @@ class DialogueTextEffects::Impl {
     // A proved pre-open failure releases a background reservation without
     // CloseTurn. Discard only this attempt and its admitted tool scope.
     if(auto* error = std::get_if<Fault>(&result); error && error->extent == Extent::not_applied && active_) {
+      end_event("failed");
       if(active_->tools_admitted) tool_port_->end_turn(active_->lease.turn_id);
       active_.reset();
     }
@@ -904,6 +953,8 @@ class DialogueTextEffects::Impl {
     auto opening = observation ? OpeningContext{std::move(observation->route), {}, std::move(observation->destinations)}
                                : sink_->take_opening_context(active_->binding, active_->message);
     active_->opening_route = opening.route;
+    turn_event_ = route_event(lease.turn_id, opening.route.value_or(channel::UserRoute{}));
+    events_.fire("turn.start", turn_event_);
     if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route), std::move(opening.destinations)))
       return opening_result(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
     active_->tools_admitted = bool(tool_port_);
@@ -938,6 +989,22 @@ class DialogueTextEffects::Impl {
     auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[part_index]);
     active_->invoking_tool = true;
     const bool resumed_once = resumed.has_value();
+    if(!resumed_once) {
+      auto component = call.name;
+      if(component == "call_tool") {
+        for(auto key : {"alias", "name"}) {
+          if(!call.arguments.contains(key) || !call.arguments[key].is_string() || call.arguments[key] == "") continue;
+          component = call.arguments[key].get<std::string>();
+          break;
+        }
+      }
+      tool_event_ = {{"turn_id", active_->lease.turn_id},
+                     {"call_id", call.call_id},
+                     {"tool_name", call.name},
+                     {"subsystem", "execution"},
+                     {"component", std::move(component)}};
+      events_.fire("turn.tool_call_before", tool_event_);
+    }
     auto admitted =
         tool_port_->submit_call({active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, position, true, std::move(resumed)},
                                 [this, ticket, call_id = call.call_id, tool_name = call.name, part_index, resumed_once](ToolCallOutcome outcome) mutable {
@@ -1017,6 +1084,8 @@ class DialogueTextEffects::Impl {
     if(!ir::valid_utf8(value.content) || (value.structured && ir::validate_wire_json(*value.structured)))
       return abort_unpublished({FaultKind::schema, Extent::applied, "invalid native tool result encoding"});
     const bool tool_ok = result.result.value.ok;
+    tool_done(tool_ok);
+    const bool complete_result = tool_ok && value.snapshot_refs.empty();
     const bool stop_after_batch = result.stop_after_batch;
     active_->last_tool_name = tool_name;
     active_->last_tool_summary = result.result.value.content.size() > 200
@@ -1040,9 +1109,12 @@ class DialogueTextEffects::Impl {
     active_->invoking_tool = true;
     delivering_.emplace(std::move(result));
     bool refused = bool(error);
-    auto accepted = [port = delivery_callback_, point = *batch_ticket, call_id = std::move(call_id), tool_ok, stop_after_batch, advice, whole,
+    auto accepted = [port = delivery_callback_, point = *batch_ticket, call_id = std::move(call_id), tool_ok, stop_after_batch, advice, whole, complete_result,
                      error = std::move(error)](bool committed) mutable {
       auto step = error ? DialogueStep{std::move(*error)} : port->owner->owner_->finish_tool_result(point, committed);
+      if(committed)
+        port->owner->events_.fire("turn.tool_result_committed",
+                                  {{"turn_id", port->owner->active_->lease.turn_id}, {"call_id", call_id}, {"complete", complete_result}});
       if(committed && whole) port->owner->delivering_->full_publication(port->owner->active_->opening_route->scope);
       auto result = std::move(*port->owner->delivering_);
       port->owner->delivering_.reset();
@@ -1081,6 +1153,9 @@ public:
     return true;
   }
   prompt::ToolGuidance tool_guidance() const { return tool_port_ ? tool_port_->guidance() : prompt::ToolGuidance{}; }
+  void fire_core_event(std::string topic, ir::Json event) { events_.fire(std::move(topic), std::move(event)); }
+  std::uint64_t subscribe_core_events(ObservationPort sink) { return events_.subscribe(std::move(sink)); }
+  void unsubscribe_core_events(std::uint64_t id) { events_.unsubscribe(id); }
   bool bind_failure_observer(TurnFailureObserver observer) {
     if(!on_owner() || failure_observer_ || !observer || active_ || pending_) return false;
     failure_observer_ = std::move(observer);
@@ -1330,6 +1405,9 @@ public:
     auto policy = recipe_->policy;
     policy.timestamp = *now;
     auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
+    side_event_ = route_event(input.message, input.side_route.value_or(channel::UserRoute{}));
+    side_event_["turn_kind"] = "btw";
+    events_.fire("turn.start", side_event_);
     side_.emplace(Side{std::move(input.binding), input.message, std::move(done)});
     auto turn = input.message;
     auto response = turn + "-assistant";
@@ -1409,6 +1487,7 @@ public:
         if(active_->lease.kind == TurnKind::chat && !active_->stop_latched && !finalizing) {
           RoundInput input(lease::access::make_rw(*owner_), settled->ticket, active_->message + "-interject-" + std::to_string(active_->round_index) + "-");
           sink_->interject(active_->binding, active_->message, lease::access::make_rw(static_cast<HumanInterjection&>(input)));
+          for(auto& id : input.admissions) input_admitted(std::move(id));
           if(input.evidence) diagnose(*input.evidence);
           if(input.refusal) return fault_pending(std::move(*input.refusal)), Enqueue::queued;
         }
@@ -1435,7 +1514,11 @@ public:
           auto mapped = failure(*error, Extent::not_applied);
           diagnose(*error);
           fault_pending(std::move(mapped));
-        } else complete<Interject>(Merged{count});
+        } else {
+          if(std::get<DialogueClarified>(clarified).changed)
+            for(auto const& item : interject->input.prefix) input_admitted(item.message_id);
+          complete<Interject>(Merged{count});
+        }
       }
     } else if(auto* compact = std::get_if<Request<Compact>>(&*pending_)) {
       auto* needed = std::get_if<DialogueNeedsCompact>(&active_->boundary);
@@ -1546,6 +1629,7 @@ public:
     // If a physical watch failed, the explicit close remains unconfirmed.
     // Destroy the domain on its owning thread: lane destructors join actual
     // admitted work, but this does not invent a logical closure or replay it.
+    end_event("interrupted");
     active_.reset();
     waiting_.reset();
     pending_.reset();
@@ -1616,6 +1700,9 @@ DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->d
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }
 bool DialogueTextEffects::bind_auto_profile(AutoProfilePort port) { return impl_->bind_auto_profile(std::move(port)); }
 prompt::ToolGuidance DialogueTextEffects::tool_guidance() const { return impl_->tool_guidance(); }
+void DialogueTextEffects::fire_core_event(std::string topic, ir::Json event) { impl_->fire_core_event(std::move(topic), std::move(event)); }
+std::uint64_t DialogueTextEffects::subscribe_core_events(ObservationPort sink) { return impl_->subscribe_core_events(std::move(sink)); }
+void DialogueTextEffects::unsubscribe_core_events(std::uint64_t id) { impl_->unsubscribe_core_events(id); }
 bool DialogueTextEffects::bind_failure_observer(TurnFailureObserver observer) { return impl_->bind_failure_observer(std::move(observer)); }
 bool DialogueTextEffects::bind_tool_port(std::unique_ptr<ToolExecutionPort> port) { return impl_->bind_tool_port(std::move(port)); }
 bool DialogueTextEffects::supports_compaction() const noexcept { return impl_->supports_compaction(); }

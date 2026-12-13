@@ -342,7 +342,14 @@ resident contracts, include these manuals in that coordinated activation instead
 
 ## Reuse Core's system observation bus
 
-These Python bus examples are for legacy hosts only.
+On Native, NativeEndpointAdapter connects on_runtime_state and on_core_event
+through Portal. It already tracks typing_start and working_stop. Independent
+in-process observers may call pal.shared.native_observations.subscribe_core_events
+on their running loop after activation and close the subscription on that loop
+before unload. See docs/pal_core_events.md for snapshot and overflow handling.
+Use emotion.renderers.v1 for show_emotion receivers.
+
+The following MainContext and scope examples apply to legacy hosts only.
 
 Pal already has `MainContext.core_event_bus`; `turn_event_bus` is a compatibility
 alias for the same bus. For user-requested progress reactions, desktop/hardware
@@ -597,7 +604,7 @@ resident module names there; declare the resident ports the plugin consumes.
 
 ## System state observations
 
-Use `scope.subscribe_core_events(topics, max_pending=128)` during `start(scope)`
+On legacy hosts use `scope.subscribe_core_events(topics, max_pending=128)` during `start(scope)`
 for display/status plugins. Read `(topic, payload)` with `get(timeout=0.1)` in a
 plugin-owned worker, handle `queue.Empty`, and register worker cleanup with
 `scope.defer`. Publication activates the subscription; detach/reload closes it.

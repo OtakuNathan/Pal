@@ -47,6 +47,10 @@ struct GenerationBackground::Impl {
   Final final;
   Idle idle;
   Fatal fatal;
+  SleepObserver observe_sleep;
+  void sleep_event(bool sleeping) {
+    if(observe_sleep) observe_sleep(review ? "dreaming:" + review->run : "memory:" + id, sleeping);
+  }
   AdmissionDone admission_reply;
   std::optional<Review> review;
   ReviewResult review_result{ReviewFailure{"Review interrupted before admission"}};
@@ -155,6 +159,7 @@ struct GenerationBackground::Impl {
     if(phase.state() != S::Claiming) std::terminate();
     if(auto* value = std::get_if<ControlClaimed>(&receipt)) {
       hold = value->owner;
+      sleep_event(true);
       if(review) review_result.claimed = true;
       if(closing()) stopping = true;
       if(stopping || pause_reply) {
@@ -216,6 +221,7 @@ struct GenerationBackground::Impl {
     auto accepted = release(*hold, ReceiptSink<ControlReleaseDisposition>([this](ControlReleaseDisposition disposition) noexcept {
       if(phase.state() != S::Releasing) std::terminate();
       released = disposition == ControlReleaseDisposition::released;
+      if(released) sleep_event(false);
       hold.reset();
       if(pause_reply && released) return pause_work();
       if(prepared && released) {
@@ -357,9 +363,11 @@ struct GenerationBackground::Impl {
   }
 };
 GenerationBackground::GenerationBackground(uv_loop_s& l, std::string root, Claim c, Release r, Ready rd, Closing cstop, DeliverNotice n, Mount m, Final f,
-                                           Idle i, Fatal ft)
+                                           Idle i, Fatal ft, SleepObserver observe)
     : impl_(new Impl(l, std::move(root), std::move(c), std::move(r), std::move(rd), std::move(cstop), std::move(n), std::move(m), std::move(f), std::move(i),
-                     std::move(ft))) {}
+                     std::move(ft))) {
+  impl_->observe_sleep = std::move(observe);
+}
 GenerationBackground::~GenerationBackground() {
   if(impl_->busy() || impl_->timer) std::terminate();
 }

@@ -26,6 +26,7 @@ struct DialogueTextRecipe {
 };
 struct DialogueTextDelivery {
   std::string binding, message, text;
+  std::optional<channel::UserRoute> side_route{};
 };
 // The channel can retain this diagnostic beyond model SO retirement. No
 // provider response, diagnostic-frame pin or DSO-owned allocation crosses.
@@ -229,6 +230,9 @@ public:
   [[nodiscard]] bool stop_side(std::string binding, std::string message) noexcept;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   [[nodiscard]] std::optional<channel::UserRoute> invocation_route(std::string turn) const;
+  void fire_core_event(std::string, ir::Json);
+  std::uint64_t subscribe_core_events(std::function<bool(std::string)>);
+  void unsubscribe_core_events(std::uint64_t);
   [[nodiscard]] bool bind_failure_observer(TurnFailureObserver);
   [[nodiscard]] std::variant<ModelObservation, DialogueFault> inspect_model() const;
   // Stop ingress first and defer physical detach until an admitted

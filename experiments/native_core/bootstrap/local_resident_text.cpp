@@ -615,7 +615,7 @@ class LocalResidentTextChannel::Impl {
     auto message = identity(route);
     auto binding = "binding:" + message;
     side_route_.emplace(SideRoute{Pending{route, std::move(value.request_id), message, binding}, immediate});
-    auto admitted = side_port_.begin({std::move(binding), std::move(message), std::move(text)},
+    auto admitted = side_port_.begin({std::move(binding), std::move(message), std::move(text), std::move(value.opening_route)},
                                      [this, route](LocalSideRender render) { side_reply(route, std::move(render)); });
     if(admitted != Enqueue::queued) side_reply(route, [](std::string) { return error_reply("Native side question admission refused."); });
   }
@@ -1003,6 +1003,7 @@ class LocalResidentTextChannel::Impl {
     // Copy the exact admitted route before the persistence worker consumes it.
     // An immediate command or later channel activity cannot replace this value.
     if(auto* ordinary = std::get_if<LocalSocketMessage>(&input)) ordinary->opening_route = *value;
+    else std::get<QueuedImmediate>(input).request.message.opening_route = *value;
     auto* text = std::get_if<std::string>(&message.envelope.input);
     bool ordinary_turn = std::holds_alternative<LocalSocketMessage>(input) && !message.interaction && (!text || !control::slash_candidate(*text, false));
     route_write_.emplace(std::move(input));

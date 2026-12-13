@@ -1936,6 +1936,15 @@ public:
       return code == 0 ? ChannelRelease::released : code == 1 ? ChannelRelease::busy : ChannelRelease::failed;
     });
   }
+  std::function<bool(std::string)> observation_port(std::string root) noexcept override {
+    if(!initialize()) return {};
+    return [root = std::move(root)](std::string frame) {
+      return checked(-1, [&] {
+               auto port = portal::import_from<portal::import_symbols::post_core_observation, Backend::context_t>("pal.shared.native_observations");
+               return portal::call_post_core_observation(port, std::string(root), std::move(frame));
+             }) == 1;
+    };
+  }
   ArchiveTokenizer archive_tokenizer() noexcept override {
     if(!initialize()) return {};
     return archive_terms_port();

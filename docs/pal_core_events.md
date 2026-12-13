@@ -1,5 +1,43 @@
 # Core system observations
 
+## Native resident
+
+The resident owns a per-instance `CoreEvents` projection. Producers call
+`fire_core_event(topic, payload)` on the owner lane. New stateless topics need
+no registration or enum change. Reserve `runtime.snapshot` for the bus. Use
+detached JSON objects containing public observation fields. Exclude prompts,
+tool arguments, output, credentials and raw error bodies. Routing fields are
+private to local observers and must never be forwarded to the model.
+
+The physical language image forwards frames via Portal `post_core_observation`.
+Each endpoint using `NativeEndpointAdapter` already receives state changes and
+events on its owning loop. The channel subscriber tracks typing by turn ID and
+retains the start route for teardown. A provider implements `on_runtime_state`,
+`on_core_event` and `send_status` as needed. Avoid a second typing subscription.
+
+Independent in-process observers can subscribe on their running event loop
+after activation. The returned subscription belongs to that generation.
+
+```python
+from pal.shared.native_observations import subscribe_core_events
+
+subscription = subscribe_core_events(runtime_root, on_event, {"turn.start", "turn.end"})
+# On the same loop before unloading the generation
+subscription.close()
+```
+
+The synchronous callback receives a detached pair of topic and event arguments.
+Queue any slow work separately. A bounded mailbox starts with a snapshot and
+resynchronizes on overflow. Inspect `subscription.dropped` for lost events.
+A close discards pending work. Safe-mode observations require an actual recovery
+session. An ordinary failure report alone never signals safe-mode entry.
+
+Emotion renderers use the separate `emotion.renderers.v1` facet publication.
+The active renderer generation participates in `show_emotion` and reports its
+result. Lossy display events cannot replace these receipts.
+
+## Legacy host
+
 `MainContext.core_event_bus` owns system observations and their current-state
 snapshot. `turn_event_bus` and `pal.core.turn_events.TurnEventBus` remain aliases
 for existing integrations; there is only one bus. New code imports topics from

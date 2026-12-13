@@ -259,7 +259,17 @@ class CommonTextService final : public LoopService {
     std::variant<ModelObservation, DialogueFault> inspect_model() const { return owner->effects_.inspect_model(); }
     failure_observation::Window failures() const { return owner->failure_reports_.recent(); }
     void failed_turn(TurnFailureEvidence evidence) const {
-      if(!owner->failure_reports_.record(std::move(evidence))) owner->report({{"event", "failure_report_identity_unavailable"}});
+      if(!owner->failure_reports_.record(std::move(evidence))) {
+        owner->report({{"event", "failure_report_identity_unavailable"}});
+        return;
+      }
+      auto window = owner->failure_reports_.recent();
+      auto const& report = window.reports.back();
+      ir::Json event{{"failure_id", report.at("report_id")}};
+      for(auto key : {"subsystem", "component", "failure_kind", "severity", "related_ids"}) event[key] = report.at(key);
+      owner->effects_.fire_core_event("failure.started", event);
+      event["status"] = report.at("verification_status");
+      owner->effects_.fire_core_event("failure.finished", std::move(event));
     }
     ObservationClaim peek_package() const {
       if(!owner->package_jobs_) return {};
@@ -294,6 +304,7 @@ class CommonTextService final : public LoopService {
   ServicePort service_port_{lease::access::make_rw(*this)};
   lease::access::shared_access<ServicePort const> callback_ = lease::access::make_ro(std::as_const(service_port_));
   DiagnosticSink output_;
+  std::uint64_t observation_id_{};
   std::string root_;
   std::optional<std::string> deployment_;
   channel::LocalMountMode mount_mode_;
@@ -521,8 +532,7 @@ class CommonTextService final : public LoopService {
                         {"buttons", Json::array({Json::array({Json{{"label", label}, {"token", std::move(card->token)}}})})},
                         {"items", Json::array()},
                         {"inputs", Json::array()}};
-        if(!back_token.empty())
-          projection["buttons"].push_back(Json::array({Json{{"label", "Back to models"}, {"token", std::move(back_token)}}}));
+        if(!back_token.empty()) projection["buttons"].push_back(Json::array({Json{{"label", "Back to models"}, {"token", std::move(back_token)}}}));
         frames.front() = channel::InteractiveCard{channel::InteractionMode::open, projection.dump()};
       }
     }
@@ -1208,8 +1218,7 @@ class CommonTextService final : public LoopService {
           if(auto enabled = effects_.prompt_log(log->setting)) {
             if(reply->menu && reply->menu->buttons.size() == 3) reply->menu->buttons[*enabled ? 0 : 1].label.insert(0, "> ");
             reply->reply = HumanLogState{*enabled};
-          }
-          else reply->reply = HumanFailed{HumanError::not_ready};
+          } else reply->reply = HumanFailed{HumanError::not_ready};
         } else reply->reply = HumanFailed{HumanError::reset_prepare};
       }
       auto proposal = take_proposal(reply->reply);
@@ -2029,6 +2038,13 @@ public:
         return false;
       }
     }
+    if(auto* ports = (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get()) {
+      observation_id_ = effects_.subscribe_core_events(ports->observation_port(root_));
+      if(!observation_id_) {
+        report({{"event", "error"}, {"stage", "observation_binding"}});
+        return false;
+      }
+    }
     if(language_ && !language_->registrations.empty()) {
       auto menu = host_->text_command_menu(*ticket_);
       if(!menu) {
@@ -2102,6 +2118,9 @@ public:
         [this] { finish_deferred_close(); },
         [this] {
           if(stop_) stop_();
+        },
+        [this](std::string component, bool sleeping) {
+          effects_.fire_core_event("memory.sleep", {{"subsystem", "memory"}, {"component", std::move(component)}, {"sleeping", sleeping}});
         });
     if(!generation_background_->valid()) return false;
     channel_directory_.emplace();
@@ -2251,6 +2270,7 @@ public:
     // The channel factory no longer owns or finalizes the language
     // image. Only this common owner observes both exact joins.
     external_factory_.port.reset();
+    effects_.unsubscribe_core_events(observation_id_);
     bool tool_retired = true;
     if(tool_retirement_) {
       tool_retired = tool_retirement_->close();

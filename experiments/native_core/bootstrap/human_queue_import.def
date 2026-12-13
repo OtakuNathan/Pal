@@ -145,3 +145,6 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(settle_text_request)
     DECL_CALLABLE(int, std::string, std::string, ::pal::native_v1::bootstrap::TextRunResult)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(post_core_observation)
+    DECL_CALLABLE(int, std::string, std::string)
+END_CALLABLE_GROUP

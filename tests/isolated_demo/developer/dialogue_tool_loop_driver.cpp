@@ -328,6 +328,7 @@ public:
 };
 
 struct ScenarioResult {
+  std::vector<std::string> topics;
   std::vector<b::DialogueTextDelivery> outbox;
   std::vector<b::DialogueTextDelivery> previews;
   std::vector<b::DialogueTextDiagnostic> diagnostics;
@@ -385,6 +386,15 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
   ScenarioResult out;
   TestTrace trace;
   b::DialogueTextEffects effects;
+  auto subscription = effects.subscribe_core_events([&out](std::string wire) {
+    auto frame = ir::Json::parse(wire, nullptr, false);
+    check(frame.is_object() && frame.contains("event"));
+    check(!frame["event"].contains("arguments") && !frame["event"].contains("content"));
+    out.topics.push_back(frame["topic"].get<std::string>());
+    if(out.topics.back() == "turn.end") check(frame.at("state").at("turns").empty());
+    return true;
+  });
+  check(subscription != 0);
   FixtureToolPort* raw_port = nullptr;
 
   struct Service final : n::LoopService {
@@ -486,6 +496,9 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
   auto drain = resident->stop_and_join();
   check(drain.clean && drain.unresolved.empty() && !drain.terminal_close);
   check(service.closure.closed);
+  effects.unsubscribe_core_events(subscription);
+  check(out.topics.front() == "runtime.snapshot");
+  check(std::count(out.topics.begin(), out.topics.end(), "turn.start") == std::count(out.topics.begin(), out.topics.end(), "turn.end"));
   out.submitted = std::move(trace.submitted);
   return out;
 }
@@ -563,6 +576,8 @@ void test_multi_round_and_restore(std::string const& lib_dir) {
   bool acked = false;
   auto res =
       run_scenario(lib_dir, dir, server.url(), true, [&](b::ToolCallRequest const& req) { return make_echo_result(req, true, nullptr, nullptr, &acked); });
+  check(res.topics == std::vector<std::string>{"runtime.snapshot", "turn.start", "turn.tool_call_before", "turn.tool_call_after", "turn.tool_result_committed",
+                                               "turn.tool_call_before", "turn.tool_call_after", "turn.tool_result_committed", "turn.end"});
   if(round != 2) {
     std::cerr << "round=" << round << " tool_calls=" << res.tool_calls.size() << " diags=" << res.diagnostics.size() << " submitted=" << res.submitted.size()
               << "\n";
@@ -713,6 +728,7 @@ void test_post_commit_failure(std::string const& lib_dir) {
       return value;
     });
     check(committed && !aborted && acked == 1 && whole == unsigned(invalid_context));
+    check(std::count(res.topics.begin(), res.topics.end(), "turn.tool_result_committed") == 1);
     check(res.outbox.empty() && res.tool_calls.size() == 1);
     check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
     cleanup_dir(dir);
@@ -731,6 +747,7 @@ void test_delivery_commit_rollback(std::string const& lib_dir) {
     return value;
   });
   check(committed_called && aborted_called && !acked_called);
+  check(std::count(res.topics.begin(), res.topics.end(), "turn.tool_result_committed") == 0);
   check(res.outbox.empty());
   check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
   // L1 must have rolled back the tool result cleanly before closing!
@@ -782,6 +799,19 @@ void test_text_only_still_refuses_tool_calls(std::string const& lib_dir) {
 int main(int argc, char** argv) {
   check(argc >= 2);
   std::string lib_dir = argv[1];
+  {
+    b::DialogueTextEffects source;
+    std::vector<std::string> topics;
+    auto sink=source.subscribe_core_events([&topics](std::string wire){
+      auto frame=ir::Json::parse(wire,nullptr,false);
+      topics.push_back(frame.at("topic").get<std::string>());
+      return true;
+    });
+    source.fire_core_event("fixture.pulse",{{"n",1}});
+    source.unsubscribe_core_events(sink);
+    source.fire_core_event("fixture.pulse",{{"n",2}});
+    check(topics==std::vector<std::string>{"runtime.snapshot","fixture.pulse"});
+  }
   test_background(lib_dir);
   test_multi_round_and_restore(lib_dir);
   test_interject_between_rounds(lib_dir);

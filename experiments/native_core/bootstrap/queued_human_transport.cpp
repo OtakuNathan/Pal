@@ -353,6 +353,7 @@ public:
         fault();
         continue;
       }
+      port->admitted(message->request_id);
       results.push_back(deliver(message->envelope.route, std::move(message->request_id),
                                 {channel::TextDelta{interjection_ack}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}));
       if(!results.back().accepted() && !failure_) fault();

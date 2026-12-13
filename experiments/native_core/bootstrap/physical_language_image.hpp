@@ -32,6 +32,7 @@ public:
   virtual std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu = {}, ChannelGeneration = {}) noexcept = 0;
   virtual bool refresh_channel_menu(ChannelGeneration, channel::CommandMenu) noexcept = 0;
   virtual ChannelRelease release_channel(std::string module, ChannelGeneration) noexcept = 0;
+  virtual std::function<bool(std::string)> observation_port(std::string) noexcept = 0;
   virtual ArchiveTokenizer archive_tokenizer() noexcept { return {}; }
   virtual std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection, bool index_refresh) noexcept = 0;
   virtual std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept = 0;
@@ -44,7 +45,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 72;
+inline constexpr std::uint32_t physical_language_abi = 73;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

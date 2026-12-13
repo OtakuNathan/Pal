@@ -52,6 +52,10 @@ def _event(kind, **fields):
 
 
 class Bot:
+    async def send_chat_action(self, **kwargs):
+        assert kwargs["chat_id"] == 100 and kwargs["action"] == "typing"
+        _event("telegram_typing")
+
     def __init__(self, app):
         self.app = app
         self.next_message = 1000

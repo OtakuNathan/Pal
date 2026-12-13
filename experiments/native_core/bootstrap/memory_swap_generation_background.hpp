@@ -40,8 +40,9 @@ public:
   using Mount = std::function<bool(memory::swap_generation::Result const&)>;
   using Final = std::function<void(std::string, std::optional<memory::swap_generation::Result>, bool, bool, bool)>;
   using Idle = std::function<void()>;
+  using SleepObserver = std::function<void(std::string, bool)>;
   using Fatal = std::function<void()>;
-  GenerationBackground(uv_loop_s&, std::string root, Claim, Release, Ready, Closing, DeliverNotice, Mount, Final, Idle, Fatal);
+  GenerationBackground(uv_loop_s&, std::string root, Claim, Release, Ready, Closing, DeliverNotice, Mount, Final, Idle, Fatal, SleepObserver = {});
   ~GenerationBackground();
   GenerationBackground(GenerationBackground const&) = delete;
   GenerationBackground& operator=(GenerationBackground const&) = delete;
