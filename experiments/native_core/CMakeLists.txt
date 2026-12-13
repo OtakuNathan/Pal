@@ -1213,7 +1213,7 @@ if(PAL_NATIVE_BUILD_IR)
             target_link_libraries(native_embedding_configuration_driver PRIVATE pal_native_ir pal_native_config pal_native_model_compile_mode OpenSSL::Crypto)
             add_executable(native_embedding_journal_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/embedding_journal_driver.cpp)
-            target_include_directories(native_embedding_journal_driver PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence)
+            target_include_directories(native_embedding_journal_driver PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence "${CMAKE_CURRENT_BINARY_DIR}/generated")
             target_link_libraries(native_embedding_journal_driver PRIVATE pal_native_ir pal_native_config pal_native_model_compile_mode OpenSSL::Crypto SQLite::SQLite3)
             add_executable(native_embedding_resume_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/embedding_resume_driver.cpp)
