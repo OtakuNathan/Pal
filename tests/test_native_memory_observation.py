@@ -41,4 +41,56 @@ def test_memory_observation_without_bound_provider(plugin_inspector):
         assert result["available_l3_providers"] == []
         assert result["l1_count"] == 1
         assert "invalid_arguments" in invoke("inspect_memory_state", bogus=True)
+        assert "No memory archive is available." in invoke("read_memory_history", query="no storage")
         assert not (root / "memory/archive.sqlite3").exists()
+
+
+def test_native_memory_history_filters_and_rechecks_binding(plugin_inspector):
+    from contextlib import closing
+
+    from pal.memory.storage import MemoryStorage
+    from tests.test_native_revision_archive import _revision
+
+    root, url, invoke, _ = plugin_inspector
+
+    def read(**arguments):
+        return invoke("read_memory_history", **arguments)
+
+    def items(**arguments):
+        raw = read(**arguments)
+        assert "original_index" not in raw and "private" not in raw
+        result = json.loads(raw.removeprefix("Historical memory originals:\n"))
+        assert result["historical"] is True and all(row["historical"] for row in result["items"])
+        return [row["document"]["document_id"] for row in result["items"]]
+
+    with installed_services(root, url, memory=True):
+        storage = MemoryStorage(root)
+        with closing(storage.open()) as repo:
+            _revision(repo, "fact:old", ("fact:new",))
+            storage.flush_revisions(repo)
+            _revision(repo, "fact:new", title="Pending example")
+        assert items(mem_ref="fact:new", query="ignored", limit=1) == ["fact:old", "fact:new"]
+        assert items(query="EXPLICIT interfaces") == ["fact:old"]
+        assert items(query="pending") == ["fact:new"]
+        assert items(query="便捷检索") == ["fact:old", "fact:new"]
+        assert items(query="中文", limit=1) == ["fact:old"]
+        assert items() == []
+        assert "invalid_arguments" in read(limit=0)
+        assert "invalid_arguments" in read(limit=True)
+        assert "invalid_arguments" in read(limit=51)
+        assert "invalid_arguments" in read(query=42)
+        with storage.connection(write=True) as db:
+            db.execute("INSERT INTO deleted_memories VALUES ('fact:old','now')")
+        assert items(mem_ref="fact:old") == []
+        assert items(query="中文") == ["fact:new"]
+        with storage.connection(write=True) as db:
+            db.execute("UPDATE generation_bindings SET provider_id='another' WHERE generation_id='initial'")
+        assert "archive_read_failed" in read(mem_ref="fact:new")
+        assert "archive_snapshot_failed" in read(query="pending")
+        with storage.connection(write=True) as db:
+            db.execute("UPDATE generation_bindings SET provider_id='sqlite_vec_l3' WHERE generation_id='initial'")
+    ready = {}
+    with installed_services(root, url, memory=True, restart=True, ready_event=ready):
+        assert ready["restored"]
+        assert items(mem_ref="fact:new") == ["fact:new"]
+        assert str(2**100) in read(query="pending")

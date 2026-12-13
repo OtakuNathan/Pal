@@ -290,14 +290,17 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
   auto db = catalogue.db.get();
   auto code = retention::detail::begin(db, write);
   if(code != SQLITE_OK) return finish(Stage::begin, 0, code);
-  // For resident tool deletion, compare the selected generation and
-  // provider inside the same catalogue write transaction as the tombstones.
+  // Resident reads and deletion must observe the selected publication
+  // inside the same catalogue transaction as the tombstones.
   if(expected_provider) {
-    if(op != Operation::forget || expected_provider->empty()) return finish(Stage::input, EINVAL);
+    if((op != Operation::forget && op != Operation::pending && op != Operation::history && op != Operation::search) || generation.empty() ||
+       expected_provider->empty())
+      return finish(Stage::input, EINVAL);
     auto check = [&]() -> int {
       auto prepared = statement(
           db,
-          "SELECT COALESCE(b.provider_id,'sqlite_vec_l3') FROM memory_head h LEFT JOIN generation_bindings b ON h.generation_id=b.generation_id WHERE h.singleton=1 AND h.generation_id=?1",
+          "SELECT b.provider_id FROM memory_head h JOIN generation_bindings b ON h.generation_id=b.generation_id JOIN generations g ON g.generation_id=h.generation_id "
+          "WHERE h.singleton=1 AND h.generation_id=?1 AND g.published_at IS NOT NULL AND g.retired_at IS NULL AND g.collected=0",
           generation);
       if(auto* error = std::get_if<int>(&prepared)) return *error;
       auto stmt = std::get<sqlite::Statement>(std::move(prepared));

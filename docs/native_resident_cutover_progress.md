@@ -25059,3 +25059,25 @@ No new lifecycle transition or deployment. The independent directory audit
 still exits 1 at 108 vs 111 entries in 19 domains. Memory history, dreaming
 and approved candidate commit remain, along with the recall description
 and the read_tool to man_tool rename.
+
+### Installed historical memory lookup
+
+iso355 matched installed and build IDs (8d74d25c8cd0f278d9bad9246c35f2f8405224cc).
+The private installed host matched independent 27874658 discovery and
+five history outputs covering exact successor references, English and
+Chinese search, a pending revision and a tombstone. The first candidate
+interrupted the turn when a 2**100 document field was decoded a second
+time into numeric IR. The final candidate preserves the complete integer
+in content and omits the duplicate optional structured document. The
+original fixture now passes, including checkpoint restart.
+
+Three installed observation tests and 15 composition, mutation, archive
+and provider tests passed. These include an actual create, replace,
+historical lookup, forget and cleared lookup sequence. The installed
+direct tool declarations stayed fixed across reload and restart.
+12 rebuilt native CTests passed. The exception-disabled revision archive
+driver passed Memcheck. Python extension comparisons use the existing
+opt-in bridge build, separate from the installed executable evidence.
+No new lifecycle relation or activation. The directory audit still exits
+1 with 109 vs 111 entries. Authorized batch commit and Dreaming management
+are missing. The man_tool rename and recall description also differ.

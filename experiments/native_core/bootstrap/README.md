@@ -4032,3 +4032,28 @@ guarantee. Failed embedding counts still come from storage.
 A busy generation reports a partial observation. A conflicting binding
 cannot supply another provider's counts. No-provider observation opens
 no storage. Other providers need their own inventory projection.
+
+### Historical memory originals
+
+The indirect read_memory_history route captures the mounted provider
+identity, generation and a detached lexical adapter. FF runs the whole
+read. Exact references take precedence over query and limit. Archive
+search takes a pending revision snapshot, prepares tokens outside the
+transaction, then checks the same rows in the final read transaction.
+The revision owner checks the current generation and provider inside
+each catalogue read. It applies tombstones to both archived and pending
+results and refuses stale snapshots. These are historical records only.
+This route does not install results into active memory.
+
+C++ builds the ordered phrase windows, OR expression and BM25 lookup.
+ASCII tokenization is local. The SQLite provider receives one batch of
+non-ASCII lexical strings through Portal for dictionary-compatible
+segmentation. No provider receives the whole document through this call.
+A missing tokenizer or malformed receipt fails the search.
+
+The tool returns the titled, canonical historical document with
+original_index removed. Arbitrary-width integers are preserved as JSON
+integer tokens. The optional structured IR field cannot represent
+these values, so the document is carried once as tool content under
+the ordinary output and snapshot policy. Errors retain a separate
+structured receipt. The generic IR numeric contract is unchanged.

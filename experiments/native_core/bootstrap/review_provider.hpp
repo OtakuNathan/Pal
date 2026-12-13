@@ -5,6 +5,7 @@
 #include "../history/memory_index_refresh.hpp"
 #include "../history/memory_swap_facet.hpp"
 #include <memory>
+#include <functional>
 
 namespace pal::native_v1::bootstrap {
 // The provider plugin owns these physical repository effects. The
@@ -53,8 +54,10 @@ public:
   virtual memory::review_coordinator::FacetReply invoke(memory::review_coordinator::FacetRequest) noexcept = 0;
   virtual ~ReviewProviderOperation() = default;
 };
+using ArchiveTokenizer = std::function<std::string(std::string)>;
 class ReviewProviderFactory {
 public:
+  virtual ArchiveTokenizer archive_tokenizer() noexcept { return {}; }
   virtual std::unique_ptr<memory::mutation::Operation> make_mutation() noexcept { return {}; }
   virtual std::unique_ptr<memory::recall::Operation> make_recall() noexcept { return {}; }
   virtual std::unique_ptr<ReviewBindingOperation> make_binding() noexcept = 0;

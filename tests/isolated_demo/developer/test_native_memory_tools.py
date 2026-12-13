@@ -52,6 +52,7 @@ def test_resident_memory_tools(tmp_path, writes, window):
                 return _tool_calls_reply("mem3", [
                     ("read", "recall_memory", {"mem_ref": refs[1]}),
                     ("old", "recall_memory", {"mem_ref": refs[0]}),
+                    ("history", "call_tool", {"name": "read_memory_history", "args": {"mem_ref": refs[1]}}),
                 ])
             if len(requests) == 4:
                 return _tool_calls_reply("mem4", [("erase", "forget_memory", {"mem_ref": refs[1]})])
@@ -59,6 +60,7 @@ def test_resident_memory_tools(tmp_path, writes, window):
                 return _tool_calls_reply("mem5", [
                     ("after", "recall_memory", {"mem_ref": refs[1]}),
                     ("prior", "recall_memory", {"mem_ref": refs[0]}),
+                    ("forgotten", "call_tool", {"name": "read_memory_history", "args": {"mem_ref": refs[1]}}),
                 ])
             return _text_reply("mem6", "Recall finished.")
         if len(requests) == 1:
@@ -125,6 +127,9 @@ def test_resident_memory_tools(tmp_path, writes, window):
             assert refs[0] != refs[1]
             assert "corrected private fact" in results["read"]
             assert "superseded" in results["old"] and refs[1] in results["old"]
+            assert "read_memory_history" not in tools
+            assert "fresh private fact" in results["history"] and refs[1] in results["history"]
+            assert json.loads(results["forgotten"].removeprefix("Historical memory originals:\n")) == {"historical": True, "items": []}
             assert "deleted: True" in results["erase"]
             assert "lookup_status: deleted" in results["after"] and "lookup_status: deleted" in results["prior"]
             storage = MemoryStorage(root, read_only=True)

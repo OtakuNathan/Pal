@@ -1180,6 +1180,15 @@ class PythonReviewFactory final : public ReviewProviderFactory {
 public:
   PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
       : module_(std::move(module)), selection_(std::move(selection)), refresh_(refresh) {}
+  ArchiveTokenizer archive_tokenizer() noexcept override {
+    return [module = module_](std::string input) {
+      return checked(std::string{}, [&] {
+        auto name = module.c_str();
+        auto port = portal::import_from<portal::import_symbols::archive_terms_facet, Backend::context_t>(name);
+        return portal::call_archive_terms_facet(port, std::move(input));
+      });
+    };
+  }
   std::unique_ptr<mutation::Operation> make_mutation() noexcept override {
     if(selection_.generation.empty()) return {};
     if(!mutation_available_)

@@ -467,6 +467,8 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
                     schedule("inspect_artifact_state", {}, "record_count")
                     schedule("read_skill", {"name": "mcp_demo_prompt_brief"}, "MCP prompt: brief")
                     schedule("recall_memory", {"mem_ref": ref}, "lookup_status: found")
+                    schedule("inspect_memory_state", {}, '"fact_count":2')
+                    schedule("read_memory_history", {"mem_ref": ref}, '"historical":true')
                     frames = _send_socket_turn(root / "pal.sock", "Check services.", f"check-{restart}")
                     assert "Checked composition." in str(frames), frames
                     assert not actions
@@ -478,7 +480,7 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
         assert all(req["tools"] == requests[0]["tools"] for req in requests)
         names = {t["function"]["name"] for t in requests[0]["tools"]}
         assert {"recall_memory", "start_bunshin_workflow", "read_browser_page", "search_web", "upsert_checklist"} <= names
-        assert not names.intersection({"manage_plugin", "read_skill"})
+        assert not names.intersection({"manage_plugin", "read_skill", "inspect_memory_state", "read_memory_history"})
         results = {}
         for req in requests:
             for message in req["messages"]:

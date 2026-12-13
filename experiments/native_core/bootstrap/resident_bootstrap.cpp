@@ -7,6 +7,7 @@
 #include "channel_management.hpp"
 #include "channel_auth.hpp"
 #include "memory_observation.hpp"
+#include "memory_history.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -220,6 +221,12 @@ class CommonTextService final : public LoopService {
       if(owner->review_bound()) append(owner->review_selection_->provider, *owner->review_mount_);
       for(auto const& mount : owner->detached_review_mounts_) append(mount.provider, mount.membership);
       return plugin_observation::Snapshot{std::move(*declarations), std::move(live), owner->scan_catalogue_.status, owner->scan_catalogue_.errors};
+    }
+    std::optional<memory_history::Binding> history_binding() const {
+      if(!owner->review_bound() || owner->swap_busy()) return {};
+      auto const& selected = *owner->review_selection_;
+      if(selected.provider != "sqlite_vec_l3") return {};
+      return memory_history::Binding{selected.root, selected.provider, selected.generation, owner->review_provider_->archive_tokenizer()};
     }
     std::optional<memory_observation::Snapshot> inspect_memory() const {
       auto observed = owner->effects_.status();
@@ -1900,6 +1907,7 @@ public:
           tool_options.native_tools.push_back(channel_management::auth_declaration(target));
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
+          tool_options.native_tools.push_back(memory_history::declaration([port = callback_] { return port->history_binding(); }));
           tool_options.native_tools.push_back(memory_observation::declaration([port = callback_] { return port->inspect_memory(); }, root_));
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));
           tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->inspect_model(); }));

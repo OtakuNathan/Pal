@@ -54,6 +54,9 @@ BEGIN_CALLABLE_GROUP(mutation_facet)
                   ::pal::native_v1::memory::mutation::Request, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(archive_terms_facet)
+    DECL_CALLABLE(std::string, std::string)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(recall_facet)
     DECL_CALLABLE(::pal::native_v1::memory::recall::FacetReply, std::string, std::string,
                   ::pal::native_v1::memory::recall::Query, ::pal::native_v1::bootstrap::ReviewEmbeddingConfiguration)

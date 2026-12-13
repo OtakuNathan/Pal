@@ -89,3 +89,10 @@ IDs. For deletion the native revision archive checks the selected generation
 and provider inside the tombstone transaction. Physical cleanup requires the
 committed tombstones. An unconfirmed write requires reconciliation, and a
 known commit with failed cleanup or result delivery keeps its applied effect.
+
+The native SQLite archive reader calls archive_terms_facet for a batch
+of non-ASCII query and document search strings. It uses the same Jieba
+dictionary and term rules as the existing index writer. The provider
+returns one term list per input string. Generation selection, query
+construction, filtering, result order and presentation stay with the
+native memory owner.

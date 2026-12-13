@@ -1062,3 +1062,62 @@ def test_independent_installed_memory_state(legacy_root, scenario):
     native, = run_discovery_queries(legacy_root, cli, queries)
     assert [hit["alias"] for hit in legacy["hits"]] == [name]
     assert legacy["hits"] == native["hits"]
+
+
+def test_independent_installed_memory_history(legacy_root):
+    from contextlib import closing
+
+    from pal.memory.storage import MemoryStorage
+    from tests.test_native_revision_archive import _revision
+
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    name = "read_memory_history"
+    calls = tuple({"name": name, "args": args} for args in (
+        {"mem_ref": "case:next", "query": "ignore", "limit": 1},
+        {"query": "Explicit interfaces"}, {"query": "中文", "limit": 2},
+        {"query": "pending"}, {"mem_ref": "fact:deleted"},
+    ))
+
+    def observe(binary):
+        fixture = OperatorProvider(discovery_queries=calls, discovery_tool="call_tool")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-history-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, binary, fixture, root)
+                if binary:
+                    prepare_native_plugins(binary, root, env, with_local_tools=True)
+                storage = MemoryStorage(root)
+                storage.create_initial()
+                with closing(storage.open()) as repo:
+                    _revision(repo, "case:old", ("case:next",))
+                    storage.flush_revisions(repo)
+                    _revision(repo, "case:next", title="Pending original")
+                    _revision(repo, "fact:deleted", title="Pending deleted")
+                with storage.connection(write=True) as db:
+                    db.execute("INSERT INTO deleted_memories VALUES ('fact:deleted','now')")
+                replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(binary), tag="memory-history")
+                assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
+                outputs = {row["call_id"]: row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
+                           if row.get("type") == "function_call_output"}
+                values = []
+                for i in range(len(calls)):
+                    raw = outputs[f"call_search_{i}"]
+                    assert "original_index" not in raw and raw.startswith("Historical memory originals:\n"), raw
+                    value = json.loads(raw.split("\n", 1)[1])
+                    assert value["historical"] is True
+                    assert all(item["document"]["extra"]["big"] == 2**100 for item in value["items"])
+                    values.append(value)
+                assert [len(value["items"]) for value in values] == [2, 1, 2, 1, 0]
+                return values
+        finally:
+            fixture.close()
+
+    assert observe(None) == observe(cli)
+    queries = ({"domain": "memory", "query": name},)
+    legacy, = run_discovery_queries(legacy_root, None, queries)
+    native, = run_discovery_queries(legacy_root, cli, queries)
+    assert [hit["alias"] for hit in legacy["hits"]] == [name]
+    assert legacy["hits"] == native["hits"]
