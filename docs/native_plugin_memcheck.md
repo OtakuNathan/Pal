@@ -1,0 +1,104 @@
+# Installed plugin Memcheck differential
+
+This experiment isolates a dependency allocation on Linux x86-64, Debian
+CPython 3.13.5. It does not change the dependency resolver, grant a leak
+allowance or authorize a replacement wheel for release.
+
+## Origin
+
+Importing only the installed extension via
+`importlib.util.spec_from_file_location("_pydantic_core", path)` reproduces
+three definite losses of 80 bytes without importing Pal or Pydantic's
+Python package. GDB identified the live entries as `ArgsKwargs.args`,
+`SchemaValidator.title` and `MissingDefinitionError.schema_reference`.
+Each allocation contains one 40-byte entry and a zero terminator.
+
+[PyO3 0.30.1](https://github.com/PyO3/pyo3/blob/v0.30.1/src/pyclass/create_type_object.rs#L169-L210)
+passes ownership out of Rust via `Box::into_raw`. For this interpreter,
+[CPython copies the member definitions](https://github.com/python/cpython/blob/v3.13.5/Objects/typeobject.c#L4423-L4434)
+into the new heap type. The original member array becomes unreachable.
+Do not generalize the result to methods, getsets or other interpreter ABIs.
+
+## Reproduction
+
+Use two fresh private installs from the same iso361 bundle. Keep the public
+wheel install intact for the original baseline. Use Pydantic 2.14.4 in all
+three. Verify the following SHA-256 values before building.
+
+| Input | SHA-256 |
+| --- | --- |
+| pydantic_core 2.50.5 PyPI sdist | `1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d` |
+| pyo3 0.30.1 crate | `229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4` |
+| installed pal-native | `f8a4952cc61b8b11cd558278fd1d8ec3c4966ac5fe25804ef9c014db17393ddc` |
+
+Use the sdist's Cargo.lock, rustc 1.100.1 and maturin 1.16.0. Vendor the
+locked crates and point `[patch.crates-io]` at a private unpacked copy of
+the verified pyo3 crate for **both** builds. Update the lock to the local
+path without changing versions. Build the control first. For the second
+build only, replace the three lines publishing `Py_tp_members` in
+`PyTypeBuilder::finalize_methods_and_properties` with the following body
+on full-API CPython 3.13 only. Keep the original path on other targets.
+
+```rust
+if !self.member_defs.is_empty() {
+    // PyType_FromSpec copies the terminated array before the builder drops.
+    unsafe {
+        self.member_defs.push(core::mem::zeroed());
+        let members = self.member_defs.as_mut_ptr();
+        self.push_slot(ffi::Py_tp_members, members.cast());
+    }
+}
+```
+
+Run `maturin build --locked --offline --release --interpreter "$python"`
+for each variant. Install each wheel into its own bundle environment with
+`pip install --no-index --no-deps` and check dependencies with `pip check`.
+Use a short temporary directory for the private Unix socket. From the
+development checkout run the following for each fresh evidence directory.
+
+```sh
+export PAL_NATIVE_RELEASE_TEST_PREFIX="$prefix"
+export PAL_NATIVE_PYTHON_EXECUTABLE="$prefix/bin/python"
+export PAL_NATIVE_FAILURE_MEMCHECK_DIR="$evidence"
+TMPDIR=/tmp "$prefix/bin/python" -m pytest -q \
+    tests/test_native_failure_observation.py::test_installed_failure_window_and_snapshot_delivery
+```
+
+Inspect both `full/evidence.json` and `partial/evidence.json`. Require
+the closed event, the expected loaded images, the independent extension
+hash and the raw process verdict. Reject startup failures as evidence of
+successful workload completion. A first run under a deep build directory
+failed at `common_socket_start` and is excluded from the comparison.
+
+## Observations
+
+Both failure-window scenarios reached normal closure for all three
+installations. The full case submits 34 simulated failures. The partial
+case submits one and exercises unavailable snapshot storage and recovery.
+The figures below apply independently to each case.
+
+| Extension | SHA-256 of loaded extension | Definite bytes | Resident errors | Exit |
+| --- | --- | ---: | ---: | ---: |
+| Published | `50e8249638442ec59805a212dd71ac00f6d3b6dea9548c586723917aa50cf451` | 240 | 3 | 91 |
+| Local control | `2c6dadd317df41967ddc356b6a68b51b5e6341e4f9ecea10ba51ed2e4187fb3f` | 240 | 3 | 91 |
+| Local experiment | `df905736f54c2ad664a0c5f7f17d3c73b14d0946404b29da61712d66d211ff62` | 0 | 0 | 0 |
+
+All six installed runs had zero indirect and possible loss and zero
+suppressions. The experiment still had 1,050,302 reachable bytes at exit.
+In the separate Python-only Pydantic probe, the same three definite losses
+disappeared and two possible losses totaling 1,168 bytes persisted across
+all variants. The standalone probe is therefore **not clean**.
+
+Both local builds passed 1,000 iterations covering the three attributes,
+invalid input, garbage collection and a Pydantic JSON round trip. Writes
+to all three read-only attributes were rejected. The sdist's
+`validators/test_arguments.py`, `validators/test_definitions.py` and
+`test_misc.py` yielded 227 passes per build, with 47 JSON/ArgsKwargs
+skips and one alias/name skip. Pytest ran without the upstream config
+because the isolated environment lacked the timeout plugin.
+
+The local evidence lives under `build/cutover-ci-a85286c2/` in
+`installed-vg-final`, `pydantic-origin/control-short-vg` and
+`pydantic-origin/fixed-short-vg`. The experiment uses an unpublished
+local dependency build. Do not substitute its result for a release gate
+against the actual resolved dependencies.

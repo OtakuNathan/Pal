@@ -25324,3 +25324,14 @@ rejected the old module's CMake source directory. After rebuilding the
 extension and images from the same clean a85286c2 worktree, both passed.
 The mixed rerun names exactly match the two setup errors. See
 build/cutover-ci-a85286c2/{core-b,installed,mixed-oracle}.xml.
+
+### Stage 6 — installed dependency ownership differential
+
+[Reproduction and evidence](native_plugin_memcheck.md) isolate all three
+80-byte definite losses to PyO3's member-table ownership on CPython 3.13.5.
+The published extension and a source rebuild both failed the two strict
+installed checks. Changing only the lifetime of the member array in a
+private dependency build passed both cases without suppressions and passed
+42 focused Pal checks at 19d406c3. The no-Pal subprocess still has 1,168
+possible bytes. No production dependency changed. The published dependency
+gate stays red.
