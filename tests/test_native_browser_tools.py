@@ -301,19 +301,19 @@ def test_staging_artifact_withdrawal_does_not_rebind_old_browser_calls(tmp_path,
             assert result[:3] == (True, True, "ok"), result
             return json.loads(result[4])["registration"], result[11]
 
-        assert json.loads(facet.stage_tool_generation(root, 1, 2, artifact, False))["ok"]
+        assert json.loads(fixture_calls.stage_tool_generation(root, 1, 2, artifact, False))["ok"]
         assert shot(2, "candidate") == ("unavailable", None)
         status, delivery = shot(1, "published")
         assert status == "registered" and delivery
-        assert facet.release_tool_generation(root, 2) == 0
+        assert fixture_calls.release_tool_generation(root, 2) == 0
         assert fixture_calls.settle_tool_delivery_facet(root, delivery, 2) == 0
         status, delivery = shot(1, "after-rollback")
         assert status == "registered" and delivery
-        assert json.loads(facet.stage_tool_generation(root, 1, 3, artifact, False))["ok"]
+        assert json.loads(fixture_calls.stage_tool_generation(root, 1, 3, artifact, False))["ok"]
         assert shot(3, "withdrawn") == ("unavailable", None)
-        assert not json.loads(facet.stage_tool_generation(root, 3, 4, artifact, True))["ok"]
+        assert not json.loads(fixture_calls.stage_tool_generation(root, 3, 4, artifact, True))["ok"]
         assert fixture_calls.settle_tool_delivery_facet(root, delivery, 2) == 0
-        assert facet.release_tool_generation(root, 1) == 0
+        assert fixture_calls.release_tool_generation(root, 1) == 0
         assert shot(3, "drained") == ("unavailable", None)
     finally:
         assert facet.close_tool_facet(root) == 0

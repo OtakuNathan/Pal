@@ -44,3 +44,23 @@ def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:
     if facet.start_tool_delivery(root, token, action, receive):
         return 1
     return result.result(timeout=60)
+
+
+def release_tool_generation(root: str, generation: int) -> int:
+    result: Future[int] = Future()
+
+    def receive(value: int) -> bool:
+        result.set_result(value)
+        return True
+
+    if facet.start_release_tool_generation(root, generation, receive):
+        return 1
+    return result.result(timeout=60)
+
+
+def stage_tool_generation(root, base, generation, *args, **kwargs):
+    import json
+    value = facet.stage_tool_generation(root, base, generation, *args, **kwargs)
+    if json.loads(value).get("rollback") and release_tool_generation(root, generation):
+        return json.dumps({"ok": False, "error": "tool provider rollback failed"})
+    return value

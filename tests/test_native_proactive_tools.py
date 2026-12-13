@@ -820,11 +820,11 @@ def test_deadline_binding_is_typed_and_generation_scoped(tmp_path, monkeypatch, 
     assert status == 0
     try:
         assert json.loads(facet.describe_tool_facet(root))["service_deadline"]
-        detached = json.loads(facet.stage_tool_generation(root, 1, 2, first.__name__, False))
+        detached = json.loads(fixture_calls.stage_tool_generation(root, 1, 2, first.__name__, False))
         assert detached["ok"] and "service_deadline" not in detached
         assert fixture_calls.invoke_service_deadline(root, 2, ()) == 0 and not seen
         assert fixture_calls.invoke_service_deadline(root, 1, ()) == 42 and seen == [port]
-        assert facet.release_tool_generation(root, 1) == 0
+        assert fixture_calls.release_tool_generation(root, 1) == 0
         assert seen == [port, "left"]
     finally:
         assert facet.close_tool_facet(root) == 0

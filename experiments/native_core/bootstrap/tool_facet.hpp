@@ -134,6 +134,7 @@ class ToolFacet {
 public:
   virtual std::variant<ToolFacetManifest, std::string> describe() noexcept = 0;
   virtual ToolBindingOutcome bindings(ToolBindingWork) noexcept { return std::string("tool generation changes unavailable"); }
+  virtual void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept { reply->finish(bindings(std::move(work))); }
   // A relative one-shot deadline in milliseconds. Zero disarms, negative reports failure.
   virtual int service_deadline(std::uint64_t, channel::TaskDestinations) noexcept { return 0; }
   virtual std::string control(std::uint64_t, std::string) noexcept { return {}; }

@@ -257,13 +257,13 @@ def test_mcp_scoped_artifacts_follow_binding_generation(native_module):
             echo = "call_mcp_demo_echo"
             refused = ("rejected", "not_started", "correct_input")
             assert invoke(1, echo, args, "inactive")[-1] == refused
-            assert json.loads(facet.stage_tool_generation(d, 1, 2, artifact, False))["ok"]
+            assert json.loads(fixture_calls.stage_tool_generation(d, 1, 2, artifact, False))["ok"]
             assert invoke(2, echo, args)[-1] == refused
             assert not (root / "calls").exists()
             assert invoke(1, echo, args)[1]
             assert invoke(2, echo, {"word": "literal"})[1]
-            assert facet.release_tool_generation(d, 1) == 0
-            assert json.loads(facet.stage_tool_generation(d, 2, 3, artifact, True))["ok"]
+            assert fixture_calls.release_tool_generation(d, 1) == 0
+            assert json.loads(fixture_calls.stage_tool_generation(d, 2, 3, artifact, True))["ok"]
             assert invoke(2, echo, args)[-1] == refused
             assert invoke(3, echo, args)[1]
             assert invoke(3, "call_mcp_demo_copy", args)[1]
@@ -378,10 +378,10 @@ def test_mcp_stage_live_catalogue_and_release_without_owner_replacement():
             alias = "call_mcp_second_echo"
             assert alias in candidate
             assert alias not in {t["alias"] for t in json.loads(facet.describe_tool_facet(d))["tools"]}
-            assert facet.release_tool_generation(d, 2) == 0
+            assert fixture_calls.release_tool_generation(d, 2) == 0
             assert client.health_sync()["manager_pid"] == pid
             active = stage(1, 3)
-            assert facet.release_tool_generation(d, 1) == 0
+            assert fixture_calls.release_tool_generation(d, 1) == 0
             assert fixture_calls.invoke_tool_generation(d, 3, ("turn", "call", alias, active[alias]["canonical"],
                                                        '{"word":"added"}', "indirect", 0, 0, 1))[1]
             assert not client.detach_server_sync("second")["attached"]
@@ -390,8 +390,8 @@ def test_mcp_stage_live_catalogue_and_release_without_owner_replacement():
             assert not client.detach_server_sync("demo")["attached"]
             empty = stage(4, 5)
             assert set(empty) == {"inspect_mcp_state", "read_mcp_server", "list_mcp_servers", "rescan_mcp_servers", "manage_mcp_server"}
-            assert facet.release_tool_generation(d, 3) == 0
-            assert facet.release_tool_generation(d, 4) == 0
+            assert fixture_calls.release_tool_generation(d, 3) == 0
+            assert fixture_calls.release_tool_generation(d, 4) == 0
             assert client.attach_server_sync("demo")["attached"]
             assert "call_mcp_demo_echo" in stage(5, 6)
             assert client.health_sync()["manager_pid"] == pid

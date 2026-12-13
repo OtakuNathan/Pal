@@ -1751,18 +1751,29 @@ public:
     rules_.insert_or_assign(declared.manifest.generation, std::move(declared.rules));
     return std::move(declared.manifest);
   }
-  ToolBindingOutcome bindings(ToolBindingWork work) noexcept override {
-    auto release = [this](std::uint64_t generation) {
-      rules_.erase(generation);
-      return checked(false, [&] {
-        auto port = portal::import_from<portal::import_symbols::release_tool_generation, Backend::context_t>(tool_facet_module);
-        return portal::call_release_tool_generation(port, root_, ToolGeneration{generation}) == 0;
-      });
-    };
-    if(auto* request = std::get_if<ToolBindingRelease>(&work)) {
-      if(!release(request->generation)) return std::string("tool generation cleanup failed");
-      return ToolBindingReleased{request->generation};
+  struct Released final : FacetReplyPort<int> {
+    FacetReplyOwner<ToolBindingOutcome> reply;
+    std::uint64_t generation;
+    std::string error;
+    Released(decltype(reply) done, std::uint64_t id, std::string detail) : reply(std::move(done)), generation(id), error(std::move(detail)) {}
+    void finish(int code) noexcept override {
+      if(code) error = error.empty() ? "tool generation cleanup failed" : error + "; rollback failed";
+      if(error.empty()) reply->finish(ToolBindingReleased{generation});
+      else reply->finish(std::move(error));
     }
+  };
+  void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept override {
+    auto release = [&](std::uint64_t id, std::string diagnostic) {
+      rules_.erase(id);
+      FacetReplyOwner<int> done(new(std::nothrow) Released(std::move(reply), id, std::move(diagnostic)));
+      if(!done) return reply->finish(std::string("tool generation retirement allocation failed"));
+      int code = checked(-1, [&] {
+        auto port = portal::import_from<portal::import_symbols::start_release_tool_generation, Backend::context_t>(tool_facet_module);
+        return portal::call_start_release_tool_generation(port, root_, ToolGeneration{id}, std::move(done));
+      });
+      if(code != 0) std::fputs("Tool generation retirement submission refused\n", stderr);
+    };
+    if(auto* request = std::get_if<ToolBindingRelease>(&work)) return release(request->generation, {});
     auto change = std::get<ToolBindingChange>(std::move(work));
     auto generation = change.generation;
     bool changes_source = !producer_.empty() && change.provider == producer_;
@@ -1771,26 +1782,26 @@ public:
       auto port = portal::import_from<portal::import_symbols::stage_tool_binding, Backend::context_t>(tool_facet_module);
       return portal::call_stage_tool_binding(port, root_, std::move(change));
     });
-    if(raw.empty()) return std::string("tool generation staging transport failed");
+    if(raw.empty()) return reply->finish(std::string("tool generation staging transport failed"));
     auto parsed = parse_tool_facet_manifest(raw);
     if(auto* declared = std::get_if<DeclaredTools>(&parsed); declared && declared->manifest.generation == generation) {
       auto* ready = &declared->manifest;
-      if(!rules_.emplace(generation, std::move(declared->rules)).second) return std::string("duplicate authorization generation");
-      if(!changes_source) return std::move(*ready);
+      if(!rules_.emplace(generation, std::move(declared->rules)).second) return reply->finish(std::string("duplicate authorization generation"));
+      if(!changes_source) return reply->finish(std::move(*ready));
       auto binding = resolve_task_events(root_, generation);
-      if(!attach && binding.descriptor == -1) return TaskBinding{std::move(*ready), {}};
+      if(!attach && binding.descriptor == -1) return reply->finish(TaskBinding{std::move(*ready), {}});
       if(attach && binding.descriptor >= 0) {
         auto source = std::unique_ptr<TaskEventSource>(new(std::nothrow) PythonTaskEvents(root_, std::move(binding)));
-        if(source) return TaskBinding{std::move(*ready), std::move(source)};
+        if(source) return reply->finish(TaskBinding{std::move(*ready), std::move(source)});
       }
-      if(!release(generation)) return std::string("task event staging and rollback failed");
-      return std::string("task event staging failed");
+      return release(generation, "task event staging failed");
     }
     auto envelope = ir::Json::parse(raw, nullptr, false);
-    if(envelope.is_object() && envelope.contains("ok") && envelope["ok"] == true && !release(generation))
-      return std::string("invalid staged tool generation; rollback failed");
-    if(auto* error = std::get_if<std::string>(&parsed)) return std::move(*error);
-    return std::string("staged tool generation mismatch");
+    auto* error = std::get_if<std::string>(&parsed);
+    auto diagnostic = error ? std::move(*error) : std::string("staged tool generation mismatch");
+    if(envelope.is_object() && ((envelope.contains("ok") && envelope["ok"] == true) || (envelope.contains("rollback") && envelope["rollback"] == true)))
+      return release(generation, std::move(diagnostic));
+    reply->finish(std::move(diagnostic));
   }
   void start_deadline(std::uint64_t generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept override {
     auto code = checked(-1, [&] {
@@ -1957,7 +1968,7 @@ public:
       auto open = portal::import_from<portal::import_symbols::open_installed_tool_facet, Backend::context_t>(module);
       auto describe = portal::import_from<portal::import_symbols::describe_tool_facet, Backend::context_t>(module);
       auto stage = portal::import_from<portal::import_symbols::stage_tool_binding, Backend::context_t>(module);
-      auto release = portal::import_from<portal::import_symbols::release_tool_generation, Backend::context_t>(module);
+      auto release = portal::import_from<portal::import_symbols::start_release_tool_generation, Backend::context_t>(module);
       (void)stage;
       (void)release;
       auto invoke = portal::import_from<portal::import_symbols::start_admitted_tool_generation, Backend::context_t>(module);

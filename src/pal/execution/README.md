@@ -349,3 +349,11 @@ A refused commit rolls back the exact L1 write and triggers abort. After a
 successful commit, a context or acknowledgement failure leaves publication
 intact. The invocation reports the failure without repeating the tool.
 Source-only blocking adapters for tests live in `tests/native_facet_calls.py`.
+
+ABI 72 uses the same completion contract for registration release. Retired
+callbacks leave the dispatch table before cleanup starts. Their provider
+names stay reserved until cleanup succeeds. A failed stage with an acquired
+closer returns an explicit rollback obligation to the host. A failed close
+retains its cleanup obligation and refuses reattachment. At final shutdown
+the host joins the facet thread once, after all admissions drain and the
+loop runs the remaining aborts and closers in order.

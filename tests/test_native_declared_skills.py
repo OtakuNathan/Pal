@@ -66,11 +66,11 @@ def test_mount_order_withdrawal_rollback_and_stale_declarations(first):
             declared = json.loads(read(1, PROMPT)[4])["skill"]
             assert declared["metadata"]["requires_render"] and not declared["metadata"]["auto_inject"]
             assert declared["capability_refs"] == ["render_mcp_demo_brief"]
-            assert json.loads(facet.stage_tool_generation(d, 1, 2, BROWSER, False))["ok"]
+            assert json.loads(fixture_calls.stage_tool_generation(d, 1, 2, BROWSER, False))["ok"]
             assert not read(2, "pal.web.browser")[1]
             assert read(1, "pal.web.browser")[1]
             assert read(2, PROMPT)[1]
-            assert facet.release_tool_generation(d, 2) == 0
+            assert fixture_calls.release_tool_generation(d, 2) == 0
             assert read(1, "pal.web.browser")[1]
             with sqlite3.connect(root / "pal.sqlite3") as conn:
                 assert conn.execute("SELECT skill_id FROM behavior_skills ORDER BY skill_id").fetchall() == [
@@ -148,7 +148,7 @@ def test_declared_edit_requires_delivery_and_is_bound_to_its_producer(tmp_path):
         assert fixture_calls.settle_tool_delivery_facet(root, second, 1) == 1
         assert fixture_calls.settle_tool_delivery_facet(root, second, 2) == 0
         assert title() == "Edited"
-        assert json.loads(facet.stage_tool_generation(root, 1, 2, BROWSER, False))["ok"]
+        assert json.loads(fixture_calls.stage_tool_generation(root, 1, 2, BROWSER, False))["ok"]
         assert title(2) == "Edited"
     finally:
         assert facet.close_tool_facet(root) == 0

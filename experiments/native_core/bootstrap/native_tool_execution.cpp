@@ -507,6 +507,7 @@ struct NativeToolExecutionHost::Impl {
         if(!signal) return;
         Result failed{};
         if constexpr(std::is_same_v<Result, int>) failed = -1;
+        else if constexpr(std::is_same_v<Result, ToolBindingOutcome>) failed = std::string("tool binding completion missing");
         else if constexpr(std::is_same_v<Result, ToolFacetInvokeReply>) failed.diagnostic = "tool completion missing or malformed";
         finish(std::move(failed));
       }
@@ -1774,15 +1775,16 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submi
       auto writer = std::move(access);
       writer.write([&](Job& value) {
         signal = &value.async;
-        if constexpr(std::is_same_v<Work, ToolBindingWork>) value.result = value.owner->facet->bindings(std::move(value.work));
-        else if constexpr(std::is_same_v<Work, DeadlineWork> || std::is_same_v<Work, Management::ControlWork>) {
+        if constexpr(std::is_same_v<Work, ToolBindingWork> || std::is_same_v<Work, DeadlineWork> || std::is_same_v<Work, Management::ControlWork>) {
           FacetReplyOwner<Result> port(new(std::nothrow) typename Job::Reply(signal));
           if(!port) {
             if constexpr(std::is_same_v<Work, DeadlineWork>) value.result = -1;
+            else if constexpr(std::is_same_v<Work, ToolBindingWork>) value.result = std::string("tool binding reply unavailable");
             return;
           }
           delegated = true;
-          if constexpr(std::is_same_v<Work, DeadlineWork>)
+          if constexpr(std::is_same_v<Work, ToolBindingWork>) value.owner->facet->start_bindings(std::move(value.work), std::move(port));
+          else if constexpr(std::is_same_v<Work, DeadlineWork>)
             value.owner->facet->start_deadline(value.work.generation, std::move(value.work.routes), std::move(port));
           else value.owner->facet->start_control(value.work.generation, std::move(value.work.wire), std::move(port));
         } else value.result = value.work.apply();

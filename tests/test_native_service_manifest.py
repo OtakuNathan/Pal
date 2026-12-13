@@ -157,7 +157,7 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
     assert facet.open_tool_facet(root) == 0
 
     def stage(base, new, module, attach):
-        return json.loads(facet.stage_tool_generation(root, base, new, module, attach))
+        return json.loads(fixture_calls.stage_tool_generation(root, base, new, module, attach))
 
     def invoke(generation, name="sample"):
         return fixture_calls.invoke_tool_generation(root, generation, (
@@ -174,7 +174,7 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
         assert invoke(2, "second")[3] == "second-2"
         assert not invoke(0)[0] and not invoke(True)[0]
         assert not stage(2, 3, entry, True)["ok"]
-        assert facet.release_tool_generation(root, 1) == int(failure == "close")
+        assert fixture_calls.release_tool_generation(root, 1) == int(failure == "close")
         assert not invoke(1)[0]
         assert not stage(2, 2, entry, True)["ok"]
         if failure != "none":
@@ -185,12 +185,12 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
             return
         assert stage(2, 3, entry, True)["ok"]
         assert invoke(3)[3] == "sample-3" and not invoke(2)[1]
-        assert facet.release_tool_generation(root, 3) == 0  # Candidate rejected.
+        assert fixture_calls.release_tool_generation(root, 3) == 0  # Candidate rejected.
         assert not stage(2, 3, entry, True)["ok"]
         assert stage(2, 4, entry, True)["ok"]
-        assert facet.release_tool_generation(root, 2) == 0
+        assert fixture_calls.release_tool_generation(root, 2) == 0
         assert invoke(4)[3] == "sample-4" and invoke(4, "second")[3] == "second-2"
-        assert facet.release_tool_generation(root, 4) == 1
+        assert fixture_calls.release_tool_generation(root, 4) == 1
         assert ("close", "second-2") not in history
     finally:
         assert facet.close_tool_facet(root) == 0
@@ -231,7 +231,7 @@ def register_native_tools(add, root, policy):
     stamps = [p.stat().st_mtime_ns for p in (source, helper)]
 
     def stage(base, generation, attach):
-        return json.loads(facet.stage_tool_generation(root, base, generation, entry, attach))["ok"]
+        return json.loads(fixture_calls.stage_tool_generation(root, base, generation, entry, attach))["ok"]
 
     def value(generation):
         return fixture_calls.invoke_tool_generation(root, generation, (
@@ -246,7 +246,7 @@ def register_native_tools(add, root, policy):
         helper.write_text("broken = ")
         assert not stage(2, 3, True)
         assert value(1) == "old-one"
-        assert facet.release_tool_generation(root, 1) == 0
+        assert fixture_calls.release_tool_generation(root, 1) == 0
         assert not stage(2, 3, True)
         assert tuple(sys.meta_path) == before and entry not in sys.modules
         helper.write_text('marker = "two"')

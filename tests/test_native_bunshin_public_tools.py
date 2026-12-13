@@ -775,12 +775,12 @@ def test_retired_reader_cannot_capture_a_turn_after_reattach(tmp_path, monkeypat
     assert facet.open_installed_tool_facet(root, module, (("bunshin", "0.1.0", True),)) == 0
     try:
         assert facet.lifecycle_tool_facet(root, 1, "turn", "a", "socket", '{"session_id":"A"}', "scope-a") == 0
-        assert json.loads(facet.stage_tool_generation(root, 1, 2, module, False))["ok"]
+        assert json.loads(fixture_calls.stage_tool_generation(root, 1, 2, module, False))["ok"]
         assert readers[0]("turn")["channel_id"] == "a"
         assert facet.task_event_binding(root, 2) == (-1, "")
-        assert facet.release_tool_generation(root, 1) == 0
-        assert json.loads(facet.stage_tool_generation(root, 2, 3, module, True))["ok"]
-        assert facet.release_tool_generation(root, 2) == 0
+        assert fixture_calls.release_tool_generation(root, 1) == 0
+        assert json.loads(fixture_calls.stage_tool_generation(root, 2, 3, module, True))["ok"]
+        assert fixture_calls.release_tool_generation(root, 2) == 0
         with pytest.raises(RuntimeError, match="unavailable"):
             readers[0]("turn")
         assert readers[1]("turn")["channel_id"] == "a"
@@ -823,11 +823,11 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
         fd, token = facet.task_event_binding(root, 1)
         assert fd == 42 and token
         assert facet.take_task_event(root, token) == 1
-        facet.stage_tool_generation(root, 1, 2, ordinary.__name__, False)
+        fixture_calls.stage_tool_generation(root, 1, 2, ordinary.__name__, False)
         assert facet.task_event_binding(root, 2) == (fd, token)
-        assert facet.release_tool_generation(root, 2) == 0  # discarded candidate
-        facet.stage_tool_generation(root, 1, 3, ordinary.__name__, False)
-        assert facet.release_tool_generation(root, 1) == 0
+        assert fixture_calls.release_tool_generation(root, 2) == 0  # discarded candidate
+        fixture_calls.stage_tool_generation(root, 1, 3, ordinary.__name__, False)
+        assert fixture_calls.release_tool_generation(root, 1) == 0
         with pytest.raises(KeyError):
             facet.task_event_binding(root, 1)
         assert facet.task_event_binding(root, 3) == (fd, token)

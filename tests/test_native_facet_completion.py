@@ -146,3 +146,42 @@ def test_submission_is_not_a_commit_receipt(provider, outcome):
     assert done.wait(3)
     assert fixture_calls.settle_tool_delivery_facet(root, token, 3 if outcome == "ok" else 2) == 0
     assert calls == ([0, "ack"] if outcome == "ok" else [1, "abort"])
+
+
+def test_release_keeps_registration_fenced_until_async_cleanup_finishes(provider):
+    plugin, root = provider
+    plugin.PAL_TOOL_FACET_API = 2
+    entered = threading.Event()
+    done = threading.Event()
+    release = asyncio.Event()
+    loops = []
+    codes = []
+
+    async def close():
+        loops.append(asyncio.get_running_loop())
+        entered.set()
+        await release.wait()
+
+    def register(add, root, policy):
+        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}, mode="indirect"),
+            lambda *_: facet.FacetToolOutcome(True, "ok"))
+        return close
+
+    def completed(code):
+        codes.append(code)
+        done.set()
+        return True
+
+    plugin.register_native_tools = register
+    assert facet.open_tool_facet(root) == 0
+    assert json.loads(fixture_calls.stage_tool_generation(root, 1, 2, plugin.__name__, False))["ok"]
+    assert facet.start_release_tool_generation(root, 1, completed) == 0
+    assert entered.wait(3)
+    try:
+        assert not done.is_set()
+        assert not json.loads(fixture_calls.stage_tool_generation(root, 2, 3, plugin.__name__, True))["ok"]
+        assert facet.start_release_tool_generation(root, 1, completed) == 1
+    finally:
+        loops[0].call_soon_threadsafe(release.set)
+    assert done.wait(3) and codes == [0]
+    assert json.loads(fixture_calls.stage_tool_generation(root, 2, 4, plugin.__name__, True))["ok"]

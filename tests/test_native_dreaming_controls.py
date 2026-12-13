@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 
 from pal.execution import native_tool_facet as facet
+from tests import native_facet_calls as fixture_calls
 from tests.isolated_demo.developer.test_native_active_tools import _send_socket_turn, _start_model_server, _text_reply
 from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
 from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
@@ -142,10 +143,10 @@ def test_dreaming_generation_has_no_model_tools(tmp_path, dreaming_image):
     try:
         assert json.loads(facet.describe_tool_facet(root))["tools"] == []
         for generation, attached in enumerate((False, True), start=2):
-            table = json.loads(facet.stage_tool_generation(root, generation - 1, generation, module, attached))
+            table = json.loads(fixture_calls.stage_tool_generation(root, generation - 1, generation, module, attached))
             assert table.get("tools") == [], table
             assert [item["owner"] for item in table.get("controls", [])] == (["dreaming"] if attached else [])
-            assert facet.release_tool_generation(root, generation - 1) == 0
+            assert fixture_calls.release_tool_generation(root, generation - 1) == 0
     finally:
         assert facet.close_tool_facet(root) == 0
 

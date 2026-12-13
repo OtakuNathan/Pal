@@ -368,6 +368,7 @@ class _RootToolSession:
     original_direct: dict[str, frozenset[str]] = field(default_factory=dict)
     issued: int = 1
     pending_cleanup: dict[str, FacetCloser] = field(default_factory=dict)
+    failed_stages: dict[int, str] = field(default_factory=dict)
     search_records: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -992,16 +993,6 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
     return json.dumps(described)
 
 
-def _close_registration(owner: _RootToolSession, entry: str, closer: FacetCloser) -> bool:
-    try:
-        _resolve(owner, closer())
-    except Exception as error:
-        logging.getLogger(__name__).error("Native registration cleanup failed (%s)", type(error).__name__)
-        owner.pending_cleanup[entry] = closer
-        return False
-    return True
-
-
 _DiscoveredService = tuple[str, tuple[str, ...], bool]
 
 
@@ -1153,38 +1144,60 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         logging.getLogger(__name__).error("Native registration staging failed (%s)",
                                           str(error) if isinstance(error, NativeFacetVersionError) else type(error).__name__)
         closer = staged.close_callbacks.get(entry)
-        if closer and not _close_registration(owner, entry, closer):
-            return _refusal("tool provider rollback failed")
-        return _refusal(str(error) if isinstance(error, NativeFacetVersionError) else "tool provider registration failed")
+        detail = str(error) if isinstance(error, NativeFacetVersionError) else "tool provider registration failed"
+        if closer:
+            with _LOCK:
+                owner.pending_cleanup[entry] = closer
+                owner.failed_stages[generation] = entry
+            return json.dumps({"ok": False, "error": detail, "rollback": True})
+        return _refusal(detail)
 
 
-def release_tool_generation(root: str, generation: int) -> int:
-    """Called after failed publication or the native retirement receipt."""
+def start_release_tool_generation(root: str, generation: int, complete: Callable[[int], bool]) -> int:
+    """Detach the table first. Keep each retiring registration fenced until cleanup finishes."""
     if type(generation) is not int:
         return 1
     key = _canonical_root(root)
     with _LOCK:
         owner = _SESSIONS.get(key)
-        if owner is None or generation not in owner.bindings or len(owner.bindings) < 2:
+        if owner is None:
             return 1
-        retired = owner.bindings.pop(generation)
-        for (gen, _, _), pending in owner.approvals.items():
-            if gen == generation:
-                pending.close()
-        closing = [
-            (entry, owner.close_callbacks.pop(entry))
-            for entry in reversed(retired.aliases)
-            if entry in owner.close_callbacks and not any(entry in table.aliases for table in owner.bindings.values())
-        ]
-        if generation == 1:
-            owner.tools = {}
-            owner.aliases = {}
-            owner.search_records = {}
-    ok = True
-    for entry, closer in closing:
-        if not _close_registration(owner, entry, closer):
-            ok = False
-    return 0 if ok else 1
+        failed = owner.failed_stages.pop(generation, None)
+        if failed is not None:
+            closing = [(failed, owner.pending_cleanup[failed])]
+        else:
+            if generation not in owner.bindings or len(owner.bindings) < 2:
+                return 1
+            retired = owner.bindings.pop(generation)
+            for (gen, _, _), pending in owner.approvals.items():
+                if gen == generation:
+                    pending.close()
+            closing = [
+                (entry, owner.close_callbacks.pop(entry))
+                for entry in reversed(retired.aliases)
+                if entry in owner.close_callbacks and not any(entry in table.aliases for table in owner.bindings.values())
+            ]
+            owner.pending_cleanup.update(closing)
+            if generation == 1:
+                owner.tools = {}
+                owner.aliases = {}
+                owner.search_records = {}
+
+    async def release() -> None:
+        code = 0
+        for entry, closer in closing:
+            try:
+                await _resolved(closer())
+            except (Exception, asyncio.CancelledError) as error:
+                logging.getLogger(__name__).error("Native registration cleanup failed (%s)", type(error).__name__)
+                code = 1
+            else:
+                with _LOCK:
+                    del owner.pending_cleanup[entry]
+        if not complete(code):
+            logging.getLogger(__name__).error("Generation retirement completion rejected")
+
+    return _submit(owner, release)
 
 
 def _submit(session: _RootToolSession, run: Callable[[], Coroutine[Any, Any, None]]) -> int:
@@ -1606,16 +1619,6 @@ def _facet_loop(session: _RootToolSession) -> asyncio.AbstractEventLoop:
         return loop
 
 
-def _resolve(session: _RootToolSession, value: Any) -> Any:
-    if not inspect.isawaitable(value):
-        return value
-
-    async def complete() -> Any:
-        return await value
-
-    return asyncio.run_coroutine_threadsafe(complete(), _facet_loop(session)).result()
-
-
 def task_event_binding(root: str, generation: int) -> tuple[int, str]:
     """Resolve once per attachment. A missing generation is a broken binding."""
     if type(generation) is not int:
@@ -1710,27 +1713,41 @@ def close_tool_facet(root: str) -> int:
                 pending.close()
     if session is None:
         return 0
-    ok = True
-    for handle in list(session.deliveries.values()):
-        if handle.abort is not None:
-            try:
-                _resolve(session, handle.abort())
-            except Exception:
-                ok = False
-    session.deliveries.clear()
-    for closer in reversed([*session.close_callbacks.values(), *session.pending_cleanup.values()]):
+    if session.loop is None and not (session.deliveries or session.close_callbacks or session.pending_cleanup):
+        return 0
+
+    # Called only at the host's final language-image join. The native admission
+    # gate has drained. Run one ordered cleanup on the existing plugin loop.
+    loop = _facet_loop(session)
+    thread = session.loop_thread
+    completed = False
+
+    async def retire() -> None:
+        nonlocal completed
+        ok = True
         try:
-            _resolve(session, closer())
-        except Exception:
-            ok = False
-    # The loop goes last: a provider's close may still have work on it.
-    loop, thread, session.loop, session.loop_thread = session.loop, session.loop_thread, None, None
-    if loop is not None:
-        loop.call_soon_threadsafe(loop.stop)
-        if thread is not None:
-            thread.join(timeout=30)
-            ok = ok and not thread.is_alive()
-    return 0 if ok else 1
+            for handle in list(session.deliveries.values()):
+                if handle.abort is not None:
+                    try:
+                        await _resolved(handle.abort())
+                    except (Exception, asyncio.CancelledError) as error:
+                        logging.getLogger(__name__).error("Final delivery abort failed (%s)", type(error).__name__)
+                        ok = False
+            session.deliveries.clear()
+            for closer in reversed([*session.close_callbacks.values(), *session.pending_cleanup.values()]):
+                try:
+                    await _resolved(closer())
+                except (Exception, asyncio.CancelledError) as error:
+                    logging.getLogger(__name__).error("Final registration cleanup failed (%s)", type(error).__name__)
+                    ok = False
+            completed = ok
+        finally:
+            loop.call_soon(loop.stop)
+
+    if thread is None or _submit(session, retire):
+        return 1
+    thread.join(timeout=30)
+    return 0 if not thread.is_alive() and completed else 1
 
 
 def mount_callable_tools(
