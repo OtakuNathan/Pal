@@ -25895,3 +25895,22 @@ contention or attribute the entire delta to mutex calls. The cost of
 updating the suffix remained similar across both prefix sizes. These
 figures do not measure end-to-end latency. The release retains checking.
 Raw data is under build/cutover-ci-df70b1b2/perf-ab/.
+
+### Pinned behavior acceptance on df70b1b2
+
+The private installed CLI and 27874658 both returned the expected request
+counts and token usage across a read-only tool continuation, HTTP rejection,
+stream loss, successful recovery and a fresh process. The installed and mixed
+switch tests also checked the latest reported usage after ordinary messages
+on all four shapes. The fixtures report 120 input and 15 output tokens per
+successful answer. See usage.xml and shape-usage.xml under
+build/cutover-ci-df70b1b2/. These tests use the public status command.
+
+The demo built from the same clean checkout ran the complete pinned matrix.
+Both strict and observable verdicts remain DIFFERENCE for all 13 cases.
+With the approved policy in the plan, matrix/behavior.json records acceptance
+of 83 requests, 265 messages, 284 tool records, 10 outbox decisions, nine
+deliveries and 13 closures. The original reports remain in matrix/. The
+receipt suite passed 36 tests. CTest passed 132 tests, mypy checked 153
+files and the installed offline catalogue exercised 22 endpoints, 22 think
+changes and 110 submissions. No live activation occurred.

@@ -288,3 +288,26 @@ Service。C++ 行数和 driver 通过不能替代该门。
 最终退出条件：**生产 Native resident 中没有旧 core 业务 Owner、迁移兼容准入
 和混入 Semantic IR 的本地控制信息；插件/Sidecar 继续通过明确契约工作，独立
 legacy 对拍、实际连续对话、形式与内存验收通过。**
+
+### 固定旧版的行为验收与原始差异
+
+保留 `pal-native-demo` 的原始报告、退出码、observable 输出和
+`test_sink_entrypoints.py` 的逐条判定。针对固定旧提交
+`278746586f47da59a16db6e36b60e8378a3792bf`，发布按独立行为对拍验收。
+用同一候选版本的 demo 和全新输出目录执行：
+
+```sh
+PAL_NATIVE_SINK_REFERENCE_ROOT="$legacy" python -m tests.isolated_demo.developer.accept_legacy_matrix \
+  --demo "$demo" --output "$output"
+```
+
+只有该版本的 13 个固定场景可使用这个判定。内部调度轨迹的粒度、
+中间 checkpoint 数量和因果编号允许不同。投影层只接受系统提示和前缀
+中的仓库指导、`read_tool` 改名为 `man_tool`。逐请求重建预期值，
+核查私有归档路径、生成 ID 和本地路由句柄。工具、消息、交付、终态、
+提交范围和恢复仍逐项核对。额外差异、记录缺失、报告截断或证据损坏
+均不能通过。原始轨迹的逐条诊断有显示条数上限，完整性检查读取原始证据。
+
+保留整个输出目录。`behavior.json` 只记录本组行为验收，不修改两种
+原始判定。四批 CI 仍如实列出严格对拍的失败，其他失败不能据此豁免。
+本组不覆盖真实安装入口的生命周期、用量、流式时序及其他发布门禁。

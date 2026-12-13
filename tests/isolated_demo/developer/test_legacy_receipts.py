@@ -144,3 +144,32 @@ def test_checkpoint_messages_preserve_payload_and_local_links(mutation):
         source["instruction_scope"] = "temporary"
     with pytest.raises(AssertionError):
         check_messages(old, new, identities)
+
+
+@pytest.mark.parametrize("mutation", ["none", "extra", "count", "field", "truncated", "invalid", "stderr"])
+def test_pinned_projection_requires_only_reviewed_prompt_differences(mutation):
+    from tests.isolated_demo.developer.accept_legacy_matrix import check_projection
+
+    lines = [
+        "observable projection: DIFFERENCE",
+        "difference: incarnation 1 provider #1[2][1].messages[0].content (value) x2",
+        "difference: incarnation 1 provider #1[3][0].content (value) x2",
+        "scope: provider",
+        "not compared: trace",
+    ]
+    if mutation == "extra":
+        lines.insert(3, "difference: incarnation 1 tool #1")
+    if mutation == "count":
+        lines[2] = lines[2].replace("x2", "x3")
+    if mutation == "field":
+        lines[1] = lines[1].replace("messages[0]", "messages[1]")
+    if mutation == "truncated":
+        lines[-1] = "differences truncated"
+    row = dict(script="ordinary", wire="openai_completion", strict_code=1,
+               code=2 if mutation == "invalid" else 1, out="\n".join(lines),
+               err="invalid evidence" if mutation == "stderr" else "")
+    if mutation == "none":
+        check_projection(row)
+    else:
+        with pytest.raises(ValueError):
+            check_projection(row)
