@@ -14,7 +14,6 @@ import stat
 from typing import Any
 import logging
 
-from pal.foundation.diagnostics import exception_reason
 from pal.memory.contracts import L2Entry, L3BatchCommitRequest, L3CommitRequest, L3CorrectRequest, L3MutationResult, L3RecallView, MemoryQuery
 from pal.memory.embedding import build_ollama_embedding_provider_from_config
 from pal.memory.native_proposals import encode_json_value
@@ -93,23 +92,6 @@ def _published_files(storage: MemoryStorage, generation: str) -> bool:
 
 RecallQuery = tuple[str, str, str, str, str, str, tuple[str, ...], tuple[str, ...], str | None, int]
 RecallReply = tuple[bool, str, str, str, str]
-
-
-def vector_probe_facet(text: str, embedding_values: EmbeddingValues) -> tuple[bool, bool, str, str, str]:
-    """Temporary transport port. No repository, query planning or index access."""
-    embedding = build_ollama_embedding_provider_from_config(_EmbeddingConfiguration(*embedding_values))
-    try:
-        health = embedding.health()
-    except Exception as error:
-        health = {"healthy": False, "provider_id": embedding.provider_id, "model_name": embedding.model_name,
-                  "transport": embedding.transport, "last_error": exception_reason(error)}
-    reason = str(health.get("last_error") or "").strip()
-    try:
-        vector = embedding.embed_query(text)
-    except Exception as error:
-        vector = []
-        reason = exception_reason(error)
-    return True, True, encode_json_value(vector), encode_json_value(health), reason
 
 
 def recall_facet(root: str, generation: str, request: RecallQuery, embedding_values: EmbeddingValues,

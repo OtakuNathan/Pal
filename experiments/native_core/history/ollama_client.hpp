@@ -10,7 +10,7 @@ struct Cancelled {};
 struct PullRefusal {
   http::NextAdmission reason;
 };
-using Outcome = std::variant<Vectors, Failure, http::Failure, Cancelled, PullRefusal>;
+using Outcome = std::variant<Vectors, Inventory, Failure, http::Failure, Cancelled, PullRefusal>;
 struct Completion {
   virtual void finish(PoolAccess, Outcome) noexcept = 0;
   virtual ~Completion() = default;
@@ -91,6 +91,13 @@ inline void embed(Job job) noexcept {
   auto wire = request(std::move(job.batch.endpoint), std::move(job.batch.texts));
   send<Embed>(std::move(job), std::move(wire));
 }
+struct Health {
+  void operator()(Job job, Response response) noexcept {
+    auto result = inventory(response.status, std::move(response.body), job.batch.endpoint.model);
+    if(auto error = std::get_if<Failure>(&result)) return std::move(job).finish(*error);
+    std::move(job).finish(std::get<Inventory>(std::move(result)));
+  }
+};
 struct CheckDigest {
   void operator()(Job job, Response response) noexcept {
     auto result = inventory(response.status, std::move(response.body), job.batch.endpoint.model, std::move(job.batch.digest));
@@ -98,6 +105,10 @@ struct CheckDigest {
     embed(std::move(job));
   }
 };
+}
+inline void health(PoolAccess pool, Endpoint endpoint, std::unique_ptr<Completion> reply) noexcept {
+  auto wire = request(endpoint, {});
+  client::send<client::Health>({std::move(pool), std::move(reply), {std::move(endpoint), {}, {}, 0}, 0}, std::move(wire));
 }
 inline void submit(PoolAccess pool, Batch batch, std::unique_ptr<Completion> reply) noexcept {
   auto count = batch.texts.size();

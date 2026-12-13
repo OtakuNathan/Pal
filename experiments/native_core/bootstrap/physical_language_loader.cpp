@@ -1,3 +1,4 @@
+#include "ollama_query.hpp"
 #include "review_image.hpp"
 #include "text_exchange.hpp"
 #include "physical_language_loader.hpp"
@@ -173,9 +174,11 @@ public:
        error || ::fstat(file.get(), &after) || ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
       return {};
     auto* api = entry();
-    if(!api || api->size != sizeof(ReviewImageV1) || !api->binding || !api->exact || !api->search) return {};
+    if(!api || api->size != sizeof(ReviewImageV1) || !api->binding || !api->exact || !api->search || !api->embedding_input) return {};
     return std::unique_ptr<ImageBinding>(new(std::nothrow) ImageBinding(std::move(pin), *api, std::move(selection)));
   }
+  std::optional<std::string> embedding_input(memory::recall::Query query) const noexcept { return api_.embedding_input(selection_, std::move(query)); }
+  ReviewEmbeddingConfiguration settings() const { return selection_.embedding; }
   memory::recall::FacetReply search(memory::recall::Query query, ArchiveTokenizer tokenizer, VectorProbe probe) noexcept {
     return api_.search(std::move(selection_), std::move(query), std::move(tokenizer), std::move(probe));
   }
@@ -190,14 +193,37 @@ public:
 class MountedRecall final : public memory::recall::Operation {
   std::unique_ptr<ImageBinding> image_;
   ArchiveTokenizer tokenizer_;
-  VectorProbe probe_;
+  struct Resume final : ollama_query::Reply {
+    std::unique_ptr<ImageBinding> image;
+    ArchiveTokenizer tokenizer;
+    memory::recall::Query query;
+    std::unique_ptr<memory::recall::Reply> reply;
+    std::string expected;
+    void finish(VectorSnapshot value) noexcept override {
+      auto result =
+          image->search(std::move(query), std::move(tokenizer), [input = std::move(expected), snapshot = std::move(value)](std::string actual) mutable {
+            if(input != actual) return VectorSnapshot{};
+            return std::move(snapshot);
+          });
+      reply->finish(std::move(result));
+    }
+  };
 
 public:
-  MountedRecall(std::unique_ptr<ImageBinding> image, ArchiveTokenizer tokenizer, VectorProbe probe)
-      : image_(std::move(image)), tokenizer_(std::move(tokenizer)), probe_(std::move(probe)) {}
-  memory::recall::FacetReply invoke(memory::recall::Query query) noexcept override {
-    if(!query.mem_ref.empty()) return image_->exact(std::move(query));
-    return image_->search(std::move(query), std::move(tokenizer_), std::move(probe_));
+  MountedRecall(std::unique_ptr<ImageBinding> image, ArchiveTokenizer tokenizer) : image_(std::move(image)), tokenizer_(std::move(tokenizer)) {}
+  void start(uv_loop_s& loop, memory::recall::Query query, std::unique_ptr<memory::recall::Reply> reply) noexcept override {
+    if(!query.mem_ref.empty()) return reply->finish(image_->exact(std::move(query)));
+    auto text = image_->embedding_input(query);
+    if(!text) return reply->finish({false, query.provider, {}, {}, "Memory embedding selection unavailable"});
+    auto resume = std::make_unique<Resume>();
+    resume->image = std::move(image_);
+    resume->tokenizer = std::move(tokenizer_);
+    resume->query = std::move(query);
+    resume->reply = std::move(reply);
+    if(text->empty()) return resume->finish({});
+    resume->expected = *text;
+    auto settings = resume->image->settings();
+    ollama_query::start(loop, std::move(settings), std::move(*text), std::move(resume));
   }
 };
 class MountedReview final : public ReviewProviderFactory {
@@ -214,8 +240,7 @@ public:
   std::unique_ptr<memory::recall::Operation> make_recall() noexcept override {
     auto image = image_->operation(path_);
     if(!image) return {};
-    return std::unique_ptr<memory::recall::Operation>(new(std::nothrow)
-                                                          MountedRecall(std::move(image), effects_->archive_tokenizer(), effects_->vector_probe()));
+    return std::unique_ptr<memory::recall::Operation>(new(std::nothrow) MountedRecall(std::move(image), effects_->archive_tokenizer()));
   }
   std::unique_ptr<ReviewProviderOperation> make() noexcept override { return effects_->make(); }
   std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override { return effects_->make_refresh(); }

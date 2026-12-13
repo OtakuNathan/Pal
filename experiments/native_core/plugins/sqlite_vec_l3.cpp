@@ -80,6 +80,27 @@ std::string join_terms(std::vector<std::string> values, char delimiter) noexcept
   }
   return result;
 }
+std::optional<memory::vectors::Space> space_for(ReviewProviderSelection input, memory::vectors::Identity identity) noexcept {
+  std::optional<memory::vectors::Space> before;
+  auto admitted = inspect(input, [&](sqlite3* data) noexcept {
+    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
+    auto* catalog = std::get_if<sqlite::Database>(&opened);
+    if(!catalog) return false;
+    before = memory::vectors::check(data, catalog->get(), input.generation, identity);
+    return !db::close_read(std::move(*catalog)) && before.has_value();
+  });
+  if(admitted.code != ReviewBindingCode::complete || !admitted.ready || !before) return {};
+  return before;
+}
+std::optional<std::string> embedding_input(ReviewProviderSelection input, memory::recall::Query query) noexcept {
+  if(query.provider != input.provider || input.generation.empty() || !query.mem_ref.empty() || query.limit < 1 || query.limit > 10) return {};
+  auto identity = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
+  if(!identity) return {};
+  auto before = space_for(input, std::move(*identity));
+  if(!before) return {};
+  if(!before->available) return std::string{};
+  return join_terms({join_terms(query.queries, '\n'), join_terms(query.topic_scope, ' ')}, '\n');
+}
 memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall::Query query, ArchiveTokenizer tokenize, VectorProbe probe) noexcept {
   using Json = ir::Json;
   namespace rank = memory::ranking;
@@ -103,15 +124,8 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
   // Do not hold a SQLite snapshot during the optional external request.
   auto identity = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
   if(!identity) return refused;
-  std::optional<memory::vectors::Space> before;
-  auto admitted = inspect(input, [&](sqlite3* data) noexcept {
-    auto opened = db::open_read(input.root + "/memory/archive.sqlite3", l3::Stage::catalogue);
-    auto* catalog = std::get_if<sqlite::Database>(&opened);
-    if(!catalog) return false;
-    before = memory::vectors::check(data, catalog->get(), input.generation, *identity);
-    return !db::close_read(std::move(*catalog)) && before.has_value();
-  });
-  if(admitted.code != ReviewBindingCode::complete || !admitted.ready || !before) return refused;
+  auto before = space_for(input, *identity);
+  if(!before) return refused;
   VectorSnapshot evidence;
   if(!before->available) evidence = {true, false, "[]", R"({"healthy":false,"detail":"generation index is rebuilding or its embedding identity differs"})", {}};
   else if(vector_input.empty()) evidence = {true, true, "[]", R"({"healthy":true})", {}};
@@ -177,6 +191,6 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
   if(proof.code != ReviewBindingCode::complete || !proof.ready || !reply) return refused;
   return std::move(*reply);
 }
-constexpr ReviewImageV1 image{sizeof(ReviewImageV1), binding, search, exact};
+constexpr ReviewImageV1 image{sizeof(ReviewImageV1), embedding_input, binding, search, exact};
 }
 extern "C" __attribute__((visibility("default"))) pal::native_v1::bootstrap::ReviewImageV1 const* pal_review_image_v1() noexcept { return &image; }

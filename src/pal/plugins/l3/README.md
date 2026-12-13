@@ -49,11 +49,13 @@ return task and scope refusals without exposing the payload. They never
 contact the embedding server. For free-text retrieval the same image
 owns weighted FTS queries, short-text matching, topic lookup, document
 loading and ranked fusion. The shared archive tokenizer supplies batch
-terms. The physical Python provider still supplies vector candidates and
-health through `vector_probe_facet` and performs mutations, review and
-index maintenance.
-The independent Ollama client is currently tested against a local HTTP
-fixture and the legacy client. It has no production caller yet.
+terms. With physical language ABI 66, the image checks the generation and
+profile before requesting an embedding. The host runs Ollama health and
+embedding requests on the FF lane using the native HTTP pool. The image
+stays pinned through completion, rechecks the binding and resolves vec0
+neighbours against the selected generation. A failed probe is recorded
+in retrieval diagnostics. No Python vector callback is involved. The
+Python provider still handles mutations, review and index maintenance.
 
 Run `test_native_sqlite_review_image.py`, `test_native_ollama_codec.py`,
 `test_native_memory_tools.py` and `test_native_memory_provider_lifecycle.py`

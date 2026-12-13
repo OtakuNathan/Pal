@@ -43,8 +43,17 @@ inline std::optional<recall::Input> decode(ir::Json args) {
 struct Work {
   std::unique_ptr<recall::Operation> operation;
   recall::Query query;
-  ToolFacetInvokeReply execute() noexcept {
-    auto response = operation->invoke(query);
+  struct Reply final : recall::Reply {
+    recall::Query input;
+    ToolReplyOwner owner;
+    Reply(recall::Query request, ToolReplyOwner port) : input(std::move(request)), owner(std::move(port)) {}
+    void finish(recall::FacetReply response) noexcept override { owner->finish(project(std::move(input), std::move(response))); }
+  };
+  void start(uv_loop_s& loop, ToolReplyOwner port) noexcept {
+    auto reply = std::unique_ptr<Reply>(new(std::nothrow) Reply(query, std::move(port)));
+    if(reply) operation->start(loop, std::move(query), std::move(reply));
+  }
+  static ToolFacetInvokeReply project(recall::Query query, recall::FacetReply response) noexcept {
     auto result = recall::project(std::move(query), std::move(response));
     ToolFacetInvokeReply reply;
     reply.provider_id = "builtin:memory";

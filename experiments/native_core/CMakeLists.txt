@@ -1921,6 +1921,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 target_link_libraries(pal-native PRIVATE pal_native_resident_bootstrap)
                 if(TARGET pal_native_python_channel_image)
                     target_sources(pal-native PRIVATE bootstrap/physical_language_loader.cpp bootstrap/tools_eval.cpp)
+                    target_link_libraries(pal-native PRIVATE pal_native_http)
                     target_compile_definitions(pal-native PRIVATE PAL_NATIVE_PHYSICAL_LANGUAGE=1
                         PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME="$<TARGET_FILE_NAME:pal_native_python_channel_image>")
                     add_dependencies(pal-native pal_native_python_channel_image)

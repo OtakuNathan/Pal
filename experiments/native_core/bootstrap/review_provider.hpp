@@ -55,14 +55,8 @@ public:
   virtual ~ReviewProviderOperation() = default;
 };
 using ArchiveTokenizer = std::function<std::string(std::string)>;
-struct VectorSnapshot {
-  bool accepted = false, available = false;
-  std::string embedding, health, diagnostic;
-};
-using VectorProbe = std::function<VectorSnapshot(std::string)>;
 class ReviewProviderFactory {
 public:
-  virtual VectorProbe vector_probe() noexcept { return {}; }
   virtual ArchiveTokenizer archive_tokenizer() noexcept { return {}; }
   virtual std::unique_ptr<memory::mutation::Operation> make_mutation() noexcept { return {}; }
   virtual std::unique_ptr<memory::recall::Operation> make_recall() noexcept { return {}; }

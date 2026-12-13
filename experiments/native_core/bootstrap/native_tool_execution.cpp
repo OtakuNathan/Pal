@@ -348,6 +348,7 @@ public:
     if(executor_) executor_->close();
     if(uv_thread_join(&thread_)) std::terminate();
   }
+  void start_recall(recall_tool::Work work, ToolReplyOwner reply) noexcept { work.start(loop_, std::move(reply)); }
   [[nodiscard]] int error() const noexcept { return error_; }
   [[nodiscard]] bool submit(flux_foundry::task_wrapper_sbo task) noexcept { return !error_ && executor_->try_dispatch_batch(&task, 1) == 1; }
 };
@@ -1122,16 +1123,16 @@ struct NativeToolExecutionHost::Impl {
         auto writer = std::move(access);
         writer.write([&](FacetWorkJob& value) {
           signal = &value.async;
-          if(value.recall) value.result = value.recall->execute();
-          else if(value.mutation) value.result = value.mutation->execute();
-          else if(value.admission.state->facet) {
+          if(value.mutation) value.result = value.mutation->execute();
+          else if(value.recall || value.admission.state->facet) {
             ToolReplyOwner port(new(std::nothrow) FacetWorkJob::Reply(signal));
             if(!port) {
               value.result.diagnostic = "tool completion allocation failed";
               return;
             }
             delegated = true;
-            value.admission.state->facet->start(value.invoke_req, std::move(port));
+            if(value.recall) value.admission.state->worker->start_recall(std::move(*value.recall), std::move(port));
+            else value.admission.state->facet->start(value.invoke_req, std::move(port));
           }
         });
       }
