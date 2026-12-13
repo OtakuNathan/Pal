@@ -12,19 +12,19 @@ using Json = nlohmann::json;
 using Ids = std::vector<std::string>;
 inline Receipt bad() { return {Status::invalid, "invalid Dreaming neighborhood or tree"}; }
 inline Receipt digest_failure() { return {Status::unavailable, "Dreaming identity digest unavailable"}; }
-inline std::string digest(Json value) noexcept {
-  auto bytes = value.dump();
+inline std::string sha256(std::string bytes) noexcept {
   unsigned char buf[EVP_MAX_MD_SIZE];
   unsigned length = 0;
   if(EVP_Digest(bytes.data(), bytes.size(), buf, &length, EVP_sha256(), nullptr) != 1 || length != 32) return {};
   constexpr char hex[] = "0123456789abcdef";
   std::string out;
-  for(unsigned i = 0; i < 8; ++i) {
+  for(unsigned i = 0; i < length; ++i) {
     out += hex[buf[i] >> 4];
     out += hex[buf[i] & 15];
   }
   return out;
 }
+inline std::string digest(Json value) noexcept { return sha256(value.dump()).substr(0, 16); }
 inline bool id(Json const& value) { return value.is_string() && !value.get_ref<const std::string&>().empty(); }
 struct Seed {
   std::string kind;

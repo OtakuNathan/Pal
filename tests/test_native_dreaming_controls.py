@@ -663,3 +663,47 @@ pipeline.apply_merges(SimpleNamespace(repository=repo),[Cluster(**cluster)],[Clu
             image.writes(cluster, enriched)
     finally:
         image.close()
+
+
+def test_dreaming_native_cache_atomicity_and_tombstones(tmp_path, dreaming_image):
+    from pal.memory.storage import MemoryStorage
+    from pal.memory.dreaming.clustering import Cluster, pair_fingerprint
+    from pal.memory.dreaming.pipeline import keep_result
+    from pal.memory.mutations import content_hash
+    factory, _ = dreaming_image
+    image = factory()
+    source = MemoryStorage(tmp_path / "source")
+    storage = MemoryStorage(tmp_path / "preview")
+    source.initialize()
+    storage.initialize()
+    storage.deletion_source = source
+    docs = tuple(dict(document_id=ref, document_kind="fact", scope="system", search_text=ref, title=ref,
+                      content_revision=2, summary=ref, payload={"value": 1e-7}) for ref in ["星", "a", "b"])
+    cluster = Cluster("test", "fact", docs[:2], docs[2:])
+    result = keep_result(cluster, "中文")
+    try:
+        with storage.connection(write=True) as db:
+            db.execute("CREATE TRIGGER reject_pair BEFORE INSERT ON dreaming_pairs BEGIN SELECT RAISE(ABORT,'pair'); END")
+        with pytest.raises(RuntimeError, match="transaction failed"):
+            image.save(storage, "a", "scope", cluster, result, {"no_changes": True})
+        assert image.lookup(storage, "a", cluster) is None
+        with storage.connection(write=True) as db:
+            db.execute("DROP TRIGGER reject_pair")
+        assert image.save(storage, "a", "scope", cluster, result, {"no_changes": True})
+        assert image.lookup(storage, "a", cluster) == result
+        with storage.connection(write=True) as db:
+            assert tuple(db.execute("SELECT * FROM dreaming_pairs").fetchone()) == (
+                "a", "星", "scope", pair_fingerprint(*docs[:2]))
+            binding = json.loads(db.execute("SELECT review_json FROM dreaming_batches").fetchone()[0])
+            assert binding["output_hash"] == content_hash(result.model_dump())
+            db.execute("UPDATE dreaming_batches SET result_json='{}'")
+        assert image.lookup(storage, "a", cluster) is None
+        assert image.save(storage, "oversized", "skip", cluster, result, {"oversized": True})
+        with storage.connection() as db:
+            assert db.execute("SELECT count(*) FROM dreaming_pairs").fetchone()[0] == 1
+        with source.connection(write=True) as db:
+            db.execute("INSERT INTO deleted_memories VALUES('b','now')")
+        assert not image.save(storage, "deleted", "scope", cluster, result, {"no_changes": True})
+        assert image.lookup(storage, "deleted", cluster) is None
+    finally:
+        image.close()

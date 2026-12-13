@@ -2,8 +2,9 @@
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 
+from pal.foundation import utc_now
 from pal.memory.contracts import L3CommitRequest
-from pal.memory.dreaming.clustering import Cluster
+from pal.memory.dreaming.clustering import Cluster, semantic_document
 from pal.memory.dreaming.contracts import ClusterResult
 from pal.native_launch import installed_executable
 
@@ -72,3 +73,29 @@ class DreamingImage:
     def writes(self, cluster: Cluster, result: ClusterResult) -> list[tuple[L3CommitRequest, int]]:
         plan = json.loads(self._invoke(6, self._request(cluster, result)))
         return [(L3CommitRequest(**item["request"]), item["revision"]) for item in plan]
+
+    def lookup(self, storage, key: str, cluster: Cluster) -> ClusterResult | None:
+        record = self._invoke(7, json.dumps({"path": str(storage.catalog_path), "key": key}))
+        if not record:
+            return None
+        result = ClusterResult.model_validate_json(record)
+        self.validate(cluster, result)
+        return result
+
+    def save(self, storage, key: str, scope: str, cluster: Cluster, result: ClusterResult, review: dict) -> bool:
+        if storage.read_only:
+            raise PermissionError("memory catalog is read-only")
+        self.validate(cluster, result)
+        source = storage.deletion_source
+        # Keep the legacy byte spelling of floating-point values in pair fingerprints.
+        members = {doc["document_id"]: json.dumps(semantic_document(doc), ensure_ascii=False, sort_keys=True,
+                                                  separators=(",", ":"), allow_nan=False)
+                   for doc in cluster.members}
+        request = {"path": str(storage.catalog_path), "source": str(source.catalog_path) if source else None,
+                   "key": key, "scope": scope, "time": utc_now(), "members": members,
+                   "refs": [doc["document_id"] for doc in (*cluster.members, *cluster.references)],
+                   "result": result.model_dump(), "review": review}
+        receipt = self._invoke(8, json.dumps(request, ensure_ascii=False, allow_nan=False))
+        if receipt not in ("saved", "deleted"):
+            raise RuntimeError("Unknown Dreaming review cache receipt")
+        return receipt == "saved"

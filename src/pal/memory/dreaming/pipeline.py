@@ -78,7 +78,8 @@ def enrich_result(cluster, result):
 
 class DreamingPipeline:
     def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None,
-                 validator=validate_result, classifier=classify, enrich=enrich_result):
+                 validator=validate_result, classifier=classify, enrich=enrich_result, cache=None):
+        self.cache = cache
         self.enrich = enrich
         self.validate, self.classify = validator, classifier
         self.model, self.config, self.storage = model, config, storage
@@ -111,6 +112,8 @@ class DreamingPipeline:
                 raise RuntimeError("dreaming endpoint configuration changed during the run")
 
     def _cached(self, cluster):
+        if self.cache is not None:
+            return self.cache.lookup(self.storage, self.fingerprint(cluster), cluster)
         with self.storage.connection() as connection:
             row = connection.execute("SELECT result_json,review_json FROM dreaming_batches WHERE fingerprint=?", (self.fingerprint(cluster),)).fetchone()
         if row is None:
@@ -125,6 +128,9 @@ class DreamingPipeline:
         return result
 
     def _save(self, cluster, result, review):
+        if self.cache is not None:
+            self.cache.save(self.storage, self.fingerprint(cluster), self.config_fingerprint, cluster, result, review)
+            return
         refs = [doc["document_id"] for doc in (*cluster.members, *cluster.references)]
         with self.storage.connection(write=True) as connection:
             if set(refs).intersection(self.storage.deleted_refs()):
