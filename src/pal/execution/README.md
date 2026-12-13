@@ -335,3 +335,17 @@ binds the generation, invocation, arguments, route and prompt to a deadline.
 The channel presents a card and returns a decision. It cannot dispatch a tool.
 A missing route, late reply or replaced presenter cannot grant access. First
 enabling consent requires a cold start with turn destinations enabled.
+
+### Physical delivery on ABI 71
+
+The resident keeps the current Invoke and generation until the delivery
+receipt arrives. Publishing a tool result consumes its batch ticket and
+retains the exact rollback proof. The memory writer is released before
+the plugin runs. Portal submits commit, abort and acknowledgement through
+the facet worker, and the plugin loop posts a single completion to libuv.
+A successful submission alone cannot advance the batch.
+
+A refused commit rolls back the exact L1 write and triggers abort. After a
+successful commit, a context or acknowledgement failure leaves publication
+intact. The invocation reports the failure without repeating the tool.
+Source-only blocking adapters for tests live in `tests/native_facet_calls.py`.

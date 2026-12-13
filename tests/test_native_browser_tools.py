@@ -87,11 +87,11 @@ def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
             path = Path(json.loads(reply[4])["document"]["text_file"]["file_path"])
             assert path.read_text() == "private full text"
             if turn == "one":
-                assert facet.settle_tool_delivery_facet(root, reply[11], 2) == 0
+                assert fixture_calls.settle_tool_delivery_facet(root, reply[11], 2) == 0
                 assert not path.exists()
             else:
-                assert facet.settle_tool_delivery_facet(root, reply[11], 1) == 0
-                assert facet.settle_tool_delivery_facet(root, reply[11], 3) == 0
+                assert fixture_calls.settle_tool_delivery_facet(root, reply[11], 1) == 0
+                assert fixture_calls.settle_tool_delivery_facet(root, reply[11], 3) == 0
                 failed = invoke(turn, "click_browser_target", {"target": "e1"})
                 assert failed[-1] == ("failed", "unknown", "reconcile_first"), failed
                 assert json.loads(failed[4])["error"]["code"] == "transport"
@@ -268,7 +268,7 @@ def test_screenshot_uses_only_mounted_owner_and_retires_on_abort(tmp_path, monke
             return
         assert saved["registration"] == "registered", saved.get("registration_error")
         assert shot[12][0][3] == (saved["artifact_id"],)
-        assert facet.settle_tool_delivery_facet(root, shot[11], 2) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, shot[11], 2) == 0
         gone = invoke("inspect_artifact_info", {"artifact_id": saved["artifact_id"]})
         assert not gone[1] and json.loads(gone[4])["reason"] == "artifact_handler_retired"
     finally:
@@ -306,13 +306,13 @@ def test_staging_artifact_withdrawal_does_not_rebind_old_browser_calls(tmp_path,
         status, delivery = shot(1, "published")
         assert status == "registered" and delivery
         assert facet.release_tool_generation(root, 2) == 0
-        assert facet.settle_tool_delivery_facet(root, delivery, 2) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, delivery, 2) == 0
         status, delivery = shot(1, "after-rollback")
         assert status == "registered" and delivery
         assert json.loads(facet.stage_tool_generation(root, 1, 3, artifact, False))["ok"]
         assert shot(3, "withdrawn") == ("unavailable", None)
         assert not json.loads(facet.stage_tool_generation(root, 3, 4, artifact, True))["ok"]
-        assert facet.settle_tool_delivery_facet(root, delivery, 2) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, delivery, 2) == 0
         assert facet.release_tool_generation(root, 1) == 0
         assert shot(3, "drained") == ("unavailable", None)
     finally:

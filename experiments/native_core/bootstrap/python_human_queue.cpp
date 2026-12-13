@@ -1835,12 +1835,13 @@ public:
                                                std::move(route.channel), std::move(route.reply_target), std::move(route.scope), std::move(destinations)) == 0;
     });
   }
-  bool settle_delivery(std::string token, ToolFacetDeliveryAction action) noexcept override {
-    return checked(false, [&] {
-      const char* module = tool_facet_module;
-      auto port = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);
-      return portal::call_settle_tool_delivery_facet(port, root_, std::move(token), static_cast<unsigned>(action)) == 0;
+  bool asynchronous_delivery() const noexcept override { return true; }
+  void start_delivery(std::string token, ToolFacetDeliveryAction action, FacetReplyOwner<int> reply) noexcept override {
+    auto submitted = checked(-1, [&] {
+      auto port = portal::import_from<portal::import_symbols::start_tool_delivery, Backend::context_t>(tool_facet_module);
+      return portal::call_start_tool_delivery(port, root_, std::move(token), static_cast<unsigned>(action), std::move(reply));
     });
+    if(submitted != 0) std::fputs("Native tool delivery submission refused\n", stderr);
   }
 };
 class PythonToolRetirement final : public ToolFacetRetirement {
@@ -1961,7 +1962,7 @@ public:
       (void)release;
       auto invoke = portal::import_from<portal::import_symbols::start_admitted_tool_generation, Backend::context_t>(module);
       auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
-      auto settle = portal::import_from<portal::import_symbols::settle_tool_delivery_facet, Backend::context_t>(module);
+      auto settle = portal::import_from<portal::import_symbols::start_tool_delivery, Backend::context_t>(module);
       auto close = portal::import_from<portal::import_symbols::close_tool_facet, Backend::context_t>(module);
       (void)describe;
       (void)invoke;

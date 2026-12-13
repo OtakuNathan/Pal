@@ -309,6 +309,15 @@ public:
   n::Enqueue submit_call(b::ToolCallRequest request, std::function<void(b::ToolCallOutcome)> finish) noexcept override {
     seen_calls.push_back(request);
     auto outcome = execute_(request);
+    // Force every physical delivery onto another loop iteration. The refusal,
+    // invalid-context, ACK failure and interruption fixtures must still drain.
+    if(auto* result = std::get_if<b::ToolCallResult>(&outcome); result && (result->commit_delivery || result->abort_delivery || result->acknowledge)) {
+      result->physical_delivery = [this, commit = std::move(result->commit_delivery), abort = std::move(result->abort_delivery),
+                                   ack = std::move(result->acknowledge)](b::ToolFacetDeliveryAction action, b::DeliveryDone done) {
+        auto invoke = action == b::ToolFacetDeliveryAction::commit ? commit : action == b::ToolFacetDeliveryAction::abort ? abort : ack;
+        check(schedule_fire([invoke = std::move(invoke), done = std::move(done)] { done(!invoke || invoke()); }) == n::Enqueue::queued);
+      };
+    }
     auto cb = [finish = std::move(finish), outcome = std::move(outcome)]() mutable { finish(std::move(outcome)); };
     if(hold_ && !released_) {
       held_.push_back(std::move(cb));

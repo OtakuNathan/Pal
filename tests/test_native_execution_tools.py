@@ -30,7 +30,6 @@ from pal.execution.native_tool_facet import (
     describe_tool_facet,
     lifecycle_tool_facet,
     open_tool_facet,
-    settle_tool_delivery_facet,
 )
 from pal.shared import BunshinInvocationPack
 from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _text_reply, _tool_calls_reply
@@ -140,7 +139,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         # Reading, then ABORTING the delivery token, must NOT grant edit authority.
         aborted_read = _invoke(root, "turn-1", "c2", "read_file", "op_file_read", {"file_path": str(target)})
         assert aborted_read[1] is True and aborted_read[11] is not None
-        assert settle_tool_delivery_facet(str(root), aborted_read[11], 2) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), aborted_read[11], 2) == 0
         still_unread = _invoke(
             root, "turn-1", "c3", "edit_file", "op_file_edit",
             {"file_path": str(target), "edits": [{"old_string": "alpha = 1", "new_string": "alpha = 2"}]},
@@ -153,7 +152,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         committed_read = _invoke(root, "turn-1", "c4", "read_file", "op_file_read", {"file_path": str(target)})
         assert committed_read[13] == ("complete", "applied", None)
         assert committed_read[1] is True and committed_read[11] is not None
-        assert settle_tool_delivery_facet(str(root), committed_read[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), committed_read[11], 1) == 0
 
         edited = _invoke(
             root, "turn-1", "c5", "edit_file", "op_file_edit",
@@ -161,7 +160,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert edited[1] is True and edited[11] is not None
         assert target.read_text(encoding="utf-8") == "alpha = 10\nbeta = 2\n"
-        assert settle_tool_delivery_facet(str(root), edited[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), edited[11], 1) == 0
 
         # Post-edit authority lets a follow-up edit proceed without re-reading.
         edited_again = _invoke(
@@ -170,7 +169,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert edited_again[1] is True and edited_again[11] is not None
         assert target.read_text(encoding="utf-8") == "alpha = 10\nbeta = 20\n"
-        assert settle_tool_delivery_facet(str(root), edited_again[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), edited_again[11], 1) == 0
 
         # write_file creates a brand-new file and rejects overwriting an unread existing file.
         created_path = tmp_path / "nested" / "created.txt"
@@ -180,7 +179,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert created[1] is True and created_path.read_text(encoding="utf-8") == "hello\n"
         if created[11] is not None:
-            assert settle_tool_delivery_facet(str(root), created[11], 1) == 0
+            assert fixture_calls.settle_tool_delivery_facet(str(root), created[11], 1) == 0
 
         unread_file = tmp_path / "unread.txt"
         unread_file.write_text("original\n", encoding="utf-8")
@@ -198,7 +197,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert shelled[1] is True and shelled[11] is not None
         assert "ok-from-shell" in shelled[3]
-        assert settle_tool_delivery_facet(str(root), shelled[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), shelled[11], 1) == 0
 
         assert lifecycle_tool_facet(str(root), 4, "turn-1") == 0
     finally:
@@ -261,7 +260,7 @@ def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path
         for cid, path in (("r1", allowed_file), ("r2", forbidden_file)):
             res = _invoke(coder_root, "t1", cid, "read_file", "op_file_read", {"file_path": str(path)})
             assert res[1] is True and res[11] is not None
-            assert settle_tool_delivery_facet(str(coder_root), res[11], 1) == 0
+            assert fixture_calls.settle_tool_delivery_facet(str(coder_root), res[11], 1) == 0
 
         # Writing outside write_path_scopes is rejected cleanly.
         denied_scope = _invoke(
@@ -288,7 +287,7 @@ def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path
         )
         assert ok_edit[1] is True and ok_edit[11] is not None
         assert allowed_file.read_text(encoding="utf-8") == "x = 9\n"
-        assert settle_tool_delivery_facet(str(coder_root), ok_edit[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(coder_root), ok_edit[11], 1) == 0
     finally:
         assert close_tool_facet(str(coder_root)) == 0
 

@@ -1652,31 +1652,41 @@ def settle_task_event(root: str, token: str, claim: str, disposition: int) -> in
     return events.settle(claim, disposition) if events else 3
 
 
-def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:
+def start_tool_delivery(root: str, token: str, action: int, complete: Callable[[int], bool]) -> int:
+    """Transfer one token to its original loop until the physical callback returns."""
+    if type(action) is not int or action not in (1, 2, 3):
+        return 1
     key = _canonical_root(root)
     with _LOCK:
         session = _SESSIONS.get(key)
-        if session is None:
+        if session is None or token not in session.deliveries:
             return 1
-        handle = session.deliveries.get(token)
-        if handle is None:
-            return 1
-        if action in (2, 3):  # abort or acknowledge finishes custody
-            session.deliveries.pop(token, None)
-    try:
-        if action == 1:  # commit
-            return 0 if (handle.commit is None or bool(_resolve(session, handle.commit()))) else 1
-        if action == 2:  # abort
-            if handle.abort is not None:
-                _resolve(session, handle.abort())
-            return 0
-        if action == 3:  # acknowledge
-            if handle.acknowledge is not None:
-                _resolve(session, handle.acknowledge())
-            return 0
-        return 1
-    except Exception:
-        return 1
+        handle = session.deliveries.pop(token)
+
+    async def deliver() -> None:
+        code = 1
+        try:
+            if action == 1:
+                code = 0 if handle.commit is None or await _resolved(handle.commit()) else 1
+            else:
+                finish = handle.abort if action == 2 else handle.acknowledge
+                if finish is not None:
+                    await _resolved(finish())
+                code = 0
+        except (Exception, asyncio.CancelledError) as error:
+            logging.getLogger(__name__).error("Tool delivery failed (%s)", type(error).__name__)
+        if action == 1:
+            # The resident must still ACK or abort even when commit refused.
+            with _LOCK:
+                session.deliveries[token] = handle
+        if not complete(code):
+            logging.getLogger(__name__).error("Tool delivery completion rejected")
+
+    status = _submit(session, deliver)
+    if status:
+        with _LOCK:
+            session.deliveries[token] = handle
+    return status
 
 
 def close_tool_facet(root: str) -> int:

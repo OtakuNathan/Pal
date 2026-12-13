@@ -318,8 +318,14 @@ struct Evaluation {
       std::fprintf(stderr, "tool failure kind=%d extent=%d\n", int(failure.kind), int(failure.extent));
       return false;
     }
+    auto settle = [&](ToolFacetDeliveryAction action) {
+      std::optional<bool> observed;
+      ReceiptSlot<bool> delivery(lease::access::make_rw(observed));
+      result->settle(action, [sink = lease::access::make_ro(std::as_const(delivery))](bool ok) { sink->post(ok); });
+      return delivery.wait(loop).value_or(false);
+    };
     auto abort = [&] {
-      if(result->abort_delivery && !result->abort_delivery()) stage = "tool_abort";
+      if(!settle(ToolFacetDeliveryAction::abort)) stage = "tool_abort";
       return false;
     };
     stage = "tool_result";
@@ -352,14 +358,14 @@ struct Evaluation {
       append(ir::Role::tool, std::move(*value), "tool-" + std::to_string(sequence));
     }
     stage = "tool_commit";
-    if(result->commit_delivery && !result->commit_delivery()) {
+    if(!settle(ToolFacetDeliveryAction::commit)) {
       messages.resize(prior);
       return abort();
     }
     if(round) trace["calls"].push_back(std::move(row));
     else trace["seed"] = std::move(row);
     stage = "tool_ack";
-    if(result->acknowledge && !result->acknowledge()) return false;
+    if(!settle(ToolFacetDeliveryAction::acknowledge)) return false;
     stop |= result->stop_after_batch || result->finalization_required;
     return true;
   }

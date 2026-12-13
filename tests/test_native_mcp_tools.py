@@ -251,8 +251,8 @@ def test_mcp_scoped_artifacts_follow_binding_generation(native_module):
 
             imported = invoke(1, "import_artifact", {"path": str(source)})
             assert imported[1], imported
-            assert facet.settle_tool_delivery_facet(d, imported[11], 1) == 0
-            assert facet.settle_tool_delivery_facet(d, imported[11], 3) == 0
+            assert fixture_calls.settle_tool_delivery_facet(d, imported[11], 1) == 0
+            assert fixture_calls.settle_tool_delivery_facet(d, imported[11], 3) == 0
             args = {"word": {"artifact_id": json.loads(imported[4])["artifact_id"]}}
             echo = "call_mcp_demo_echo"
             refused = ("rejected", "not_started", "correct_input")

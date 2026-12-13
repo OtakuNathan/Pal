@@ -390,6 +390,11 @@ public:
   [[nodiscard]] DialogueStep record_tool_result(DialogueTicket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
                                                 std::function<bool()> commit_delivery = {}, std::optional<history::ToolSuccessHint> hint = {},
                                                 std::vector<history::ToolContextBody> contexts = {});
+  // Keep the existing ToolBatch ticket reserved while a physical producer
+  // commits. No memory lease crosses the asynchronous call.
+  [[nodiscard]] std::optional<DialogueFault> publish_tool_result(DialogueTicket, std::string, ir::AuthoredToolResult, std::string, bool,
+                                                                 std::optional<history::ToolSuccessHint>, std::vector<history::ToolContextBody>);
+  [[nodiscard]] DialogueStep finish_tool_result(DialogueTicket, bool);
   [[nodiscard]] DialogueStep abort_batch(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
   [[nodiscard]] bool observe_reply_debug(DialogueTicket, model::PromptDebugCode) noexcept;

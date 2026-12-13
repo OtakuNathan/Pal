@@ -17,7 +17,6 @@
 namespace pal::native_v1::bootstrap {
 
 enum class ToolFacetLifecycleKind : unsigned { begin_turn = 1, seal_batch = 2, interrupt_turn = 3, end_turn = 4 };
-enum class ToolFacetDeliveryAction : unsigned { commit = 1, abort = 2, acknowledge = 3 };
 
 struct ToolFacetManifest {
   std::uint64_t generation = 1;
@@ -147,7 +146,9 @@ public:
   virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept { return {}; }
   virtual void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept { reply->finish(invoke(std::move(input))); }
   virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept = 0;
-  virtual bool settle_delivery(std::string token, ToolFacetDeliveryAction) noexcept = 0;
+  virtual bool asynchronous_delivery() const noexcept { return false; }
+  virtual void start_delivery(std::string, ToolFacetDeliveryAction, FacetReplyOwner<int> reply) noexcept { reply->finish(-1); }
+  virtual bool settle_delivery(std::string, ToolFacetDeliveryAction) noexcept { return false; }
   virtual ~ToolFacet() = default;
 };
 

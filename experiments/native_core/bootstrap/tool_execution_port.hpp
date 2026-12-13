@@ -36,6 +36,9 @@ struct InvocationReceipt {
     return kind == InvocationKind::failed || (kind == InvocationKind::rejected && effect == ir::Effect::not_started);
   }
 };
+enum class ToolFacetDeliveryAction : unsigned { commit = 1, abort = 2, acknowledge = 3 };
+using DeliveryDone = std::function<void(bool)>;
+using PhysicalDelivery = std::function<void(ToolFacetDeliveryAction, DeliveryDone)>;
 // Owning domain outcome of one completed tool invocation.
 // commit_delivery (when present) runs synchronously on the owner loop
 // immediately after TurnTable publishes the ToolResult; returning false
@@ -58,6 +61,13 @@ struct ToolCallResult {
   // An owner can observe publication of the entire structured response.
   // A snapshot, preview, failed invocation or rolled-back append does not qualify.
   std::function<void(std::string)> full_publication{};
+  PhysicalDelivery physical_delivery{};
+  void settle(ToolFacetDeliveryAction action, DeliveryDone reply) const {
+    auto const& local = action == ToolFacetDeliveryAction::commit ? commit_delivery : action == ToolFacetDeliveryAction::abort ? abort_delivery : acknowledge;
+    bool ok = !local || local();
+    if(!physical_delivery || (!ok && action == ToolFacetDeliveryAction::commit)) return reply(ok);
+    physical_delivery(action, [ok, done = std::move(reply)](bool delivered) { done(ok && delivered); });
+  }
   bool publishes_full_result() const noexcept {
     return full_publication && result.value.ok && result.value.snapshot_refs.empty() && result.structured_json &&
            result.value.content == *result.structured_json;

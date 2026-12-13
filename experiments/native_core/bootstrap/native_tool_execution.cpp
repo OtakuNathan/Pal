@@ -512,6 +512,51 @@ struct NativeToolExecutionHost::Impl {
       }
     };
   };
+  struct DeliveryJob final : Completion<DeliveryJob, int> {
+    uv_async_t async{};
+    std::shared_ptr<FacetReceiptCustody> custody;
+    DeliveryDone done;
+    static void submit(uv_loop_t* loop, std::shared_ptr<FacetReceiptCustody> custody, std::string token, ToolFacetDeliveryAction action,
+                       DeliveryDone done) noexcept {
+      auto job = std::unique_ptr<DeliveryJob>(new(std::nothrow) DeliveryJob{});
+      if(!job) return done(false);
+      job->async.data = job.get();
+      job->result = -1;
+      if(uv_async_init(loop, &job->async, [](uv_async_t* handle) {
+           auto* self = static_cast<DeliveryJob*>(handle->data);
+           if(!self->sent.load(std::memory_order_acquire)) {
+             (void)uv_async_send(handle);
+             return;
+           }
+           auto finish = std::move(self->done);
+           uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* closed) { delete static_cast<DeliveryJob*>(closed->data); });
+           finish(self->result == 0);
+         }))
+        return done(false);
+      job->done = std::move(done);
+      job->custody = std::move(custody);
+      auto* pending = job.release();
+      flux_foundry::task_wrapper_sbo task{
+          [access = lease::access::make_rw<lease::access::shared>(*pending), token = std::move(token), action]() mutable noexcept {
+            uv_async_t* handle{};
+            {
+              auto writer = std::move(access);
+              writer.write([&](DeliveryJob& entry) {
+                handle = &entry.async;
+                FacetReplyOwner<int> port(new(std::nothrow) Reply(handle));
+                if(!port) return arrive(handle);
+                entry.custody->state->facet->start_delivery(std::move(token), action, std::move(port));
+              });
+            }
+            arrive(handle);
+          }};
+      if(!pending->custody->state->worker->submit(std::move(task))) {
+        arrive(&pending->async);
+        arrive(&pending->async);
+      }
+    }
+  };
+
   struct FacetWorkJob : Completion<FacetWorkJob, ToolFacetInvokeReply> {
     uv_async_t async{};
     FacetReceiptCustody admission;
@@ -1009,26 +1054,28 @@ struct NativeToolExecutionHost::Impl {
          // A physical invocation may have reserved a delivery even when
          // its consumer retired or its transport receipt failed. No L1
          // publication happened, so release that reservation on the owner.
-         auto abort_unpublished = [&]() noexcept {
-           if(!reply.delivery_token || reply.delivery_token->empty()) return true;
-           return self->admission.state->facet && self->admission.state->facet->settle_delivery(*reply.delivery_token, ToolFacetDeliveryAction::abort);
+         auto abort_unpublished = [&](Fault failure) noexcept {
+           bool live = self->admission.state->alive.load(std::memory_order_acquire);
+           auto finish = [done = live ? std::move(cb) : std::function<void(ToolCallOutcome)>{}, error = std::move(failure)](bool released) mutable {
+             if(!released) error.diagnostic += "; unpublished delivery abort failed";
+             if(done) done(std::move(error));
+             else if(!released) std::fputs("native tool delivery abort failed after consumer retirement\n", stderr);
+           };
+           if(!reply.delivery_token || reply.delivery_token->empty()) return finish(true);
+           auto& facet = self->admission.state->facet;
+           if(!facet || !facet->asynchronous_delivery()) return finish(facet && facet->settle_delivery(*reply.delivery_token, ToolFacetDeliveryAction::abort));
+           self->delivery = std::make_shared<FacetReceiptCustody>(std::move(self->admission));
+           DeliveryJob::submit(handle->loop, self->delivery, std::move(*reply.delivery_token), ToolFacetDeliveryAction::abort, std::move(finish));
          };
-         if(!self->admission.state->alive.load(std::memory_order_acquire) || !cb) {
-           if(!abort_unpublished()) std::fputs("native tool delivery abort failed after consumer retirement\n", stderr);
-           return;
-         }
-         if(!reply.transport_ok) {
-           auto diagnostic = reply.diagnostic.empty() ? std::string("tool facet transport failure") : std::move(reply.diagnostic);
-           if(!abort_unpublished()) diagnostic += "; unpublished delivery abort failed";
-           cb(Fault{FaultKind::transport, Extent::uncertain, std::move(diagnostic)});
-           return;
-         }
+         if(!self->admission.state->alive.load(std::memory_order_acquire) || !cb)
+           return abort_unpublished({FaultKind::stale, Extent::uncertain, "tool consumer retired"});
+         if(!reply.transport_ok)
+           return abort_unpublished(
+               {FaultKind::transport, Extent::uncertain, reply.diagnostic.empty() ? std::string("tool facet transport failure") : std::move(reply.diagnostic)});
          if(reply.transform) {
            if(!self->transform_policy || self->invoke_req.transform || reply.delivery_token || reply.receipt || !reply.captures.empty() || reply.ok ||
               !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || reply.finalization_required || reply.stop_after_batch) {
-             auto aborted = abort_unpublished();
-             cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid tool transform" : "invalid tool transform; abort failed"});
-             return;
+             return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool transform"});
            }
            auto key = SharedFacetState::TransformKey{self->invoke_req.turn_id, self->invoke_req.call_id};
            if(self->admission.state->calls.closing() || !self->admission.state->suspended.emplace(std::move(key), std::move(self->invoke_req)).second) {
@@ -1040,11 +1087,7 @@ struct NativeToolExecutionHost::Impl {
            cb(std::move(*reply.transform));
            return;
          }
-         if(reply.receipt && !reply.receipt->valid(reply.ok)) {
-           const bool aborted = abort_unpublished();
-           cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid tool receipt" : "invalid tool receipt; unpublished delivery abort failed"});
-           return;
-         }
+         if(reply.receipt && !reply.receipt->valid(reply.ok)) { return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool receipt"}); }
          ToolCallResult out;
          out.receipt = reply.receipt;
          if(out.receipt) out.result.value.effect = out.receipt->effect;
@@ -1055,9 +1098,7 @@ struct NativeToolExecutionHost::Impl {
            if(snap_root.empty() || capture.id.size() != 32 || capture.id.find_first_not_of(hex) != std::string::npos || capture.digest.size() != 64 ||
               capture.digest.find_first_not_of(hex) != std::string::npos || !reply.delivery_token || reply.delivery_token->empty() ||
               std::ranges::any_of(out.result.value.snapshot_refs, [&](auto const& prior) { return prior.snapshot_id == capture.id; })) {
-             auto aborted = abort_unpublished();
-             cb(Fault{FaultKind::schema, Extent::uncertain, aborted ? "invalid capture receipt" : "invalid capture receipt; abort failed"});
-             return;
+             return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid capture receipt"});
            }
            auto path = (std::filesystem::path(snap_root) / (capture.id + ".txt")).string();
            out.result.value.snapshot_refs.push_back(
@@ -1079,15 +1120,21 @@ struct NativeToolExecutionHost::Impl {
            auto custody = std::make_shared<FacetReceiptCustody>(std::move(self->admission));
            self->delivery = custody;
            auto token = *reply.delivery_token;
-           out.commit_delivery = [custody, token]() noexcept {
-             return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
-           };
-           out.abort_delivery = [custody, token]() noexcept {
-             return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
-           };
-           out.acknowledge = [custody, token]() noexcept {
-             return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
-           };
+           if(custody->state->facet->asynchronous_delivery()) {
+             out.physical_delivery = [loop = handle->loop, custody, token = std::move(token)](ToolFacetDeliveryAction action, DeliveryDone done) {
+               DeliveryJob::submit(loop, custody, token, action, std::move(done));
+             };
+           } else {
+             out.commit_delivery = [custody, token]() noexcept {
+               return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
+             };
+             out.abort_delivery = [custody, token]() noexcept {
+               return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
+             };
+             out.acknowledge = [custody, token]() noexcept {
+               return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
+             };
+           }
          }
          attach_spill(out, std::move(spilled.capture));
          if(!reply.refresh_provider.empty()) {

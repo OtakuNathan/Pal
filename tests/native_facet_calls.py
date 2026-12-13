@@ -32,3 +32,15 @@ def invoke_service_deadline(root: str, generation: int, routes: facet.FacetDesti
 
     assert facet.start_service_deadline(root, generation, routes, receive) == 0
     return result.result(timeout=60)
+
+
+def settle_tool_delivery_facet(root: str, token: str, action: int) -> int:
+    result: Future[int] = Future()
+
+    def receive(value: int) -> bool:
+        result.set_result(value)
+        return True
+
+    if facet.start_tool_delivery(root, token, action, receive):
+        return 1
+    return result.result(timeout=60)

@@ -644,8 +644,16 @@ class DialogueOwner::Impl {
     turn.batch_round = false;
     return request_close<E::AcceptDraft>();
   }
-  DialogueStep record_tool_ready(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
-                                 std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
+  struct Publication {
+    DialogueTicket ticket;
+    std::string call_id;
+    h::ToolRollbackPin rollback;
+    std::vector<ir::SnapshotRef> captures;
+    bool declared;
+  };
+  std::optional<Publication> publication_;
+  std::optional<DialogueFault> publish_tool_ready(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
+                                                  bool commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact_completion(ticket, S::ToolBatch)) return fault(DialogueCode::stale);
     auto& turn = *turn_;
@@ -661,7 +669,7 @@ class DialogueOwner::Impl {
     auto msg_id = turn.input.turn + "-tool-" + std::to_string(turn.round) + "-" + std::to_string(turn.recorded_calls) + "-" + call_id;
     auto captures = result.value.snapshot_refs;
     if(!captures.empty() && !commit_delivery) return fault(DialogueCode::reference_owner);
-    bool delivery_failed = false;
+    h::ToolRollbackPin proof;
     auto outcome = memory_->write([&](ColdMemory& state) -> h::TableLookup {
       auto& table = *state.records;
       auto prepared = table.prepare_typed_tool_result(turn.input.turn, std::move(msg_id), std::move(result), std::move(timestamp), bool(commit_delivery), false,
@@ -673,9 +681,26 @@ class DialogueOwner::Impl {
         if(!aborted) turn.report.cleanup = history_fault(aborted);
         return {published, {}};
       }
-      if(commit_delivery && !commit_delivery()) {
-        delivery_failed = true;
-        auto rollback = table.prepare_tool_rollback(turn.input.turn, call_id, std::move(prepared.rollback), false);
+      proof = std::move(prepared.rollback);
+      return {{}, prepared.token};
+    });
+    if(!outcome.outcome) return history_fault(outcome.outcome);
+    turn.active = outcome.token;
+    turn.completion.reset();
+    publication_.emplace(Publication{ticket, std::move(call_id), std::move(proof), std::move(captures), declared});
+    return {};
+  }
+  DialogueStep finish_tool_ready(DialogueTicket ticket, bool committed) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!publication_ || publication_->ticket != ticket || !turn_ || phase_.state() != S::ToolBatch) return fault(DialogueCode::stale);
+    auto publication = std::move(*publication_);
+    publication_.reset();
+    auto& turn = *turn_;
+    turn.completion = ticket;
+    if(!committed) {
+      auto undone = memory_->write([&](ColdMemory& state) -> h::TableLookup {
+        auto& table = *state.records;
+        auto rollback = table.prepare_tool_rollback(turn.input.turn, publication.call_id, std::move(publication.rollback), false);
         if(!rollback.outcome) {
           turn.report.cleanup = history_fault(rollback.outcome);
           return {rollback.outcome, {}};
@@ -686,16 +711,14 @@ class DialogueOwner::Impl {
           if(!aborted) turn.report.cleanup = history_fault(aborted);
           return {undone, {}};
         }
-        return {{h::TableCode::stale, "tool delivery commit refused; L1 rolled back"}, rollback.token};
-      }
-      return {{}, prepared.token};
-    });
-    if(!outcome.outcome) {
-      if(delivery_failed && outcome.token.value) turn.active = outcome.token;
-      return delivery_failed ? fault(DialogueCode::storage) : history_fault(outcome.outcome);
+        return {{}, rollback.token};
+      });
+      if(undone.outcome) turn.active = undone.token;
+      else if(!turn.report.cleanup) turn.report.cleanup = history_fault(undone.outcome);
+      return fault(DialogueCode::storage);
     }
-    turn.active = outcome.token;
-    for(auto& ref : captures) turn.captures.push_back(std::move(ref));
+    for(auto& ref : publication.captures) turn.captures.push_back(std::move(ref));
+    const bool declared = publication.declared;
     if(declared) {
       // The context is a publication of its own. The table takes it once the batch's record is coherent
       // again, after the result's write: not beside a result, under a draft.
@@ -2483,9 +2506,16 @@ public:
   }
   DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
                                   std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
-    return record_tool_ready(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint),
-                             std::move(contexts));
+    auto error =
+        publish_tool_ready(ticket, std::move(call_id), std::move(result), std::move(timestamp), bool(commit_delivery), std::move(hint), std::move(contexts));
+    if(error) return std::move(*error);
+    return finish_tool_ready(ticket, !commit_delivery || commit_delivery());
   }
+  std::optional<DialogueFault> publish_tool_result(DialogueTicket ticket, std::string id, ir::AuthoredToolResult result, std::string stamp, bool commit,
+                                                   std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
+    return publish_tool_ready(ticket, std::move(id), std::move(result), std::move(stamp), commit, std::move(hint), std::move(contexts));
+  }
+  DialogueStep finish_tool_result(DialogueTicket ticket, bool committed) { return finish_tool_ready(ticket, committed); }
   DialogueStep abort_batch(DialogueTicket ticket) { return abort_batch_ready(ticket); }
   DialogueStep seal_round(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -3139,6 +3169,11 @@ DialogueStep DialogueOwner::record_tool_result(DialogueTicket ticket, std::strin
   return impl_->record_tool_result(ticket, std::move(call_id), std::move(result), std::move(timestamp), std::move(commit_delivery), std::move(hint),
                                    std::move(contexts));
 }
+std::optional<DialogueFault> DialogueOwner::publish_tool_result(DialogueTicket ticket, std::string id, ir::AuthoredToolResult result, std::string stamp,
+                                                                bool commit, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
+  return impl_->publish_tool_result(ticket, std::move(id), std::move(result), std::move(stamp), commit, std::move(hint), std::move(contexts));
+}
+DialogueStep DialogueOwner::finish_tool_result(DialogueTicket ticket, bool committed) { return impl_->finish_tool_result(ticket, committed); }
 DialogueStep DialogueOwner::abort_batch(DialogueTicket ticket) { return impl_->abort_batch(ticket); }
 DialogueStep DialogueOwner::seal_round(DialogueTicket ticket) { return impl_->seal_round(ticket); }
 bool DialogueOwner::observe_reply_debug(DialogueTicket ticket, m::PromptDebugCode code) noexcept { return impl_->observe_reply_debug(ticket, code); }

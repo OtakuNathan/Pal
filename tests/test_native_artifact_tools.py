@@ -86,15 +86,15 @@ def test_artifact_tools_run_through_the_facet_session_with_a_loop_a_scope_and_cu
         assert state[1] is True and json.loads(state[4])["inventory"]["record_count"] == 1
 
         # Commit keeps the delivery until the kernel acknowledges it; nothing of the artifact moves. Then it is settled once.
-        assert facet.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 0
-        assert facet.settle_tool_delivery_facet(str(root), imported[11], ACKNOWLEDGE) == 0
-        assert facet.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 1
+        assert fixture_calls.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), imported[11], ACKNOWLEDGE) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 1
 
         again = _invoke(root, tools["import_artifact"], {"path": str(second)})
         assert again[1] is True and again[11] and again[11] != imported[11]
         second_id = json.loads(again[4])["artifact_id"]
         # Abort: the result never entered the conversation, and the artifact leaves with it.
-        assert facet.settle_tool_delivery_facet(str(root), again[11], ABORT) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), again[11], ABORT) == 0
         left = _invoke(root, tools["search_artifacts"], {})
         assert [item["artifact_id"] for item in json.loads(left[4])["results"]] == [first_id]
         gone = _invoke(root, tools["inspect_artifact_info"], {"artifact_id": second_id})
@@ -224,7 +224,7 @@ def test_import_and_abort_are_scoped_to_the_original_database(native_module, tmp
 
         assert records(other) == []
         assert records(first)[0][0] == artifact_id
-        assert facet.settle_tool_delivery_facet(str(first), imported[11], ABORT) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(first), imported[11], ABORT) == 0
         assert records(first) == [(artifact_id, "retired")]
         assert records(other) == []
     finally:

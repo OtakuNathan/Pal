@@ -293,6 +293,14 @@ class DialogueTextEffects::Impl {
   std::optional<DialogueTextRecipe> recipe_;
   std::optional<Active> active_;
   std::optional<Effect> pending_;
+  // ToolHost joins all admitted deliveries before this owner is retired.
+  // Only the original resident loop consumes the completion capability.
+  struct DeliveryPort {
+    mutable lease::access::exclusive_access<Impl> owner;
+  };
+  DeliveryPort delivery_port_{lease::access::make_rw(*this)};
+  lease::access::shared_access<DeliveryPort const> delivery_callback_ = lease::access::make_ro(std::as_const(delivery_port_));
+  std::optional<ToolCallResult> delivering_;
   std::optional<Reply::Result> debug_reply_; // owned result of the reserved Reply effect
   std::optional<DialogueWait> waiting_;
   std::optional<IdentityPromptWait> identity_wait_;
@@ -972,8 +980,10 @@ class DialogueTextEffects::Impl {
     auto* work = active_ && pending_ ? std::get_if<Request<Invoke>>(&*pending_) : nullptr;
     if(!work || !same(work->ticket, ticket)) {
       auto* late = std::get_if<ToolCallResult>(&outcome);
-      if(late && late->abort_delivery && !late->abort_delivery())
-        sink_->diagnose({DialogueCode::stale, FaultKind::transport, "retired tool delivery abort failed"});
+      if(late)
+        late->settle(ToolFacetDeliveryAction::abort, [](bool ok) {
+          if(!ok) std::fputs("retired tool delivery abort failed\n", stderr);
+        });
       return;
     }
     active_->invoking_tool = false;
@@ -993,8 +1003,12 @@ class DialogueTextEffects::Impl {
     }
     auto result = std::get<ToolCallResult>(std::move(outcome));
     auto abort_unpublished = [&](Fault failure) {
-      if(result.abort_delivery && !result.abort_delivery()) failure.diagnostic += "; tool delivery abort failed";
-      fault_pending(std::move(failure));
+      active_->invoking_tool = true;
+      result.settle(ToolFacetDeliveryAction::abort, [port = delivery_callback_, failure = std::move(failure)](bool aborted) mutable {
+        port->owner->active_->invoking_tool = false;
+        if(!aborted) failure.diagnostic += "; tool delivery abort failed";
+        port->owner->fault_pending(std::move(failure));
+      });
     };
     if(!batch_ticket || !active_->batch) return abort_unpublished({FaultKind::stale, Extent::applied, "missing active native tool batch"});
     auto now = dialogue_timestamp();
@@ -1017,35 +1031,43 @@ class DialogueTextEffects::Impl {
                                                  turn_guard::ResultFields{tool_ok, {std::move(structured)}, std::move(text)}});
     const bool stagnated = verdict.code == turn_guard::DigestCode::ok && verdict.verdict.kind != turn_guard::Kind::ok;
     auto advice = (result.finalization_required || stagnated) ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop;
-    // record_tool_result invokes commit synchronously after L1 publication.
-    // A later context failure cannot undo that publication.
-    bool published = false;
-    std::function<bool()> commit;
+    // The admitted Invoke owns the completion through commit and final ACK.
+    // Publishing the context can fail independently after a successful commit.
     bool whole = result.publishes_full_result() && active_->opening_route && !active_->opening_route->scope.empty();
-    if(whole || result.commit_delivery || result.acknowledge || result.abort_delivery)
-      commit = [&]() noexcept {
-        published = !result.commit_delivery || result.commit_delivery();
-        return published;
-      };
-    auto step = owner_->record_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), std::move(commit), std::move(result.success_hint),
-                                           std::move(result.contexts));
-    if(published && whole) result.full_publication(active_->opening_route->scope);
-    auto& settle = published ? result.acknowledge : result.abort_delivery;
-    const bool settled = !settle || settle();
-    const char* detail = published ? "tool delivery acknowledgement failed after publication" : "tool delivery abort failed";
-    if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) {
-      active_->boundary = std::move(*recorded);
-      ++active_->batch->recorded;
-      if(!settled) return fault_pending({FaultKind::transport, Extent::applied, detail});
-      return complete<Invoke>(RecordedResult{CallId{std::move(call_id)}, tool_ok, stop_after_batch, advice});
-    }
-    auto error = stopped_or_failed(step, Extent::applied);
-    if(!settled) {
-      error.diagnostic += "; ";
-      error.diagnostic += detail;
-    }
-    save_boundary(std::move(step));
-    complete<Invoke>(std::move(error));
+    bool delivery = whole || result.commit_delivery || result.abort_delivery || result.acknowledge || result.physical_delivery;
+    auto error = owner_->publish_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), delivery, std::move(result.success_hint),
+                                             std::move(result.contexts));
+    active_->invoking_tool = true;
+    delivering_.emplace(std::move(result));
+    bool refused = bool(error);
+    auto accepted = [port = delivery_callback_, point = *batch_ticket, call_id = std::move(call_id), tool_ok, stop_after_batch, advice, whole,
+                     error = std::move(error)](bool committed) mutable {
+      auto step = error ? DialogueStep{std::move(*error)} : port->owner->owner_->finish_tool_result(point, committed);
+      if(committed && whole) port->owner->delivering_->full_publication(port->owner->active_->opening_route->scope);
+      auto result = std::move(*port->owner->delivering_);
+      port->owner->delivering_.reset();
+      result.settle(
+          committed ? ToolFacetDeliveryAction::acknowledge : ToolFacetDeliveryAction::abort,
+          [port, step = std::move(step), published = committed, call_id = std::move(call_id), tool_ok, stop_after_batch, advice](bool settled) mutable {
+            port->owner->active_->invoking_tool = false;
+            const char* detail = published ? "tool delivery acknowledgement failed after publication" : "tool delivery abort failed";
+            if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) {
+              port->owner->active_->boundary = std::move(*recorded);
+              ++port->owner->active_->batch->recorded;
+              if(!settled) return port->owner->fault_pending({FaultKind::transport, Extent::applied, detail});
+              return port->owner->complete<Invoke>(RecordedResult{CallId{std::move(call_id)}, tool_ok, stop_after_batch, advice});
+            }
+            auto error = port->owner->stopped_or_failed(step, Extent::applied);
+            if(!settled) {
+              error.diagnostic += "; ";
+              error.diagnostic += detail;
+            }
+            port->owner->save_boundary(std::move(step));
+            port->owner->complete<Invoke>(std::move(error));
+          });
+    };
+    if(refused) return accepted(false);
+    delivering_->settle(ToolFacetDeliveryAction::commit, std::move(accepted));
   }
   std::string fallback_reply() const {
     if(!active_ || active_->last_tool_name.empty()) return {};

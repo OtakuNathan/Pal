@@ -143,10 +143,10 @@ def test_declared_edit_requires_delivery_and_is_bound_to_its_producer(tmp_path):
         first, second = change("Edited"), change("Conflicting")
         original = title()
         assert original != "Edited"
-        assert facet.settle_tool_delivery_facet(root, first, 1) == 0
-        assert facet.settle_tool_delivery_facet(root, first, 3) == 0
-        assert facet.settle_tool_delivery_facet(root, second, 1) == 1
-        assert facet.settle_tool_delivery_facet(root, second, 2) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, first, 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, first, 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, second, 1) == 1
+        assert fixture_calls.settle_tool_delivery_facet(root, second, 2) == 0
         assert title() == "Edited"
         assert json.loads(facet.stage_tool_generation(root, 1, 2, BROWSER, False))["ok"]
         assert title(2) == "Edited"

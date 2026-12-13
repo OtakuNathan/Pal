@@ -158,6 +158,7 @@ def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool, co
     (py_tools_dir / "fixture_tool_provider.py").write_text(
         f"""
 from __future__ import annotations
+import asyncio
 import json
 import sys
 import time
@@ -231,14 +232,17 @@ def register_native_tools(register, runtime_root, set_approval_policy):
                     raise RuntimeError("private test did not release the tool")
                 time.sleep(0.01)
         prod = int(args["x"]) * int(args["y"])
-        def _commit():
+        async def _commit():
+            await asyncio.sleep(0)
             STATE["committed"] = True
             _save()
             return True
-        def _abort():
+        async def _abort():
+            await asyncio.sleep(0)
             STATE["aborted"] = True
             _save()
-        def _ack():
+        async def _ack():
+            await asyncio.sleep(0)
             STATE["acked"] = True
             _save()
         return FacetToolOutcome(

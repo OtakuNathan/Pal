@@ -8,6 +8,7 @@ from types import ModuleType
 import pytest
 
 from pal.execution import native_tool_facet as facet
+from tests import native_facet_calls as fixture_calls
 
 
 @pytest.fixture
@@ -93,10 +94,55 @@ def test_pending_handler_yields_and_delivery_runs_on_original_loop(provider):
     assert [reply[3] for reply in replies] == ["second", "first"]
     token = replies[-1][11]
     assert token
-    assert facet.settle_tool_delivery_facet(root, token, 1) == 0
-    assert facet.settle_tool_delivery_facet(root, token, 3) == 0
-    assert facet.settle_tool_delivery_facet(root, token, 3) == 1
+    assert fixture_calls.settle_tool_delivery_facet(root, token, 1) == 0
+    assert fixture_calls.settle_tool_delivery_facet(root, token, 3) == 0
+    assert fixture_calls.settle_tool_delivery_facet(root, token, 3) == 1
     assert facet.lifecycle_tool_facet(root, 4, "t") == 0
     assert facet.close_tool_facet(root) == 0
     assert calls == ["commit", "ack", "close"]
     assert len(set(loops)) == 1
+
+
+@pytest.mark.parametrize("outcome", ["ok", "refused", "exception"])
+def test_submission_is_not_a_commit_receipt(provider, outcome):
+    plugin, root = provider
+    plugin.PAL_TOOL_FACET_API = 2
+    entered = threading.Event()
+    release = asyncio.Event()
+    done = threading.Event()
+    calls = []
+
+    async def commit():
+        entered.set()
+        await release.wait()
+        if outcome == "exception":
+            raise RuntimeError("private fixture failure")
+        return outcome == "ok"
+
+    async def handler(args, context):
+        if args:
+            release.set()
+            return facet.FacetToolOutcome(True, "released")
+        return facet.FacetToolOutcome(True, "staged", delivery=facet.FacetDeliveryHandle(
+            commit=commit, acknowledge=lambda: calls.append("ack"), abort=lambda: calls.append("abort")))
+
+    def register(add, root, policy):
+        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}), handler)
+
+    plugin.register_native_tools = register
+    assert facet.open_tool_facet(root) == 0
+    token = fixture_calls.invoke_tool_facet(root, ("t", "1", "test", "test", "{}", "direct", 0, 0, 2))[11]
+
+    def receive(code):
+        calls.append(code)
+        done.set()
+        return True
+
+    assert facet.start_tool_delivery(root, token, 1, receive) == 0
+    assert entered.wait(3)
+    assert not done.is_set()
+    assert facet.start_tool_delivery(root, token, 3, receive) == 1
+    assert fixture_calls.invoke_tool_facet(root, ("t", "2", "test", "test", '{"release":true}', "direct", 0, 1, 2))[3] == "released"
+    assert done.wait(3)
+    assert fixture_calls.settle_tool_delivery_facet(root, token, 3 if outcome == "ok" else 2) == 0
+    assert calls == ([0, "ack"] if outcome == "ok" else [1, "abort"])

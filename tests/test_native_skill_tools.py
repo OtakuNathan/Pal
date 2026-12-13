@@ -211,11 +211,11 @@ def test_resident_skill_update_custody(resident_skills):
 
     first, second = update("First"), update("Second")
     assert not target.exists() and title() == FIXTURE_SKILL.title
-    assert facet.settle_tool_delivery_facet(str(root), first, 1) == 0
-    assert facet.settle_tool_delivery_facet(str(root), first, 3) == 0
-    assert facet.settle_tool_delivery_facet(str(root), second, 1) == 1
-    assert facet.settle_tool_delivery_facet(str(root), second, 2) == 0
-    assert facet.settle_tool_delivery_facet(str(root), update("Aborted"), 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), first, 1) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), first, 3) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), second, 1) == 1
+    assert fixture_calls.settle_tool_delivery_facet(str(root), second, 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), update("Aborted"), 2) == 0
     assert title() == json.loads(target.read_text())["title"] == "First"
 
 
@@ -233,15 +233,15 @@ def test_resident_skill_inline_commit_and_conflict(resident_skills):
         reply = _invoke(root, commit, _candidate())
         assert reply[1] and reply[11], reply
         assert not target.exists()
-        assert facet.settle_tool_delivery_facet(str(root), reply[11], action) == 0
-    assert facet.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], action) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
     assert json.loads(target.read_text()) == json.loads(reply[4])["skill"]
     duplicate = _invoke(root, commit, _candidate())
     assert not duplicate[1] and not duplicate[11] and duplicate[13][1] == "not_started", duplicate
     replacement = _invoke(root, commit, {**_candidate(), "replace": True})
     assert replacement[1] and replacement[11], replacement
-    assert facet.settle_tool_delivery_facet(str(root), replacement[11], 1) == 0
-    assert facet.settle_tool_delivery_facet(str(root), replacement[11], 3) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), replacement[11], 1) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), replacement[11], 3) == 0
     assert json.loads(target.read_text())["version"] == 2
 
 
@@ -255,8 +255,8 @@ def test_resident_skill_file_failure_rolls_back_database(resident_skills, monkey
         raise OSError("disk full")
 
     monkeypatch.setattr(delivery, "_publish", fail)
-    assert facet.settle_tool_delivery_facet(str(root), reply[11], 1) == 1
-    assert facet.settle_tool_delivery_facet(str(root), reply[11], 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 1) == 1
+    assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 2) == 0
     assert not (root / "SKILL/demo.check/skill.json").exists()
     assert not _invoke(root, tools["read_skill"], {"name": "demo.check"})[1]
 
@@ -384,8 +384,8 @@ finally:
     for alias, args in operations:
         reply = _invoke(root, tools[alias], args)
         assert reply[1] and reply[11], reply
-        assert facet.settle_tool_delivery_facet(str(root), reply[11], 1) == 0
-        assert facet.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
         actual.append(json.loads(reply[4]))
     assert actual == expected
     path = "SKILL/demo.check/skill.json"
@@ -409,16 +409,16 @@ def test_skill_sanitizer_only_publishes_after_delivery(resident_skills):
         result = fixture_calls.invoke_tool_facet(str(root), (*request, (True, json.dumps(_candidate()["candidate"]))))
         assert result[1] and result[11], result
         assert pending() == []
-        assert facet.settle_tool_delivery_facet(str(root), result[11], action) == 0
-    assert facet.settle_tool_delivery_facet(str(root), result[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), result[11], action) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), result[11], 3) == 0
     proposal = json.loads(result[4])
     assert pending()[0]["candidate_id"] == proposal["candidate_id"]
     for action in (2, 1):
         commit = _invoke(root, tools["commit_skill_candidate"], {"candidate_id": proposal["candidate_id"]})
         assert commit[1] and commit[11], commit
         assert len(pending()) == 1
-        assert facet.settle_tool_delivery_facet(str(root), commit[11], action) == 0
-    assert facet.settle_tool_delivery_facet(str(root), commit[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), commit[11], action) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), commit[11], 3) == 0
     assert pending() == []
 
 
@@ -553,4 +553,4 @@ finally:
     result = fixture_calls.invoke_tool_facet(str(root), (*call, (True, raw)))
     assert result[1] and result[11], result
     assert json.loads(result[4]) == expected
-    assert facet.settle_tool_delivery_facet(str(root), result[11], 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), result[11], 2) == 0

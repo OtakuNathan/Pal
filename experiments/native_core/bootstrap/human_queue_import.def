@@ -121,8 +121,8 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(lifecycle_tool_facet)
     DECL_CALLABLE(int, std::string, unsigned, std::string, std::string, std::string, std::string, std::string, ::pal::native_v1::channel::TaskDestinations)
 END_CALLABLE_GROUP
-BEGIN_CALLABLE_GROUP(settle_tool_delivery_facet)
-    DECL_CALLABLE(int, std::string, std::string, unsigned)
+BEGIN_CALLABLE_GROUP(start_tool_delivery)
+    DECL_CALLABLE(int, std::string, std::string, unsigned, ::pal::native_v1::bootstrap::FacetReplyOwner<int>)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(close_tool_facet)
     DECL_CALLABLE(int, std::string)
