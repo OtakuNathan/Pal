@@ -1,3 +1,4 @@
+#include "dreaming_plan.hpp"
 #include "dreaming_image.hpp"
 #include "pal_native/text_trim.hpp"
 #include <nlohmann/json.hpp>
@@ -31,6 +32,8 @@ static Receipt invalid(std::string reason) noexcept { return {Status::invalid, s
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::seed) return plan::seed(std::move(input));
+  if(action == Action::tree) return plan::tree(std::move(input));
   auto cluster = field(input, "cluster");
   auto kind = str(cluster, "kind");
   auto members = field(cluster, "members");

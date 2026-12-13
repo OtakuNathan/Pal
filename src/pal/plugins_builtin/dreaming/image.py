@@ -33,3 +33,34 @@ class DreamingImage:
         return json.dumps({"cluster": {"cluster_id": cluster.cluster_id, "kind": cluster.kind,
                                       "members": cluster.members},
                            "result": result.model_dump() if result else None}, ensure_ascii=False, allow_nan=False)
+
+    def seed(self, documents, neighbors, checked, limit: int) -> list[Cluster]:
+        rows = {ref: [doc["document_kind"], int(doc.get("use_count") or 0),
+                      [[other, checked(ref, other)] for other in neighbors[ref]]]
+                for ref, doc in documents.items()}
+        request = json.dumps({"rows": rows, "limit": limit}, ensure_ascii=False, allow_nan=False)
+        return [Cluster(name, kind, tuple(documents[key] for key in members),
+                        tuple(documents[key] for key in references))
+                for name, kind, members, references in json.loads(self._invoke(3, request))]
+
+    def level(self, clusters: list[Cluster], lookup, prior=None, replacements=()):
+        if prior is None:
+            buckets = [[i, cluster.kind, [[doc["document_id"]] for doc in cluster.members]]
+                       for i, cluster in enumerate(clusters)]
+            successors = None
+        else:
+            buckets = [[i, clusters[i].kind, [[doc["document_id"] for doc in node.members] for node in nodes]]
+                       for i, nodes in prior]
+            successors = {ref: item["new_ref"] for item in replacements for ref in item["source_refs"]}
+        request = json.dumps({"buckets": buckets, "successors": successors}, ensure_ascii=False, allow_nan=False)
+        result = []
+        for index, entries in json.loads(self._invoke(4, request)):
+            bucket = clusters[index]
+            nodes = []
+            for name, refs in entries:
+                members = tuple(lookup(ref) for ref in refs)
+                if any(doc is None for doc in members):
+                    raise RuntimeError("dreaming merge tree lost a source or successor")
+                nodes.append(Cluster(name, bucket.kind, members, bucket.references))
+            result.append((index, nodes))
+        return result

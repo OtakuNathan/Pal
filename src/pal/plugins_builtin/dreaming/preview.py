@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from pal.memory.dreaming.clustering import MergeTree, discover_clusters
+from pal.memory.dreaming.clustering import neighborhoods
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
 from pal.memory.persistence.atomic_json import atomic_json
@@ -16,16 +16,18 @@ from pal.plugins_builtin.dreaming.image import DreamingImage
 from pal.shared.isolated_text import IsolatedTextModel
 
 
-async def review_tree(source, binding, storage, provider, pipeline, config, *, changes=None):
+async def review_tree(source, binding, storage, provider, pipeline, config, *, image: DreamingImage, changes=None):
     repo = provider.repository
     merged = []
     notes = []
-    clusters = discover_clusters(repo, config, storage=storage, review_scope=pipeline.config_fingerprint)
-    tree = MergeTree(clusters)
+    documents, neighbors, checked = neighborhoods(repo, config, storage=storage, review_scope=pipeline.config_fingerprint)
+    clusters = image.seed(documents, neighbors, checked, config.max_group_members)
+    tree = image.level(clusters, documents.get)
     expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
     originals = expected.copy()
     level = 0
-    while batch := tree.clusters():
+    while tree:
+        batch = [node for _, nodes in tree for node in nodes]
         level += 1
         if source.committed_binding() != binding or originals.intersection(source.deleted_refs()):
             raise RuntimeError("Dreaming source changed during review")
@@ -40,7 +42,7 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, c
             expected.add(item["new_ref"])
             if changes is not None:
                 changes.append({"before": [before[key] for key in item["source_refs"]], "after": repo.get_document(item["new_ref"])})
-        tree.advance(repo, replacements)
+        tree = image.level(clusters, repo.get_document, tree, replacements)
     if (expected != {row["document_id"] for row in repo.list_projection_rows()}
             or source.committed_binding() != binding or originals.intersection(source.deleted_refs())):
         raise RuntimeError("Dreaming review coverage or source changed")
@@ -79,7 +81,7 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     with closing(open_dreaming_preview(storage)) as provider:
         repo = provider.repository
         storage.purge_forgotten(repo, storage.deleted_refs())
-        clusters, _, notes = await review_tree(source, binding, storage, provider, pipeline, config, changes=changes)
+        clusters, _, notes = await review_tree(source, binding, storage, provider, pipeline, config, image=image, changes=changes)
     report = {"outcome": "preview" if changes else "no_changes", "processed_groups": len(clusters),
               "merged_groups": len(changes), "notes": notes, "usage": pipeline.usage,
               "endpoints": pipeline.endpoints, "config_fingerprint": pipeline.config_fingerprint}

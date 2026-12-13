@@ -561,3 +561,61 @@ print(json.dumps(answers))
                 assert expected is None
     finally:
         image.close()
+
+
+def test_dreaming_native_neighborhood_and_tree_oracle(tmp_path, dreaming_image):
+    factory, _ = dreaming_image
+    docs = {ref: {"document_id": ref, "document_kind": "fact", "use_count": count,
+                  "topics": [ref], "search_text": ref, "scope": "global", "content_revision": 1, "title": ref, "summary": ref}
+            for count, ref in enumerate("abcdefghi记")}
+    edges = {"a": list("bcdefghi"), "f": list("aeg"), "h": ["a"], "i": ["a"]}
+    changes = [{"source_refs": ["b", "a"], "new_ref": "继任"}]
+    expected = _legacy(tmp_path, """
+import sys,json
+from types import SimpleNamespace
+from pal.memory.dreaming import clustering as c
+docs, edges, changes = json.load(sys.stdin)
+class Repo:
+    Embedding = SimpleNamespace(select=lambda:SimpleNamespace(where=lambda _:[]), index_status=None)
+    def get_document(self, ref): return docs.get(ref)
+    def list_projection_rows(self): return docs.values()
+    def list_fts_term_candidates(self,terms,limit): return []
+    def list_topic_candidates(self,topics,limit): return edges.get(topics[0],[])
+repo = Repo()
+c.jieba_search_terms = lambda text: []
+def describe(nodes):
+    return [[node.cluster_id, [d["document_id"] for d in node.members],
+            [d["document_id"] for d in node.references]] for node in nodes]
+groups = c.discover_clusters(repo, SimpleNamespace(neighbors=16,max_group_members=5))
+result = [describe(groups)]
+tree = c.MergeTree(groups)
+docs["继任"] = {"document_id":"继任"}
+while tree.clusters():
+    result.append(describe(tree.clusters()))
+    tree.advance(repo,changes)
+    changes = []
+print(json.dumps(result))
+""", [docs, edges, changes])
+
+    def describe(nodes):
+        return [[node.cluster_id, [d["document_id"] for d in node.members],
+                 [d["document_id"] for d in node.references]] for node in nodes]
+
+    image = factory()
+    try:
+        neighbors = {ref: edges.get(ref, []) for ref in docs}
+        groups = image.seed(docs, neighbors, lambda *_: False, 5)
+        actual = [describe(groups)]
+        tree = image.level(groups, docs.get)
+        with pytest.raises(RuntimeError, match="lost a source"):
+            image.level(groups, docs.get, tree, changes)
+        docs["继任"] = {"document_id": "继任"}
+        while tree:
+            actual.append(describe(node for _, nodes in tree for node in nodes))
+            tree = image.level(groups, docs.get, tree, changes)
+            changes = []
+        assert actual == expected
+        with pytest.raises(ValueError, match="invalid Dreaming"):
+            image.seed({"a": docs["a"]}, {"a": ["missing"]}, lambda *_: False, 5)
+    finally:
+        image.close()

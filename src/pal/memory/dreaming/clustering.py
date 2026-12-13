@@ -77,7 +77,7 @@ def pair_fingerprint(left, right):
     return content_hash([semantic_document(doc) for doc in sorted((left, right), key=lambda doc: doc["document_id"])])
 
 
-def discover_clusters(repo, config, *, storage=None, review_scope="") -> list[Cluster]:
+def neighborhoods(repo, config, *, storage=None, review_scope=""):
     documents = {row["document_id"]: repo.get_document(row["document_id"]) for row in repo.list_projection_rows()}
     documents = {ref: doc for ref, doc in documents.items() if doc is not None}
     terms = {ref: jieba_search_terms(doc["search_text"]) for ref, doc in documents.items()}
@@ -145,6 +145,11 @@ def discover_clusters(repo, config, *, storage=None, review_scope="") -> list[Cl
         pair = tuple(sorted((left, right)))
         return checked_pairs.get(pair) == pair_fingerprint(documents[left], documents[right])
 
+    return documents, neighbors, checked
+
+
+def discover_clusters(repo, config, *, storage=None, review_scope="") -> list[Cluster]:
+    documents, neighbors, checked = neighborhoods(repo, config, storage=storage, review_scope=review_scope)
     for ref in neighbors:
         neighbors[ref].sort(key=lambda other: checked(ref, other))
     # Seed neighborhoods, not transitive connected components. Each record has

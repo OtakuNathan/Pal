@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <string>
 namespace pal::native_v1::dreaming {
-enum class Action : std::uint32_t { validate = 1, classify = 2 };
+enum class Action : std::uint32_t { validate = 1, classify = 2, seed = 3, tree = 4 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {
   Status status;

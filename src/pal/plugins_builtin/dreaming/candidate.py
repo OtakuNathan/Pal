@@ -63,7 +63,7 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
             if not result.get("refreshed"):
                 diagnostics.append(dict(result))
                 break
-        clusters, replacements, notes = await review_tree(storage, binding, storage, provider, pipeline, config)
+        clusters, replacements, notes = await review_tree(storage, binding, storage, provider, pipeline, config, image=image)
         report = dict(outcome="merged" if replacements else "no_changes", processed_groups=len(clusters),
                       merged_groups=len(replacements), notes=notes, usage=pipeline.usage, endpoints=pipeline.endpoints,
                       config_fingerprint=pipeline.config_fingerprint, preparation_diagnostics=diagnostics,
