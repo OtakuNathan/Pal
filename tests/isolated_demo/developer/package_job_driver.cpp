@@ -1,3 +1,4 @@
+#include "package_removal.hpp"
 #include "package_publication.hpp"
 #include "package_files.hpp"
 #include "package_switch.hpp"
@@ -18,6 +19,43 @@ using namespace pkg::job;
 namespace fs = std::filesystem;
 namespace lane = pal::native_v1::bootstrap::plugin_inventory_work;
 namespace publication = pkg::publication;
+namespace removal = pkg::removal;
+static void removal_test() {
+  using E = removal::Effect;
+  for(auto failed : {E::Reserve, E::Intent, E::Detach, E::Retire, E::Forget, E::Finalize, E::Done})
+    for(bool committed : {false, true})
+      for(bool recovery_error : {false, true}) {
+        removal::Owner owner;
+        auto job = std::string(32, 'c');
+        auto step = owner.begin(job);
+        bool undo = false, recover = false;
+        while(auto* ticket = std::get_if<removal::Ticket>(&step)) {
+          auto current = *ticket;
+          auto effect = current.effect;
+          assert(std::get<removal::Rejected>(owner.receive({{std::string(32, 'a'), effect}, removal::Success{}})) == removal::Rejected::stale);
+          if(effect != E::Detach)
+            assert(std::get<removal::Rejected>(owner.receive({current, removal::CommittedError{{"invalid"}}})) == removal::Rejected::invalid);
+          removal::Receipt receipt{current, removal::Success{}};
+          if(effect == failed) {
+            if(effect == E::Detach && committed) receipt.result = removal::CommittedError{{"failed", EIO}};
+            else receipt.result = pkg::Failure{"failed", EIO};
+          }
+          if(effect == E::Recover || effect == E::Undo) {
+            assert(owner.failure()->system == EIO);
+            undo = effect == E::Undo;
+            recover = !undo;
+            if(recovery_error) receipt.result = pkg::Failure{"unconfirmed", ENOSPC};
+          }
+          step = owner.receive(receipt);
+          assert(std::get<removal::Rejected>(owner.receive(receipt)) == removal::Rejected::stale);
+        }
+        auto result = std::get<removal::Closed>(step);
+        assert(bool(result.failure) == (failed != E::Done));
+        assert(undo == (failed == E::Intent || (failed == E::Detach && !committed)));
+        assert(recover == (failed == E::Retire || failed == E::Forget || failed == E::Finalize || (failed == E::Detach && committed)));
+        if(result.failure) assert(result.failure->diagnostic == ((undo || recover) && recovery_error ? "failed; unconfirmed" : "failed"));
+      }
+}
 static void files_test(std::string root, bool plugin, bool prior) {
   using S = publication::Effect;
   using T = publication::Ticket;
@@ -725,6 +763,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   switch_test();
+  removal_test();
   for(bool plugin : {false, true})
     for(bool prior : {false, true}) files_test(root + "/files" + std::to_string(plugin) + std::to_string(prior), plugin, prior);
   prepare_test(root);

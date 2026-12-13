@@ -24815,3 +24815,17 @@ also differ. Directory counts do not establish activation parity.
 The legacy wheel test supplies controlled activation replies. An installed
 provider must have a usable binding for live activation. Unregistered
 enabled packages still roll back. No deployment.
+
+### Removal ordering
+
+PackageRemovalPhase drives the removal receipt reducer. Each attempt
+uses a fresh job id even when retrying a retained removal operation.
+Uncommitted detach refusal and intent failure go to Undo. Committed
+detach failure and later failure require Recover. Neither permits a
+successful final result. PackageJob, PackageSwitch and PackageRemoval
+each passed generated-relation checks, phase and safety TLC, plus 8, 6
+and 8 expected mutant counterexamples respectively (job-tlc324,
+switch324, removal324). Eight CTests passed, including injected removal
+receipts and recovery failure (test324.log). This covers the reducer.
+The public uninstall action still needs durable intent, retained settings,
+retirement, registry cleanup and optional ownership-checked purge.

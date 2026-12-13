@@ -3969,3 +3969,10 @@ future preparation. A legacy channel .whl instead supplies a private host
 payload and .pal-provider-install.json alongside the common receipt.
 Legacy provider repair requires the wheel again. The provider generation
 owner must confirm attachment before reporting success for a live member.
+
+For plugin removal rerun the package verifier with --removal and its own
+output directory. Reserve the membership before writing intent. Undo may
+run only before confirmed cleanup. If detach reports already committed
+cleanup, retain a recoverable record. Retire precedes registry removal
+and Finalize. An acknowledgement for a previous job is stale even if both
+jobs address the same durable removal id.

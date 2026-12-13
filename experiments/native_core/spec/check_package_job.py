@@ -20,10 +20,13 @@ def main() -> int:
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cxx", default="c++")
-    parser.add_argument("--switch", action="store_true", help="check prepared package publication")
+    family_options = parser.add_mutually_exclusive_group()
+    family_options.add_argument("--removal", action="store_true", help="check resumable community plugin removal")
+    family_options.add_argument("--switch", action="store_true", help="check prepared package publication")
     args = parser.parse_args()
-    family = "PackageSwitch" if args.switch else "PackageJob"
-    definition = "package_switch_phase.inc" if args.switch else "package_job_phase.inc"
+    action = "removal" if args.removal else "switch" if args.switch else "job"
+    family = f"Package{action.title()}"
+    definition = f"package_{action}_phase.inc"
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((ROOT / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
     if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
@@ -72,6 +75,17 @@ def main() -> int:
                 ("lost_files", 'state="Publish"', 'state="Restore"', "KeepFiles"),
                 ("no_revert", 'state="Revert"', 'state="Restore"', "RestorePrevious"),
                 ("early_success", 'state="Record"', 'state="Activate"', "Confirmed"),
+            )
+        if args.removal:
+            mutants = (
+                ("stale", """receipt'="current" """, """receipt'="stale" """, "ExactReceipt"),
+                ("no_intent", 'state="Intent"', 'state="Retire"', "IntentFirst"),
+                ("no_detach", """state="Detach" /\\ event'="Ok" """.strip(), 'state="Forget"', "DetachFirst"),
+                ("no_retire", 'state="Retire"', 'state="Finalize"', "RetireFirst"),
+                ("no_forget", 'state="Forget"', 'state="Recover"', "ForgetFirst"),
+                ("lost_commit", """event' # "Fail" """.strip(), """event'="Ok" """.strip(), "RecoveryOnly"),
+                ("lost_recovery", 'state="Recover"', 'state="Undo"', "RecoveryRequired"),
+                ("early_success", 'state="Finalize"', 'state="Forget"', "Confirmed"),
             )
         for name, before, after, invariant in mutants:
             if before not in source:
