@@ -12,6 +12,7 @@ import hashlib
 from typing import Any
 
 from pal.channel.runtime import ChannelRuntime
+from pal.control.routing import derive_control_scope_key
 from pal.control.runtime_contracts import BackgroundObservation
 from pal.core.runtime_state import interrupt_active_resident_turns
 from pal.llm.ir import LLMMessageIR
@@ -129,7 +130,7 @@ class ProductionPorts:
     # ------------------------------------------------------------------ memory
 
     def begin_turn(self, turn: str, message_id: str, text: str, binding: str) -> None:
-        opening = self._envelope(turn, binding)
+        opening = self._envelope(message_id, binding)
         self._round_host().open(turn, message_id, text, opening)
         self._bindings[turn] = opening
         self._active_turn = turn
@@ -164,14 +165,30 @@ class ProductionPorts:
         return True
 
     def append_interjections(self, turn: str, prefix: Any) -> int:
+        opening = self._bindings[turn]
         committed = 0
         for item in prefix:
-            message = _user_message(
-                str(item.get("message_id", "")), str(item.get("text", ""))
-            )
-            # Committed to L1 before it is acknowledged to the resident.
+            message = _user_message(item["message_id"], item["text"])
+            binding = item.get("binding")
+            source = self._envelope(message.message_id, binding) if binding else None
             self.memory.append_l1_user(turn, message)
             committed += 1
+            if source is None or source.control_scope_key == opening.control_scope_key:
+                continue
+            # The secondary presentation is independent of the opening
+            # reply and must never consume a fixture transport response.
+            receipt = {"turn": turn, "interjection": message.message_id}
+            try:
+                reply_id = self.outbox.queue_reply(
+                    source, "Message added to the active conversation. Its response will be delivered there."
+                )
+                if not reply_id:
+                    raise PortUnavailable("missing interjection presentation receipt")
+            except Exception as error:
+                # A secondary failure cannot undo the committed L1 input.
+                self.diagnostics.append({**receipt, "error": str(error)})
+            else:
+                self.diagnostics.append({**receipt, "presented": reply_id})
         return committed
 
     def close_turn(self, turn: str, exit_kind: str, reason: str) -> str:
@@ -213,19 +230,22 @@ class ProductionPorts:
         _binding, body = self.reply_payload(turn, text)
         return self.outbox.queue_reply(self._bindings[turn], ChannelMessage(text=body))
 
-    def _envelope(self, turn: str, binding: str) -> Any:
-        """The opening delivery binding of this turn, as the channel runtime expects it."""
+    def _envelope(self, message_id: str, binding: str) -> Any:
+        """Preserve the physical request ID without making it a control scope."""
         from pal.shared.agent_io import EndpointConfig, ResponseHandle, TurnDeliveryBinding
 
         endpoint_id = f"fixture:{binding}"
+        target = {"message_id": message_id}
         return TurnDeliveryBinding(
             endpoint=EndpointConfig(
                 endpoint_id=endpoint_id,
                 channel_kind="fixture",
                 binding_key=binding,
             ),
-            response_handle=ResponseHandle(endpoint_id=endpoint_id),
-            control_scope_key=f"fixture:{turn}",
+            response_handle=ResponseHandle(endpoint_id=endpoint_id, reply_target=target),
+            control_scope_key=derive_control_scope_key(
+                endpoint_id=endpoint_id, channel_kind="fixture", reply_target=target
+            ),
         )
 
     def present_update(self, turn: str, text: str) -> None:

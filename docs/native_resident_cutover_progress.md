@@ -25798,3 +25798,36 @@ with zero errors and zero definite, indirect, possible or suppressed loss.
 Each had 1,050,064 reachable bytes. The independent dependency probe still
 reported 1,168 possible bytes. This packaging run does not supersede the
 four-batch evidence or close the 13 strict differential failures.
+
+### Cross-scope receipt on the isolated edge and checked Lease provenance
+
+The priority replay exposed an extra legacy presentation during an
+interjection. The installed socket paths already terminate merged
+requests. The isolated Portal adapter now queues a secondary confirmation
+after L1 commit on the incoming physical binding. Tests inspect the
+outbox, including same-scope silence, failure before commit and failure of
+the secondary queue. No synthetic resident marks were added.
+
+98 focused edge, provider and receipt tests passed. The independent
+matrix-ack replay in build/cutover-ci-4753214c/ still reports 13 strict
+and 13 observable differences. The supplemental audit checked 265 message
+snapshots, 83 requests, 284 tool records, 10 outbox records, nine delivery
+records and 13 closures. The v1 terminal reply lanes do not attest to the
+secondary presentation. The direct outbox tests cover that distinction.
+
+For the 623b0479 package the Ninja bundle dependency closure covered
+110 object files and 679 project files. A textual scan found no direct
+std::mutex, std::condition_variable or std::forward use in those inputs.
+It found std::shared_ptr or std::make_shared in 51 files, including
+immutable IR snapshots and asynchronous receipt custody. Ordinary
+reference parameters remain. The count includes headers and is not an
+allocation measurement.
+
+Release here retains -O3 but appends -UNDEBUG after -DNDEBUG to enable
+Lease checks. With pinned Lease f99738a7 the same make_ro probe compiled
+with and without that last option referenced pthread_mutex_lock and
+pthread_mutex_unlock only with checking enabled. The installed checked
+binary also has calls from root_registry::acquire and lineage disposal.
+This observation concerns the provenance registry only. It does not
+prove lock freedom of the runtime or its dependencies. No build flag
+or deployment was changed.

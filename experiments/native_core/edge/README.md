@@ -105,6 +105,12 @@ Faults are `{"status":"fault","kind":...,"extent":...}` with the declaration spe
   accepted call against live Execution publication, calls the mounted fixture body
   through production Execution and commits the resulting canonical tool receipt.
   `SealRound`, not Python invocation, decides the boundary for the completed batch.
+- **Cross-scope interjection**: after L1 accepts a user message, the edge
+  queues its acknowledgement on the source binding with the physical
+  message ID. A different message ID alone does not create a new control
+  scope. Secondary presentation failures are recorded in diagnostics and
+  do not roll back the committed input. This presentation is separate from
+  the opening turn's terminal reply and consumes no transport fixture row.
 - **Outbox / delivery**: `ChannelRuntime.queue_reply` gives the local acceptance receipt;
   the fixture transport row is a separate delivery observation and never rewrites it.
 
