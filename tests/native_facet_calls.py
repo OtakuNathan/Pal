@@ -18,7 +18,7 @@ def invoke_tool_generation(root: str, generation: int, request: facet.ToolFacetR
     def decide(required: bool, mode: str, allowed: bool) -> str | None:
         return mode if not required or allowed else None
 
-    if facet.start_admitted_tool_generation(root, generation, (request, decide), receive):
+    if facet.start_tool_invocation_v2(root, generation, (request, decide), receive):
         return (False, False, "error", "", "", "python.tool_facet", "submission refused", False, False, None, None, None, (), None)
     return reply.result(timeout=60)
 

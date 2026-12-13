@@ -174,8 +174,7 @@ def test_invalid_arguments_and_unknown_tools_are_typed_rejections(tmp_path):
     mismatched = fixture_calls.invoke_tool_facet(
         str(tmp_path), ("turn-1", "call-x", "upsert_checklist", "op_checklist_clear", "{}", "direct", 0, 0, 1),
     )
-    assert mismatched[0:3] == (True, False, "error")
-    assert json.loads(mismatched[3])["error"]["code"] == "unknown_tool"
+    assert mismatched == ("unknown_tool", "python.tool_facet", "upsert_checklist")
     assert facet.close_tool_facet(str(tmp_path)) == 0
 
 
@@ -417,7 +416,7 @@ def test_registration_scope_and_approval_are_provider_local(tmp_path, monkeypatc
             if name == "allow":
                 assert reply[1]
             else:
-                assert reply[-1] == ("rejected", "not_started", "do_not_retry")
+                assert reply == ("policy_denied", "python.plugin", name)
         assert calls == [("allow", {"nested": [1]})]
     finally:
         facet.close_tool_facet(root)
@@ -461,7 +460,8 @@ def test_resident_memory_contract_excludes_role_roots_and_legacy_execution(tmp_p
         tool, = json.loads(facet.describe_tool_facet(root))["tools"]
         assert tool["resident_recall"] and tool["canonical"] == "op_memory_recall"
         result = fixture_calls.invoke_tool_facet(root, ("turn", "call", tool["alias"], tool["canonical"], "{}", "direct", 0, 0, 1))
-        assert not result[1] and "resident provider binding" in result[3]
+        assert result[:2] == ("handler_error", "builtin:memory")
+        assert "resident provider binding" in result[2]
     finally:
         facet.close_tool_facet(root)
 

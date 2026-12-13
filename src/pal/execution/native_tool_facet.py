@@ -60,7 +60,10 @@ _BaseReply = tuple[
     FacetReceiptTuple | None,
 ]
 
-ToolFacetReply = _BaseReply | tuple[*_BaseReply, str] | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]] | tuple[str, str]
+# Failure facts carry only the failed step, provider and associated detail.
+# Execution owns outcome, effect, retry and model-visible serialization.
+_FailureFact = tuple[str, str, str]
+ToolFacetReply = _FailureFact | _BaseReply | tuple[*_BaseReply, str] | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]] | tuple[str, str]
 
 _Call = tuple[str, str, str, str, str, str, int, int, int]
 ToolFacetRequest = _Call | tuple[*_Call, tuple[bool, str]]
@@ -1292,15 +1295,13 @@ async def _control(table: _ToolBindings, wire: str) -> str:
 
 
 def _consent_refusal(tool: _RegisteredTool, decision: native_approval.Decision) -> ToolFacetReply:
-    error = json.dumps({"ok": False, "error": {"code": "approval_" + decision.value, "retry": "do_not_retry"}})
-    return (True, False, "rejected", error, error, tool.descriptor.provider_id, "", False, False,
-            None, None, None, (), ("rejected", "not_started", "do_not_retry"))
+    return ("approval_" + decision.value, tool.descriptor.provider_id, "")
 
 
 _Decide = Callable[[bool, str, bool], str | None]
 
 
-def start_admitted_tool_generation(root: str, generation: int, admitted: tuple[ToolFacetRequest, _Decide],
+def start_tool_invocation_v2(root: str, generation: int, admitted: tuple[ToolFacetRequest, _Decide],
                                    complete: Callable[[ToolFacetReply], bool]) -> int:
     """The resident supplies an immutable authorization rule for this exact generation."""
     request, decide = admitted
@@ -1340,16 +1341,14 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
     resumed = request[-1] if len(request) == 10 else None
     registered = table.tools.get(alias)
     if registered is None or registered.descriptor.canonical != canonical:
-        err = json.dumps({"ok": False, "error": {"code": "unknown_tool", "message": f"unknown tool: {alias}", "retry": "correct_input"}})
-        return (True, False, "error", err, err, "python.tool_facet", "", False, False, None, None, None, (), ("rejected", "not_started", "correct_input"))
+        return ("unknown_tool", "python.tool_facet", alias)
 
     try:
         parsed_args = json.loads(arguments_json) if arguments_json else {}
         if not isinstance(parsed_args, dict):
             raise ValueError("arguments must be a JSON object")
     except Exception as exc:
-        err = json.dumps({"ok": False, "error": {"code": "invalid_arguments", "message": str(exc), "retry": "correct_input"}})
-        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "correct_input"))
+        return ("invalid_arguments", registered.descriptor.provider_id, str(exc))
 
     context = {
         "runtime_root": str(session.root),
@@ -1384,15 +1383,7 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
             policy_passed = False
     consent = decide(registered.descriptor.requires_approval, registered.descriptor.consent, policy_passed)
     if consent not in ("none", "required", "on_request"):
-        rejected = json.dumps({
-            "ok": False,
-            "error": {
-                "code": "approval_denied",
-                "message": f"tool '{alias}' requires explicit authorization and was rejected",
-                "retry": "do_not_retry",
-            },
-        })
-        return (True, False, "rejected", rejected, rejected, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("rejected", "not_started", "do_not_retry"))
+        return ("policy_denied", registered.descriptor.provider_id, alias)
 
     approval_key = generation, turn_id, call_id
     invocation = None
@@ -1433,8 +1424,7 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
             with scope():
                 outcome = await _resolved(registered.handler(parsed_args, context))
     except Exception as exc:
-        err = json.dumps({"ok": False, "error": {"code": "handler_error", "message": str(exc), "retry": "reconcile_first"}})
-        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False, None, None, None, (), ("failed", "unknown", "reconcile_first"))
+        return ("handler_error", registered.descriptor.provider_id, str(exc))
 
     finally:
         if invocation is not None:
@@ -1445,16 +1435,14 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
     # Validate the complete Portal reply before publishing a delivery token.
     # A failed conversion must leave no reservation for a future turn to find.
     if not isinstance(outcome, FacetToolOutcome):
-        err = json.dumps({"ok": False, "error": {"code": "invalid_tool_outcome",
-                          "message": "Provider returned an invalid tool result.", "retry": "reconcile_first"}})
-        return (True, False, "error", err, err, registered.descriptor.provider_id, "", False, False,
-                None, None, None, (), ("failed", "unknown", "reconcile_first"))
+        return ("invalid_tool_outcome", registered.descriptor.provider_id, "")
     delivery = outcome.delivery
     diagnostic = "tool facet reply encoding failed"
     try:
         if outcome.transform is not None:
             if (registered.transform is None or resumed is not None or mode != "indirect" or delivery is not None
                     or outcome.receipt or outcome.contexts or outcome.captures or outcome.ok
+                    or type(outcome.transform) is not tuple or len(outcome.transform) != 2
                     or not all(type(text) is str and text for text in outcome.transform)):
                 raise ValueError("invalid tool transformation request")
             return outcome.transform

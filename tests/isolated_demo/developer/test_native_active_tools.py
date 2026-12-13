@@ -183,6 +183,13 @@ def register_native_tools(register, runtime_root, set_approval_policy):
     _save()
     set_approval_policy(lambda desc, args, ctx: {plugin_allows!r})
 
+    def _echo(args, ctx):
+        if args["msg"] == "raise":
+            raise RuntimeError("fixture exception")
+        if args["msg"] == "malformed":
+            return None
+        return FacetToolOutcome(ok=True, content="py-echo:" + args["msg"], structured={{"echo": args["msg"]}})
+
     register(
         FacetToolDescriptor(
             alias="py_echo",
@@ -194,11 +201,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             tags=("echo",),
             provider_id="fixture.py",
         ),
-        lambda args, ctx: FacetToolOutcome(
-            ok=True,
-            content="py-echo:" + str(args.get("msg", "")),
-            structured={{"echo": args.get("msg", "")}},
-        ),
+        _echo,
     )
     async def _guarded_handler(args, ctx):
         if {consent!r} == "on_request":
@@ -287,11 +290,16 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             return _tool_calls_reply("c1", [
                 ("call-echo", "py_echo", {"msg": "hello-portal"}),
                 ("call-guard", "py_guarded", {}),
+                ("call-raise", "py_echo", {"msg": "raise"}),
+                ("call-malformed", "py_echo", {"msg": "malformed"}),
             ])
         if r == 2:
             state["saw_echo"] = "py-echo:hello-portal" in dumped
             denied = "delegated-unavailable" if consent == "on_request" else (
                 "approval_unavailable" if plugin_allows else "approval_denied")
+            text = _message_texts(req)
+            assert "handler_error" in text and "fixture exception" in text, text
+            assert "invalid_tool_outcome" in text and "reconcile_first" in text, text
             state["saw_denied"] = denied in dumped
             return _tool_calls_reply("c2", [
                 ("call-search", "search_tools", {"query": "mul", "facets": True}),

@@ -1,4 +1,5 @@
 #include <fcntl.h>
+#include "../../../experiments/native_core/bootstrap/tool_failure.hpp"
 #include <sqlite3.h>
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
 #include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
@@ -1634,10 +1635,38 @@ void test_facet_search_rank() {
     check(uv_loop_close(&loop) == 0);
   }
 }
+void test_invocation_failures() {
+  using enum b::InvocationKind;
+  using n::execution::Retry;
+  using n::ir::Effect;
+  for(auto code : {"unknown_tool", "invalid_arguments", "policy_denied", "approval_denied", "approval_unavailable", "approval_expired", "approval_cancelled",
+                   "handler_error", "invalid_tool_outcome"}) {
+    std::string name(code);
+    bool argument = name == "unknown_tool" || name == "invalid_arguments";
+    bool started = name == "handler_error" || name == "invalid_tool_outcome";
+    auto reply = b::invocation_failure(name, "provider", argument || name == "policy_denied" || name == "handler_error" ? "a\n\"文" : "");
+    check(reply && reply->transport_ok && !reply->ok && !reply->delivery_token && reply->provider_id == "provider");
+    check(reply->receipt && reply->receipt->valid(false));
+    check(reply->receipt->kind == (started ? failed : rejected));
+    check(reply->receipt->effect == (started ? Effect::unknown : Effect::not_started));
+    check(reply->receipt->retry == (started ? Retry::reconcile_first : argument ? Retry::correct_input : Retry::do_not_retry));
+    check(reply->status == (started || argument ? "error" : "rejected"));
+    check(reply->content == reply->structured_json);
+    auto parsed = nlohmann::json::parse(reply->content, nullptr, false);
+    check(parsed.is_object() && parsed["ok"] == false && parsed["error"]["code"] == (name == "policy_denied" ? "approval_denied" : name));
+    check(parsed["error"]["retry"] == (started ? "reconcile_first" : argument ? "correct_input" : "do_not_retry"));
+    if(name == "handler_error")
+      check(reply->content == R"({"ok": false, "error": {"code": "handler_error", "message": "a\n\"\u6587", "retry": "reconcile_first"}})");
+  }
+  check(!b::invocation_failure("approval_approved", "provider", ""));
+  check(!b::invocation_failure("approval_denied", "provider", "forged"));
+  check(!b::invocation_failure("invalid_tool_outcome", "provider", "forged"));
+}
 } // namespace
 
 int main(int argc, char** argv) {
   check(argc >= 2);
+  test_invocation_failures();
   std::string lib_dir = argv[1];
   test_pure_native_discovery_and_execution(lib_dir);
   test_tool_declared_context_follows_the_batch(lib_dir);

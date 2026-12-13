@@ -127,8 +127,8 @@ def test_missing_presenter_and_prior_policy_both_fail_closed(tmp_path, monkeypat
         assert facet.lifecycle_tool_facet(root, 1, "turn", "local", "socket", "{}", "actor",
                                           (("null", "null", "{}", ""),)) == 0
         reply = fixture_calls.invoke_tool_facet(root, ("turn", "id", "guarded", "guarded", "{}", "direct", 0, 0, 1))
-        assert reply[-1] == ("rejected", "not_started", "do_not_retry")
-        assert json.loads(reply[3])["error"]["code"] == ("approval_unavailable" if allowed else "approval_denied")
+        assert reply == (("approval_unavailable", "python.plugin", "") if allowed
+                         else ("policy_denied", "python.plugin", "guarded"))
         assert not attempts
     finally:
         facet.close_tool_facet(root)

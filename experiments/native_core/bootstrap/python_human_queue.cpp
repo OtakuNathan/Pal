@@ -1,4 +1,5 @@
 #include "python_human_queue.hpp"
+#include "tool_failure.hpp"
 #include "review_image.hpp"
 #include "../prompt/layout.hpp"
 #include "text_exchange.hpp"
@@ -502,6 +503,17 @@ template <> struct CheckedPython::converter<b::ToolFacetInvokeReply> {
   static optional<b::ToolFacetInvokeReply> from(context_t& ctx, PyObject* row) {
     if(!PyTuple_CheckExact(row)) return {};
     auto const size = PyTuple_GET_SIZE(row);
+    if(size == 3) {
+      for(Py_ssize_t i = 0; i < 3; ++i)
+        if(!PyUnicode_CheckExact(PyTuple_GET_ITEM(row, i))) return {};
+      auto code = string_value(ctx, PyTuple_GET_ITEM(row, 0));
+      auto provider = string_value(ctx, PyTuple_GET_ITEM(row, 1));
+      auto detail = string_value(ctx, PyTuple_GET_ITEM(row, 2));
+      if(!code || !provider || !detail) return {};
+      auto failure = b::invocation_failure(std::move(*code), std::move(*provider), std::move(*detail));
+      if(!failure) return {};
+      return std::move(*failure);
+    }
     if(size == 2) {
       auto instruction = string_value(ctx, PyTuple_GET_ITEM(row, 0));
       auto source = string_value(ctx, PyTuple_GET_ITEM(row, 1));
@@ -1824,9 +1836,9 @@ public:
     if(rule == table->second.end() || rule->second.canonical != request.canonical || rule->second.visibility != request.mode) return reply->finish({});
     auto generation = request.generation;
     auto code = checked(-1, [&] {
-      auto port = portal::import_from<portal::import_symbols::start_admitted_tool_generation, Backend::context_t>(tool_facet_module);
-      return portal::call_start_admitted_tool_generation(port, root_, ToolGeneration{generation}, AdmittedInvocation{std::move(request), rule->second},
-                                                         std::move(reply));
+      auto port = portal::import_from<portal::import_symbols::start_tool_invocation_v2, Backend::context_t>(tool_facet_module);
+      return portal::call_start_tool_invocation_v2(port, root_, ToolGeneration{generation}, AdmittedInvocation{std::move(request), rule->second},
+                                                   std::move(reply));
     });
     if(code != 0) std::fputs("Native tool submission refused\n", stderr);
   }
@@ -1980,7 +1992,7 @@ public:
       auto release = portal::import_from<portal::import_symbols::start_release_tool_generation, Backend::context_t>(module);
       (void)stage;
       (void)release;
-      auto invoke = portal::import_from<portal::import_symbols::start_admitted_tool_generation, Backend::context_t>(module);
+      auto invoke = portal::import_from<portal::import_symbols::start_tool_invocation_v2, Backend::context_t>(module);
       auto lifecycle = portal::import_from<portal::import_symbols::lifecycle_tool_facet, Backend::context_t>(module);
       auto settle = portal::import_from<portal::import_symbols::start_tool_delivery, Backend::context_t>(module);
       auto close = portal::import_from<portal::import_symbols::close_tool_facet, Backend::context_t>(module);

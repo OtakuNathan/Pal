@@ -368,3 +368,26 @@ Create, copy, call and release callbacks on the owner loop. The worker
 borrows only its queued job. Closing admission still allows an outstanding
 result to settle. Drain completes after the last job closes and the last
 callback releases its pin, including copies kept after the host retires.
+
+### Facade failures and native receipts
+
+Physical language ABI 74 imports `start_tool_invocation_v2`. Deploy the
+resident, physical language image and Python facade together. The public
+plugin registration API stays at version 2.
+
+A failed lookup, decode, approval or handler call produces a three-field
+fact (step, provider, detail). The Portal converter admits exact strings
+and uses `bootstrap/tool_failure.hpp` to construct the full result. Unknown
+steps, malformed facts and unexpected approval detail fail conversion.
+A provider returning its own explicit receipt still uses the normal
+result contract. A transform has exactly two fields.
+
+| Failure | Effect | Retry |
+| --- | --- | --- |
+| Unknown tool or invalid arguments | not_started | correct_input |
+| Provider veto or unsuccessful consent | not_started | do_not_retry |
+| Handler exception or invalid return value | unknown | reconcile_first |
+
+The native execution driver checks the receipt and JSON together. The
+installed active-tools test exercises a veto, a missing presenter, a
+throwing handler and a malformed return across the physical boundary.
