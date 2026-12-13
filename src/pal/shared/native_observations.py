@@ -57,6 +57,8 @@ class Subscription:
         for topic, event, state in batch:
             if self._closed:
                 return
+            if topic == "runtime.snapshot":
+                state = event
             if self.state_handler and state is not None:
                 try:
                     self.state_handler(deepcopy(state))

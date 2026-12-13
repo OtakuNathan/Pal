@@ -193,6 +193,17 @@ publication restores the previous compiled Channel surface with fresh callable
 tokens before the hub reducer rolls back its visibility transition. Handle mount
 state always reflects a real registry entry, including after failed refresh.
 
+### Turn observations
+
+The resident fires `turn.start` and `turn.end` through the Portal
+`post_core_observation` binding. Each active physical adapter subscribes
+on its own event loop. Its TurnObserver tracks typing by turn ID, endpoint
+and reply target. The provider owns how to display and refresh typing.
+Quiescing withdraws the subscription and releases its typing owners.
+Reload and mailbox overflow replay the active-turn snapshot. Runtime
+status callbacks receive separate copies so a failed or mutating callback
+cannot interfere with typing recovery.
+
 ### Native hub lifecycle authority
 
 Native resident composition supplies a native endpoint lifecycle owner for

@@ -40,7 +40,6 @@ class TurnObserver:
 
     def _observe(self, topic: str, event: Event) -> None:
         if topic == "runtime.snapshot":
-            self.endpoint.on_runtime_state(event)
             active = {turn["turn_id"] for turn in event["turns"]}
             for key in self._typing.keys() - active:
                 self._stop(key)

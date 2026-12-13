@@ -100,3 +100,28 @@ def test_custom_topic_overflow_before_first_snapshot(tmp_path):
             sub.close()
 
     asyncio.run(run())
+
+
+def test_snapshot_state_failure_cannot_strand_typing(tmp_path, caplog):
+    async def run():
+        endpoint = Mock(endpoint=SimpleNamespace(endpoint_id="tg"))
+        endpoint.on_runtime_state.side_effect = RuntimeError("state rendering failed")
+        turn = dict(turn_id="t", endpoint_id="tg", reply_target={"chat_id": 42})
+
+        def snapshot(turns):
+            frame = dict(topic="runtime.snapshot", event=dict(turns=turns, failures=[], safe_modes=[], sleeping=False))
+            assert post_core_observation(str(tmp_path), json.dumps(frame)) == 1
+
+        snapshot([turn])
+        observer = TurnObserver(tmp_path, endpoint)
+        try:
+            await asyncio.sleep(0)
+            snapshot([])
+            await asyncio.sleep(0)
+            assert [call.args[1] for call in endpoint.send_status.call_args_list] == ["typing_start", "working_stop"]
+            assert endpoint.on_runtime_state.call_count == 2
+            assert "state rendering failed" in caplog.text
+        finally:
+            observer.close()
+
+    asyncio.run(run())
