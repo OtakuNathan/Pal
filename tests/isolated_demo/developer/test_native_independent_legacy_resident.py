@@ -339,6 +339,32 @@ def test_independent_legacy_and_native_cross_shape_switches(legacy_root, native_
     assert observed[0] == observed[1]
 
 
+def assert_process_usage(text, *, native, successes, failures=0):
+    """Check the two public /status renderings against the same provider receipts."""
+    attempts = successes + failures
+    inputs, outputs = 120 * successes, 15 * successes
+    if native:
+        status = json.loads(text)
+        assert status["event"] == "status"
+        total = status["usage"]["total"]
+        expected = {
+            "request_count": attempts, "successful_request_count": successes,
+            "failed_request_count": failures, "provider_request_count": attempts,
+            "provider_response_count": successes, "failed_attempt_count": failures,
+            "latest_input_tokens": 120, "latest_output_tokens": 15,
+            "input_tokens": inputs, "output_tokens": outputs,
+            "uncached_input_tokens": inputs, "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0, "usage_reported_request_count": successes,
+        }
+        assert {key: total[key] for key in expected} == expected
+    else:
+        assert "**Input**: 120 · **Output**: 15" in text
+        assert f"**Logical requests**: {successes} successful, {failures} failed" in text
+        assert f"**Provider attempts**: {attempts} total, {successes} completed, {failures} failed" in text
+        assert f"**Input tokens**: {inputs} total; {inputs} uncached, 0 cache reads, 0 cache writes" in text
+        assert f"**Output tokens**: {outputs} total" in text
+
+
 def test_independent_installed_streamed_tool_restart(legacy_root):
     """Compare a real read-only tool, its continuation and its replay on both CLIs."""
     if not (prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")):
@@ -358,10 +384,12 @@ def test_independent_installed_streamed_tool_restart(legacy_root):
                     (root / "config").mkdir(exist_ok=True)
                     with (root / "config/native_tool_providers.json").open("x") as file:
                         json.dump({"modules": ["pal.plugins_builtin.proactive.native_tools"]}, file)
-                first = run_host(args, env, root, ["ORACLE_INVENTORY"], native=native, tag="inventory")
+                first = run_host(args, env, root, ["ORACLE_INVENTORY", "/status"], native=native, tag="inventory")
+                assert_process_usage(first[1], native=native, successes=2)
                 assert "fixture reply 2" in first[0], first
                 assert len(fixture.requests) == 2
-                again = run_host(args, env, root, ["ORACLE_REPLAY"], native=native, tag="replay")
+                again = run_host(args, env, root, ["ORACLE_REPLAY", "/status"], native=native, tag="replay")
+                assert_process_usage(again[1], native=native, successes=1)
                 assert "fixture reply 3" in again[0], again
                 assert len(fixture.requests) == 3 and fixture.heartbeats > 0
                 observed = []
@@ -409,10 +437,11 @@ def test_independent_installed_provider_failure_recovery(legacy_root, fault):
             with tempfile.TemporaryDirectory(prefix="pal-fault-oracle-") as tmp:
                 root = Path(tmp) / "r"
                 args, env = prepare_checkout(legacy_root, cli if native else None, fixture, root)
-                before, failed, after = run_host(
-                    args, env, root, ["ORACLE_GOOD", "ORACLE_BAD", "ORACLE_RECOVER"],
+                before, failed, after, usage = run_host(
+                    args, env, root, ["ORACLE_GOOD", "ORACLE_BAD", "ORACLE_RECOVER", "/status"],
                     native=native, tag="failure", expected_failure="ORACLE_BAD",
                 )
+                assert_process_usage(usage, native=native, successes=2, failures=1)
                 stdout, stderr = failed
                 preview = "fixture reply 2" if fault == "disconnect" else ""
                 if native:
