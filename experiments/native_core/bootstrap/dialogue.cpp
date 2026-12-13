@@ -9,6 +9,7 @@
 #include "pal_native/model_host_port.hpp"
 #include <atomic>
 #include <chrono>
+#include <charconv>
 #include <ctime>
 #include <cstdio>
 #include <limits>
@@ -1811,7 +1812,7 @@ public:
         if(!range.outcome) return {};
         return range.total;
       });
-    return DialogueStatus{std::move(activity),
+    DialogueStatus result{std::move(activity),
                           (turn_ ? 1u : 0u) + (side_.busy() ? 1u : 0u),
                           settings_observed_ ? observed_active_ : std::nullopt,
                           settings_observed_ ? observed_effort_ : std::nullopt,
@@ -1821,6 +1822,24 @@ public:
                           journal_ ? std::optional{journal_->observation()} : std::nullopt,
                           {},
                           count};
+    // Only detached public catalogue facts. Never issue a model inspection or read the prompt here.
+    if(result.endpoint && public_generation_ && public_summaries_) {
+      for(auto const& summary : *public_summaries_) {
+        auto doc = ir::parse_json(summary);
+        auto* row = std::get_if<ir::Json>(&doc);
+        if(!row || !row->is_object() || (*row)["enabled"] != true || (*row)["endpoint_id"] != *result.endpoint) continue;
+        if((*row)["model_id"].is_string()) result.active_model = (*row)["model_id"].get<std::string>();
+        if((*row)["context_window"].is_string()) {
+          auto raw = (*row)["context_window"].get<std::string>();
+          std::uint64_t limit{};
+          auto end = raw.data() + raw.size();
+          auto parsed = std::from_chars(raw.data(), end, limit);
+          if(parsed.ec == std::errc{} && parsed.ptr == end && limit) result.context_window = limit;
+        }
+        break;
+      }
+    }
+    return result;
   }
   DialogueStep start() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);

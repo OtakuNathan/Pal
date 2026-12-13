@@ -168,6 +168,8 @@ struct DialogueStatus {
   std::optional<CheckpointObservation> history{};
   std::optional<std::string> history_timezone{};
   std::optional<std::size_t> l1_count{};
+  std::optional<std::string> active_model{};
+  std::optional<std::uint64_t> context_window{};
 };
 using ModelObservation = model::inspection::Observation;
 [[nodiscard]] std::optional<std::string> dialogue_timestamp();

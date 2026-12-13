@@ -221,7 +221,7 @@ class Provider(NativeEndpointAdapter):
                     emit(11, "/think")
                 elif request == "python-private-11":
                     select(12, menu_card, "high")
-                    select(13, menu_card, "low")
+                    select(13, menu_card, "[active] low")
                     emit(14, "ordinary after model menu choices")
                     emit(15, "/quit")
                 else:

@@ -2796,14 +2796,17 @@ or a callback. The panel and existing Model/Think menu share the
 one-use generated PendingControl lifetime but have distinct menu
 families and scope keys. Before dispatch, the owner checks the exact
 human scope, family, revision, choice, current catalogue generation,
-deadline and mounted route; successful selection retires the permit
+and mounted route. Successful selection retires the permit
 before using the same human control dispatcher as slash input. The
 Reset button opens the ordinary separately confirmed reset workflow.
 Wrong/stale selections do not consume the current permit. Channels
 without the negotiated panel capability retain the existing text help.
-The Native panel, like the existing model menu, is a transient
-single-use card with a bounded 60-second lifetime, not a restored
-legacy persistent interaction. No model-facing route is introduced.
+Browsing /control, /model and /think has no reading deadline. These
+single-use cards still expire on replacement or session teardown. The
+owner checks the five-minute model-switch deadline when the human
+confirms, before starting any handoff work. An expired choice is
+retired on use. Execution has no human waiting timer. Reset keeps
+its separate 60-second domain permit. These routes are human-only.
 
 
 The resident publishes a detached `ControlText` frame for the model
@@ -2819,7 +2822,10 @@ switch advice offers `/confirm` only for an admitted pending selection,
 and distinguishes direct from compact-and-switch confirmation. The
 physical provider never reparses the diagnostic or resolves control
 commands. The usage projection distinguishes reported token totals from
-unavailable usage. The changed frame layout requires physical language
+unavailable usage. Status uses detached public model and context window
+facts when available. It shows context occupancy only for a single
+reported response. The usage ledger does not record per-request cache
+decisions or breakpoints. The changed frame layout requires physical language
 image ABI 16; the Python physical frame tuple contract is unchanged.
 
 The installed declaration authority is now an explicit owning

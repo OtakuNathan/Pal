@@ -1,6 +1,8 @@
 #include "dialogue_presentation.hpp"
 #include "memory_inspection_presentation.hpp"
 #include "../identity/snapshot_json.hpp"
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <sqlite3.h>
 
@@ -160,6 +162,8 @@ Json status_json(DialogueStatus value) {
              {"queue_scope", value.queued_messages ? "buffered_local_messages" : "unobserved"},
              {"usage", usage_json(std::move(value.usage))},
              {"usage_status", available ? "joined_human_model_submissions" : "unavailable"}};
+  if(value.active_model) event["active_model"] = std::move(*value.active_model);
+  if(value.context_window) event["context_window"] = *value.context_window;
   if(value.pending_snapshot_retirements) event["pending_snapshot_retirements"] = value.pending_snapshot_retirements;
   return event;
 }
@@ -179,20 +183,169 @@ std::string display_field(Json const& source, char const* name) {
   auto found = source.find(name);
   return found == source.end() ? "unavailable" : display_scalar(*found);
 }
+std::string status_count(std::uint64_t count) {
+  auto value = std::to_string(count);
+  for(auto i = value.size(); i > 3; i -= 3) value.insert(i - 3, ",");
+  return value;
+}
+std::string status_decimal(double number, int digits) {
+  std::array<char, 336> text{};
+  auto result = std::to_chars(text.data(), text.data() + text.size(), number, std::chars_format::fixed, digits);
+  if(result.ec != std::errc{}) return "unavailable";
+  return {text.data(), result.ptr};
+}
+std::string status_percent(double value) { return status_decimal(value * 100, 1) + "%"; }
+std::string status_literal(std::string_view input) {
+  std::string result;
+  for(unsigned char ch : input) {
+    if(std::string_view("\\[]<>&$").find(ch) != std::string_view::npos) result += "&#" + std::to_string(ch) + ";";
+    else {
+      if(std::string_view("`*_~#+-.!|=").find(ch) != std::string_view::npos) result += '\\';
+      result += static_cast<char>(ch);
+    }
+  }
+  return result;
+}
+struct StatusCard {
+  std::string text;
+  void title(std::string_view label) {
+    if(!text.empty()) text += "\n\n";
+    text += "**" + std::string(label) + "**\n";
+  }
+  void row(std::string_view name, std::string value) { text += "\n> **" + status_literal(name) + "**: " + status_literal(value); }
+};
+// Consume only the existing owner snapshot. Status must also work during
+// a model operation and must never start another catalogue request.
+std::string status_card(Json event) {
+  StatusCard card;
+  card.title("🤖 Pal status");
+  card.row("State", display_field(event, "activity"));
+  card.row("Active turns", display_field(event, "active_turns"));
+  card.row("Queued messages", display_field(event, "queued_messages"));
+  if(event.contains("pending_snapshot_retirements")) card.row("Physical snapshot cleanup pending", display_field(event, "pending_snapshot_retirements"));
+  auto endpoint = display_field(event, "endpoint");
+  auto usage = std::move(event["usage"]);
+  card.title("🤖 LLM status");
+  auto effort = display_field(event, "effort");
+  if(event.contains("active_model")) endpoint += " (" + display_field(event, "active_model") + ")";
+  if(!usage.is_object()) {
+    card.row("Active", endpoint);
+    card.row("Thinking level", effort);
+    card.row("Usage", "unavailable");
+    return std::move(card.text);
+  }
+  auto total = std::move(usage["total"]);
+  auto rows = std::move(usage["by_endpoint"]);
+  auto active = std::find_if(rows.begin(), rows.end(), [id = display_field(event, "endpoint")](auto const& row) { return display_field(row, "endpoint_id") == id; });
+  if(!event.contains("active_model") && active != rows.end()) endpoint += " (" + display_field(*active, "model_id") + ")";
+  card.row("Active", endpoint);
+  card.row("Thinking level", effort);
+  card.row("Statistics scope", "joined human model submissions since " + display_field(usage, "started_at"));
+  card.title("🧠 Context");
+  auto window = event.value("context_window", 0ULL);
+  if(active != rows.end() && active->value("latest_usage_reported", false) && active->value("latest_provider_response_count", 0ULL) == 1) {
+    auto input = active->value("latest_input_tokens", 0ULL), output = active->value("latest_output_tokens", 0ULL);
+    auto count = input + output;
+    auto size = status_count(count);
+    if(window) size += " / " + status_count(window) + " tokens (" + status_percent(static_cast<double>(count) / window) + ")";
+    else size += " tokens";
+    card.row("Last request context", std::move(size));
+    card.text += "\n> **Input**: " + status_count(input) + " · **Output**: " + status_count(output);
+  } else if(active != rows.end() && active->value("latest_provider_response_count", 0ULL) > 1) {
+    card.row("Last request context", "unavailable (multiple provider responses combined)");
+  } else card.row("Last request context", "unavailable");
+  if(window && (active == rows.end() || !active->value("latest_usage_reported", false) || active->value("latest_provider_response_count", 0ULL) != 1))
+    card.row("Context window", status_count(window) + " tokens");
+  card.title("📡 Requests");
+  card.row("Logical requests", display_field(total, "successful_request_count") + " successful, " + display_field(total, "failed_request_count") + " failed");
+  card.row("Provider attempts", display_field(total, "provider_request_count") + " total, " + display_field(total, "provider_response_count") + " completed, " +
+                                    display_field(total, "failed_attempt_count") + " failed");
+  auto reported = total.value("reported", false);
+  if(!reported) card.row("Token usage", "not reported");
+  card.title("💾 Prompt cache");
+  auto partition = total.value("cache_partition_reported", false);
+  auto reads_known = [](Json const& report) {
+    auto fields = report.find("reported_fields");
+    return report.value("cache_partition_reported", false) ||
+           (fields != report.end() && std::find(fields->begin(), fields->end(), "cached_input_tokens") != fields->end() &&
+            std::find(fields->begin(), fields->end(), "input_tokens") != fields->end());
+  };
+  if(reads_known(total)) {
+    card.row("Prompt cache token ratio", status_percent(total.value("token_cache_ratio", 0.)));
+    card.row("Prompt cache request hit rate", status_percent(total.value("request_cache_hit_rate", 0.)));
+    if(partition) card.row("Prompt cache write ratio", status_percent(total.value("cache_write_ratio", 0.)));
+  } else card.row("Cache breakdown", "unavailable");
+  if(reported) {
+    auto input = status_count(total.value("input_tokens", 0ULL)) + " total";
+    if(partition)
+      input += "; " + status_count(total.value("uncached_input_tokens", 0ULL)) + " uncached, " + status_count(total.value("cached_input_tokens", 0ULL)) +
+               " cache reads, " + status_count(total.value("cache_write_input_tokens", 0ULL)) + " cache writes";
+    else if(reads_known(total)) input += "; " + status_count(total.value("cached_input_tokens", 0ULL)) + " cache reads, writes unavailable";
+    card.row("Input tokens", std::move(input));
+  }
+  card.title("Cache policy");
+  card.row("Decision", "not recorded for the last request");
+  card.title("🗣️ Output");
+  auto output = reported ? status_count(total.value("output_tokens", 0ULL)) + " total" : "not reported";
+  auto coverage = total.value("reasoning_usage_reporting_rate", 0.);
+  if(coverage > 0) {
+    output += "; " + status_count(total.value("reasoning_tokens", 0ULL)) + " reasoning";
+    if(coverage < 1) output += " (" + status_percent(coverage) + " breakdown coverage)";
+  } else if(reported) output += "; reasoning unavailable";
+  card.row("Output tokens", std::move(output));
+  card.title("💰 Billing");
+  auto cost = "$" + status_decimal(total.value("cost", 0.), 6);
+  if(total.value("cost_complete", false)) card.row("Provider-reported cost", std::move(cost));
+  else card.row("Known cost subtotal", cost + "; " + display_field(total, "cost_unknown_attempt_count") + " attempts with unknown cost");
+  card.row("Cache partition unknown", display_field(total, "cache_partition_unknown_attempt_count") + " attempts");
+  card.row("Usage reporting coverage", status_percent(total.value("usage_reporting_rate", 0.)));
+  auto keep = std::move(usage["keepalive"]);
+  if(keep.value("provider_request_count", 0ULL)) {
+    card.title("Cache keep-alive (separate from normal cache ratio)");
+    card.row("Attempts", display_field(keep, "provider_request_count") + " attempts (" + display_field(keep, "successful_request_count") + " successful, " +
+                             display_field(keep, "failed_request_count") + " failed)");
+    card.row("Cache reads", status_count(keep.value("cached_input_tokens", 0ULL)));
+    card.row("Known cost", "$" + status_decimal(keep.value("cost", 0.), 6));
+    card.row("Estimated total", "$" + status_decimal(usage.value("estimated_keepalive_cost", 0.), 6));
+  }
+  if(!rows.empty()) card.title("🔌 By endpoint");
+  for(auto const& row : rows) {
+    auto details = display_field(row, "successful_request_count") + " successful, " + display_field(row, "failed_request_count") + " failed";
+    if(row.value("reported", false)) details += "; " + status_count(row.value("input_tokens", 0ULL)) + " input";
+    if(reads_known(row)) details += ", " + status_percent(row.value("cache_hit_rate", 0.)) + " cache hit";
+    card.row(display_field(row, "endpoint_id") + " (" + display_field(row, "model_id") + ")", std::move(details));
+  }
+  return std::move(card.text);
+}
 }
 channel::HumanFrame control_text(Json event) {
   std::string human;
   auto name = event.value("event", std::string{});
   auto diagnostic = event.dump();
   if(name == "models") {
-    human = "Available models:";
-    for(auto const& entry : event["entries"]) {
-      auto endpoint = display_field(entry, "endpoint");
-      human += "\n- " + endpoint + " — " + display_field(entry, "model") + " (" + display_field(entry, "shape") + ")";
-      if(entry["endpoint"] == event["selected"]) human += " [active]";
+    human = "# Model\nActive: **" + status_literal(display_field(event, "selected")) + "**";
+    if(event["entries"].empty()) human += "\nNo enabled LLM model endpoints are available.";
+    else {
+      human += "\n\nSelect an endpoint for new turns. Switching requires an idle conversation. Incompatible history requires confirmed Compact first.";
+      std::vector<std::string> providers;
+      for(auto const& entry : event["entries"]) {
+        auto provider = entry.value("provider", std::string{"Other"});
+        if(std::ranges::find(providers, provider) == providers.end()) providers.push_back(std::move(provider));
+      }
+      for(auto const& provider : providers) {
+        human += "\n\n**" + status_literal(provider) + "**";
+        for(auto const& entry : event["entries"]) {
+          if(entry.value("provider", std::string{"Other"}) != provider) continue;
+          auto label = status_literal(display_field(entry, "endpoint"));
+          auto details = display_field(entry, "model") + ", " + display_field(entry, "shape");
+          if(entry.contains("context_window")) details += ", context " + display_field(entry, "context_window");
+          if(entry.contains("max_output_tokens")) details += ", max output " + display_field(entry, "max_output_tokens");
+          if(entry["endpoint"] == event["selected"]) label = "**" + label + " (active)**";
+          human += "\n- " + label + " — " + status_literal(details);
+        }
+      }
+      human += "\n\nUse `/model <endpoint>` to inspect a model or `/model <endpoint> <effort>` to assess switching.";
     }
-    if(event["entries"].empty()) human += "\nNo model is available.";
-    else human += "\nUse `/model <endpoint>` to inspect a target model, or `/model <endpoint> <effort>` to assess switching.";
   } else if(name == "compacted") {
     human = "Context compacted.";
   } else if(name == "reset") {
@@ -203,14 +356,14 @@ channel::HumanFrame control_text(Json event) {
   } else if(name == "reset_cancelled") {
     human = "Reset cancelled.";
   } else if(name == "effort_view") {
-    human = "Thinking levels:";
+    human = "# Thinking level";
     for(auto const& entry : event["entries"]) {
-      human += "\n- " + display_field(entry, "endpoint") + ": current " + display_field(entry, "level");
-      human += "\n  Available: ";
+      human += "\nModel: **" + status_literal(display_field(entry, "endpoint")) + "**\nCurrent: **" + status_literal(display_field(entry, "level")) + "**";
+      human += "\n\nAvailable: ";
       bool first = true;
       for(auto const& level : entry["levels"]) {
         if(!first) human += ", ";
-        human += display_scalar(level);
+        human += status_literal(display_scalar(level));
         first = false;
       }
       if(first) human += "none";
@@ -219,45 +372,43 @@ channel::HumanFrame control_text(Json event) {
     if(event["entries"].empty()) human += "\nNo thinking levels are available.";
     else human += "\nUse `/think <level>` for the active model, or `/model <endpoint> <effort>` to assess switching to another.";
   } else if(name == "advice") {
-    if(event.value("confirmable", false)) human = "Model switch is ready for confirmation. Send /confirm to switch.";
-    else if(event.value("compact_confirmable", false)) human = "Model switch requires conversation compaction. Send /confirm to compact and switch.";
+    if(event.value("confirmable", false)) human = "Switch to this model for new turns?";
+    else if(event.value("compact_confirmable", false)) human = "Compact is required before switching. A summary will replace the active history and may omit details.";
     else if(!event.value("fixed_fits", false)) human = "Model switch unavailable: the fixed prompt does not fit the target model.";
     else if(event.value("compact_required", false)) human = "Model switch requires compaction, but cannot be confirmed for this target.";
     else human = "Model switch is not available for confirmation.";
-    human += "\nTarget model: " + display_field(event, "target_endpoint") + "\nTarget thinking level: " + display_field(event, "target_effort");
+    human = "# Model switch\n\n" + human + "\n\nTarget model: " + status_literal(display_field(event, "target_endpoint")) +
+            "\nTarget thinking level: " + status_literal(display_field(event, "target_effort"));
+    if(event.value("confirmable", false) || event.value("compact_confirmable", false))
+      human += event.value("compact_confirmable", false) ? "\n\nSend /confirm within 5 minutes to compact and switch." : "\n\nSend /confirm within 5 minutes to switch.";
     if(event.value("confirmable", false) || event.value("compact_confirmable", false)) diagnostic += "\nConfirm with /confirm.";
   } else if(name == "selected") {
-    human = "Active model: " + display_field(event, "endpoint") + "\nThinking level: " + display_field(event, "effort");
+    human = "**Model switched**\n\nActive model: " + status_literal(display_field(event, "endpoint")) + "\nThinking level: " + status_literal(display_field(event, "effort"));
     if(event.contains("compact_checkpoint")) human += "\nConversation compacted before switching.";
   } else if(name == "effort") {
-    human = "Thinking level: " + display_field(event, "level");
+    human = "**Thinking level updated**\n\nThinking level: " + status_literal(display_field(event, "level"));
   } else if(name == "control_panel") {
-    human = "Pal controls:";
-    for(auto const& entry : event["commands"]) human += "\n`" + display_field(entry, "usage") + "` — " + display_field(entry, "description");
+    human = "# Pal Control Panel\n\n**Commands**";
+    for(auto const& entry : event["commands"]) human += "\n- **" + status_literal(display_field(entry, "usage")) + "** — " + status_literal(display_field(entry, "description"));
+  } else if(name == "cache_policy") {
+    auto state = std::move(event["state"]);
+    StatusCard policy;
+    policy.title("Cache policy");
+    policy.row("Mode", display_field(state, "mode"));
+    policy.row("Enabled", display_field(state, "enabled"));
+    policy.row("Lead time", display_field(state, "lead_seconds") + " seconds");
+    policy.row("Minimum prefix", display_field(state, "min_prefix_tokens") + " tokens");
+    if(state.contains("cache_observation_code")) policy.row("Cache observation", "unavailable");
+    if(state["cache"].is_object()) {
+      policy.row("Cache eligibility", display_field(state["cache"], "reason"));
+      if(state["cache"].contains("anchor_remaining_ttl_seconds"))
+        policy.row("Estimated time remaining", display_field(state["cache"], "anchor_remaining_ttl_seconds") + " seconds");
+    }
+    human = std::move(policy.text);
   } else if(name == "log_state") {
     human = event.value("enabled", false) ? "Prompt debug logging is enabled." : "Prompt debug logging is disabled.";
   } else if(name == "status") {
-    human = "Pal status\nActivity: " + display_field(event, "activity") + "\nActive turns: " + display_field(event, "active_turns") +
-            "\nQueued messages: " + display_field(event, "queued_messages") + "\nActive model: " + display_field(event, "endpoint") +
-            "\nThinking level: " + display_field(event, "effort");
-    if(event.contains("pending_snapshot_retirements")) human += "\nPhysical snapshot cleanup pending: " + display_field(event, "pending_snapshot_retirements");
-    if(!event["usage"].is_object()) human += "\nUsage: unavailable";
-    else {
-      auto const& total = event["usage"]["total"];
-      human += "\nUsage (joined human model submissions): " + display_field(total, "request_count") + " requests (" +
-               display_field(total, "successful_request_count") + " successful, " + display_field(total, "failed_request_count") + " failed).";
-      if(!total.value("reported", false)) human += "\nToken usage: not reported.";
-      else {
-        human += "\nReported tokens (" + display_field(total, "usage_reported_request_count") + " requests): " + display_field(total, "input_tokens") +
-                 " input, " + display_field(total, "output_tokens") + " output.";
-        if(total.value("cache_partition_reported", false)) human += "\nReported cached input: " + display_field(total, "cached_input_tokens") + " tokens.";
-        if(total.value("reasoning_tokens_reported", false)) human += "\nReported reasoning: " + display_field(total, "reasoning_tokens") + " tokens.";
-      }
-      auto const& keepalive = event["usage"]["keepalive"];
-      if(keepalive.value("provider_request_count", std::uint64_t{}) > 0)
-        human += "\nCache keepalive: " + display_field(keepalive, "provider_request_count") + " attempts (" +
-                 display_field(keepalive, "successful_request_count") + " successful, " + display_field(keepalive, "failed_request_count") + " failed).";
-    }
+    human = status_card(std::move(event));
   } else return channel::TextDelta{std::move(diagnostic)};
   return channel::ControlText{std::move(human), std::move(diagnostic)};
 }
@@ -972,7 +1123,17 @@ DisplayResult present(EventSink const& output, HumanReply value) {
           return rendered(output(DisplayKind::control, {{"event", "effort"}, {"level", item.setting.view->effort}}));
         } else if constexpr(std::is_same_v<T, m::HostCatalogueViewReceipt>) {
           Json entries = Json::array();
-          for(auto const& entry : item.entries) entries.push_back({{"endpoint", entry.endpoint}, {"model", entry.model}, {"shape", entry.shape}});
+          for(auto const& entry : item.entries) {
+            Json row{{"endpoint", entry.endpoint}, {"model", entry.model}, {"shape", entry.shape}};
+            if(entry.public_summary) {
+              auto parsed = ir::parse_json(*entry.public_summary);
+              auto* summary = std::get_if<ir::Json>(&parsed);
+              if(summary && summary->is_object() && (*summary)["endpoint_id"] == entry.endpoint)
+                for(auto key : {"provider", "context_window", "max_output_tokens"})
+                  if((*summary)[key].is_string() && (*summary)[key] != "") row[key] = (*summary)[key];
+            }
+            entries.push_back(std::move(row));
+          }
           return rendered(output(DisplayKind::control, {{"event", "models"}, {"entries", std::move(entries)}, {"selected", item.selected.value_or("")}}));
         } else if constexpr(std::is_same_v<T, m::HostSelectionReceipt>) {
           return rendered(output(DisplayKind::control,
@@ -990,6 +1151,17 @@ namespace {
 std::string model_error_display(Json const& events) {
   if(events.size() != 1) return {};
   auto const& event = events.front();
+  if(event.value("event", "") == "reset_refused" && event.contains("fault") && event["fault"].is_object() &&
+     event["fault"].value("code", -1) == static_cast<int>(DialogueCode::stale))
+    return "The reset confirmation expired or the conversation changed. Open /reset again to review the current conversation.";
+  if(event.value("event", "") == "refused") {
+    auto reason = event.value("reason", "");
+    if(reason == "no_confirmation") return "This choice is no longer available. Open the command again for a fresh selection.";
+    if(reason == "unknown_endpoint") return "Unknown model. Open /model to see available endpoints.";
+    if(reason == "effort") return "This thinking level is unavailable. Open /think to see available levels.";
+    if(reason == "unknown_command") return "Unknown command. Open /control to see available commands.";
+    if(event.contains("message")) return display_field(event, "message");
+  }
   if(!event.contains("event") || event.at("event") != "turn_failed" || !event.contains("failure") || !event.contains("checkpoint") ||
      event.at("checkpoint").is_null())
     return {};
@@ -1034,7 +1206,7 @@ channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResul
       }
       prefix.clear();
     } else if(kind == DisplayKind::reset_offer) {
-      frames.emplace_back(channel::TextDelta{event["message"].get<std::string>() + "\n" + event["confirm"].get<std::string>()});
+      frames.emplace_back(channel::TextDelta{"**" + event["message"].get<std::string>() + "**\n\nConfirm within " + display_field(event, "expires_in") + " seconds.\n" + event["confirm"].get<std::string>()});
     } else if(kind == DisplayKind::model_advice) {
       frames.emplace_back(control_text(std::move(event)));
     } else if(kind == DisplayKind::interrupted) {

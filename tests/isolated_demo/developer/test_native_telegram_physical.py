@@ -172,21 +172,27 @@ def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
     for row in menu:
         assert "/" + row["command"] in sends[0] and row["description"] in sends[0]
     assert not any(row["command"] in {"confirm", "quit", "cache_policy"} for row in menu)
-    assert "fixture-offline" in sends[1] and "mirror-offline" in sends[1] and "[active]" in sends[1]
+    assert "fixture-offline" in sends[1] and "mirror-offline" in sends[1] and "(active)" in sends[1]
     assert "/model <endpoint> <effort>" in sends[1]
-    assert "off, low, high" in sends[2]
+    assert "Active:" in sends[1] and "context " in sends[1] and "max output " in sends[1]
+    assert "Current:" in sends[2] and "off, low, high" in sends[2]
     assert "mirror-offline" in sends[3] and "off, low, high" in sends[3]
     assert "/confirm" in sends[4]
     assert "Target model: mirror-offline" in sends[4] and "Target thinking level: low" in sends[4]
     assert "mirror-offline" in sends[5] and "low" in sends[5]
     assert "high" in sends[6]
     assert "mirror-offline" in sends[7] and "high" in sends[7] and "Usage" in sends[7]
-    assert "Token usage: not reported" in sends[7] or "Usage: unavailable" in sends[7]
-    assert "1 requests" in sends[9] and "20 input" in sends[9]
+    assert "Token usage" in sends[7] and "not reported" in sends[7]
+    assert "1 successful, 0 failed" in sends[9] and "20 input" in sends[9]
+    for heading in ("🤖 Pal status", "🤖 LLM status", "🧠 Context", "📡 Requests", "💾 Prompt cache", "Cache policy",
+                    "🗣️ Output", "💰 Billing", "🔌 By endpoint"):
+        assert heading in sends[9]
+    assert "Usage reporting coverage" in sends[9] and "Last request context" in sends[9]
+    assert "Context window" in sends[7] and " tokens (" in sends[9]
     assert len(seen) == 1
     wire = json.dumps(seen[0])
     assert "ordinary after changing settings" in wire
-    assert "Model switch is ready" not in wire and "Pal controls:" not in wire
+    assert "within 5 minutes to switch" not in wire and "Pal Control Panel" not in wire
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
@@ -212,7 +218,7 @@ def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, prov
     assert callbacks[5] == "Switch requested. Wait for the result."
     assert "Telegram switch callback acknowledgement failed: TimeoutError" in result.stderr
     sends = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
-    assert any("no_confirmation" in item for item in sends), sends
+    assert any("This choice is no longer available" in item for item in sends), sends
     assert sum("Active model: mirror-offline" in item for item in sends) == 1
     assert any("Target thinking level: high" in item["text"] for item in records if item["event"] == "telegram_keyboard")
     keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
@@ -250,13 +256,13 @@ def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
     edits = [e for e in records if e["event"] == "telegram_edit"]
     assert len(edits) == 5 and edits[-2]["widths"] == [3, 1]
     assert [e["message_id"] for e in records if e["event"] == "telegram_switch_receipt"] == [keyboards[5]["message_id"]]
-    assert "Available models:" in keyboards[0]["text"]
+    assert "Select an endpoint for new turns" in keyboards[0]["text"]
     assert keyboards[0]["labels"][0] == "> fixture-offline"
     assert all("unavailable" in callbacks[i] for i in (1, 2, 4, 8, 11)), callbacks
     assert all(callbacks[i] == "Selection received." for i in (0, 3, 5, 6, 7, 10)), callbacks
     assert callbacks[9] == "Switch requested. Wait for the result."
     messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
-    assert any("no_confirmation" in item for item in messages)
+    assert any("This choice is no longer available" in item for item in messages)
     assert sum("Active model: mirror-offline" in item for item in messages) == 1
     assert sum("Thinking level: low" in item for item in messages) == 1
     assert len(seen) == 1 and seen[0]["reasoning_effort"] == "low"
@@ -303,7 +309,7 @@ def test_actual_installed_telegram_native_reset_confirmation_card(tmp_path, prov
     assert all(callbacks[i] == "Selection received." for i in (4, 6, 7)), callbacks
     messages = [item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send"]
     assert sum("Reset cancelled." in item for item in messages) == 1
-    assert any("no_confirmation" in item for item in messages)
+    assert any("This choice is no longer available" in item for item in messages)
     keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
     assert len(keyboards) == 4 and all(item["labels"] == ["Confirm Reset", "Cancel"] for item in keyboards)
     assert any(item["event"] == "telegram_keyboard_revoked" and item["message_id"] == keyboards[0]["message_id"] for item in records)
@@ -560,7 +566,7 @@ def test_model_menu_projection_requires_opaque_single_choice_rows():
 def test_control_panel_projection_is_opaque_and_distinct_from_model_menu():
     module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
     value = {"interaction_id": "control_panel_fixture", "interaction_kind": "control_panel",
-             "text": "Pal controls:", "revision": "control_panel_fixture", "expires_at": None,
+             "text": "Pal Control Panel", "revision": "control_panel_fixture", "expires_at": None,
              "buttons": [[{"label": "Pal Status", "token": "opaque"}]], "items": [], "inputs": []}
     assert module.parse_projection("open", json.dumps(value)).kind == "control_panel"
     for invalid in ({**value, "interaction_kind": "model_menu"},
@@ -796,8 +802,9 @@ def test_actual_installed_paid_cache_deadline(tmp_path, provider, request):
         cards = [e["message_id"] for e in events if e["event"] == "telegram_keyboard"]
         assert len(cards) == 1 and cards == [e["message_id"] for e in events if e["event"] == "telegram_keyboard_revoked"]
     else:
-        expected = "Cache keepalive: 1 attempts (0 successful, 1 failed)" if cancelled else "Cache keepalive: 2 attempts (2 successful, 0 failed)"
-        assert any(e["event"] == "telegram_send" and expected in e["text"].replace("\\", "") for e in events)
+        expected = "1 attempts (0 successful, 1 failed)" if cancelled else "2 attempts (2 successful, 0 failed)"
+        assert any(e["event"] == "telegram_send" and "Cache keep-alive" in e["text"].replace("\\", "")
+                   and expected in e["text"].replace("\\", "") for e in events)
         assert not any(e["event"] == "telegram_keyboard" for e in events)
     assert not any(e["event"] == "telegram_send" and "PING" in e["text"] for e in events)
 

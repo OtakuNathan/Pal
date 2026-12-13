@@ -819,7 +819,7 @@ private:
       auto const& entry = view->entries.front();
       for(auto const& level : entry.levels) {
         if(command == HumanCatalogueCommand::target_effort) choices.emplace_back(level, MenuTargetEffort{entry.endpoint, level});
-        else choices.emplace_back(level, MenuCurrentEffort{entry.endpoint, level});
+        else choices.emplace_back((entry.effective == level ? "[active] " : "") + level, MenuCurrentEffort{entry.endpoint, level});
       }
       choices.emplace_back("Back to models", MenuBack{});
     }
@@ -862,8 +862,8 @@ private:
     if(choices.empty() || choices.size() > 128 || std::ranges::any_of(choices, [](auto const& row) { return row.first.empty() || row.first.size() > 256; }))
       return std::optional<HumanMenuCard>{};
     auto id = identifier();
-    auto now = menu_clock();
-    if(!id || !now || now > std::numeric_limits<std::uint64_t>::max() - 60000) return HumanFailed{HumanError::pending_control};
+    // Browsing is bounded by replacement, scope and generation, not reading speed.
+    if(!id) return HumanFailed{HumanError::pending_control};
     HumanMenuCard card{(kind == HumanMenuKind::model ? "model_menu_" : "control_panel_") + *id, {}, kind};
     MenuDraft pending{card.identity, 0, generation_, {}, kind};
     for(auto& [label, action] : choices) {
@@ -872,7 +872,7 @@ private:
       card.buttons.push_back({std::move(label), *token});
       pending.bindings.push_back({std::move(*token), std::move(action)});
     }
-    auto opened = pending_.publish({menu_key(scope_, kind), card.identity, now + 60000, true, control::PendingStage::waiting});
+    auto opened = pending_.publish({menu_key(scope_, kind), card.identity, std::numeric_limits<std::uint64_t>::max(), true, control::PendingStage::waiting});
     if(opened.code != control::PendingCode::ok) return pending_failure(opened.code);
     if(!opened.token || opened.retired || opened.stage != control::PendingStage::waiting) return pending_failure(control::PendingCode::invalid);
     pending.token = opened.token;
@@ -898,9 +898,16 @@ private:
   [[nodiscard]] control::PendingCode publish(DraftKind kind, std::string request, DialogueTicket ticket, control::PendingStage stage,
                                              std::string choice_token = {}) {
     if(draft_ || menu_) return control::PendingCode::busy;
-    // Domain tickets own real deadlines (notably the reset offer's 60 s).
-    // Here admission is scoped to a human exchange, not a second clock.
-    auto receipt = pending_.publish({key(scope_, kind), request, std::numeric_limits<std::uint64_t>::max(), true, stage});
+    // Reset keeps its own domain permit. Only a pending model confirmation
+    // needs a clock here. Never time out work after accepting the choice.
+    auto deadline = std::numeric_limits<std::uint64_t>::max();
+    if(kind == DraftKind::selection) {
+      constexpr std::uint64_t window_ms = 5 * 60 * 1000;
+      auto now = menu_clock();
+      if(!now || now > deadline - window_ms) return control::PendingCode::invalid;
+      deadline = now + window_ms;
+    }
+    auto receipt = pending_.publish({key(scope_, kind), request, deadline, true, stage});
     if(receipt.code != control::PendingCode::ok) return receipt.code;
     if(!receipt.token || receipt.retired || receipt.stage != stage) return control::PendingCode::invalid;
     draft_ = Draft{kind, std::move(request), ticket, receipt.token, std::move(choice_token)};
@@ -911,6 +918,18 @@ private:
     if(receipt.code != control::PendingCode::ok) return draft_ && draft_->kind == kind ? control::PendingReceipt{control::PendingCode::invalid} : receipt;
     if(!draft_ || draft_->kind != kind || receipt.token != draft_->token) return {control::PendingCode::invalid};
     return receipt;
+  }
+  [[nodiscard]] control::PendingReceipt accept_selection() {
+    auto facts = observe(DraftKind::selection);
+    if(facts.code != control::PendingCode::ok) return facts;
+    auto now = menu_clock();
+    if(!now) return {control::PendingCode::invalid};
+    auto retired = pending_.transition({key(scope_, DraftKind::selection), draft_->request, draft_->token, control::PendingEvent::expire, now});
+    if(retired.code == control::PendingCode::not_due) return facts;
+    if(retired.code != control::PendingCode::ok) return retired;
+    if(retired.retired != draft_->token || retired.stage != control::PendingStage::absent) return {control::PendingCode::invalid};
+    draft_.reset();
+    return {control::PendingCode::missing};
   }
   [[nodiscard]] control::PendingCode consume_draft(DraftKind kind) {
     auto facts = observe(kind);
@@ -1048,7 +1067,7 @@ private:
   }
 
   HumanReply confirm(DialogueOwner& owner, DialogueJoiner& joiner, std::string now) {
-    auto facts = observe(DraftKind::selection);
+    auto facts = accept_selection();
     if(facts.code == control::PendingCode::missing) return HumanRefused{HumanRefusal::no_confirmation};
     if(facts.code != control::PendingCode::ok) return pending_failure(facts.code);
     DialogueConfirmSelection confirmed{draft_->ticket, std::move(now)};
@@ -1548,7 +1567,7 @@ public:
     }
     if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     if(kind == Command::confirm && command.arguments.empty()) {
-      auto facts = observe(DraftKind::selection);
+      auto facts = accept_selection();
       if(facts.code == control::PendingCode::missing) return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
       if(facts.code != control::PendingCode::ok) return resident_finish(pending_failure(facts.code));
       DialogueConfirmSelection confirmed{draft_->ticket, std::move(*now)};

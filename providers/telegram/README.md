@@ -188,8 +188,9 @@ thinking-level choices with exact opaque tokens. Selection uses the same
 native model assessment, confirmation and effort-setting transactions as
 the existing text commands. The provider renders labels and returns only
 the selected token; it never constructs an endpoint request or slash
-command. Menus are scoped, one-use, generation-bound and expire after
-60 seconds. A stale, wrong-scope or replayed choice is refused. A provider
+command. Browsing menus are scoped, one-use and generation-bound.
+They remain available until replaced or invalidated. The resident checks
+a separate five-minute deadline on model switch confirmation. A stale, wrong-scope or replayed choice is refused. A provider
 without this capability retains the complete existing text view.
 
 
@@ -216,7 +217,7 @@ reconstructs executable command text or domain parameters. New panel
 and model/reset cards retire their related old physical keyboards;
 the Native owner independently refuses stale/foreign/repeated choices.
 The reset button opens the existing confirmation card, not a committed
-reset. A consumed or expired panel can be reopened with `/control`.
+reset. A consumed or replaced panel can be reopened with `/control`.
 
 ### Native task completion notices (0.3.15)
 
