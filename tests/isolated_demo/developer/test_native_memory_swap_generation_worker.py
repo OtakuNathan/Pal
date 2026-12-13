@@ -10,6 +10,7 @@ import subprocess
 
 import pytest
 
+from tests.native_dreaming_fixture import attempt_image, dreaming_image  # noqa: F401
 from pal.memory.storage import MemoryStorage
 from pal.memory.swap_state import SwapPhase
 from pal.memory.swap_store import SwapStore
@@ -344,7 +345,7 @@ def test_reviewed_generation_worker(reviewed_root, mode):
 
 
 @pytest.mark.parametrize("mode", ["merge", "unchanged", "late", "withdrawn"])
-def test_plugin_candidate_native_publication(reviewed_root, mode):
+def test_plugin_candidate_native_publication(reviewed_root, mode, attempt_image):
     import asyncio
     from dataclasses import asdict, fields
     from datetime import datetime, timedelta, timezone
@@ -378,7 +379,7 @@ def test_plugin_candidate_native_publication(reviewed_root, mode):
     model = PortableTextModel(DuringReview(merge=mode != "unchanged"))
     if mode in ("late", "withdrawn"):
         with pytest.raises(RuntimeError, match="changed before handoff"):
-            asyncio.run(prepare(root, run, model, "fixture", values))
+            asyncio.run(prepare(root, run, model, "fixture", values, image=attempt_image))
         failed = catalog.inspect("status", run)
         assert failed["status"] == "failed" and storage.current() == "initial"
         if mode == "late":
@@ -386,10 +387,10 @@ def test_plugin_candidate_native_publication(reviewed_root, mode):
         else:
             assert failed["report"]["reason"] == "automatic_schedule_disabled"
         return
-    candidate = asyncio.run(prepare(root, run, model, "fixture", values))
+    candidate = asyncio.run(prepare(root, run, model, "fixture", values, image=attempt_image))
     assert storage.current() == "initial" and not storage.is_frozen("initial")
     with pytest.raises(RuntimeError, match="no longer admitted"):
-        asyncio.run(prepare(root, run, model, "fixture", values))
+        asyncio.run(prepare(root, run, model, "fixture", values, image=attempt_image))
     if mode == "unchanged":
         assert candidate is None
         assert catalog.inspect("status", run)["status"] == "completed"

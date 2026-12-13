@@ -1,6 +1,5 @@
 """Dreaming human controls through the installed resident and private socket."""
 import json
-import os
 import shutil
 
 import pytest
@@ -14,6 +13,7 @@ from tests.isolated_demo.developer.test_native_active_tools import _send_socket_
 from tests.isolated_demo.developer.test_native_bundle_deployment import _insert_endpoint
 from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
 from tests.native_service_fixture import installed_services
+from tests.native_dreaming_fixture import attempt_image, dreaming_image  # noqa: F401
 
 
 ORACLE = """
@@ -109,25 +109,6 @@ def test_dreaming_installed_controls():
     finally:
         server.shutdown()
         server.server_close()
-
-
-@pytest.fixture
-def dreaming_image(tmp_path, monkeypatch):
-    from pal import native_launch
-    from pal.plugins_builtin.dreaming import image
-    prefix = tmp_path / "prefix"
-    source = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
-    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
-    if not (source or build):
-        pytest.skip("requires the native Dreaming image")
-    bundle = Path(source) / "lib/pal-native" if source else Path(build)
-    target = prefix / "lib/pal-native"
-    target.mkdir(parents=True)
-    for name in ("dreaming.so", "_pal_dreaming.so", "vec0.so"):
-        shutil.copyfile(bundle / name, target / name)
-    monkeypatch.setattr(image, "installed_executable", lambda: prefix / "bin/pal-native")
-    monkeypatch.setattr(native_launch, "installed_executable", lambda: prefix / "bin/pal-native")
-    return image.DreamingImage, target
 
 
 def test_dreaming_generation_has_no_model_tools(tmp_path, dreaming_image):
@@ -226,13 +207,13 @@ def test_dreaming_coalesces_slots_atomically(tmp_path):
         catalog.configure({"enabled": True})
 
 
-def test_dreaming_failure_projection_keeps_durable_catalogue(tmp_path):
+def test_dreaming_failure_projection_keeps_durable_catalogue(tmp_path, attempt_image):
     from pal.memory.dreaming.catalog import DreamingCatalog
     from pal.memory.storage import MemoryStorage
 
     storage = MemoryStorage(tmp_path)
     storage.create_initial()
-    catalog = DreamingCatalog(tmp_path)
+    catalog = DreamingCatalog(tmp_path, attempts=attempt_image)
     with storage.connection(write=True) as db:
         db.execute("INSERT INTO dreaming_runs(run_id,status,created_at,updated_at) VALUES('../outside','sleeping','a','b')")
     catalog.recover_interrupted()
@@ -317,12 +298,12 @@ def test_installed_dreaming_preview():
         server.server_close()
 
 
-def test_dreaming_manual_reservation_and_resume(tmp_path):
+def test_dreaming_manual_reservation_and_resume(tmp_path, attempt_image):
     from pal.memory.dreaming.catalog import DreamingCatalog
     from pal.memory.storage import MemoryStorage
 
     MemoryStorage(tmp_path).create_initial()
-    catalog = DreamingCatalog(tmp_path)
+    catalog = DreamingCatalog(tmp_path, attempts=attempt_image)
     assert catalog.reserve_manual(resume=True, run_id="missing") == {"status": "not_found", "run_id": "missing"}
     reservation = catalog.reserve_manual()
     run = reservation["run_id"]
@@ -340,6 +321,11 @@ def test_dreaming_manual_reservation_and_resume(tmp_path):
     second = catalog.scheduled_input(run)
     assert first != second and json.loads(second.captured)["neighbors"] == 8
     catalog.preparation_failed(first, RuntimeError("stale failure"))
+    assert catalog.scheduled_input(run) == second
+    with pytest.raises(RuntimeError, match="changed before handoff"):
+        catalog.record_review(first, '{"outcome":"no_changes"}')
+    with pytest.raises(RuntimeError, match="changed before handoff"):
+        catalog.record_review(second, json.dumps({"outcome": "merged", "review_attempt": first.updated_at}))
     assert catalog.scheduled_input(run) == second
     catalog.record_review(second, '{"outcome":"no_changes"}')
     catalog.preparation_failed(first, RuntimeError("stale failure"))
@@ -408,12 +394,12 @@ def test_installed_dreaming_publication():
         server.server_close()
 
 
-def test_dreaming_handoff_failure_matches_exact_attempt(tmp_path):
+def test_dreaming_handoff_failure_matches_exact_attempt(tmp_path, attempt_image):
     from pal.memory.dreaming.catalog import DreamingCatalog
     from pal.memory.storage import MemoryStorage
 
     MemoryStorage(tmp_path).create_initial()
-    catalog = DreamingCatalog(tmp_path)
+    catalog = DreamingCatalog(tmp_path, attempts=attempt_image)
     run = catalog.reserve_manual()["run_id"]
     first = catalog.scheduled_input(run)
     catalog.handoff_failed(run, first.source, first.updated_at, "admission refused")

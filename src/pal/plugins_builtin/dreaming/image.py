@@ -1,9 +1,12 @@
 """The service generation owns one independently releasable Dreaming image."""
+from dataclasses import asdict
+from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 
 from pal.foundation import utc_now
 from pal.memory.contracts import L3CommitRequest
+from pal.memory.dreaming.catalog import ReviewAttempt
 from pal.memory.dreaming.clustering import Cluster, semantic_document
 from pal.memory.dreaming.contracts import ClusterResult
 from pal.native_launch import installed_executable
@@ -122,3 +125,21 @@ class DreamingImage:
                    "scope": scope, "limit": config.max_group_members, "neighbors": config.neighbors, "rows": rows}
         response = self._invoke(9, json.dumps(request, ensure_ascii=False, allow_nan=False))
         return documents, self._groups(documents, response)
+
+    def scheduled(self, path: Path, run_id: str) -> ReviewAttempt:
+        args = {"path": str(path), "attempt": {"run_id": run_id}}
+        return ReviewAttempt(*json.loads(self._invoke(10, json.dumps(args))))
+
+    def record(self, path: Path, target: ReviewAttempt, raw: str) -> None:
+        args = {"path": str(path), "attempt": asdict(target), "report": raw, "time": utc_now()}
+        if self._invoke(11, json.dumps(args)) not in ("completed", "publishing"):
+            raise RuntimeError("Unknown Dreaming handoff receipt")
+
+    def reject(self, path: Path, target: ReviewAttempt | None, error: str, publication: bool) -> tuple[str, str] | None:
+        args = {"path": str(path), "attempt": asdict(target) if target else None,
+                "error": error, "publication": publication, "time": utc_now()}
+        receipt = self._invoke(12, json.dumps(args))
+        if not receipt:
+            return None
+        run_id, raw = json.loads(receipt)
+        return run_id, raw

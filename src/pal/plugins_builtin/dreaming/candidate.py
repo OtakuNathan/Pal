@@ -32,7 +32,7 @@ class ReviewedGeneration:
 async def prepare(root: Path, run_id: str, model: IsolatedTextModel, session: str,
                   embedding: EmbeddingValues, *, image: DreamingImage, expected: tuple[str, str] | None = None) -> ReviewedGeneration | None:
     """The caller holds exclusive maintenance admission until the resident settles."""
-    catalog = DreamingCatalog(root)
+    catalog = DreamingCatalog(root, attempts=image)
     attempt = catalog.scheduled_input(run_id)
     if expected is not None and (attempt.source, attempt.updated_at) != expected:
         raise RuntimeError("Dreaming reservation changed")

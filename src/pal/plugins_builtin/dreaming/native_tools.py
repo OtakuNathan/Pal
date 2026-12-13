@@ -31,7 +31,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
 
     from pal.plugins_builtin.dreaming.image import DreamingImage
     image = DreamingImage()
-    catalog = DreamingCatalog(root)
+    catalog = DreamingCatalog(root, attempts=image)
     # Bootstrap has recovered the Memory fence. A reload retires the prior
     # generation before opening this service, so no live run belongs to it.
     catalog.recover_interrupted()

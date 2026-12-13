@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from pal.foundation.diagnostics import exception_report
@@ -35,8 +35,15 @@ class ReviewAttempt:
     updated_at: str
 
 
+class AttemptPort(Protocol):
+    def scheduled(self, path: Path, run_id: str) -> ReviewAttempt: ...
+    def record(self, path: Path, target: ReviewAttempt, raw: str) -> None: ...
+    def reject(self, path: Path, target: ReviewAttempt | None, error: str, publication: bool) -> tuple[str, str] | None: ...
+
+
 class DreamingCatalog:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, attempts: AttemptPort | None = None):
+        self._attempts = attempts
         self._path = root / "memory/archive.sqlite3"
         with self.connection(write=True) as db:
             if self._setting(db, "dreaming_config") is None:
@@ -214,25 +221,16 @@ class DreamingCatalog:
                            "VALUES(?,'scheduled',?,?,?,?)", (run_id, source, captured, now, now))
             return {"status": "reserved", "run_id": run_id}
 
+    def _owner(self) -> AttemptPort:
+        if self._attempts is None:
+            raise RuntimeError("Dreaming attempt owner is unavailable")
+        return self._attempts
+
     def scheduled_input(self, run_id: str) -> ReviewAttempt:
-        with self.connection() as db:
-            row = db.execute("SELECT source_generation,config_json,updated_at FROM dreaming_runs "
-                             "WHERE run_id=? AND status='scheduled'", (run_id,)).fetchone()
-            if row is None or row[0] != self._head(db):
-                raise RuntimeError("Dreaming run no longer admitted")
-            return ReviewAttempt(run_id, *row)
+        return self._owner().scheduled(self._path, run_id)
 
     def record_review(self, attempt: ReviewAttempt, raw: str) -> None:
-        outcome = json.loads(raw)["outcome"]
-        status = {"merged": "publishing", "no_changes": "completed"}[outcome]
-        with self.connection(write=True) as db:
-            if self._head(db) != attempt.source or db.execute(
-                "UPDATE dreaming_runs SET status=?,report_json=?,updated_at=? WHERE run_id=? "
-                "AND source_generation=? AND config_json=? AND updated_at=? AND status='scheduled'",
-                (status, raw, datetime.now(timezone.utc).isoformat(), attempt.run_id, attempt.source,
-                 attempt.captured, attempt.updated_at),
-            ).rowcount != 1:
-                raise RuntimeError("Dreaming run changed before handoff")
+        self._owner().record(self._path, attempt, raw)
 
     def recover_interrupted(self) -> None:
         """Retire abandoned work after native recovery without publishing memory."""
@@ -245,30 +243,11 @@ class DreamingCatalog:
         self._failure(ReviewAttempt(run_id, source, "", stamp), diagnostic, publication=True)
 
     def _failure(self, target: ReviewAttempt | None, error: str, *, publication: bool = False) -> None:
-        with self.connection(write=True) as db:
-            if target is None:
-                row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE status NOT IN ('completed','failed')").fetchone()
-            elif publication:
-                row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE run_id=? AND source_generation=? "
-                                 "AND ((status='scheduled' AND updated_at=?) OR "
-                                 "(status='publishing' AND json_extract(report_json,'$.review_attempt')=?))",
-                                 (target.run_id, target.source, target.updated_at, target.updated_at)).fetchone()
-            else:
-                row = db.execute("SELECT run_id,report_json FROM dreaming_runs WHERE run_id=? AND status='scheduled' "
-                                 "AND updated_at=?", (target.run_id, target.updated_at)).fetchone()
-            if row is None:
-                return
-            run_id = row["run_id"]
-            report = json.loads(row["report_json"])
-            now = datetime.now(timezone.utc).isoformat()
-            # A crash before the separate JSON projection still leaves a
-            # usable diagnostic reference and a pending reminder.
-            report.update(outcome="failed", error=error,
-                          failed_at=now, failure_log=str(self._path), failure_reminder={"scheduled": False})
-            durable = json.dumps(report)
-            db.execute("UPDATE dreaming_runs SET status='failed', report_json=?, updated_at=? WHERE run_id=?",
-                       (durable, now, run_id))
-
+        receipt = self._owner().reject(self._path, target, error, publication)
+        if receipt is None:
+            return
+        run_id, durable = receipt
+        report = json.loads(durable)
         directory = self._path.parent / "runs"
         path = directory / run_id / "failure.json"
         try:

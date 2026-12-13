@@ -1,6 +1,7 @@
 #pragma once
 #include "l3_provider_id.hpp"
 #include "memory_swap_policy.hpp"
+#include "dreaming_attempt.hpp"
 #include "catalogue_metadata.hpp"
 #include "generation_import.hpp"
 #include <nlohmann/json.hpp>
@@ -620,15 +621,17 @@ inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::strin
   auto cursor = source_cursor(std::move(root), job.source);
   if(auto* error = std::get_if<int>(&cursor)) return *error;
   if(std::get<std::uint64_t>(cursor) != job.cursor) return SQLITE_CONSTRAINT;
+  auto published = attempt::advance(attempt::State::Publishing, attempt::Event::Published);
   if(!reviewed_report.empty()) {
-    code = execute(
-        db, "UPDATE dreaming_runs SET status='completed',updated_at=?1 WHERE run_id=?2 AND status='publishing' AND source_generation=?3 AND report_json=?4",
-        {stamp, job.dreaming, job.source, reviewed_report});
+    if(!published) return SQLITE_CONSTRAINT;
+    code = execute(db, "UPDATE dreaming_runs SET status=?5,updated_at=?1 WHERE run_id=?2 AND status='publishing' AND source_generation=?3 AND report_json=?4",
+                   {stamp, job.dreaming, job.source, reviewed_report, *published});
     if(code != SQLITE_OK) return code;
   } else if(!job.dreaming.empty()) {
+    if(!published) return SQLITE_CONSTRAINT;
     auto report = job.value["report"].dump();
-    if((code = execute(db, "UPDATE dreaming_runs SET status='completed',report_json=?1,updated_at=?2 WHERE run_id=?3 AND status='publishing'",
-                       {report, stamp, job.dreaming})) != SQLITE_OK)
+    if((code = execute(db, "UPDATE dreaming_runs SET status=?4,report_json=?1,updated_at=?2 WHERE run_id=?3 AND status='publishing'",
+                       {report, stamp, job.dreaming, *published})) != SQLITE_OK)
       return code;
   }
   if((code = archive(db, std::move(rows), stamp)) != SQLITE_OK) return code;
