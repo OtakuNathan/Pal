@@ -25281,3 +25281,28 @@ directory include request lengths, executable and image digests and the
 individual turn measurements. The installed entry used 170678 KiB median
 warm RSS compared with 38184 KiB for the common-bundle no-Python case.
 Their plugin surfaces and prompts differ.
+
+### Stage 6 — executable provenance and unsuppressed installed plugin checks
+
+The Linux public run test now verifies the actual executable and mapped
+model host, IR, assembly, shape, common strategy and language image after
+a tool callback. The synthetic Portal provider records forbidden imports
+at registration, outcome, ACK and close, including stop during a callback.
+The inspected snapshots contained no legacy resident, Core, turn, Memory,
+Execution or LLM runtime module. This is scoped observation, not a trace
+of all imports for every plugin. The normal focused run passed 42 cases
+and nine image, callback and evidence cases passed with the shared verifier.
+
+PAL_NATIVE_FAILURE_MEMCHECK_DIR now enables repeatable installed checks
+without a subprocess monkeypatch. Both iso361 failure-window cases reached
+the closed event and failed strict Memcheck after completing the workload.
+Each report showed three definite 80-byte losses, no indirect or possible
+loss and no suppressions. Each standalone no-Pal probe matched all three
+records with the same extension SHA-256
+50e8249638442ec59805a212dd71ac00f6d3b6dea9548c586723917aa50cf451.
+See build/cutover-ci-a85286c2/installed-vg-final/{partial,full}/evidence.json.
+The comparison does not clear the process gate.
+
+On the clean a85286c2 tree, repository inventory passed and the pinned
+Jacquard package job, switch and removal checks verified six safe models
+and 22 expected counterexamples. No production topology changed.

@@ -17,7 +17,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None,
-                       passive_plugins=(), ready_event=None, closed_event=None):
+                       passive_plugins=(), ready_event=None, closed_event=None, memcheck_dir=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -72,20 +72,48 @@ def installed_services(root, url, *plugins, restart=False, management=False,
         cmd = [prefix / "bin/pal", "run", "--runtime-root", root]
     if package_fixture:
         cmd[-1:] = [package_site, "--installed-language-path", site]
+    if memcheck_dir is not None:
+        from experiments.native_core.live.benchmark_runtime import (
+            compare_pydantic, mapped_images, memcheck_command, memcheck_summary, verify_images,
+        )
+        assert not public_cli and not package_fixture
+        memcheck_dir.mkdir(mode=0o700)
+        report = memcheck_dir / "resident.log"
+        cmd = [*memcheck_command(report), "--track-fds=yes", *cmd]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
     started = False
     try:
-        event = _read_ready_event(proc)
+        event = _read_ready_event(proc, timeout=90 if memcheck_dir is not None else 20)
         started = True
         if ready_event is not None:
             ready_event.update(event)
         yield proc
+        if memcheck_dir is not None:
+            images = mapped_images(proc.pid)
+            verify_images(images, prefix / "bin/pal-native", tools=True)
     finally:
         # A startup error is emitted before rollback completes and can
         # precede installation of the host's signal handlers.
         if started and proc.poll() is None:
             proc.send_signal(signal.SIGINT)
-        out, err = proc.communicate(timeout=25)
+        try:
+            out, err = proc.communicate(timeout=90 if memcheck_dir is not None else 25)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise
+    if memcheck_dir is not None:
+        closed = [json.loads(line) for line in out.splitlines() if line.strip()]
+        assert sum(event.get("event") == "closed" for event in closed) == 1
+        raw = report.read_text()
+        totals = memcheck_summary(raw)
+        evidence = {"returncode": proc.returncode, "summary": totals, "images": images}
+        if any(Path(image).name.startswith("_pydantic_core.") for image in images):
+            evidence["baseline"] = compare_pydantic(memcheck_dir, images, raw)
+        (memcheck_dir / "evidence.json").write_text(json.dumps(evidence, indent=2))
+        assert proc.returncode == 0 and not any(
+            value for key, value in totals.items() if key != "still reachable"
+        ), (memcheck_dir, totals)
     assert proc.returncode == 0, (out, err)
     if closed_event is not None:
         events = [json.loads(line) for line in out.splitlines() if line.strip()]

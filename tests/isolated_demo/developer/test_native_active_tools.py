@@ -114,14 +114,17 @@ def _send_socket_turn(sock_path: Path, text: str, request_id: str = "req-1") -> 
     return frames
 
 
-def _read_ready_event(proc: subprocess.Popen[str]) -> dict:
+def _read_ready_event(proc: subprocess.Popen[str], *, timeout: float = 20.0) -> dict:
     assert proc.stdout is not None
-    deadline = 20.0
+    deadline = time.monotonic() + timeout
     while True:
-        ready, _, _ = select.select([proc.stdout], [], [], deadline)
-        assert ready, f"pal-native did not emit ready event; stderr={proc.stderr.read() if proc.stderr else ''}"
+        ready, _, _ = select.select([proc.stdout], [], [], max(0.0, deadline - time.monotonic()))
+        assert ready, f"pal-native did not emit ready event within {timeout}s"
         line = proc.stdout.readline()
-        assert line, f"pal-native exited early (rc={proc.poll()}); stderr={proc.stderr.read() if proc.stderr else ''}"
+        if not line:
+            status = proc.poll()
+            errors = proc.stderr.read() if status is not None and proc.stderr else ""
+            raise AssertionError(f"pal-native closed stdout before ready (rc={status}): {errors}")
         event = json.loads(line)
         if event.get("event") == "ready":
             return event

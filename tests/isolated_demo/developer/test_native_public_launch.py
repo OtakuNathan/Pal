@@ -98,17 +98,10 @@ def test_release_prefix_runs_installed_cli_with_native_tools(tmp_path):
 def _assert_resident_images(pid, binary):
     if not sys.platform.startswith("linux"):
         return
-    process = Path("/proc") / str(pid)
-    assert (process / "exe").samefile(binary)
-    images = binary.parent.parent / "lib/pal-native"
-    paths = {Path(fields[5]) for line in (process / "maps").read_text().splitlines()
-             if len(fields := line.split(maxsplit=5)) == 6 and fields[5].startswith("/")}
-    assert not any(path.name.startswith("_pal_native_resident.") for path in paths)
-    for name in ("libpal_native_ir", "libpal_native_model_host", "pal_model_openai_completion",
-                 "pal_model_default_assembly", "pal_model_common_strategies",
-                 "libpal_native_python_channel_image"):
-        expected = (images / f"{name}.so").resolve(strict=True)
-        assert {p for p in paths if p.name.split(".")[0] == name} == {expected}, name
+    from experiments.native_core.live.benchmark_runtime import mapped_images, verify_images
+
+    assert (Path("/proc") / str(pid) / "exe").samefile(binary)
+    verify_images(mapped_images(pid), binary, tools=True)
 
 
 def _exercise_installed_tools(tmp_path, binary, source):

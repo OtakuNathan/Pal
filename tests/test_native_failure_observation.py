@@ -1,6 +1,7 @@
 """Failure tracking through the installed CLI, a private socket and a local model."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -43,7 +44,9 @@ def test_installed_failure_window_and_snapshot_delivery(tmp_path, unavailable):
 
     server, url = _start_model_server(respond)
     try:
-        with installed_services(root, url, "checklist"):
+        target = os.environ.get("PAL_NATIVE_FAILURE_MEMCHECK_DIR")
+        evidence = Path(target) / ("partial" if unavailable else "full") if target else None
+        with installed_services(root, url, "checklist", memcheck_dir=evidence):
             empty = json.loads(inspect())
             assert empty["reports_file"] == {"status": "not_needed", "reason": "no_recent_reports"}
             assert empty["latest_report_id"] is None and not empty["recent_diagnostics"]

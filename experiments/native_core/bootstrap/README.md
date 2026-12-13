@@ -4101,3 +4101,27 @@ after FF admits the action. The service retains the binding until both
 the action and text watcher join. The terminal event records success
 or failure. Human previews still await the full report. A start receipt
 alone never certifies successful publication.
+
+### Installed plugin failure and shutdown under Memcheck
+
+On Linux, use a private installed release prefix with test dependencies.
+Run from the checkout with that prefix's interpreter. Use a fresh private
+report directory for each invocation. The test creates separate temporary
+runtime roots and a loopback provider.
+
+```sh
+export PAL_NATIVE_RELEASE_TEST_PREFIX="$prefix"
+export PAL_NATIVE_FAILURE_MEMCHECK_DIR="$(mktemp -d)"
+"$prefix/bin/python" -m pytest -q \
+  tests/test_native_failure_observation.py::test_installed_failure_window_and_snapshot_delivery
+```
+
+Both cases exercise a mounted checklist plugin, model failures, subsequent
+inspection and graceful shutdown. The full case fills the failure window.
+The partial case makes snapshot storage unavailable and then restores it.
+The setting affects only this pair of tests. Each directory contains the
+resident log and a JSON report with actual mapped image hashes. If Pydantic
+Core was mapped, the same interpreter runs an independent import and schema
+probe, with a second log. The comparison reuses the stack matching rules
+in the [benchmark guide](../live/README.md). Matching third-party losses
+remain failures. No process is started against an existing Pal runtime.
