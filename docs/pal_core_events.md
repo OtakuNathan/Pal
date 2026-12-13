@@ -10,6 +10,8 @@ tool arguments, output, credentials and raw error bodies. Routing fields are
 private to local observers and must never be forwarded to the model.
 
 The physical language image forwards frames via Portal `post_core_observation`.
+The resident binds this bridge for active providers, review or a mounted tool
+facet. Disabled providers alone leave the socket-only host free of Python.
 Each endpoint using `NativeEndpointAdapter` already receives state changes and
 events on its owning loop. The channel subscriber tracks typing by turn ID and
 retains the start route for teardown. A provider implements `on_runtime_state`,

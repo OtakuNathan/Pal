@@ -1782,6 +1782,10 @@ public:
     }
     attached_ = true;
     if(!effects_.bind_auto_profile([this](AutoProfileInput input) { return host_->text_auto_profile(*ticket_, std::move(input)); })) return false;
+    // A registry can contain only disabled providers. Obtaining an
+    // observation port initializes the language image, so only bind one
+    // for an admitted consumer. A tool facet may attach channels later.
+    bool observe_language = active_provider != declarations.external.end() || review_bound();
     if(enable_tools_) {
       NativeToolHostOptions tool_options;
       std::error_code tool_ec;
@@ -1913,6 +1917,7 @@ public:
           report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
           return false;
         }
+        observe_language = true;
         events = std::move(scope.events);
         tool_options.facet = std::move(scope.facet);
         if(installed) {
@@ -2038,8 +2043,9 @@ public:
         return false;
       }
     }
-    if(auto* ports = (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get()) {
-      observation_id_ = effects_.subscribe_core_events(ports->observation_port(root_));
+    if(observe_language) {
+      auto* ports = (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get();
+      if(ports) observation_id_ = effects_.subscribe_core_events(ports->observation_port(root_));
       if(!observation_id_) {
         report({{"event", "error"}, {"stage", "observation_binding"}});
         return false;
