@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from importlib.util import find_spec
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -9,12 +11,17 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tests.test_native_live_bridge import native_module  # noqa: F401
-
 
 @pytest.fixture
-def calendar_driver(native_module):
-    executable = Path(native_module.__file__).parent / "native_archive_calendar_driver"
+def calendar_driver():
+    # The standalone C++ driver needs no mixed-host extension.
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD") or os.environ.get("PAL_NATIVE_LIVE_DIR")
+    if not build:
+        extension = find_spec("_pal_native_resident")
+        if not extension or not extension.origin:
+            pytest.skip("native build directory not supplied")
+        build = str(Path(extension.origin).parent)
+    executable = Path(build) / "native_archive_calendar_driver"
     if not executable.is_file():
         pytest.skip("opt-in native archive calendar driver not built")
     return executable
