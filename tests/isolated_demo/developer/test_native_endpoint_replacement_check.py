@@ -16,10 +16,13 @@ from tests.isolated_demo.developer.test_native_endpoint_mutation import diagnost
 from tests.isolated_demo.developer.test_native_dialogue import create_identity_profile
 
 
-def check(root, value, *, operation="check-replacement"):
+def check(root, value, *, operation="check-replacement", first_binding=False):
+    if first_binding:
+        value = {"endpoint_id": value["endpoint_id"], "wire_shape": value["wire_shape"],
+                 "native_model": value["capabilities_blob"]["native_model"]}
     path = root / "replacement.json"
     path.write_text(json.dumps(value, ensure_ascii=False))
-    command = [str(app()), "llm", operation, "--declaration", str(path), "--runtime-root", str(root)]
+    command = [str(app()), "llm", operation, "--first-binding" if first_binding else "--declaration", str(path), "--runtime-root", str(root)]
     if os.environ.get("PAL_NATIVE_ENDPOINT_REPLACEMENT_MEMCHECK") == "1":
         command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
                    "--errors-for-leak-kinds=definite,indirect,possible", *command]
@@ -246,10 +249,11 @@ def test_first_binding_checks_primary_and_alias_against_authenticated_history(tm
         journal.close()
         retained = open_resident_journal(root, read_only=True).read()
         for op in ("check-replacement", "replace"):
-            result = check(root, target, operation=op)
-            assert result.returncode == 2, result
-            report = json.loads(result.stdout)
-            assert report["conflicts"] == [endpoint] and report["extent"] == 0
-            assert database.read_bytes() == before
-            assert open_resident_journal(root, read_only=True).read() == retained
+            for narrow in (False, True):
+                result = check(root, target, operation=op, first_binding=narrow)
+                assert result.returncode == 2, result
+                report = json.loads(result.stdout)
+                assert report["conflicts"] == [endpoint] and report["extent"] == 0
+                assert database.read_bytes() == before
+                assert open_resident_journal(root, read_only=True).read() == retained
     assert len(requests) == 1

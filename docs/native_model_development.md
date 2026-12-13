@@ -226,6 +226,22 @@ python experiments/native_core/spec/check_model_registry.py \
 
 ## 7. 如何添加功能 / model / shape
 
+### 为旧端点首次绑定原生模型
+
+先在隔离环境运行以下检查。审计脚本只读源配置，用合成凭据引用在临时库里演练，不复制线上历史。
+即使演练成功，源库缺少绑定时脚本仍返回失败。
+
+```bash
+python scripts/check_native_catalogue.py --runtime-root "$root" --native-binary "$binary" --preview-wizard --rehearse-first-binding
+```
+
+对已停机的目标，逐个核对绑定文件。文件只含 `endpoint_id`、当前 `wire_shape` 和审核过的
+`native_model` 对象。下方示例的 `native_model` 展示了字段结构。先运行
+`pal llm check-replacement --first-binding binding.json --runtime-root "$offline_root"`。
+若现有历史或别名冲突，保留原绑定和历史，先处理冲突。确认可用后再以相同参数运行
+`pal llm replace --first-binding binding.json --runtime-root "$offline_root"`。
+写入时会重新检查镜像、离线锁和历史。已存在的绑定（包括显式 null）不能用这个入口覆盖。
+
 ### A. 现有 shape 新模型或新 provider
 
 优先重用现有 shape + common strategy + 默认 assembly。可信 endpoint metadata 举例如下（只示意绑定结构，不是一个已经安装的模型）：

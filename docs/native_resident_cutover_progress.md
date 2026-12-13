@@ -25168,3 +25168,26 @@ imported no Pal. It reproduced all three pydantic_core allocation traces
 (7, 8 and 10 frames, address delta 119877632 for every frame), plus
 additional baseline diagnostics. No new suppressions. Full plugin process
 leak acceptance is still outstanding.
+
+### Stage 6 — first native binding without exporting full declarations
+
+The offline check-replacement and replace commands now accept a three-field
+first binding file. Both read the original under the native lease and use
+the existing model policy, authenticated history checks and guarded write.
+The rehearsal constructs sanitized predecessors only in disposable storage.
+It checks the read-only receipt and all endpoint rows after each replacement.
+
+The private iso361 Release installation matched the executable build ID
+ef357462265740e32fdcae8334c3385854ec10ce and passed pip check. The public
+launch, replacement, role history and catalogue audit suites passed 56 cases.
+The role checkpoint case passed again with narrow binding checks for both
+the primary and replay alias. No new machine topology. The installed CLI
+rehearsed 22/22 missing bindings without retained history. The read-only
+source audit still exited 1 with 0/22 declared. Rehearsal cannot authorize
+writing to a live catalogue or prove that retained history is compatible.
+
+In a separate test isolation fix (330d5147), forcing checklist reload
+between collection and execution reproduced four registration rollback
+failures. Resolving the current provider at exercise time passed all 29
+provider tests both normally and after the forced reload. This evidence
+is separate from the earlier four batches running against 0b4e94ce.

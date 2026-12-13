@@ -222,6 +222,10 @@ Exposes:
   `pal llm replace --declaration <row.json>` repeats the check and commits
   one exact existing declaration under the offline Native owner. The
   mutation preserves active/effort settings and credential material.
+  For an unbound row, both commands also accept `--first-binding <file>`
+  instead of a complete declaration. The file contains only `endpoint_id`,
+  `wire_shape` and `native_model`. The native owner reads the other fields
+  under the offline lease and applies the same history checks.
   A changed wire route with an unverified role runtime is refused; a
   compatible, stopped role store (or proven absence) must be protected
   by the existing lifecycle exclusion until the commit settles.

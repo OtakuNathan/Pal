@@ -31,8 +31,8 @@ int inspect_endpoints(std::string root, bool all, bool json);
 int erase_endpoint(std::string root, std::string endpoint);
 #ifdef PAL_NATIVE_DIALOGUE
 int add_endpoint(std::string root, std::string declaration, bool initial_selection);
-int check_endpoint_replacement(std::string root, std::string declaration);
-int replace_endpoint(std::string root, std::string declaration);
+int check_endpoint_replacement(std::string root, std::string declaration, bool first_binding);
+int replace_endpoint(std::string root, std::string declaration, bool first_binding);
 #endif
 }
 #endif
@@ -136,8 +136,8 @@ constexpr char usage[] =
     "       pal-native llm list --runtime-root <directory> [--all] [--json]\n"
 #ifdef PAL_NATIVE_DIALOGUE
     "       pal-native llm add --declaration <row.json> --runtime-root <offline-directory> [--set-active]\n"
-    "       pal-native llm check-replacement --declaration <row.json> --runtime-root <offline-directory>\n"
-    "       pal-native llm replace --declaration <row.json> --runtime-root <offline-directory>\n"
+    "       pal-native llm check-replacement (--declaration <row.json> | --first-binding <binding.json>) --runtime-root <offline-directory>\n"
+    "       pal-native llm replace (--declaration <row.json> | --first-binding <binding.json>) --runtime-root <offline-directory>\n"
     "       pal-native llm update <endpoint-id> --runtime-root <offline-directory> [--display-name <text>|--clear-display-name] [--notes <text>|--clear-notes] [--priority <integer>]\n"
 #endif
     "       pal-native llm delete <endpoint-id> --runtime-root <offline-directory>\n"
@@ -523,18 +523,21 @@ int main(int argc, char** argv) {
     auto op = std::string_view(argv[2]);
     if(op == "add" || op == "check-replacement" || op == "replace") {
       std::string root, declaration;
-      bool valid = true, initial_selection = false;
+      bool valid = true, initial_selection = false, first_binding = false;
       for(int i = 3; i < argc && valid; ++i) {
         auto flag = std::string_view(argv[i]);
         if(flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0]) root = argv[++i];
         else if(flag == "--declaration" && declaration.empty() && i + 1 < argc && argv[i + 1][0]) declaration = argv[++i];
-        else if(flag == "--set-active" && op == "add" && !initial_selection) initial_selection = true;
+        else if(flag == "--first-binding" && op != "add" && declaration.empty() && i + 1 < argc && argv[i + 1][0]) {
+          declaration = argv[++i];
+          first_binding = true;
+        } else if(flag == "--set-active" && op == "add" && !initial_selection) initial_selection = true;
         else valid = false;
       }
       if(valid && !root.empty() && !declaration.empty()) {
         if(op == "add") return pal::native_v1::bootstrap::add_endpoint(std::move(root), std::move(declaration), initial_selection);
-        if(op == "replace") return pal::native_v1::bootstrap::replace_endpoint(std::move(root), std::move(declaration));
-        return pal::native_v1::bootstrap::check_endpoint_replacement(std::move(root), std::move(declaration));
+        if(op == "replace") return pal::native_v1::bootstrap::replace_endpoint(std::move(root), std::move(declaration), first_binding);
+        return pal::native_v1::bootstrap::check_endpoint_replacement(std::move(root), std::move(declaration), first_binding);
       }
     }
   }

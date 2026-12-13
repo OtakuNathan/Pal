@@ -55,7 +55,11 @@ def configure_native_configuration_arguments(parser: argparse.ArgumentParser, ro
         # adapter can reject them instead of silently taking the last value.
         parser.add_argument("--runtime-root", type=Path, action="append", help=RUNTIME_ROOT_HELP)
         if route in {("llm", "add"), ("llm", "check-replacement"), ("llm", "replace")}:
-            parser.add_argument("--declaration", type=Path, action="append", required=True)
+            inputs = parser.add_mutually_exclusive_group(required=True)
+            inputs.add_argument("--declaration", type=Path, action="append")
+            if route != ("llm", "add"):
+                inputs.add_argument("--first-binding", type=Path, action="append",
+                                    help="Bind an unbound endpoint using only endpoint_id, wire_shape and native_model")
             if route == ("llm", "add"):
                 parser.add_argument("--set-active", action="count", default=0, help="Set the initial active model for a new, empty runtime")
         else:

@@ -139,6 +139,21 @@ def test_role_history_uses_authenticated_checkpoint_and_typed_artifact(tmp_path)
     assert refusal.returncode == 2 and set(json.loads(refusal.stdout)["role_conflicts"]) == {"fixture-new", "fixture-alias"}
     assert path.read_bytes() == role_bytes and dump_state(tmp_path) == before
 
+    # Restoring an unbound predecessor must not bypass retained role checks.
+    legacy = dict(source["capabilities_blob"])
+    del legacy["native_model"]
+    with closing(sqlite3.connect(tmp_path / "pal.sqlite3")) as db, db:
+        db.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                   (json.dumps(legacy), source["endpoint_id"]))
+    before = dump_state(tmp_path)
+    for operation in ("check-replacement", "replace"):
+        result = check(tmp_path, source, operation=operation, first_binding=True)
+        assert result.returncode == 2, result
+        report = json.loads(result.stdout)
+        assert set(report["role_conflicts"]) == {"fixture-new", "fixture-alias"}
+        assert report["extent"] == 0 and dump_state(tmp_path) == before
+        assert path.read_bytes() == role_bytes and key.read_bytes() == key_bytes
+
 
 def test_empty_role_store_does_not_provision_crypto_key(tmp_path):
     source, role, path = seed(tmp_path)

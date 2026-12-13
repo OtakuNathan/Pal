@@ -106,9 +106,12 @@ def launch_configuration(argv: list[str]) -> int | None:
     command.extend(["--runtime-root", str(root)])
     if route in {("llm", "add"), ("llm", "check-replacement"), ("llm", "replace")}:
         declaration = unique("--declaration", args.declaration)
-        if declaration is None:
+        if declaration is not None:
+            command.extend(["--declaration", str(declaration.expanduser())])
+        elif route != ("llm", "add") and (binding := unique("--first-binding", args.first_binding)) is not None:
+            command.extend(["--first-binding", str(binding.expanduser())])
+        else:
             parser.error("--declaration is required")
-        command.extend(["--declaration", str(declaration.expanduser())])
         if route == ("llm", "add"):
             if args.set_active > 1:
                 parser.error("duplicate option: --set-active")

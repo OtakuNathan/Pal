@@ -138,7 +138,43 @@ int update_endpoint_presentation(std::string root, std::string endpoint, e::Pres
     return error("output", 1, errno, receipt.storage.extent);
   return 0;
 }
-enum class EndpointDeclarationOp { insert, inspect_replacement, replace };
+enum class EndpointDeclarationOp { insert, inspect_replacement, replace, inspect_binding, bind };
+// The only material supplied for a first binding is the identity, the
+// expected shape and the explicit image contract. The offline owner
+// supplies the complete source row under the same lease as replacement.
+struct FirstBinding {
+  std::string endpoint, shape, image;
+};
+static std::optional<FirstBinding> parse_binding(std::string data) {
+  auto split = ir::split_json_object_strict(data);
+  auto* members = std::get_if<ir::JsonObjectMembers>(&split);
+  if(!members || members->size() != 3) return {};
+  FirstBinding binding;
+  for(auto& item : *members) {
+    if(item.key == "endpoint_id") {
+      if(!e::insert_detail::scalar(item.value, binding.endpoint)) return {};
+    } else if(item.key == "wire_shape") {
+      if(!e::insert_detail::scalar(item.value, binding.shape)) return {};
+    } else if(item.key == "native_model") {
+      auto image = ir::split_json_object_strict(item.value);
+      if(!std::holds_alternative<ir::JsonObjectMembers>(image)) return {};
+      binding.image = std::move(item.value);
+    } else return {};
+  }
+  if(binding.endpoint.empty() || binding.shape.empty() || binding.image.empty()) return {};
+  return binding;
+}
+static std::optional<e::Row> bind_existing(e::Row row, FirstBinding binding) {
+  if(row.endpoint_id != binding.endpoint || row.wire_shape != binding.shape) return {};
+  auto split = ir::split_json_object_strict(row.capabilities_blob);
+  auto* members = std::get_if<ir::JsonObjectMembers>(&split);
+  if(!members || std::ranges::any_of(*members, [](auto const& item) { return item.key == "native_model"; })) return {};
+  // Keep every predecessor token, including unbounded integer lexemes.
+  auto end = row.capabilities_blob.rfind('}');
+  if(end == std::string::npos) return {};
+  row.capabilities_blob.insert(end, (members->empty() ? std::string{} : std::string(",")) + "\"native_model\":" + binding.image);
+  return row;
+}
 struct EndpointReplacementOwner {
   static int finish(std::filesystem::path directory, std::filesystem::path database, RuntimeRootLease lease, model::ColdEndpointTransition plan, bool mutate) {
     std::vector<std::string> conflicts;
@@ -334,8 +370,12 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
   auto lease = std::get<RuntimeRootLease>(std::move(acquired));
   if(auto marker = lease.endpoint_migration_fence())
     return error("endpoint_migration", static_cast<int>(marker->code), marker->system, s::Extent::not_applied, lease.close());
-  auto row = e::parse_insert_declaration(std::move(data));
-  if(!row) return error("input", 1, 0, s::Extent::not_applied, lease.close());
+  const bool narrow = operation == EndpointDeclarationOp::inspect_binding || operation == EndpointDeclarationOp::bind;
+  std::optional<FirstBinding> binding;
+  std::optional<e::Row> row;
+  if(narrow) binding = parse_binding(std::move(data));
+  else row = e::parse_insert_declaration(std::move(data));
+  if(!binding && !row) return error("input", 1, 0, s::Extent::not_applied, lease.close());
   config::Owner config_owner((directory / "config.toml").string());
   auto configuration = config_owner.dialogue();
   auto* cfg = std::get_if<config::DialogueConfig>(&configuration);
@@ -381,8 +421,12 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
     if(auto* fault = std::get_if<e::InventoryFault>(&catalogue))
       return error("catalogue", static_cast<int>(fault->code), fault->sqlite_code, s::Extent::not_applied, lease.close());
     auto& rows = std::get<e::PersistedInventory>(catalogue).rows;
-    auto found = std::ranges::find_if(rows, [&](auto const& existing) { return existing.endpoint_id == row->endpoint_id; });
+    auto found = std::ranges::find_if(rows, [&](auto const& existing) { return existing.endpoint_id == (binding ? binding->endpoint : row->endpoint_id); });
     if(found == rows.end()) return error("missing", 1, 0, s::Extent::not_applied, lease.close());
+    if(binding) {
+      row = bind_existing(*found, std::move(*binding));
+      if(!row) return error("first_binding", 1, 0, s::Extent::not_applied, lease.close());
+    }
     auto transition = model::inspect_cold_endpoint_transition(std::move(*found), std::move(*row), deployment);
     if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&transition)) return policy_error(std::move(*fault));
     auto plan = std::get<model::ColdEndpointTransition>(std::move(transition));
@@ -392,7 +436,7 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
       return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
 
     return EndpointReplacementOwner::finish(std::move(directory), std::move(database), std::move(lease), std::move(plan),
-                                            operation == EndpointDeclarationOp::replace);
+                                            operation == EndpointDeclarationOp::replace || operation == EndpointDeclarationOp::bind);
   }
   auto selection_id = row->endpoint_id;
   auto selection_enabled = row->enabled;
@@ -477,11 +521,12 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
 int add_endpoint(std::string root, std::string declaration, bool initial_selection) {
   return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::insert, initial_selection);
 }
-int check_endpoint_replacement(std::string root, std::string declaration) {
-  return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::inspect_replacement);
+int check_endpoint_replacement(std::string root, std::string declaration, bool first_binding) {
+  return endpoint_declaration(std::move(root), std::move(declaration),
+                              first_binding ? EndpointDeclarationOp::inspect_binding : EndpointDeclarationOp::inspect_replacement);
 }
-int replace_endpoint(std::string root, std::string declaration) {
-  return endpoint_declaration(std::move(root), std::move(declaration), EndpointDeclarationOp::replace);
+int replace_endpoint(std::string root, std::string declaration, bool first_binding) {
+  return endpoint_declaration(std::move(root), std::move(declaration), first_binding ? EndpointDeclarationOp::bind : EndpointDeclarationOp::replace);
 }
 
 #endif

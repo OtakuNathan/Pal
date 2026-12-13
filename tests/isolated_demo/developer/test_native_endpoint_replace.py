@@ -222,3 +222,50 @@ def test_malformed_or_unknown_binding_is_never_treated_as_absent(tmp_path, exist
         assert refused.returncode == 2
         assert diagnostic(refused)["extent"] == 0
         assert dump_state(tmp_path) == before
+
+
+def test_first_binding_changes_only_the_missing_contract(tmp_path):
+    source = seeded(tmp_path)
+    binding = {"endpoint_id": source["endpoint_id"], "wire_shape": source["wire_shape"],
+               "native_model": source["capabilities_blob"]["native_model"]}
+    raw = '{"catalog_extension": {"wide": %d, "text": "},", "value": 1.250e+02} }' % (2**150 + 17)
+    with closing(sqlite3.connect(tmp_path / "pal.sqlite3")) as db, db:
+        db.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?", (raw, source["endpoint_id"]))
+    before = dump_state(tmp_path)
+    row = endpoint_rows(tmp_path)[source["endpoint_id"]]
+    path = tmp_path / "first.json"
+
+    def run(op, *extra):
+        return public_configuration(app(), "llm", op, "--first-binding", path, *extra, "--runtime-root", tmp_path)
+
+    valid = json.dumps(binding)
+    for invalid in (
+        json.dumps({**binding, "credential_ref": "wrong"}),
+        json.dumps({**binding, "wire_shape": "openai_response"}),
+        json.dumps({**binding, "native_model": {}}),
+        valid.replace("default_assembly", "unknown_assembly"),
+        '{"endpoint_id":"fixture-new",' + valid[1:],
+    ):
+        path.write_text(invalid)
+        for operation in ("check-replacement", "replace"):
+            assert run(operation).returncode != 0
+            assert dump_state(tmp_path) == before
+    path.write_text(valid)
+    assert run("add").returncode != 0
+    for flag in ("--first-binding", "--declaration"):
+        assert run("replace", flag, path).returncode != 0
+    observed = run("check-replacement")
+    assert observed.returncode == 0, observed
+    report = json.loads(observed.stdout)
+    assert report["route_changed"] and report["resident_history_checked"] and report["extent"] == 0
+    assert dump_state(tmp_path) == before
+    applied = run("replace")
+    assert applied.returncode == 0, applied
+    updated = endpoint_rows(tmp_path)[source["endpoint_id"]]
+    assert updated["capabilities_blob"].startswith(raw[:-1] + ",")
+    assert_exact_row(tmp_path, row, {**source, "capabilities_blob": {
+        **json.loads(raw), "native_model": binding["native_model"]}})
+    after = dump_state(tmp_path)
+    assert after[1:] == before[1:]
+    assert run("replace").returncode != 0
+    assert dump_state(tmp_path) == after

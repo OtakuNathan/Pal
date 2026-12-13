@@ -85,17 +85,78 @@ def audit(binary: Path, rows: list[dict], *, suggest: bool = False) -> bool:
     return bool(rows) and passed == len(rows)
 
 
+def rehearse_first_binding(binary: Path, rows: list[dict]) -> None:
+    """Exercise both offline operations on sanitized data, without live history."""
+    missing = [row for row in rows if "native_model" not in row["capabilities_blob"]]
+    if not missing:
+        print("FIRST BINDING not required")
+        return
+    with TemporaryDirectory(prefix="pal-binding-") as directory:
+        root = Path(directory)
+        candidate = root / "candidate.json"
+
+        def run(*args: str) -> str:
+            result = subprocess.run([binary, *args, "--runtime-root", root],
+                                    text=True, capture_output=True, timeout=30)
+            if result.returncode:
+                raise RuntimeError(f"First binding rehearsal failed at {args[1] if len(args) > 1 else args[0]}")
+            return result.stdout
+
+        run("init-storage")
+        targets = [preview(row) for row in missing]
+        for target in targets:
+            candidate.write_text(json.dumps(target, allow_nan=False))
+            run("llm", "add", "--declaration", str(candidate))
+        # Only the disposable database receives the unbound predecessor rows.
+        with closing(sqlite3.connect(root / "pal.sqlite3")) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                db.executemany("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                               [(json.dumps(row["capabilities_blob"], allow_nan=False), row["endpoint_id"])
+                                for row in missing])
+
+            def snapshot() -> dict:
+                return {row["endpoint_id"]: dict(row) for row in db.execute("SELECT * FROM llm_endpoints")}
+
+            expected = snapshot()
+            for index, target in enumerate(targets, 1):
+                key = target["endpoint_id"]
+                candidate.write_text(json.dumps({
+                    "endpoint_id": key, "wire_shape": target["wire_shape"],
+                    "native_model": target["capabilities_blob"]["native_model"],
+                }, allow_nan=False))
+                args = ("--first-binding", str(candidate))
+                report = json.loads(run("llm", "check-replacement", *args))
+                if (report["status"] != "observed" or not report["route_changed"]
+                        or not report["resident_history_checked"] or report["extent"] != 0
+                        or snapshot() != expected):
+                    raise RuntimeError(f"First binding preflight mismatch at row {index}")
+                run("llm", "replace", *args)
+                actual = snapshot()
+                stored = actual[key]["capabilities_blob"]
+                if json.loads(stored) != target["capabilities_blob"]:
+                    raise RuntimeError(f"First binding capability mismatch at row {index}")
+                expected[key].update(capabilities_blob=stored, updated_at=actual[key]["updated_at"])
+                if actual != expected:
+                    raise RuntimeError(f"First binding changed unrelated fields at row {index}")
+    print(f"FIRST BINDING {len(missing)}/{len(missing)} (disposable, no retained history)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-root", required=True, type=Path)
     parser.add_argument("--native-binary", required=True, type=Path)
     parser.add_argument("--preview-wizard", action="store_true")
+    parser.add_argument("--rehearse-first-binding", action="store_true",
+                        help="Run check and replace on unbound rows in a disposable database")
     args = parser.parse_args()
     rows = enabled_declarations(args.runtime_root)
     binary = args.native_binary.absolute()
     accepted = audit(binary, rows)
     if args.preview_wizard:
         audit(binary, rows, suggest=True)
+    if args.rehearse_first_binding:
+        rehearse_first_binding(binary, rows)
     return 0 if accepted else 1
 
 
