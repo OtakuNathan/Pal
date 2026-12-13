@@ -24,8 +24,8 @@ from pal.core.runtime_config import RuntimeConfig
 from pal.core.turns import (
     EffectResult,
     LLMPreflightEffect,
-    agent_turn_program,
 )
+from tests.legacy_host.turn_programs import agent_turn_program
 from pal.core.turn_events import TURN_END
 from pal.foundation import EventEnvelope
 from pal.execution.session_state import FileDeliveryManifest, FileDeliverySpan

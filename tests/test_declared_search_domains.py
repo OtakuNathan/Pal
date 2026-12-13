@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
 from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.core.prompt_fragment_registry import PromptFragmentRegistry
 from pal.execution.tool_facade import EmptyToolInput, EmptyToolOutput, ToolGuidance

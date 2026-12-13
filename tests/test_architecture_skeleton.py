@@ -497,6 +497,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
     def test_agent_turn_layers_use_shared_agent_io_not_concrete_channel_contracts(self) -> None:
         for relative_path in (
             "src/pal/core/turns.py",
+            "tests/legacy_host/turn_programs.py",
             "tests/legacy_host/turn_executor.py",
             "tests/legacy_host/turn_handler.py",
             "src/pal/control/routing.py",
@@ -526,7 +527,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_domain_interaction_specs_stay_out_of_core_and_control_sources(self) -> None:
         core_runtime = (ROOT / "tests/legacy_host/runtime.py").read_text(encoding="utf-8")
-        core_prompt = (ROOT / "src/pal/core/prompt.py").read_text(encoding="utf-8")
+        core_prompt = (ROOT / "tests/legacy_host/prompt.py").read_text(encoding="utf-8")
         llm_model_hooks = (ROOT / "src/pal/llm/model_hooks.py").read_text(encoding="utf-8")
         bunshin_source = (ROOT / "src/pal/bunshin/source.py").read_text(encoding="utf-8")
         control_interactions = (ROOT / "src/pal/control/interactions.py").read_text(encoding="utf-8")
@@ -4193,7 +4194,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertLess(len(str(result.llm_text)), 12_000)
 
     def test_minimal_operating_rules_prompt_omits_route_specific_tools(self) -> None:
-        from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+        from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
 
         fragments = MinimalOperatingRulesPromptFragmentProvider().build_prompt_fragments(PromptAssemblyContext())
         by_section = {fragment.section: fragment for fragment in fragments}

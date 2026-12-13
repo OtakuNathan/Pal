@@ -60,7 +60,8 @@ from tests.legacy_host.tool_stagnation import ToolStagnationGuardProcess
 from pal.core.tool_surface import ToolSurface
 from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turn_events import TURN_END, TURN_START
-from pal.core.turns import EffectRequest, EffectResult, TurnContinuation, TurnOutcome, L1CommitPayload, channel_turn_program
+from pal.core.turns import EffectRequest, EffectResult, TurnContinuation, TurnOutcome, L1CommitPayload
+from tests.legacy_host.turn_programs import channel_turn_program
 from pal.core.module_registry import ModuleHandle
 from pal.execution import CapabilityCall
 from pal.execution.contracts import CapabilityResult

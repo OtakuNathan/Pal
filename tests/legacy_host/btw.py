@@ -15,8 +15,9 @@ from pal.core.core_events import TURN_END, TURN_START
 from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turns import (
     EffectResult, LLMPreflightEffect, LLMRequestEffect, MemoryCompactEffect,
-    TurnContinuation, TurnOutcome, channel_turn_program,
+    TurnContinuation, TurnOutcome,
 )
+from tests.legacy_host.turn_programs import channel_turn_program
 from pal.foundation.diagnostics import exception_reason
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightRequest
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR

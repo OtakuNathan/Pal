@@ -58,7 +58,7 @@ def before_schema(root):
 
 
 def paired_prompts(root, directory_policy=None):
-    from pal.core import prompt as prompt_module
+    from tests.legacy_host import prompt as prompt_module
     names = ('TOOL_EXECUTION_SYSTEM_POLICY', 'TOOL_ROUTING_DEVELOPER_GUIDANCE', 'TOOL_EFFICIENCY_DEVELOPER_GUIDANCE')
     saved = {name: getattr(prompt_module, name) for name in names}
     try:

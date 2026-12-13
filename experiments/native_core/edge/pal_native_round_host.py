@@ -22,14 +22,15 @@ finally:
     sys.path.remove(_checkout)
 from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime, AgentTurnRuntimeState
 from pal.core.main_context import MainContext
-from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
 from pal.core.tool_surface import ToolSurface
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, ToolCallEffect
 from pal.execution.backend import build_execution_runtime
 from pal.foundation import EventEnvelope, PalV2Database
-from pal.llm import EndpointResolver, LLMRuntime, register_with_core as register_llm
+from pal.llm import EndpointResolver, LLMRuntime
+from tests.legacy_host.llm_registration import register_with_core as register_llm
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.repository import PalRuntimeSettingModel, RuntimeSettingRepository
 from pal.llm.shapes.base import _JSONFrame

@@ -62,7 +62,7 @@ def test_prompt_ablation_only_removes_new_conventions_and_domain_map():
 
 
 def test_saved_prompts_allow_replaying_an_experiment_without_changing_runtime_policy():
-    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
     from pal.shared import PromptAssemblyContext
     from pal.llm.serde import message_to_payload
     fragments = {f.section: f.content for f in

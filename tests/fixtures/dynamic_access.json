@@ -387,18 +387,6 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/core/turns.py:agent_turn_program:getattr(advice.payload, 'reserved_output_tokens', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/turns.py:agent_turn_program:getattr(advice.payload, 'status', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/turns.py:agent_turn_program:getattr(advice.payload, 'target_input_budget', 0)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/emotion/runtime.py:EmotionRegistry.broadcast:getattr(renderer.scope, 'handle', None)": {
     "count": 1,
     "reason": "Renderer contributions may be outside a plugin generation; inspect the optional owner handle only to skip withdrawn contributions."

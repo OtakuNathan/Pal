@@ -13,7 +13,7 @@ def register_native_with_core(core: NativeCoreHost) -> ModuleHandle:
     from tests.legacy_host.commands import command_specs, interaction_specs
     from pal.core.control_action_registry import ControlActionSpec
     from tests.legacy_host.control_handler import CoreControlActionHandler
-    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
     from pal.execution.tool_facade import LifecycleAccess
 
     supported = {"status", "log", "interrupt", "compact", "reset", "btw"}

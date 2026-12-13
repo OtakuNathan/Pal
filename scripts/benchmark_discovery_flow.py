@@ -60,7 +60,7 @@ def make_fixture(root):
 
 
 def prompt_messages(variant, task, prior_fragments=None, candidate_fragments=None):
-    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
     from pal.shared import PromptAssemblyContext
     from pal.llm.conversions import message_ir_from_dict
     fragments = MinimalOperatingRulesPromptFragmentProvider().build_prompt_fragments(PromptAssemblyContext())

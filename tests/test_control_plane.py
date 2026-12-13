@@ -51,7 +51,8 @@ from tests.legacy_host.runtime import PalCore
 from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.core.contracts import PendingControlRequest
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.turns import ToolObservation, channel_turn_program
+from pal.core.turns import ToolObservation
+from tests.legacy_host.turn_programs import channel_turn_program
 from pal.execution import CapabilityResult
 from pal.foundation import EventEnvelope
 from pal.llm.contracts import generation_result_from_values, request_ir_from_prompt

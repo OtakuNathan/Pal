@@ -93,7 +93,7 @@ def summarize(rows):
 
 
 async def main(args):
-    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
     from pal.shared import PromptAssemblyContext
     from pal.shared.json_values import thaw_json
     prior_fragments = json.loads((args.baseline/'prior-fragments.json').read_text())

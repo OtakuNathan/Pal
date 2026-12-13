@@ -358,3 +358,14 @@ automatically. The generated relation and bounded model are
 verified by `experiments/native_core/spec/check_module_lifecycle.py`.
 Capability mounting, underlying plugin implementation and
 authorization remain their existing contracts.
+
+### Historical programs and active contracts
+
+The installed resident owns the dialogue and background turn loops.
+The previous Python generators and prompt provider live in
+`tests/legacy_host/turn_programs.py` and `tests/legacy_host/prompt.py`.
+The independent reference child loads its own legacy registration.
+`pal.core.prompt` remains the maintenance skill's stable source for
+static policy text. `pal.core.turns` still defines effect values,
+continuation data and result helpers consumed by failure and control
+interfaces. It does not provide a runnable generation loop.

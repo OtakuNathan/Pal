@@ -26,7 +26,7 @@ from pal.core.scheduling import ResidentTurnKind
 from pal.execution.backend import build_execution_runtime
 from pal.failure import FailureRuntime, register_with_core as register_failure
 from pal.foundation import EventEnvelope, PalV2Database
-from pal.llm import EndpointResolver, LLMRuntime, register_with_core as register_llm
+from pal.llm import EndpointResolver, LLMRuntime
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.repository import PalRuntimeSettingModel, RuntimeSettingRepository
 from pal.memory import MemoryService, register_with_core as register_memory
@@ -42,6 +42,7 @@ LEGACY_REVISION = verified_legacy_revision()
 if LEGACY_REVISION is not None:
     # The child has already authenticated the legacy source. Never load
     # the current checkout's fixture to repair a missing pinned import.
+    from pal.llm import register_with_core as register_llm
     from pal.core.capabilities import register_with_core as register_core_capabilities
     from pal.core.runtime import PalCore
     from pal.core.scheduling import CoreTurnPhase, SchedulingEvent, TurnLease, reduce_scheduling
@@ -53,6 +54,7 @@ else:
         import tests.legacy_host
     finally:
         sys.path.remove(_checkout)
+    from tests.legacy_host.llm_registration import register_with_core as register_llm
     from tests.legacy_host.capabilities import register_with_core as register_core_capabilities
     from tests.legacy_host.runtime import PalCore
     from tests.legacy_host.scheduling import CoreTurnPhase, SchedulingEvent, TurnLease, reduce_scheduling

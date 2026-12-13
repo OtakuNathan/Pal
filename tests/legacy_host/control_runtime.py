@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
 from pal.control.runtime_contracts import (BackgroundObservation, BackgroundObservationOutcome,
     BackgroundObservationRun, ControlBusyError, ControlRuntimeSnapshot)
-from pal.core.turns import TurnContinuation, background_observation_program
+from pal.core.turns import TurnContinuation
+from tests.legacy_host.turn_programs import background_observation_program
 from pal.shared.timers import TimerScopePort
 from pal.shared.maintenance import MaintenanceToken
 from tests.legacy_host.compaction_coordinator import CompactionTicket

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from pal.bunshin.profiles import BunshinProfile, load_builtin_bunshin_profiles
 from pal.bunshin.prompt_adapter import BunshinPromptFragmentProvider
-from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
 from pal.shared.messages import BunshinInvocationPack
 from pal.shared.prompting import PromptAssemblyContext
 from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
@@ -75,3 +75,11 @@ print(json.dumps([{"section": part.section, "title": part.title, "content": part
     assert json.loads(result.stdout) == [
         {"section": policy.section, "title": policy.title, "content": policy.content,
          "priority": policy.priority, "target": "system"} for policy in CORE_SYSTEM_INSTRUCTIONS]
+
+
+def test_maintenance_reference_exposes_policy_without_a_python_prompt_owner():
+    from pal.core import prompt
+
+    assert prompt.CORE_SYSTEM_INSTRUCTIONS is CORE_SYSTEM_INSTRUCTIONS
+    assert prompt.REPOSITORY_WORK_GUIDANCE == REPOSITORY_WORK_GUIDANCE
+    assert not hasattr(prompt, "MinimalOperatingRulesPromptFragmentProvider")

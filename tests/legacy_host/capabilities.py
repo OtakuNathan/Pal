@@ -107,7 +107,7 @@ def register_with_core(core: PalCore) -> ModuleHandle:
     from tests.legacy_host.commands import action_handlers, command_specs, interaction_specs
     from pal.control.runtime_contracts import CORE_CONTROL
     from tests.legacy_host.control_handler import CoreControlActionHandler
-    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
     from tests.legacy_host.turn_handler import TurnEventHandler
 
     provider = CoreIntrospectionProvider(core=core)
