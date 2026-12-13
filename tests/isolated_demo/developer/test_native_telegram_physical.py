@@ -189,6 +189,8 @@ def test_actual_installed_telegram_native_model_controls(tmp_path, provider):
         assert heading in sends[9]
     assert "Usage reporting coverage" in sends[9] and "Last request context" in sends[9]
     assert "Context window" in sends[7] and " tokens (" in sends[9]
+    assert "not_planned" in sends[7] and "provider_automatic" in sends[9]
+    assert "Breakpoints" in sends[9] and "Decision" in sends[9]
     assert len(seen) == 1
     wire = json.dumps(seen[0])
     assert "ordinary after changing settings" in wire

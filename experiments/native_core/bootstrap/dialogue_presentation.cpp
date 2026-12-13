@@ -164,6 +164,12 @@ Json status_json(DialogueStatus value) {
              {"usage_status", available ? "joined_human_model_submissions" : "unavailable"}};
   if(value.active_model) event["active_model"] = std::move(*value.active_model);
   if(value.context_window) event["context_window"] = *value.context_window;
+  if(value.prompt_cache_policy) {
+    auto policy = std::move(*value.prompt_cache_policy);
+    event["prompt_cache_policy"] = {{"dialect", policy.dialect.empty() ? "unavailable" : std::move(policy.dialect)},
+                                    {"decision", policy.decision.empty() ? "unavailable" : policy.decision},
+                                    {"breakpoints", policy.decision.empty() ? Json(nullptr) : Json(std::move(policy.breakpoints))}};
+  }
   if(value.pending_snapshot_retirements) event["pending_snapshot_retirements"] = value.pending_snapshot_retirements;
   return event;
 }
@@ -213,6 +219,28 @@ struct StatusCard {
     text += "**" + std::string(label) + "**\n";
   }
   void row(std::string_view name, std::string value) { text += "\n> **" + status_literal(name) + "**: " + status_literal(value); }
+  void cache_policy(Json policy) {
+    title("Cache policy");
+    row("Policy", policy.is_object() ? display_field(policy, "dialect") : "none");
+    row("Decision", policy.is_object() ? display_field(policy, "decision") : "not_planned");
+    std::string summary;
+    if(policy.is_object() && !policy["breakpoints"].is_array()) summary = "unavailable";
+    else if(policy.is_object()) {
+      std::vector<std::pair<std::string, unsigned>> counts;
+      for(auto const& point : policy["breakpoints"]) {
+        auto label = display_scalar(point);
+        auto found = std::ranges::find(counts, label, &std::pair<std::string, unsigned>::first);
+        if(found == counts.end()) counts.emplace_back(std::move(label), 1);
+        else ++found->second;
+      }
+      for(auto const& [label, count] : counts) {
+        if(!summary.empty()) summary += ", ";
+        summary += label;
+        if(count > 1) summary += " ×" + std::to_string(count);
+      }
+    }
+    row("Breakpoints", summary.empty() ? "-" : std::move(summary));
+  }
 };
 // Consume only the existing owner snapshot. Status must also work during
 // a model operation and must never start another catalogue request.
@@ -232,11 +260,13 @@ std::string status_card(Json event) {
     card.row("Active", endpoint);
     card.row("Thinking level", effort);
     card.row("Usage", "unavailable");
+    card.cache_policy(std::move(event["prompt_cache_policy"]));
     return std::move(card.text);
   }
   auto total = std::move(usage["total"]);
   auto rows = std::move(usage["by_endpoint"]);
-  auto active = std::find_if(rows.begin(), rows.end(), [id = display_field(event, "endpoint")](auto const& row) { return display_field(row, "endpoint_id") == id; });
+  auto active =
+      std::find_if(rows.begin(), rows.end(), [id = display_field(event, "endpoint")](auto const& row) { return display_field(row, "endpoint_id") == id; });
   if(!event.contains("active_model") && active != rows.end()) endpoint += " (" + display_field(*active, "model_id") + ")";
   card.row("Active", endpoint);
   card.row("Thinking level", effort);
@@ -283,8 +313,7 @@ std::string status_card(Json event) {
     else if(reads_known(total)) input += "; " + status_count(total.value("cached_input_tokens", 0ULL)) + " cache reads, writes unavailable";
     card.row("Input tokens", std::move(input));
   }
-  card.title("Cache policy");
-  card.row("Decision", "not recorded for the last request");
+  card.cache_policy(std::move(event["prompt_cache_policy"]));
   card.title("🗣️ Output");
   auto output = reported ? status_count(total.value("output_tokens", 0ULL)) + " total" : "not reported";
   auto coverage = total.value("reasoning_usage_reporting_rate", 0.);
@@ -373,23 +402,27 @@ channel::HumanFrame control_text(Json event) {
     else human += "\nUse `/think <level>` for the active model, or `/model <endpoint> <effort>` to assess switching to another.";
   } else if(name == "advice") {
     if(event.value("confirmable", false)) human = "Switch to this model for new turns?";
-    else if(event.value("compact_confirmable", false)) human = "Compact is required before switching. A summary will replace the active history and may omit details.";
+    else if(event.value("compact_confirmable", false))
+      human = "Compact is required before switching. A summary will replace the active history and may omit details.";
     else if(!event.value("fixed_fits", false)) human = "Model switch unavailable: the fixed prompt does not fit the target model.";
     else if(event.value("compact_required", false)) human = "Model switch requires compaction, but cannot be confirmed for this target.";
     else human = "Model switch is not available for confirmation.";
     human = "# Model switch\n\n" + human + "\n\nTarget model: " + status_literal(display_field(event, "target_endpoint")) +
             "\nTarget thinking level: " + status_literal(display_field(event, "target_effort"));
     if(event.value("confirmable", false) || event.value("compact_confirmable", false))
-      human += event.value("compact_confirmable", false) ? "\n\nSend /confirm within 5 minutes to compact and switch." : "\n\nSend /confirm within 5 minutes to switch.";
+      human += event.value("compact_confirmable", false) ? "\n\nSend /confirm within 5 minutes to compact and switch."
+                                                         : "\n\nSend /confirm within 5 minutes to switch.";
     if(event.value("confirmable", false) || event.value("compact_confirmable", false)) diagnostic += "\nConfirm with /confirm.";
   } else if(name == "selected") {
-    human = "**Model switched**\n\nActive model: " + status_literal(display_field(event, "endpoint")) + "\nThinking level: " + status_literal(display_field(event, "effort"));
+    human = "**Model switched**\n\nActive model: " + status_literal(display_field(event, "endpoint")) +
+            "\nThinking level: " + status_literal(display_field(event, "effort"));
     if(event.contains("compact_checkpoint")) human += "\nConversation compacted before switching.";
   } else if(name == "effort") {
     human = "**Thinking level updated**\n\nThinking level: " + status_literal(display_field(event, "level"));
   } else if(name == "control_panel") {
     human = "# Pal Control Panel\n\n**Commands**";
-    for(auto const& entry : event["commands"]) human += "\n- **" + status_literal(display_field(entry, "usage")) + "** — " + status_literal(display_field(entry, "description"));
+    for(auto const& entry : event["commands"])
+      human += "\n- **" + status_literal(display_field(entry, "usage")) + "** — " + status_literal(display_field(entry, "description"));
   } else if(name == "cache_policy") {
     auto state = std::move(event["state"]);
     StatusCard policy;
@@ -1206,7 +1239,8 @@ channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResul
       }
       prefix.clear();
     } else if(kind == DisplayKind::reset_offer) {
-      frames.emplace_back(channel::TextDelta{"**" + event["message"].get<std::string>() + "**\n\nConfirm within " + display_field(event, "expires_in") + " seconds.\n" + event["confirm"].get<std::string>()});
+      frames.emplace_back(channel::TextDelta{"**" + event["message"].get<std::string>() + "**\n\nConfirm within " + display_field(event, "expires_in") +
+                                             " seconds.\n" + event["confirm"].get<std::string>()});
     } else if(kind == DisplayKind::model_advice) {
       frames.emplace_back(control_text(std::move(event)));
     } else if(kind == DisplayKind::interrupted) {

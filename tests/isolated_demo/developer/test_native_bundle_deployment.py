@@ -205,6 +205,10 @@ def provider(request, compact_gate, tmp_path):
                       "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
                                    "finish_reason": "stop"}],
                       "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 4, "total_tokens": prompt_tokens + 4}}
+            if mode == "cache_anthropic":
+                answer = {"id": "msg_fixture", "type": "message", "role": "assistant", "model": body["model"],
+                          "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                          "usage": {"input_tokens": 20, "output_tokens": 4}}
             data = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -266,6 +270,65 @@ def relocated_bundle(tmp_path):
         relocated = work / "relocated"
         prefix.rename(relocated)
         yield relocated / "bin/pal-native", relocated / "lib/pal-native"
+
+
+@pytest.mark.parametrize("options,dialect,decision", [
+    ({}, "none", "provider_automatic"),
+    ({"enabled": False}, "none", "disabled"),
+    ({"protocol": "openai_chat_explicit", "mode": "implicit"}, "openai_automatic", "provider_automatic"),
+    ({"protocol": "openai_chat_explicit", "mode": "explicit"}, "openai_chat_explicit", "session_chase_tail"),
+    ({"protocol": "openai_chat_explicit", "mode": "hybrid"}, "openai_chat_explicit", "hybrid_fixed_anchors"),
+])
+def test_cache_policy_status(tmp_path, provider, options, dialect, decision):
+    url, seen = provider
+    root = tmp_path / "runtime"
+    db = _seed(root, url, {**DECLARATION, "prompt_cache": options})
+    with sqlite3.connect(db) as connection:
+        _insert_endpoint(connection, url, "mirror")
+    events = _run(_build() / "pal-native", root,
+                  "/status\nprivate marker input\n/status\n/status\n/model mirror-offline low\n/confirm\n/status\n/quit\n")
+    before, after, repeated, switched = [item for item in events if item["event"] == "status"]
+    assert len(seen) == 1 and "prompt_cache_policy" not in before
+    policy = after["prompt_cache_policy"]
+    assert policy == repeated["prompt_cache_policy"]
+    assert policy["dialect"] == dialect and policy["decision"] == decision
+    assert set(policy) == {"dialect", "decision", "breakpoints"}
+    points = policy["breakpoints"]
+    assert set(points) <= {"stable", "anchor_fixed", "tail_current", "tail_previous"}
+    assert len(points) == json.dumps(seen[0]).count('"prompt_cache_breakpoint"')
+    assert bool(points) == (options.get("mode") in ("explicit", "hybrid"))
+    assert switched["endpoint"] == "mirror-offline" and "prompt_cache_policy" not in switched
+
+
+@pytest.mark.parametrize("provider,shape,protocol,advance", [
+    ("opaque_ok", "openai_response", "openai_responses_explicit", True),
+    ("cache_anthropic", "anthropic_messages", "anthropic_explicit", True),
+    ("cache_anthropic", "anthropic_messages", "anthropic_explicit", False),
+], indirect=["provider"])
+def test_cache_policy_status_shape_receipt(tmp_path, provider, shape, protocol, advance):
+    url, seen = provider
+    root = tmp_path / "runtime"
+    cache = {"protocol": protocol, "mode": "explicit"}
+    if shape == "anthropic_messages":
+        cache.update(minimum_tokens=1, net_threshold_tokens=1 if advance else 1000000, anchor_write_multiplier=1.)
+    db = _seed(root, url, {**DECLARATION, "prompt_cache": cache})
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET wire_shape=?", (shape,))
+    events = _run(_build() / "pal-native", root, "first question\n/status\n/quit\n")
+    assert events[1]["event"] == "reply", events
+    policy = events[2]["prompt_cache_policy"]
+    assert policy["dialect"] == protocol
+    assert len(seen) == 1
+    if shape == "anthropic_messages":
+        anchor = "economic_advance" if advance else "economic_batching"
+        assert policy["decision"] == f"anchor:{anchor};frontier:unavailable"
+        assert policy["breakpoints"] == (["stable", "anchor_candidate"] if advance else ["stable"])
+        field = "cache_control"
+    else:
+        assert policy["decision"] == "session_chase_tail"
+        field = "prompt_cache_breakpoint"
+    assert policy["breakpoints"]
+    assert len(policy["breakpoints"]) == json.dumps(seen[0]).count(f'"{field}"')
 
 
 def test_model_advice_retains_target_when_fixed_prompt_cannot_fit(tmp_path, provider):

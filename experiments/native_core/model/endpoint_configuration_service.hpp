@@ -92,6 +92,12 @@ class EndpointConfigurationService {
                                                       "priority",
                                                       "enabled",
                                                       "transport"};
+    ir::Json cache = nullptr;
+    if(auto policy = presentation.find("prompt_cache_policy"); policy != presentation.end()) {
+      if(!policy->is_object() || policy->size() != 2 || !(*policy)["decision"].is_string() || !(*policy)["dialect"].is_string()) return false;
+      cache = std::move(*policy);
+      presentation.erase(policy);
+    }
     if(!presentation.is_object() || presentation.size() != fields.size()) return false;
     for(auto field : fields)
       if(!presentation.contains(field)) return false;
@@ -144,6 +150,7 @@ class EndpointConfigurationService {
       summary[field] = std::move(presentation[field]);
       presentation.erase(field);
     }
+    if(!cache.is_null()) summary["prompt_cache_policy"] = std::move(cache);
     if(ir::validate_wire_json(summary)) return false;
     row.public_summary.emplace(summary.dump());
     for(auto it = presentation.begin(); it != presentation.end(); ++it) facts[it.key()] = std::move(it.value());

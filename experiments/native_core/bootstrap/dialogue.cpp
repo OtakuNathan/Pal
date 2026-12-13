@@ -183,6 +183,7 @@ TextWave reduce_text_observation(DialogueTurn& report, ir::ResponseRef& staged, 
 struct SideStep {
   DialogueStep value;
   std::optional<m::usage::Reply> accounting{};
+  std::optional<m::cache_status::Observation> cache{};
 };
 class SideOwner {
   struct Machine final : jacquard::SideQuestionPhase::Machine<Machine> {
@@ -296,7 +297,10 @@ class SideOwner {
     auto accepted = std::get<m::HostOpened>(std::move(value));
     turn.report.debug_failure = accepted.debug_failure;
     turn.stream = accepted.id;
-    return observe(model);
+    bool resident = turn.kind == m::HumanGenerateKind::side_question;
+    auto step = observe(model);
+    if(resident) step.cache = m::cache_status::opened(std::move(accepted.evidence));
+    return step;
   }
   SideStep observed(m::ModelHostPort& model, m::Observed value) {
     auto& turn = *current_;
@@ -478,10 +482,17 @@ class DialogueOwner::Impl {
   std::optional<std::string> observed_active_, observed_effort_;
   std::optional<m::settings::EffortRouteRules> effort_route_;
   m::usage::Observation usage_observed_;
+  std::optional<m::cache_status::Observation> last_cache_;
+  std::optional<std::string> cache_endpoint_;
+  void observe_cache(m::cache_status::Observation observation) {
+    cache_endpoint_ = observed_active_;
+    last_cache_ = std::move(observation);
+  }
   std::uint64_t public_generation_{};
   std::optional<std::vector<std::string>> public_summaries_;
   void observe_catalogue(m::HostCatalogReceipt const& receipt) {
     if(receipt.code != m::HostCatalogCode::ok) return;
+    if(public_generation_ != receipt.generation) last_cache_.reset();
     public_generation_ = receipt.generation;
     if(receipt.public_summaries && receipt.public_summaries->size() == receipt.count) public_summaries_ = receipt.public_summaries;
     else public_summaries_.reset();
@@ -1047,6 +1058,7 @@ class DialogueOwner::Impl {
     auto accepted = std::get<m::HostOpened>(std::move(value));
     if(!m::prompt_debug_failed(turn.report.debug_failure)) turn.report.debug_failure = accepted.debug_failure;
     turn.stream = accepted.id;
+    observe_cache(m::cache_status::opened(std::move(accepted.evidence)));
     return observe();
   }
   DialogueStep observed(m::Observed value) {
@@ -1257,6 +1269,7 @@ class DialogueOwner::Impl {
       current.report.extent = m::Extent::not_submitted;
       return compact_join_stream();
     }
+    observe_cache(m::cache_status::opened(std::move(opened.evidence)));
     return compact_observe();
   }
   DialogueStep compact_observed(m::Observed value) {
@@ -1823,12 +1836,18 @@ public:
                           {},
                           count};
     // Only detached public catalogue facts. Never issue a model inspection or read the prompt here.
+    if(result.endpoint && result.endpoint == cache_endpoint_) result.prompt_cache_policy = last_cache_;
     if(result.endpoint && public_generation_ && public_summaries_) {
       for(auto const& summary : *public_summaries_) {
         auto doc = ir::parse_json(summary);
         auto* row = std::get_if<ir::Json>(&doc);
         if(!row || !row->is_object() || (*row)["enabled"] != true || (*row)["endpoint_id"] != *result.endpoint) continue;
         if((*row)["model_id"].is_string()) result.active_model = (*row)["model_id"].get<std::string>();
+        if(result.prompt_cache_policy && result.prompt_cache_policy->decision.empty() && (*row)["prompt_cache_policy"].is_object()) {
+          auto policy = std::move((*row)["prompt_cache_policy"]);
+          result.prompt_cache_policy->dialect = policy.value("dialect", "unavailable");
+          result.prompt_cache_policy->decision = policy.value("decision", "");
+        }
         if((*row)["context_window"].is_string()) {
           auto raw = (*row)["context_window"].get<std::string>();
           std::uint64_t limit{};
@@ -2182,6 +2201,7 @@ public:
            !input.policy.persist && text_contributions(input.contributions);
   }
   DialogueStep side_result(SideStep result) {
+    if(result.cache) observe_cache(std::move(*result.cache));
     if(result.accounting) {
       auto* turn = std::get_if<DialogueTurn>(&result.value);
       if(!turn) return fault(DialogueCode::invariant);

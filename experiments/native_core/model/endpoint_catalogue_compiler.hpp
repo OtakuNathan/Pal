@@ -103,6 +103,13 @@ inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_boun
     if(compiled.code != catalogue_facts::Code::ok || !compiled.facts)
       return endpoint_policy::refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native catalogue facts refused");
     auto facts = std::move(*compiled.facts);
+    // Detached display facts only. Preserve the model image's decision even
+    // for implicit and disabled modes, which both emit no explicit markers.
+    if(facts.public_declaration && facts.public_declaration->presentation) {
+      // Explicit decisions are only known when the shape opens a request.
+      auto decision = policy.mode == "implicit" ? "provider_automatic" : policy.mode == "disabled" ? "disabled" : "";
+      (*facts.public_declaration->presentation)["prompt_cache_policy"] = {{"decision", decision}, {"dialect", policy.dialect}};
+    }
     MountInput source{record.shape.path,         row.endpoint_id, row.model_id, cold.base_url, row.wire_shape,       "pal:model:" + record.configuration_digest,
                       cold.mount_options.dump(), record.ca,       {},           record.direct, record.assembly.path, record.strategy.path};
     facts.access = HostAccessSelection{

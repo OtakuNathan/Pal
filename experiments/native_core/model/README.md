@@ -18,6 +18,14 @@ until publication. A refused refresh leaves the prior observation intact.
 Older explicit fixture declarations with no public presentation leave the
 field absent. A missing field cannot stand for an empty inventory.
 
+The catalogue summary also carries the resolved cache dialect and the
+fixed decision for implicit or disabled caching. Explicit and hybrid
+decisions come from the shape's generation-open evidence. The model
+projection retains only decision and breakpoint labels. Anthropic reports
+both economic tracks. No cache key, prompt span, message identifier or
+fingerprint is copied into status. A missing explicit receipt remains
+unavailable. A plan is not evidence of a provider cache hit.
+
 The resident serves `inspect_llm` through indirect tool dispatch. Dialogue
 checks the current generation before joining the public summaries with
 its observed selection, effort and committed usage. The requested level

@@ -1,6 +1,7 @@
 #pragma once
 #include "tool_transform.hpp"
 #include "../model/inspection.hpp"
+#include "../model/cache_policy_observation.hpp"
 #include "memory_checkpoint.hpp"
 #include "cache_hot_cancel.hpp"
 #include "passive_checkpoint_modules.hpp"
@@ -170,6 +171,7 @@ struct DialogueStatus {
   std::optional<std::size_t> l1_count{};
   std::optional<std::string> active_model{};
   std::optional<std::uint64_t> context_window{};
+  std::optional<model::cache_status::Observation> prompt_cache_policy{};
 };
 using ModelObservation = model::inspection::Observation;
 [[nodiscard]] std::optional<std::string> dialogue_timestamp();

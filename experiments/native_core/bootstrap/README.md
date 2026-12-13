@@ -2824,8 +2824,11 @@ physical provider never reparses the diagnostic or resolves control
 commands. The usage projection distinguishes reported token totals from
 unavailable usage. Status uses detached public model and context window
 facts when available. It shows context occupancy only for a single
-reported response. The usage ledger does not record per-request cache
-decisions or breakpoints. The changed frame layout requires physical language
+reported response. The separate `prompt_cache_policy` observation describes the last
+opened resident generation for the active endpoint. Human cards show
+Policy, Decision and Breakpoints, combining repeated labels in first-seen
+order. The local diagnostic retains individual labels. The observation is
+process-local and independent of billing, keep-alive and confirmed hits. The changed frame layout requires physical language
 image ABI 16; the Python physical frame tuple contract is unchanged.
 
 The installed declaration authority is now an explicit owning
