@@ -3988,3 +3988,22 @@ and again before deletion. A pending purge survives retries. A failed
 cleanup can have removed some files already. Consult the stage and pending
 path in the package record before retrying. A new installation at the
 same name invalidates a completed removal's authority to purge.
+
+### Resident failure inspection
+
+The dialogue effect owner emits one detached observation at settlement
+for a failed turn or failed cleanup or persistence. The observation carries
+typed codes, HTTP status and submission evidence. Provider diagnostics,
+channel addresses, user text and DSO pins stay outside the failure owner.
+Cancellation alone does not create a failure. An accepted history with a
+degraded checkpoint and no primary or cleanup fault counts separately as
+degraded. These counts describe observed settlements only.
+
+The resident failure owner keeps the newest 32 reports in memory. The
+indirect inspect_failure tool takes no arguments. It copies the last 16
+reports on the owner loop and hands an owned window to FF for rendering
+and file I/O. Snapshot publication uses the execution writer and the same
+delivery and abort callbacks as ordinary spill files. File failure leaves
+the summaries available with a partial diagnostic. An empty window creates
+no file. This observation path does not perform repair, authorize retries
+or infer service health. Reports do not survive a resident restart.

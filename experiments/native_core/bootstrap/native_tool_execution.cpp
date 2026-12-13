@@ -1,3 +1,4 @@
+#include "tool_snapshot.hpp"
 #include "native_tool_execution.hpp"
 #include "discovery_controls.hpp"
 #include "tool_plugin_management.hpp"
@@ -428,6 +429,11 @@ struct FacetReceiptCustody {
 };
 
 } // namespace
+
+ToolCallResult with_snapshot(ToolCallResult result, execution::snapshots::Ref ref) {
+  attach_spill(result, std::move(ref));
+  return result;
+}
 
 struct NativeToolExecutionHost::Impl {
   uv_loop_t* loop_ = nullptr;

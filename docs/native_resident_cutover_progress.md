@@ -24856,3 +24856,36 @@ The independent discovery gate is still red (iso330/owners.json).
 There are 17 domains and 99 entries against 19 and 111. Seven channel
 actions, four memory actions and inspect_failure remain absent. The
 man_tool rename and the recall_memory description remain visible.
+
+### Resident failure observation
+
+The installed graph binds inspect_failure as an indirect, argument-free
+observation. The failure owner receives detached settlement evidence.
+Each query snapshots the last 16 of up to 32 retained reports. The FF
+job uses the execution snapshot writer and delivery rollback callbacks.
+Details include typed submission, storage and model evidence. Raw provider
+text, channel routing and model lifetimes stay outside the report.
+No new transition graph was introduced.
+
+The private iso335 CLI matched the direct build. Five installed checks
+passed (iso335/failure.log), including 34 successive failed model turns
+with one submission each, digest and read-only mode, an obstructed snapshot
+directory followed by recovery, pinned empty-state and populated-summary
+comparisons, and two independent discovery queries. The populated oracle
+renders the same report data. This does not establish repair-policy parity.
+The domain rank document uses normalized purpose and auxiliary terms.
+The keyword vocabulary also includes object terms. Eight native CTests
+passed (test335.log).
+
+The iso334 inventory showed 18 domains and 100 entries against 19 and 111.
+The seven channel and four memory entries, man_tool rename and recall_memory
+description still differ. The later iso335 edit corrected query ranking.
+Memcheck on iso334 with real failure, blocked snapshot, retry and shutdown
+reported 240 definite bytes, zero indirect and zero possible. All three
+80-byte pydantic_core stacks matched relative offsets of the standalone
+iso302 import baseline. No memory access errors were reported. Whole-process
+Memcheck remains red. No deployment. This does not migrate the separate
+repair workflow, provider delivery events or Bunshin failure handling.
+
+Four adjacent installed regressions passed in iso335/adjacent.log,
+including core and model observations and broader discovery comparisons.

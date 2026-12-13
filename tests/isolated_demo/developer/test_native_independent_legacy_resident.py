@@ -848,3 +848,17 @@ def test_independent_installed_plugin_uninstall(legacy_root, plugin_inspector):
                 assert retired.exists() == (not purge)
                 assert (base / "data/demo").exists() == (not purge)
             assert actual == expected
+
+
+def test_independent_installed_failure_discovery(legacy_root):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    queries = ({"domain": "failure", "query": "inspect_failure"}, {"domain": "failure", "query": "recent errors"})
+    legacy = run_discovery_queries(legacy_root, None, queries)
+    resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
+    for before, after in zip(legacy, resident, strict=True):
+        assert [item["alias"] for item in before["hits"]] == ["inspect_failure"]
+        assert before["hits"] == after["hits"]
+        assert before["applied_filters"] == after["applied_filters"]
+        assert before["total_count"] == after["total_count"]

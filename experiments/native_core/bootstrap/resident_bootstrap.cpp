@@ -1,6 +1,7 @@
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
 #include "core_observation.hpp"
+#include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
 #include "plugin_rescan.hpp"
@@ -215,6 +216,10 @@ class CommonTextService final : public LoopService {
       return plugin_observation::Snapshot{std::move(*declarations), std::move(live), owner->scan_catalogue_.status, owner->scan_catalogue_.errors};
     }
     std::variant<ModelObservation, DialogueFault> inspect_model() const { return owner->effects_.inspect_model(); }
+    failure_observation::Window failures() const { return owner->failure_reports_.recent(); }
+    void failed_turn(TurnFailureEvidence evidence) const {
+      if(!owner->failure_reports_.record(std::move(evidence))) owner->report({{"event", "failure_report_identity_unavailable"}});
+    }
     ObservationClaim peek_package() const {
       if(!owner->package_jobs_) return {};
       auto stamp = owner->package_jobs_->next_notice();
@@ -243,6 +248,7 @@ class CommonTextService final : public LoopService {
       return rc;
     }
   };
+  failure_observation::Owner failure_reports_;
   DialogueTextEffects effects_;
   ServicePort service_port_{lease::access::make_rw(*this)};
   lease::access::shared_access<ServicePort const> callback_ = lease::access::make_ro(std::as_const(service_port_));
@@ -1898,6 +1904,8 @@ public:
           return {root_, review_selection_->provider, review_selection_->generation, review_provider_->make_mutation(), std::move(forget)};
         };
         tool_options.snapshot_root = (std::filesystem::path(root_) / "data/result-snapshots").string();
+        if(installed)
+          tool_options.native_tools.push_back(failure_observation::declaration([port = callback_] { return port->failures(); }, tool_options.snapshot_root));
         tool_retirement_ = std::move(scope.retirement);
       }
       auto created_tools = NativeToolExecutionHost::create(&loop, std::move(tool_options));
@@ -1938,6 +1946,10 @@ public:
           cancel_service_ = ingress.cancel_cache_timer;
           if(!schedule_service_ || !cancel_service_) return false;
         }
+      }
+      if(installed && !effects_.bind_failure_observer([port = callback_](TurnFailureEvidence evidence) { port->failed_turn(std::move(evidence)); })) {
+        report({{"event", "error"}, {"stage", "failure_observer_binding"}});
+        return false;
       }
       if(tool_host->has_tools() && !effects_.bind_tool_port(std::move(tool_host))) {
         report({{"event", "error"}, {"stage", "native_tool_bind"}});

@@ -164,6 +164,9 @@ DialogueTextDiagnostic diagnostic(DialogueFault const& value) {
   if(auto* history = std::get_if<history::TableOutcome>(&value.evidence)) detached.history = history->code;
   return detached;
 }
+TurnFaultFacts failure_facts(DialogueTextDiagnostic value) {
+  return {value.domain, value.kind, value.model_kind, value.submission, value.http_status, value.storage, value.checkpoint, value.history, value.cut};
+}
 DialogueCloseIntent intent(ExitKind kind) noexcept {
   if(kind == ExitKind::completed) return DialogueCloseIntent::completed;
   if(kind == ExitKind::interrupted) return DialogueCloseIntent::interrupted;
@@ -285,6 +288,7 @@ class DialogueTextEffects::Impl {
   std::unique_ptr<DialogueOwner> owner_;
   std::unique_ptr<DialogueTextSink> sink_;
   std::unique_ptr<ToolExecutionPort> tool_port_;
+  TurnFailureObserver failure_observer_;
   turn_guard::Guard stagnation_{turn_guard::Policy{}};
   std::optional<DialogueTextRecipe> recipe_;
   std::optional<Active> active_;
@@ -333,6 +337,19 @@ class DialogueTextEffects::Impl {
   }
   void settle_sink(ExitKind kind, MemoryStatus memory, ClosePoint checkpoint, std::optional<CloseDiagnostic> diagnostic = {},
                    std::optional<DialogueTurn> terminal = {}) {
+    if(active_ && failure_observer_ &&
+       (kind == ExitKind::aborted || diagnostic || (terminal && ((!terminal->cancelled && terminal->failure) || terminal->cleanup || terminal->persistence)))) {
+      TurnFailureEvidence evidence{memory, checkpoint, {}, {}, {}, {}, {}, false};
+      if(terminal) {
+        evidence.submission = terminal->extent;
+        evidence.history_accepted = terminal->history_accepted;
+        if(terminal->failure && !terminal->cancelled) evidence.primary = failure_facts(bootstrap::diagnostic(*terminal->failure));
+        if(terminal->cleanup) evidence.cleanup = failure_facts(bootstrap::diagnostic(*terminal->cleanup));
+        if(terminal->persistence) evidence.persistence = failure_facts(bootstrap::diagnostic(*terminal->persistence));
+      }
+      if(diagnostic) evidence.close_fault = diagnostic->kind;
+      failure_observer_(std::move(evidence));
+    }
     if(active_) sink_->settled({active_->binding, active_->message, kind, memory, checkpoint, std::move(diagnostic), std::move(terminal)});
   }
   void fault_pending(Fault value) {
@@ -1021,6 +1038,11 @@ public:
     return true;
   }
   prompt::ToolGuidance tool_guidance() const { return tool_port_ ? tool_port_->guidance() : prompt::ToolGuidance{}; }
+  bool bind_failure_observer(TurnFailureObserver observer) {
+    if(!on_owner() || failure_observer_ || !observer || active_ || pending_) return false;
+    failure_observer_ = std::move(observer);
+    return true;
+  }
   bool bind_tool_port(std::unique_ptr<ToolExecutionPort> port) {
     if(!on_owner() || tool_port_ || !port || active_ || pending_) return false;
     tool_port_ = std::move(port);
@@ -1543,6 +1565,7 @@ DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->d
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }
 bool DialogueTextEffects::bind_auto_profile(AutoProfilePort port) { return impl_->bind_auto_profile(std::move(port)); }
 prompt::ToolGuidance DialogueTextEffects::tool_guidance() const { return impl_->tool_guidance(); }
+bool DialogueTextEffects::bind_failure_observer(TurnFailureObserver observer) { return impl_->bind_failure_observer(std::move(observer)); }
 bool DialogueTextEffects::bind_tool_port(std::unique_ptr<ToolExecutionPort> port) { return impl_->bind_tool_port(std::move(port)); }
 bool DialogueTextEffects::supports_compaction() const noexcept { return impl_->supports_compaction(); }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }

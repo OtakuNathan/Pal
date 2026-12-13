@@ -41,6 +41,27 @@ struct DialogueTextDiagnostic {
   std::optional<history::TableCode> history;
   std::optional<history::Status> cut;
 };
+// Detached evidence excludes diagnostic text, model pins, user input and routing metadata.
+struct TurnFaultFacts {
+  DialogueCode domain;
+  FaultKind kind;
+  std::optional<model::FailureKind> model_kind;
+  std::optional<model::Extent> submission;
+  std::optional<unsigned> http_status;
+  std::optional<persistence::Failure> storage;
+  std::optional<MemoryCheckpointCode> checkpoint;
+  std::optional<history::TableCode> history;
+  std::optional<history::Status> cut;
+};
+struct TurnFailureEvidence {
+  MemoryStatus memory;
+  ClosePoint checkpoint;
+  std::optional<TurnFaultFacts> primary, cleanup, persistence;
+  std::optional<model::Extent> submission;
+  std::optional<FaultKind> close_fault;
+  bool history_accepted{};
+};
+using TurnFailureObserver = std::function<void(TurnFailureEvidence)>;
 // Actual turn closure observation, not an outbox acceptance or provider
 // receipt. A channel uses it only to terminate an unanswered route.
 struct DialogueTextSettlement {
@@ -208,6 +229,7 @@ public:
   [[nodiscard]] bool stop_side(std::string binding, std::string message) noexcept;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   [[nodiscard]] std::optional<channel::UserRoute> invocation_route(std::string turn) const;
+  [[nodiscard]] bool bind_failure_observer(TurnFailureObserver);
   [[nodiscard]] std::variant<ModelObservation, DialogueFault> inspect_model() const;
   // Stop ingress first and defer physical detach until an admitted
   // catalogue receipt has been joined, even during Resident shutdown.
