@@ -731,7 +731,7 @@ def test_independent_installed_plugin_discovery(legacy_root):
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
-    names = ("list_plugins", "inspect_plugin", "inspect_package_status", "rescan_plugins")
+    names = ("list_plugins", "inspect_plugin", "inspect_package_status", "rescan_plugins", "prepare_package")
     queries = tuple({"domain": "plugin", "query": name} for name in names)
     legacy = run_discovery_queries(legacy_root, None, queries)
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
@@ -771,3 +771,33 @@ def test_independent_installed_package_status(legacy_root, plugin_inspector):
             text=True, timeout=20,
         )
         assert [json.loads(invoke("inspect_package_status", **query)) for query in queries] == json.loads(expected)
+
+
+def test_independent_installed_package_prepare(legacy_root, plugin_inspector):
+    from tests.test_native_plugin_management import installed_services
+
+    root, url, invoke, _ = plugin_inspector
+    oracle = root.parent / "legacy-prepare"
+    oracle.mkdir(mode=0o700)
+    source = dedent("""
+        import json, sys
+        from pathlib import Path
+        from types import SimpleNamespace
+        sys.path.insert(0, sys.argv[1])
+        from pal.packages.jobs import PackageJobs
+        manager = PackageJobs(SimpleNamespace(runtime_root=Path(sys.argv[2]), package_lifecycle=None))
+        try:
+            print(json.dumps(manager.start("prepare", name="checklist", kind="builtin", wait_ms=5000)))
+        finally:
+            manager.shutdown()
+    """)
+    expected = json.loads(subprocess.check_output(
+        [sys.executable, "-I", "-c", source, str(legacy_root / "src"), str(oracle)],
+        text=True, timeout=20,
+    ))
+    with installed_services(root, url, "checklist", management=True):
+        actual = json.loads(invoke("prepare_package", name="checklist", kind="builtin", wait_ms=5000))
+        for record in (expected, actual):
+            assert len(bytes.fromhex(record.pop("job_id"))) == 16
+            assert 0 < record.pop("started_at") <= record["result"].pop("updated_at") <= record.pop("finished_at")
+        assert actual == expected

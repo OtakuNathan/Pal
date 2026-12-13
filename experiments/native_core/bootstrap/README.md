@@ -3380,10 +3380,25 @@ redirect the reply to a newer session. Physical delivery and background
 turn settlement have separate counters in the shutdown report.
 
 Rebuild the resident and loop service consumers together after changing
-the internal LoopService interface. The public package mutation handlers
-and cached installer still need bindings. Installed tools currently expose
-status observation only. The local hub driver supplies a controlled source
-and admission receipts to exercise delivery on two real socket sessions.
+the internal LoopService interface. The local hub driver supplies a
+controlled source and admission receipts to exercise delivery on two
+real socket sessions.
+
+The installed management provider enables indirect `prepare_package`
+when a host distribution is available. The command selects the first Pal
+package on the configured Python search path during startup. A tool call
+supplies only name, kind and wait_ms. The dialogue owner supplies the
+original route for the exact active invocation. That route never becomes
+a tool argument. A foreground wait expiring publishes a durable handle.
+The same job continues on the worker, and a terminal notice can wake
+the resident only while it accepts background work. Shutdown can settle
+a retry timer before the service receives shutdown. The producer checks
+the stop latch before accepting the notification.
+
+Builtin preparation and the plugin fallback for a missing installation
+record use the installed manifest and hook runner. A cached third-party
+artifact still returns an explicit installer-unavailable failure.
+Reinstallation, install_package and uninstall_plugin remain open.
 
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the

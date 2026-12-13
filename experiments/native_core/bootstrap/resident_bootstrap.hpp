@@ -13,6 +13,7 @@ enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_f
 // factory may be absent on a Native-only installation.
 struct InstalledComposition {
   std::unique_ptr<LanguagePortFactory> ports{};
+  std::string python, source_root;
 };
 [[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output,
                                                         channel::LocalMountMode mode = channel::LocalMountMode::recovery, ExternalChannelFactory factory = {},

@@ -1272,3 +1272,118 @@ def test_rescan_requires_management_provider(plugin_inspector):
     with installed_services(root, url, "checklist"):
         response = invoke("rescan_plugins")
         assert "invalid_route" in response or "unknown_alias" in response, response
+
+
+def test_package_prepare_requires_management_provider(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist"):
+        response = invoke("prepare_package", name="checklist", kind="builtin")
+        assert "invalid_route" in response or "unknown_alias" in response, response
+        assert not list((root / "packages/jobs").glob("*.json"))
+
+
+def test_installed_package_prepare_receipts(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        for args in ({}, dict(name="../invalid"), dict(name="checklist", kind="other"),
+                     dict(name="checklist", wait_ms=True), dict(name="checklist", wait_ms=5001),
+                     dict(name="checklist", extra=True)):
+            assert "invalid_arguments" in invoke("prepare_package", **args)
+        assert not list((root / "packages/jobs").glob("*.json"))
+        ready = json.loads(invoke("prepare_package", name="checklist", kind="builtin", wait_ms=5000))
+        assert ready["status"] == "ready" and ready["notification"] == "not_needed"
+        assert ready["result"]["verify_result"] == {"ok": True, "skipped": True}
+        status = json.loads(invoke("inspect_package_status", job_id=ready["job_id"]))
+        assert status["jobs"] == [ready]
+        failed = invoke("prepare_package", name="missing", kind="provider")
+        assert "Package has no installation record" in failed and "reconcile_first" in failed
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        assert "prepare_package" not in {tool["function"]["name"] for tool in requests[0]["tools"]}
+
+
+def test_installed_package_prepare_notifies_original_session(tmp_path):
+    import fcntl
+    import socket
+
+    from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+
+    requests = []
+    closed = {}
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            args = {"name": "checklist", "kind": "builtin", "wait_ms": 0}
+            return _tool_calls_reply("begin", [("prepare", "call_tool", {"name": "prepare_package", "args": args})])
+        return _text_reply(f"done-{len(requests)}", "Completed." if len(requests) == 4 else "Accepted.")
+
+    def send(peer, request):
+        peer.sendall(pack_sidecar_message({"type": "user_message", "request_id": request, "text": "Check.", "attachments": []}))
+
+    def receive(stream):
+        frames = []
+        while True:
+            frame = read_sidecar_message_sync(stream)
+            frames.append(frame)
+            if frame["type"] in {"done", "llm_done", "error"}:
+                return frames
+
+    root = tmp_path / "runtime"
+    root.mkdir(mode=0o700)
+    server, url = _start_model_server(respond)
+    try:
+        with installed_services(root, url, "checklist", management=True, closed_event=closed):
+            (root / "packages").mkdir(exist_ok=True)
+            with (root / "packages/.install.lock").open("a") as lock, socket.socket(socket.AF_UNIX) as first:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                first.settimeout(15)
+                first.connect(str(root / "pal.sock"))
+                with first.makefile("rb") as stream:
+                    send(first, "original-request")
+                    assert "Accepted." in str(receive(stream))
+                    tool, = [m for m in requests[1]["messages"] if m.get("tool_call_id") == "prepare"]
+                    handle = json.loads(_message_texts({"messages": [tool]}))
+                    assert handle["status"] == "running" and handle["notification"] == "scheduled"
+                    with socket.socket(socket.AF_UNIX) as other:
+                        other.settimeout(15)
+                        other.connect(str(root / "pal.sock"))
+                        send(other, "later-request")
+                        with other.makefile("rb") as second:
+                            assert "Accepted." in str(receive(second))
+                            fcntl.flock(lock, fcntl.LOCK_UN)
+                            reply = receive(stream)
+                            assert "Completed." in str(reply)
+                            assert reply[-1]["request_id"].startswith("task-notification:")
+                            other.setblocking(False)
+                            with pytest.raises(BlockingIOError):
+                                other.recv(1)
+        assert len(requests) == 4
+        text = _message_texts(requests[-1])
+        assert text.count("Background package operation completed") == 1 and handle["job_id"] in text
+        assert "original-request" not in text and "later-request" not in text
+        assert closed["observation_completed"] == 1 and not closed["observation_failed"]
+        assert not closed["delivery_failed"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_installed_package_prepare_shutdown_joins_lock_wait(plugin_inspector):
+    import fcntl
+
+    root, url, invoke, _ = plugin_inspector
+    folder = root / "packages"
+    folder.mkdir(exist_ok=True)
+    with (folder / ".install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with installed_services(root, url, "checklist", management=True):
+            handle = json.loads(invoke("prepare_package", name="checklist", wait_ms=5))
+            assert handle["status"] == "running" and handle["notification"] == "scheduled"
+            busy = json.loads(invoke("prepare_package", name="checklist", wait_ms=0))
+            assert busy["effect"] == "not_started" and busy["retry"] == "reconcile_first"
+            assert "already running" in busy["error"]
+        job, = (folder / "jobs").glob("*.json")
+        receipt = json.loads(job.read_text())
+        assert receipt["job_id"] == handle["job_id"] and receipt["status"] == "failed"
+        assert receipt["notification"] == "failed"
+        assert not (folder / "records/builtin-checklist.json").exists()

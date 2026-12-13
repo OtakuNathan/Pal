@@ -1,0 +1,128 @@
+#pragma once
+#include "tool_facet.hpp"
+#include "package_runtime.hpp"
+
+namespace pal::native_v1::bootstrap::package_operation {
+namespace pkg = config::packages;
+using Json = ir::Json;
+struct Prepare {
+  pkg::job::Prepare operation;
+  unsigned wait;
+};
+inline std::optional<Prepare> parse_prepare(Json args) {
+  if(!args.is_object() || !args.contains("name") || !args["name"].is_string()) return {};
+  for(auto const& [key, value] : args.items())
+    if(key != "name" && key != "kind" && key != "wait_ms") return {};
+  auto name = args["name"].get<std::string>();
+  if(!pkg::package_id(name)) return {};
+  auto kind = pkg::Kind::plugin;
+  if(auto k = args.find("kind"); k != args.end()) {
+    if(*k == "builtin") kind = pkg::Kind::builtin;
+    else if(*k == "provider") kind = pkg::Kind::provider;
+    else if(*k != "plugin") return {};
+  }
+  unsigned wait = 1000;
+  if(auto w = args.find("wait_ms"); w != args.end()) {
+    if(!w->is_number_integer() || *w < 0 || *w > 5000) return {};
+    wait = w->get<unsigned>();
+  }
+  return Prepare{{std::move(name), kind}, wait};
+}
+struct Reply {
+  std::string call, alias;
+  NativeToolDone done;
+  void send(Json payload, InvocationReceipt receipt) const {
+    ToolCallResult out;
+    out.provider_id = "builtin:plugins";
+    auto& value = out.result.value;
+    value.call_id = call;
+    value.name = alias;
+    value.ok = receipt.kind == InvocationKind::complete;
+    value.status = value.ok ? "ok" : "error";
+    value.effect = receipt.effect;
+    if(!value.ok) {
+      payload["retry"] = receipt.retry == execution::Retry::correct_input ? "correct_input" : "reconcile_first";
+      payload["effect"] = receipt.effect == ir::Effect::not_started ? "not_started" : "unknown";
+    }
+    value.content = payload.dump();
+    out.result.structured_json = value.content;
+    out.receipt = receipt;
+    done(std::move(out));
+  }
+  void complete(pkg::Outcome result) const {
+    if(auto* record = std::get_if<Json>(&result)) result = pkg::project_record(std::move(*record));
+    if(auto* error = std::get_if<pkg::Failure>(&result))
+      return send({{"error_code", "package_operation_failed"}, {"error", error->diagnostic}, {"system", error->system}},
+                  {InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first});
+    auto payload = std::get<Json>(std::move(result));
+    if(!payload.is_object() || !payload.contains("status") || (payload["status"] != "ready" && payload["status"] != "running" && payload["status"] != "failed"))
+      return send({{"error_code", "package_operation_failed"}, {"error", "Invalid package job receipt"}},
+                  {InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first});
+    if(payload["status"] == "failed") return send(std::move(payload), {InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first});
+    // A durable job handle confirms submission, not successful preparation.
+    send(std::move(payload), {InvocationKind::complete, ir::Effect::applied});
+  }
+};
+using StartPrepare = std::function<Enqueue(std::string, Prepare, package_runtime::Done)>;
+inline NativeToolSpec prepare(StartPrepare start) {
+  NativeToolSpec tool;
+  tool.definition.name = "prepare_package";
+  tool.canonical = "op_plugin_package_prepare";
+  tool.domain = "plugin";
+  tool.mode = execution::Mode::indirect;
+  tool.requires_plugin_management = true;
+  tool.definition.description = tool.summary = "Prepare or repair an installed package's dependencies without modifying Pal's Python environment.";
+  tool.definition.input_schema = {
+      {"type", "object"},
+      {"additionalProperties", false},
+      {"required", Json::array({"name"})},
+      {"properties",
+       {{"name", {{"type", "string"}, {"description", "Installed plugin, channel provider, or builtin plugin id; select the matching kind."}}},
+        {"kind", {{"type", "string"}, {"enum", Json::array({"plugin", "provider", "builtin"})}, {"default", "plugin"}}},
+        {"wait_ms",
+         {{"type", "integer"},
+          {"minimum", 0},
+          {"maximum", 5000},
+          {"default", 1000},
+          {"description", "Bounded completion wait, not a job deadline. Longer jobs return a handle and notification availability."}}}}}};
+  execution::search::Record rank;
+  rank.alias = rank.lower_alias = tool.definition.name;
+  rank.domain = tool.domain;
+  rank.alias_words = {"prepare", "package"};
+  rank.alias_action = rank.primary = {"prepare"};
+  rank.objects = {"package", "packages", "dependency", "dependencies"};
+  rank.vocabulary = {"package", "packages", "dependency", "dependencies", "repair"};
+  rank.purpose = {"prepare", "repair", "installed", "package", "dependencies", "without", "modifying", "pal", "python", "environment"};
+  rank.domain_base = rank.purpose;
+  rank.domain_base.insert(rank.domain_base.end(), rank.vocabulary.begin(), rank.vocabulary.end());
+  tool.discovery = NativeDiscovery{
+      "plugins",
+      "operation",
+      "package",
+      std::move(rank),
+      {{"tags", Json::array()},
+       {"execution",
+        {{"effect_kind", "local_write"},
+         {"idempotency", "non_idempotent"},
+         {"lifecycle_access", "owner_managed"},
+         {"paging", "supported"},
+         {"retry_policy", "reconcile_first"}}},
+       {"use_when",
+        "An installed plugin, channel provider, or builtin such as web_fetch has missing runtime dependencies; select its package kind. Briefly waits for completion; if a completion notice is scheduled, do not poll."},
+       {"do_not_use_when", "Installing a new artifact; use install_package."}}};
+  tool.handler = NativeToolStart{[start = std::move(start)](ToolCallRequest req, NativeToolDone done) {
+    Reply reply{std::move(req.call_id), "prepare_package", std::move(done)};
+    auto parsed = parse_prepare(std::move(req.arguments));
+    if(!parsed)
+      return reply.send({{"error_code", "invalid_arguments"}, {"error", "Expected a package name, valid kind and wait_ms between 0 and 5000."}},
+                        {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
+    auto code = start(std::move(req.turn_id), std::move(*parsed), [reply](pkg::Outcome result) { reply.complete(std::move(result)); });
+    if(code != Enqueue::queued)
+      reply.send({{"error_code", "package_operation_failed"},
+                  {"error", code == Enqueue::full ? "A package operation is already running; use inspect_package_status before retrying"
+                                                  : "Package preparation unavailable"}},
+                 {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::reconcile_first});
+  }};
+  return tool;
+}
+}

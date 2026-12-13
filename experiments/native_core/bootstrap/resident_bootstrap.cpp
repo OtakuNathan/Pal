@@ -5,6 +5,7 @@
 #include "plugin_observation.hpp"
 #include "plugin_rescan.hpp"
 #include "package_observation.hpp"
+#include "package_operation.hpp"
 #include "package_runtime.hpp"
 #include "text_exchange.hpp"
 #include "../history/revision_archive.hpp"
@@ -94,6 +95,36 @@ class CommonTextService final : public LoopService {
     }
     void package_delivered(package_completion::Stamp receipt, std::string scope) const {
       if(owner->package_jobs_) owner->package_jobs_->delivered(std::move(receipt), std::move(scope));
+    }
+    Enqueue submit_prepare(plugin_inventory_work::Port<config::packages::Preparation> slot, config::packages::job::Prepare operation, std::stop_token stop,
+                           plugin_inventory_work::PrepareDone done) const {
+      if(!owner->configuration_loop_ || !owner->host_ || !owner->host_->physical_admission_current() || !owner->installed_) return Enqueue::closed;
+      config::packages::Distribution distribution{owner->installed_->python, owner->installed_->source_root};
+      return plugin_inventory_work::submit_prepare(*owner->configuration_loop_, std::move(slot),
+                                                   {owner->root_, std::move(operation), std::move(distribution), stop}, std::move(done));
+    }
+    Enqueue prepare_package(std::string turn, package_operation::Prepare request, package_runtime::Done done,
+                            lease::access::shared_access<LocalResidentTextChannel const> channel) const {
+      if(!owner->package_jobs_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
+      auto route = owner->effects_.invocation_route(turn);
+      package_runtime::Notify notify;
+      if(route && owner->resident_view_) {
+        auto publish = owner->package_jobs_->notifier({std::move(turn), std::move(*route)}, [channel] { channel->wake_observations(); });
+        // Shutdown timer receipts can finish the job before LoopService::shutdown.
+        // No subsequent admission can consume a notice after the stop latch.
+        if(publish)
+          notify = [view = owner->resident_view_,
+                    publish = std::move(publish)](config::packages::job::Notify notice) -> std::optional<config::packages::Failure> {
+            if(view().quiescing) return config::packages::Failure{"Package completion delivery is stopping"};
+            return publish(std::move(notice));
+          };
+      }
+      return owner->package_jobs_->prepare(
+          std::move(request.operation), request.wait,
+          [port = owner->callback_](auto slot, auto operation, auto stop, auto finish) {
+            return port->submit_prepare(std::move(slot), std::move(operation), stop, std::move(finish));
+          },
+          std::move(notify), std::move(done));
     }
     void package_status(package_observation::Query query, package_runtime::Done done) const {
       if(!owner->package_jobs_) return done(config::packages::Failure{"package service unavailable"});
@@ -1792,6 +1823,11 @@ public:
           tool_options.native_tools.push_back(
               package_observation::declaration([port = callback_](auto query, auto done) { port->package_status(std::move(query), std::move(done)); },
                                                [port = callback_](auto stamp, auto scope) { port->package_delivered(std::move(stamp), std::move(scope)); }));
+          if(!installed_->source_root.empty())
+            tool_options.native_tools.push_back(
+                package_operation::prepare([port = callback_, target](std::string turn, package_operation::Prepare request, package_runtime::Done done) {
+                  return port->prepare_package(std::move(turn), std::move(request), std::move(done), target);
+                }));
           tool_options.native_tools.push_back(
               plugin_rescan::declaration([port = callback_](ToolCallRequest req, NativeToolDone done) { port->scan(std::move(req), std::move(done)); }));
         }

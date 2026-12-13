@@ -1148,6 +1148,7 @@ class LocalResidentTextChannel::Impl {
   }
 
 public:
+  void wake_observations() noexcept { wake(); }
   void bind_observations(BackgroundIngress offer, LocalObservationSource source) {
     offer_ = std::move(offer);
     source_ = std::move(source);
@@ -1505,6 +1506,7 @@ public:
   }
   LocalResidentChannelReport report() const { return report_; }
 };
+void LocalResidentTextChannel::wake_observations() const noexcept { impl_->wake_observations(); }
 void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) {
   impl_->bind_observations(std::move(offer), std::move(source));
 }

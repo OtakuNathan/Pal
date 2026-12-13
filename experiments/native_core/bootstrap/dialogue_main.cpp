@@ -586,7 +586,7 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
     }
     composition.emplace(std::get<LanguageComposition>(std::move(loaded)));
   } else if(installed_python) {
-    auto loaded = load_physical_language_ports({std::move(*installed_python), std::move(installed_paths)});
+    auto loaded = load_physical_language_ports({*installed_python, installed_paths});
     if(auto* fault = std::get_if<LanguageLoadCode>(&loaded)) {
       emit({{"event", "error"}, {"stage", "installed_language_image"}, {"code", static_cast<int>(*fault)}});
       return 1;
@@ -597,7 +597,20 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
   if(language || installed_python || !installed_paths.empty()) return 2;
 #endif
   std::optional<InstalledComposition> installed;
-  if(installed_ports) installed.emplace(InstalledComposition{std::move(installed_ports)});
+  if(installed_ports) {
+    std::string source;
+    for(auto& path : installed_paths) {
+      if(::access((path + "/pal/__init__.py").c_str(), F_OK) == 0) {
+        source = std::move(path);
+        break;
+      }
+      if(errno != ENOENT) {
+        emit({{"event", "error"}, {"stage", "installed_package_source"}, {"system", errno}});
+        return 1;
+      }
+    }
+    installed.emplace(InstalledComposition{std::move(installed_ports), std::move(*installed_python), std::move(source)});
+  }
   return run_common_resident(std::move(root), std::move(deployment), emit, mode, {}, std::move(composition), std::move(installed), enable_tools) ==
                  ResidentBootstrapCode::clean
              ? 0

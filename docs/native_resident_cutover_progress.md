@@ -24600,3 +24600,56 @@ The installed focused regression passed 105 tests (iso294/bg299.log).
 This includes the independent legacy comparisons and CLI dialogue.
 The public package mutation producers and cached installer remain open.
 No installed end-to-end package mutation or release acceptance is claimed.
+
+### Installed prepare_package and continuation delivery
+
+The installed resident exposes prepare_package through the existing
+management registration and indirect call_tool route. It resolves an
+installed builtin manifest, submits the preparation on the package FF
+lane and returns either a terminal receipt or the published running
+handle. A running job retains its original turn and route outside the
+wire. Failure output carries explicit retry and effect information.
+The user-facing direct tool list stays frozen.
+
+The installed AF_UNIX test holds the installation lock, starts a real
+job with zero foreground wait, accepts a later user on a second socket,
+releases the lock, and receives the autonomous completion only on the
+original socket. The model server saw one background observation and
+no channel request id. A separate shutdown test caught a timer race
+in iso301. A retry timer can finish after stop is latched but before
+LoopService shutdown. Checking the resident stop latch before notification
+publication prevents an undeliverable notice being reported as queued.
+
+Correction to the preceding channel validation entry: iso294/bg299.log
+used a prior binary for fixtures launching from the installation prefix.
+The direct CTest results are unaffected. Fresh private installations
+iso300 and iso301 each passed the 105-test selection. The final shutdown
+change is in iso302. Its installed binary matches the bundle byte-for-byte
+(SHA-256 85e1ea50e160fb8e88c396cadca4ae9d693ad85ce7e4a562fe3d2e8c4eeb9935).
+The build-tree executable and the installed executable have the same
+ELF build ID 8108bbe5340ef13d53f3f066cc63361c7f5db50b and different
+runtime library search paths. Five preparation tests passed including
+the independent legacy job record comparison and shutdown under lock
+(iso302/prep.log, three dependency warnings). Eight selected CTests passed
+(test302.log). No generated state machine changed.
+
+The discovery audit remains red (iso301/owners.json). Native exposes 97
+entries across 17 domains versus legacy 111 across 19. The plugin domain
+matches for prepare_package, with install_package and uninstall_plugin
+still missing. Cached third-party preparation requires the artifact
+installer and currently reports an explicit failure. Discovery evidence
+does not prove installer parity.
+
+The original-session continuation test also passed through the real
+installed binary under Memcheck with no project suppressions. The leak
+gate remains red. The resident had three definite 80-byte losses, zero
+indirect and one possible 1104-byte loss (iso302/prepare-vg.317930.log).
+A plain isolated import of pydantic_core 2.50.5 reproduced the three
+definite losses. The independent pydantic_memcheck_baseline.py run under
+the same interpreter reproduced all four stacks with matching relative
+addresses inside the extension (7, 8, 10 and 11 frames respectively).
+The baseline additionally had 64 possible bytes and two other errors.
+See iso302/import.log, baseline.log and vg-test.log. No live activation.
+
+The final fresh iso302 installation also passed all 105 focused CLI,
+package, dialogue and legacy checks (iso302/bg302.log).

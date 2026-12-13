@@ -272,7 +272,7 @@ class DialogueTextEffects::Impl {
     bool stop_latched = false;
     bool invoking_tool = false;
     std::string last_tool_name, last_tool_summary;
-    std::string opening_scope{};
+    std::optional<channel::UserRoute> opening_route{};
     bool tools_admitted{};
   };
   struct Watch {
@@ -857,7 +857,7 @@ class DialogueTextEffects::Impl {
     }
     auto opening = observation ? OpeningContext{std::move(observation->route), {}, std::move(observation->destinations)}
                                : sink_->take_opening_context(active_->binding, active_->message);
-    if(opening.route) active_->opening_scope = opening.route->scope;
+    active_->opening_route = opening.route;
     if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route), std::move(opening.destinations)))
       return opening_result(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
     active_->tools_admitted = bool(tool_port_);
@@ -983,7 +983,7 @@ class DialogueTextEffects::Impl {
     // A later context failure cannot undo that publication.
     bool published = false;
     std::function<bool()> commit;
-    bool whole = result.publishes_full_result() && !active_->opening_scope.empty();
+    bool whole = result.publishes_full_result() && active_->opening_route && !active_->opening_route->scope.empty();
     if(whole || result.commit_delivery || result.acknowledge || result.abort_delivery)
       commit = [&]() noexcept {
         published = !result.commit_delivery || result.commit_delivery();
@@ -991,7 +991,7 @@ class DialogueTextEffects::Impl {
       };
     auto step = owner_->record_tool_result(*batch_ticket, call_id, std::move(result.result), std::move(*now), std::move(commit), std::move(result.success_hint),
                                            std::move(result.contexts));
-    if(published && whole) result.full_publication(active_->opening_scope);
+    if(published && whole) result.full_publication(active_->opening_route->scope);
     auto& settle = published ? result.acknowledge : result.abort_delivery;
     const bool settled = !settle || settle();
     const char* detail = published ? "tool delivery acknowledgement failed after publication" : "tool delivery abort failed";
@@ -1166,6 +1166,10 @@ public:
     if(!on_owner()) return DialogueHotCancel::wrong_owner;
     if(!owner_ || poisoned_ || !catalogue_done_) return DialogueHotCancel::stale;
     return owner_->cancel_hot_compact(std::move(permit));
+  }
+  std::optional<channel::UserRoute> invocation_route(std::string turn) const {
+    if(!on_owner() || !active_ || !active_->invoking_tool || !active_->tools_admitted || active_->lease.turn_id != turn) return {};
+    return active_->opening_route;
   }
   std::variant<ModelObservation, DialogueFault> inspect_model() const {
     if(!on_owner()) return DialogueFault{DialogueCode::wrong_owner};
@@ -1509,6 +1513,7 @@ Enqueue DialogueTextEffects::cancel_paid(model::PaidHeartbeatCancel value,
 DialogueHotCancel DialogueTextEffects::cancel_hot_compact(model::budget::PaidHotCompact permit) noexcept {
   return impl_->cancel_hot_compact(std::move(permit));
 }
+std::optional<channel::UserRoute> DialogueTextEffects::invocation_route(std::string turn) const { return impl_->invocation_route(std::move(turn)); }
 std::variant<ModelObservation, DialogueFault> DialogueTextEffects::inspect_model() const { return impl_->inspect_model(); }
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const { return impl_->status(); }
 std::optional<bool> DialogueTextEffects::prompt_log(std::optional<bool> setting) noexcept { return impl_->prompt_log(setting); }
