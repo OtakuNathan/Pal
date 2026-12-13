@@ -286,3 +286,42 @@ def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
         assert reply[1] and reply[3] == "Demo is ready."
     finally:
         assert facet.close_tool_facet(root) == 0
+
+
+def test_maintenance_skill_reload_reads_edited_installed_manual():
+    requests = []
+    actions = [
+        ("inject_skill", {"name": "pal.self.maintenance"}),
+        ("manage_plugin", {"name": "skill", "operation": "reload"}),
+        ("inject_skill", {"name": "pal.self.maintenance"}),
+    ]
+    marker = "Disposable maintenance revision"
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index == 1:
+            text = source.read_text()
+            source.write_text(text.replace("## Native resident maintenance", "## " + marker, 1))
+        if index >= len(actions):
+            return _text_reply("done", "Maintenance checked.")
+        alias, args = actions[index]
+        return _tool_calls_reply(f"op{index}", [(f"c{index}", "call_tool", {"alias": alias, "arguments": args})])
+
+    server, url = _start_model_server(respond)
+    try:
+        with TemporaryDirectory(dir="/tmp") as d:
+            root = Path(d)
+            source = root / "fixture-site/pal/skill/builtin_skills.py"
+            with installed_services(root, url, "skill", management=True, package_fixture=lambda _: None) as proc:
+                frames = _send_socket_turn(root / "pal.sock", "Check the maintenance guide.")
+                assert proc.poll() is None
+                assert "Maintenance checked." in str(frames)
+                texts = [_message_texts(req) for req in requests]
+                assert "## Native resident maintenance" in texts[1] and marker not in texts[1]
+                assert '"logical_unload_committed":true' in texts[2]
+                assert marker in texts[3]
+                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
