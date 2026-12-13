@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from pal.memory.dreaming.contracts import DreamingConfig
-from pal.memory.dreaming.pipeline import DreamingPipeline
+from pal.plugins_builtin.dreaming.batch import NativePipeline
 from pal.memory.persistence.atomic_json import atomic_json
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import open_dreaming_preview
@@ -77,8 +77,7 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
         source.snapshot(reader, snapshot)
     storage.migrate(snapshot)
     storage.inherit_deletions(source)
-    pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session,
-                                validator=image.validate, classifier=image.classify, enrich=image.enrich, cache=image, policy=image)
+    pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     changes = []
     with closing(open_dreaming_preview(storage)) as provider:
         repo = provider.repository

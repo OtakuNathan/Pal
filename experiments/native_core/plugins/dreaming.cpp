@@ -1,3 +1,4 @@
+#include "dreaming_batch_plan.hpp"
 #include "dreaming_index.hpp"
 #include "dreaming_run.hpp"
 #include "dreaming_neighbors.hpp"
@@ -107,10 +108,9 @@ static Receipt model_policy(Action action, J input) noexcept {
     return decision(total <= output / 2 && material >= 32 && total - std::min(total, overhead) <= material - 32);
   }
   if(action == Action::review) {
-    if(!input["approved"].is_boolean() || !input["issues"].is_array()) return invalid("invalid independent review");
-    for(auto const& issue : input["issues"])
-      if(!issue.is_string()) return invalid("invalid review issue");
-    return decision(input["approved"].get<bool>() && input["issues"].empty());
+    auto approved = batch::approval(std::move(input));
+    if(!approved) return invalid("invalid independent review");
+    return decision(*approved);
   }
   auto& clusters = input["clusters"];
   auto& results = input["results"];
@@ -272,8 +272,8 @@ static Receipt transform(Action action, J input) noexcept {
   result["merges"] = std::move(merges);
   return {Status::ok, result.dump()};
 }
-extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v1() noexcept {
-  static constexpr Contract table{1, sizeof(Contract), invoke};
+extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v2() noexcept {
+  static constexpr Contract table{2, sizeof(Contract), invoke, batch::make_plan};
   return &table;
 }
 }

@@ -104,6 +104,49 @@ int main() {
         mutant.write_text(safety.read_text().replace(guard, "Next\n"))
         mutant.with_suffix(".cfg").write_text(safety.with_suffix(".cfg").read_text())
         check(mutant, "ignore_attempt", (SPEC / f"{phase}.tla",), "NoStaleWrite")
+        phase, filename = "DreamingBatch", "dreaming_batch.inc"
+        emit(DSL, filename, executable)
+        run(sys.executable, tool, "generate", "--emitter", executable, "--output", SPEC,
+            "--check", "--terminals", terminals)
+        relation = (SPEC / f"{phase}.tla").read_text()
+        states, events = names("States"), names("Events")
+        transitions = {(start, event): str(states.index(end)) for start, end, event in
+                       re.findall(r"""state = "(\w+)".*state' = "(\w+)".*event' = "(\w+)""", relation)}
+        native.write_text("""#include "dreaming_batch.hpp"
+#include <iostream>
+int main() {
+  using namespace pal::native_v1::dreaming::batch;
+  for (unsigned i=0; i<static_cast<unsigned>(State::COUNT); ++i)
+    for (unsigned j=0; j<static_cast<unsigned>(Event::COUNT); ++j) {
+      auto target = advance(static_cast<State>(i),static_cast<Event>(j));
+      std::cout << (target ? static_cast<int>(*target) : -1) << '\\n';
+    }
+}
+""")
+        run(args.cxx, "-std=c++20", "-fno-exceptions", f"-I{jacquard / 'include'}",
+            f"-I{DSL}", native, "-o", work / "observe")
+        observed = subprocess.check_output([work / "observe"], text=True).splitlines()
+        if observed != [transitions.get((state, event), "-1") for state in states for event in events]:
+            raise RuntimeError("Dreaming batch relation differs from the TLC input")
+        print(f"Verified {len(observed)} batch transitions and refusals")
+        check(SPEC / f"{phase}.tla", phase)
+        safety = SPEC / "DreamingBatchSafety.tla"
+        check(safety, "batch_safety", (SPEC / f"{phase}.tla",))
+        original = (DSL / filename).read_text()
+        for name, before, after, invariant in [
+            ("unreviewed", "Inspect, Unchanged", "Inspect, Approved", "ApprovalNeedsReview"),
+            ("retry_invalid", "Merge, Invalid, Failed", "Merge, Invalid, Commit", "NoInvalidCommit"),
+            ("lost_split", "Merge, Split, Ready", "Merge, Split, Commit", "SplitReplans"),
+        ]:
+            mutant = work / name
+            mutant.mkdir()
+            assert original.count(before) == 1
+            (mutant / filename).write_text(original.replace(before, after))
+            image = mutant / "emitter"
+            emit(mutant, filename, image)
+            run(sys.executable, tool, "generate", "--emitter", image, "--output", mutant,
+                "--terminals", terminals)
+            check(safety, name, (mutant / f"{phase}.tla",), invariant)
     return 0
 
 

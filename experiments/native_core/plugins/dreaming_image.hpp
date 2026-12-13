@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <memory>
 namespace pal::native_v1::dreaming {
 enum class Action : std::uint32_t {
   validate = 1,
@@ -23,16 +24,23 @@ enum class Action : std::uint32_t {
   policy = 18,
   fits = 19,
   batch = 20,
-  review = 21
+  review = 21,
+  plan = 22
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {
   Status status;
   std::string text;
 };
+class BatchPlan {
+public:
+  virtual Receipt resume(std::string) noexcept = 0;
+  virtual ~BatchPlan() = default;
+};
 struct Contract {
   std::uint32_t version, size;
   Receipt (*invoke)(Action, std::string) noexcept;
+  std::unique_ptr<BatchPlan> (*plan)() noexcept;
 };
 using Entry = const Contract* (*)() noexcept;
 }

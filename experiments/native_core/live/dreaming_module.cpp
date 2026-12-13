@@ -6,7 +6,7 @@
 #include <sys/stat.h>
 namespace {
 using namespace pal::native_v1::dreaming;
-constexpr auto tag = "pal.dreaming.v1";
+constexpr auto tag = "pal.dreaming.v2";
 struct Mount {
   void* handle{};
   Contract contract{};
@@ -30,6 +30,58 @@ struct Mount {
   }
 };
 void release(PyObject* capsule) noexcept { delete static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag)); }
+constexpr auto plan_tag = "pal.dreaming.batch.v2";
+struct BoundPlan {
+  PyObject* owner;
+  std::unique_ptr<BatchPlan> plan;
+  void finish() noexcept {
+    if(!plan) return;
+    plan.reset();
+    auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner, tag));
+    --mount->calls;
+    Py_CLEAR(owner);
+  }
+  ~BoundPlan() { finish(); }
+};
+void release_plan(PyObject* capsule) noexcept { delete static_cast<BoundPlan*>(PyCapsule_GetPointer(capsule, plan_tag)); }
+PyObject* step_plan(PyObject* capsule, PyObject* arg) noexcept {
+  auto* bound = static_cast<BoundPlan*>(PyCapsule_GetPointer(capsule, plan_tag));
+  if(!bound) return nullptr;
+  if(arg == Py_None) {
+    bound->finish();
+    Py_RETURN_NONE;
+  }
+  if(!bound->plan) {
+    PyErr_SetString(PyExc_RuntimeError, "Dreaming plan retired");
+    return nullptr;
+  }
+  Py_ssize_t size{};
+  auto* text = PyUnicode_AsUTF8AndSize(arg, &size);
+  if(!text) return nullptr;
+  // Pure receipt reduction. No I/O, callbacks or GIL handoff.
+  auto result = bound->plan->resume(std::string(text, size));
+  if(result.status != Status::ok) {
+    PyErr_SetString(result.status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError, result.text.c_str());
+    return nullptr;
+  }
+  return PyUnicode_FromStringAndSize(result.text.data(), result.text.size());
+}
+PyObject* open_plan(PyObject* owner) noexcept {
+  auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner, tag));
+  auto plan = mount->contract.plan();
+  if(!plan) return PyErr_NoMemory();
+  ++mount->calls;
+  auto* bound = new BoundPlan{Py_NewRef(owner), std::move(plan)};
+  auto* capsule = PyCapsule_New(bound, plan_tag, release_plan);
+  if(!capsule) {
+    delete bound;
+    return nullptr;
+  }
+  static PyMethodDef method{"resume", step_plan, METH_O, nullptr};
+  auto* step = PyCFunction_New(&method, capsule);
+  Py_DECREF(capsule);
+  return step;
+}
 PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
   auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag));
   if(!mount) return nullptr;
@@ -52,6 +104,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
     PyErr_SetString(PyExc_RuntimeError, "Dreaming generation retired");
     return nullptr;
   }
+  if(action == static_cast<int>(Action::plan)) return open_plan(capsule);
   auto request = std::string(body, length);
   auto invoke = mount->contract.invoke;
   ++mount->calls;
@@ -80,10 +133,10 @@ PyObject* open_image(PyObject*, PyObject*) noexcept {
     PyErr_SetString(PyExc_ImportError, "Missing Dreaming image");
     return nullptr;
   }
-  auto entry = reinterpret_cast<Entry>(dlsym(owner->handle, "pal_dreaming_v1"));
+  auto entry = reinterpret_cast<Entry>(dlsym(owner->handle, "pal_dreaming_v2"));
   Dl_info loaded{};
   auto* table = entry && dladdr(reinterpret_cast<void*>(entry), &loaded) && loaded.dli_fname && path == loaded.dli_fname ? entry() : nullptr;
-  if(!table || table->version != 1 || table->size != sizeof(Contract) || !table->invoke) {
+  if(!table || table->version != 2 || table->size != sizeof(Contract) || !table->invoke || !table->plan) {
     PyErr_SetString(PyExc_ImportError, "Incompatible Dreaming image");
     return nullptr;
   }

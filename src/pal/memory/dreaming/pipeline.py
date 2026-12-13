@@ -242,7 +242,7 @@ class DreamingPipeline:
                     raise ValueError("dreaming output failed structural validation") from exc
         return by_id
 
-    async def process(self, clusters, *, progress=None):
+    def _pending(self, clusters):
         self.assert_configuration()
         results = {}
         pending = []
@@ -256,6 +256,10 @@ class DreamingPipeline:
                 self._save(cluster, result, {"no_changes": True})
             else:
                 pending.append(cluster)
+        return results, pending
+
+    async def process(self, clusters, *, progress=None):
+        results, pending = self._pending(clusters)
         retry_batches = []
         while pending or retry_batches:
             if retry_batches:

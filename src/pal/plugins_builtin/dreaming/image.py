@@ -48,6 +48,9 @@ class DreamingImage:
     def approved(self, review: ReviewResult) -> bool:
         return json.loads(self._invoke(21, review.model_dump_json()))
 
+    def open_plan(self):
+        return self._invoke(22, "")
+
     def validate(self, cluster: Cluster, result: ClusterResult) -> None:
         self._invoke(1, self._request(cluster, result))
 

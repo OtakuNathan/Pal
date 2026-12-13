@@ -9,7 +9,7 @@ from pathlib import Path
 from pal.memory import change_capture
 from pal.memory.dreaming.catalog import DreamingCatalog, ReviewAttempt
 from pal.memory.dreaming.contracts import DreamingConfig
-from pal.memory.dreaming.pipeline import DreamingPipeline
+from pal.plugins_builtin.dreaming.batch import NativePipeline
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import EmbeddingValues, open_dreaming_candidate
 from pal.plugins_builtin.dreaming.preview import review_tree
@@ -47,8 +47,7 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     source = attempt.source
     config = DreamingConfig(**json.loads(attempt.captured))
     storage = MemoryStorage(root)
-    pipeline = DreamingPipeline(model=model, config=config, storage=storage, session=session,
-                                validator=image.validate, classifier=image.classify, enrich=image.enrich, cache=image, policy=image)
+    pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     binding = (source, "sqlite_vec_l3")
     diagnostics = []
     with closing(open_dreaming_candidate(storage, source, embedding)) as provider:
