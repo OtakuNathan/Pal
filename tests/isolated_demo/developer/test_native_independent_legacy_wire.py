@@ -43,10 +43,11 @@ def legacy_payloads(root, shape, requests):
 
 
 @pytest.mark.parametrize("shape", list(WireShape))
-def test_independent_legacy_wire_and_local_request_annotations(build, legacy_root, shape):
+@pytest.mark.parametrize("copies", [1, 75000], ids=["ordinary", "large-prefix"])
+def test_independent_legacy_wire_and_local_request_annotations(build, legacy_root, shape, copies):
     left = (
         text(MessageRole.SYSTEM, "fixed instructions", "system", region=PromptRegionIR.STABLE_SYSTEM),
-        text(MessageRole.USER, "first question", "u1", region=PromptRegionIR.SETTLED_HISTORY),
+        text(MessageRole.USER, "first question" * copies, "u1", region=PromptRegionIR.SETTLED_HISTORY),
         text(MessageRole.ASSISTANT, "first answer", "a1", region=PromptRegionIR.SETTLED_HISTORY),
     )
     right = (text(MessageRole.USER, "你好，第二轮", "u2", region=PromptRegionIR.ACTIVE_INPUT),)
@@ -69,6 +70,10 @@ def test_independent_legacy_wire_and_local_request_annotations(build, legacy_roo
     metrics, wire = exchange(build, shape, steps)
     assert len(metrics) == len(wire) == len(steps)
     assert wire[0] == wire[1] == wire[2], "owner annotations changed frozen semantic wire bytes"
+    if copies > 1:
+        for warm in metrics[2:]:
+            assert warm["chunked"] and warm["reused"] >= len("first question") * copies, warm
+            assert warm["sealed"] < 10000, warm
     expected = legacy_payloads(legacy_root, shape, [
         plain, replace(annotated, messages=annotated_left + annotated_right),
         replace(updated, messages=annotated_left + updated.messages), replace(successor, messages=left + next_right),
