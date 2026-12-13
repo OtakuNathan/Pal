@@ -25690,3 +25690,45 @@ The private catalogue replay passed all 22 endpoints with 22 think changes
 and 110 submissions. Contract mypy passed 153 files. The formal inventory
 passed without new topology or implementation-relation changes. This
 inventory is not a new TLC execution. See build/cutover-ci-9db19e9b/.
+
+### Stage 6 — local four-batch acceptance at 9db19e9b
+
+Ran all four batches from the clean detached checkout with its installed
+release prefix. The separate mixed-host subprocess points at its matching
+40290b56 checkout and extension. The independent legacy root is 27874658.
+The JUnit records in build/cutover-ci-9db19e9b/ci9db1/ show the following.
+
+| Batch | Passed | Skipped | Failed |
+| --- | ---: | ---: | ---: |
+| Core A | 5095 | 8 | 0 |
+| Core B | 4254 | 0 | 0 |
+| Bunshin A | 2686 | 8 | 13 |
+| Bunshin B | 2363 | 3 | 0 |
+| Total | 14398 | 19 | 13 |
+
+Core B includes all three installed core discovery queries and eleven
+standalone calendar tests. Core A skipped six opt-in live-provider tests,
+one shape without a projection and one non-native review parameter.
+Bunshin A skipped eight inapplicable non-Responses compact parameters.
+Bunshin B's three opt-in performance cases passed when rerun separately.
+The unmodified batch counts above retain those skips. All 13 failures
+were strict differential assertions in test_sink_entrypoints.py.
+
+The three 104-turn local benchmarks verified the complete human transcript
+and checkpoint sequence. Warm RSS medians were 34418 KiB for the direct
+driver, 38342 KiB for the common bundle and 170620 KiB for the installed
+CLI with 13 tools. The CLI's local p50/p95/p99 were 3.59/5.49/6.32 ms.
+The independent legacy comparison had 19 tools. Do not attribute the
+difference in memory to the Python interpreter alone. On this installation
+the median of three separate isolated interpreters measured 8.4 MiB at
+startup, 32.0 MiB after importing the native tool facade and 70.6 MiB
+after importing the default provider list. These import probes do not
+initialize a resident or attach plugins. See rss-probe/ and benchmark-exact.xml.
+
+The additional full and partial failure-window Memcheck cases each lost
+240 definite bytes in three allocations with no indirect, possible or
+suppressed loss. See installed-vg/. The release gate stays open.
+The later 4920c827 edge observation change affects only the isolated
+harness. Its 59 edge tests passed and matrix-causes/ in the 4753214c
+build tree still reports all 13 strict and observable differences.
+No comparison was relaxed and no production service was activated.
