@@ -89,6 +89,9 @@ public:
   virtual std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver) noexcept = 0;
   virtual LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request, channel::HumanFrames) noexcept = 0;
   virtual LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request, channel::HumanFrames) noexcept = 0;
+  virtual LocalDeliveryAdmission present_attachment(HumanReplyRoute route, TaskAttachment) noexcept {
+    return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
+  }
   virtual LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text) noexcept = 0;
   virtual std::optional<LocalDeliveryReceipt> take_delivery() noexcept = 0;
   // A notice gets a fresh transport ticket. Its admission and subsequent
@@ -166,6 +169,7 @@ public:
   [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   // Admission transfers one bounded batch into the exact peer outbox.
   // Physical send/completion is independent; no provider operation retries.
+  [[nodiscard]] LocalDeliveryAdmission present_attachment(HumanReplyRoute, TaskAttachment);
   // A preview is optional local presentation, not terminal admission.
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);

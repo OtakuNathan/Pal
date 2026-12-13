@@ -87,6 +87,9 @@ struct LocalCacheReminderPort {
 // A peek reserves no data. Only the admitted owner can redeem the exact record.
 using ObservationClaim = std::function<std::optional<ObservationOpening>()>;
 using LocalObservationSource = std::function<ObservationClaim()>;
+enum class AttachmentFailure { inactive, missing, invalid, io, crypto, changed, worker };
+using PreparedAttachment = std::variant<TaskAttachment, AttachmentFailure>;
+using AttachmentReady = std::function<void(PreparedAttachment)>;
 class LocalResidentTextChannel final : public DialogueTextSink {
   class Impl;
   std::unique_ptr<Impl> impl_;
@@ -102,6 +105,8 @@ public:
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
   // A null source requests withdrawal at the route publication boundary.
+  void prepare_attachment(std::string turn, TaskAttachment, AttachmentReady) const;
+  [[nodiscard]] LocalDeliveryCode send_attachment(std::string turn, std::string id, TaskAttachment) const;
   [[nodiscard]] channel::MessageAdmission send_message(channel::ActiveMessage) const;
   [[nodiscard]] channel::HubObservation channel_inventory(std::string detail = {}) const;
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;

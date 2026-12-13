@@ -504,3 +504,21 @@ peer. The null sink accepts and discards text. A reply-only endpoint without
 a default refuses active delivery. The message ID identifies local admission.
 Physical delivery has a separate queue ticket and receipt. An uncertain
 submission requires reconciliation before any further attempt.
+
+### Turn-bound attachments
+
+send_channel_attachment uses only the active turn's delivery authority.
+The installed channel owner reserves a callback by ticket. FF carries
+the file job to a libuv worker and returns the receipt through a mailbox
+Lease. The worker resolves the path, checks the regular file and hashes
+it in bounded chunks. Draining waits for pending tickets. The loop
+checks turn identity and the current transport again before admission.
+
+An active socket reserves its peer, so a file uses a nonterminal frame
+with the original request ID and preview credit. This leaves the terminal
+reply available. An opted-in physical adapter receives the originating
+route and the SHA-256 digest through the existing task attachment queue.
+No default recipient is consulted. The socket protocol carries a local
+path and provides no guarantee of later file immutability. The tool
+reports queue acceptance and keeps the path and receipt ID in structured
+output. MIME hints override the built-in common extension table.

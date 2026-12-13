@@ -869,7 +869,7 @@ def test_independent_installed_channel_inventory(legacy_root):
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
     cli = Path(prefix).resolve() / "bin/pal"
-    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint", "send_channel_message")
+    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint", "send_channel_message", "send_channel_attachment")
     calls = ({"name": names[0]}, {"name": names[1]},
              {"name": names[2], "args": {"name": "socket_default"}},
              {"name": names[2], "args": {"name": "null"}},
@@ -915,3 +915,48 @@ def test_independent_installed_channel_inventory(legacy_root):
     for name, left, right in zip(names, before, after, strict=True):
         assert [hit["alias"] for hit in left["hits"]] == [name]
         assert left["hits"] == right["hits"]
+
+
+def test_independent_installed_channel_attachment(legacy_root, tmp_path):
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    file = tmp_path / "note.txt"
+    file.write_text("offline fixture")
+    calls = ({"name": "send_channel_attachment", "args": {"path": str(file), "caption": "hello world"}},)
+
+    async def session(root):
+        from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
+        reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
+        try:
+            writer.write(pack_socket_message({"type": "user_message", "text": "ORACLE_SEARCH",
+                                              "request_id": "fixture-attach", "attachments": []}))
+            await writer.drain()
+            frames = []
+            while True:
+                frame = await asyncio.wait_for(read_socket_message(reader), timeout=15)
+                frames.append(frame)
+                if frame["type"] in {"done", "error"} or (frame["type"] == "llm_done" and frame.get("finish_reason") not in {None, "tool_calls"}):
+                    return frames
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    for binary in (None, Path(prefix).resolve() / "bin/pal"):
+        with tempfile.TemporaryDirectory(prefix="pal-attach-") as tmp:
+            root = Path(tmp) / "r"
+            fixture = OperatorProvider(discovery_queries=calls, discovery_tool="call_tool")
+            try:
+                args, env = prepare_checkout(legacy_root, binary, fixture, root)
+                if binary:
+                    prepare_native_plugins(binary, root, env, with_local_tools=True)
+                frames = run_host(args, env, root, [], session=session, native=bool(binary), tag="attachment")
+                item, = [frame for frame in frames if frame["type"] == "attachment"]
+                assert item == {"type": "attachment", "path": str(file.resolve()), "file_name": "note.txt",
+                                "caption": "hello world", "mime_type": "text/plain", "request_id": "fixture-attach"}
+                assert "fixture reply 2" in str(frames) and len(fixture.requests) == 2
+                text, = [row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
+                         if row.get("type") == "function_call_output"]
+                assert text == "Queued attachment for delivery: note.txt."
+            finally:
+                fixture.close()

@@ -3,6 +3,7 @@
 #include "core_observation.hpp"
 #include "channel_observation.hpp"
 #include "channel_send.hpp"
+#include "channel_attachment.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -1863,6 +1864,7 @@ public:
               channel_observation::endpoint_declaration([target](std::string name) { return target->channel_inventory(std::move(name)); }, root_));
           tool_options.native_tools.push_back(
               channel_send::declaration([target](channel::ActiveMessage message) { return target->send_message(std::move(message)); }));
+          tool_options.native_tools.push_back(channel_send::attachment(target));
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));

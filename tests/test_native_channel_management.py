@@ -484,3 +484,82 @@ def test_installed_channel_message_uses_only_mounted_destination(plugin_inspecto
         assert notices == [["second", ["task_notice", "scope-second", result["message_id"], body]]]
         assert "private-target" not in json.dumps(requests)
         assert all(t["function"]["name"] != "send_channel_message" for t in requests[0]["tools"])
+
+
+def test_channel_attachment_rejects_missing_files_and_target_overrides(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, "checklist", management=True):
+        tool = "send_channel_attachment"
+        assert "path_required" in invoke(tool, path="　 ")
+        assert "file_not_found" in invoke(tool, path=str(root / "missing"))
+        assert "file_not_found" in invoke(tool, path=str(root))
+        assert "invalid_arguments" in invoke(tool, path=str(root), target="other")
+        assert "invalid_arguments" in invoke(tool, path=str(root), caption=1)
+
+
+@pytest.mark.parametrize("physical", [False, True])
+def test_channel_attachment_uses_current_turn_only(tmp_path, physical):
+    import hashlib
+
+    requests = []
+    file = tmp_path / "note.txt"
+    file.write_bytes(b"private fixture\n" * 9001)
+    root = tmp_path / "r"
+    root.mkdir(mode=0o700)
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("request", [("send", "call_tool", {
+                "name": "send_channel_attachment",
+                "args": {"path": str(file), "file_name": "reply.txt", "caption": "  here  "},
+            })])
+        return _text_reply("answer", "Delivered locally.")
+
+    def configure(root, conn):
+        _providers(root, conn)
+        source = root / "channel/providers/fixture-provider/native_physical.py"
+        source.write_text(source.read_text().replace(
+            '("fixture_provider",), Provider)',
+            '("fixture_provider",), Provider, task_notice=True, task_attachment=True)'
+        ).replace('        if kind == "terminal":', '''        if kind == "task_attachment":
+            import json
+            assert handle.reply_target == {"peer":"private-target"}
+            with (self.root / "files").open("a") as log:
+                print(json.dumps([self.binding.endpoint, *frames]), file=log)
+        if kind == "terminal":'''))
+
+    if physical:
+        (root / "emit").write_text("Send a file")
+    server, url = _start_model_server(respond)
+    try:
+        with installed_services(root, url, "checklist", management=True, channel_fixture=configure):
+            if physical:
+                deadline = time.monotonic() + 10
+                while not (root / "reply").exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert "Delivered locally." in (root / "reply").read_text()
+            else:
+                frames = _send_socket_turn(root / "pal.sock", "Send a file", "from-socket")
+                assert "Delivered locally." in str(frames), frames
+            result = _message_texts({"messages": [
+                msg for msg in requests[1]["messages"] if msg.get("tool_call_id") == "send"
+            ]})
+            assert result == "Queued attachment for delivery: reply.txt."
+            assert "private-target" not in json.dumps(requests)
+            if physical:
+                row, = (root / "files").read_text().splitlines()
+                name, frame = json.loads(row)
+                assert name == "first" and frame[0] == "task_attachment" and frame[1]
+                from uuid import UUID
+                assert UUID(frame[2]).version == 4
+                assert frame[3:] == [str(file.resolve()), "reply.txt", "text/plain", "  here  ", hashlib.sha256(file.read_bytes()).hexdigest()]
+            else:
+                assert not (root / "files").exists()
+                item, = [frame for frame in frames if frame["type"] == "attachment"]
+                assert item["request_id"] == "from-socket"
+                assert item["file_name"] == "reply.txt" and item["path"] == str(file.resolve())
+                assert item["caption"] == "  here  " and item["mime_type"] == "text/plain"
+    finally:
+        server.shutdown()
+        server.server_close()

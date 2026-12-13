@@ -24955,3 +24955,25 @@ one exact text delivery, target isolation, invalid inputs and provider
 detach. Its socket is fixture-socket, distinct from the oracle socket_default.
 No live provider delivery, websocket peer turn, fault-injected ambiguous
 submission or full release gate was exercised here. No deployment.
+
+### Attachments on the originating turn
+
+The installed send_channel_attachment operation uses a resident ticket
+mailbox with a Lease receiver and the existing FF/libuv channel worker.
+A callback stored directly in the FF receiver failed its nothrow-copy
+contract. Keeping callbacks on the owner also lets shutdown account for
+all unfinished file jobs. The existing socket preview credit and provider
+task ticket paths need no new state machine.
+
+The iso343 discovery audit counted 105/111 entries in 19 domains and
+remains red. Channel endpoint lifecycle and auth material, four memory
+operations, the tool rename and recall text still differ. Local Hub
+Memcheck reported zero lost bytes and zero errors. The independent socket
+probe caught an extra JSON receipt in the model context. With the concise
+legacy output restored, iso344 matched build IDs, passed 21 installed
+channel tests and two independent comparisons, including exact attachment
+frame and model receipt, plus 12 native CTests. The three attachment
+tests passed again with a multi-chunk file. Physical delivery used a
+private fixture. No live service was contacted. The MIME table covers
+common extensions only. Full platform MIME parity, live adapter behavior
+and whole-process leak checks remain open. No deployment.

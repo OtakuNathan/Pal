@@ -1,4 +1,5 @@
 #include "local_resident_text.hpp"
+#include "attachment_file.hpp"
 #include "plugin_confirmation.hpp"
 #include "task_event_watch.hpp"
 #include "../control/command_lexer.hpp"
@@ -10,6 +11,7 @@
 #include <cerrno>
 #include <sys/stat.h>
 #include <new>
+#include <map>
 #include <thread>
 #define SM_DEF "local_resident_text_phase.inc"
 #include "jacquard/machine.hpp"
@@ -42,7 +44,12 @@ template <> struct cancel_error<pal::native_v1::bootstrap::UserRouteWriteError> 
 }
 namespace pal::native_v1::bootstrap {
 namespace {
-// Both channel jobs move all work to the FF worker. Only the loop joins a result.
+// Channel jobs carry owned data. Only the loop joins a result.
+struct AttachmentJob {
+  uv_loop_t* loop;
+  TaskAttachment file;
+};
+PreparedAttachment execute(AttachmentJob job) noexcept { return attachment_file::prepare(std::move(job.file)); }
 RouteWriteResult execute(UserRouteWriteJob job) noexcept {
   channel::UserRouteOwner owner(job.root);
   RouteWriteResult result{owner.save(std::move(job.route))};
@@ -117,6 +124,26 @@ public:
 };
 using UserRouteWriteAwaitable = ChannelWork<UserRouteWriteJob, RouteWriteResult>;
 using EventAwaitable = ChannelWork<EventJob, EventReply>;
+using AttachmentAwaitable = ChannelWork<AttachmentJob, PreparedAttachment>;
+struct AttachmentReceiver {
+  using value_type = AttachmentAwaitable::async_result_type;
+  struct Mailbox {
+    mutable std::map<std::uint64_t, AttachmentReady> pending;
+    std::uint64_t next = 1;
+    AttachmentReady take(std::uint64_t ticket) const {
+      auto slot = pending.extract(ticket);
+      if(slot.empty()) std::terminate();
+      return std::move(slot.mapped());
+    }
+  };
+  lease::access::shared_access<Mailbox const> mailbox;
+  std::uint64_t ticket;
+  void emplace(value_type&& reply) noexcept {
+    auto done = mailbox->take(ticket);
+    if(reply.has_value()) done(std::move(reply.value()));
+    else done(AttachmentFailure::worker);
+  }
+};
 using Json = ir::Json;
 std::optional<std::string> session_id() noexcept {
   std::array<unsigned char, 16> bytes{};
@@ -386,6 +413,7 @@ class LocalResidentTextChannel::Impl {
   // FF copies receivers. The sole join runs on this loop before the
   // channel check callback, and can only post into its reserved slot.
   EventReceiver::Mailbox event_mailbox_;
+  AttachmentReceiver::Mailbox attachments_;
   void event_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
     if(event_job_ || !events_ || notice_ || staging_notice_) return event_error(UV_EPROTO);
     event_job_ = true;
@@ -1081,8 +1109,8 @@ class LocalResidentTextChannel::Impl {
     }
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
-      if(event_job_ || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ || side_route_ || configuration_route_ ||
-         socket_->output_pending() || (configuration_ && configuration_->output_pending()))
+      if(event_job_ || !attachments_.pending.empty() || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ || side_route_ ||
+         configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
         return;
       advance<E::Close>();
       if(configuration_) configuration_->begin_close();
@@ -1166,6 +1194,29 @@ public:
       opening->destinations = task_destinations();
     }
     return opening;
+  }
+  bool attachment_turn(std::string turn) const {
+    return on_owner() && socket_ && phase_.state() == S::Serving && pending_ && !pending_->terminal && !turn.empty() && pending_->message == turn;
+  }
+  void prepare_attachment(std::string turn, TaskAttachment file, AttachmentReady done) {
+    if(!attachment_turn(std::move(turn))) return done(AttachmentFailure::inactive);
+    static constexpr auto blueprint =
+        flux_foundry::make_blueprint<AttachmentJob, UserRouteWriteError>() | ff_static::await_inline<AttachmentAwaitable>() | flux_foundry::end();
+    if(!attachments_.next) return done(AttachmentFailure::worker);
+    auto ticket = attachments_.next++;
+    attachments_.pending.emplace(ticket, std::move(done));
+    auto runner = flux_foundry::make_runner_view(blueprint, AttachmentReceiver{lease::access::make_ro(std::as_const(attachments_)), ticket});
+    if(!runner(AttachmentJob{loop_, std::move(file)})) attachments_.take(ticket)(AttachmentFailure::worker);
+  }
+  LocalDeliveryCode send_attachment(std::string turn, std::string id, TaskAttachment file) {
+    if(!attachment_turn(std::move(turn))) return LocalDeliveryCode::wrong_route;
+    auto route = socket_->user_route(pending_->route, pending_->external, session_);
+    if(!route) return LocalDeliveryCode::wrong_route;
+    collect_deliveries();
+    auto sent = route->channel == "socket" ? socket_->present_attachment(pending_->route, std::move(file))
+                                           : socket_->task_notice(std::move(*route), std::move(id), TaskContent{std::move(file)});
+    admission(sent);
+    return sent.code;
   }
   channel::MessageAdmission send_message(channel::ActiveMessage msg) {
     using A = channel::MessageAdmission;
@@ -1559,6 +1610,12 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
   return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
                       std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
+}
+void LocalResidentTextChannel::prepare_attachment(std::string turn, TaskAttachment file, AttachmentReady done) const {
+  impl_->prepare_attachment(std::move(turn), std::move(file), std::move(done));
+}
+LocalDeliveryCode LocalResidentTextChannel::send_attachment(std::string turn, std::string id, TaskAttachment file) const {
+  return impl_->send_attachment(std::move(turn), std::move(id), std::move(file));
 }
 channel::MessageAdmission LocalResidentTextChannel::send_message(channel::ActiveMessage msg) const { return impl_->send_message(std::move(msg)); }
 channel::HubObservation LocalResidentTextChannel::channel_inventory(std::string detail) const { return impl_->channel_inventory(std::move(detail)); }
