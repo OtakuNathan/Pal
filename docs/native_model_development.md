@@ -419,9 +419,15 @@ python scripts/run_tlc.py --inventory-only
 python scripts/check_native_catalogue.py --native-binary <prefix>/bin/pal-native --runtime-root <runtime-root> --preview-wizard
 # 另测本地模拟传输，不提交真实 provider 请求
 python scripts/verify_native_endpoint_matrix.py --runtime-root <runtime-root>
+# 在 Linux 独立网络命名空间内，用已安装的 pal run 逐个回放启用端点
+python -m tests.isolated_demo.developer.installed_catalogue --prefix <prefix> --runtime-root <runtime-root>
 ```
 
-两项端点检查分开记账。第一项只读源库，替换凭据引用后，在临时目录通过候选程序的 `init-storage` 和 `llm add` 验证所有启用端点。缺少绑定或没有启用端点时验收失败。`--preview-wizard` 使用另一份临时库，仅为缺少声明的端点预览向导首选项，不能改变验收结果。预览不会保存配置，也不验证历史兼容性。第二项通过测试宿主跑本地模拟传输，单独通过不足以证明正式入口能启动。
+三项端点检查分开记账。第一项只读源库，替换凭据引用后，在临时目录通过候选程序的 `init-storage` 和 `llm add` 验证所有启用端点。缺少绑定或没有启用端点时验收失败。`--preview-wizard` 使用另一份临时库，仅为缺少声明的端点预览向导首选项，不能改变验收结果。预览不会保存配置，也不验证历史兼容性。第二项通过测试宿主跑本地模拟传输，单独通过不足以证明正式入口能启动。
+
+第三项要求 Linux、bubblewrap、可用的用户和网络命名空间、Debian CA 路径以及独立安装目录。运行前确认测试解释器、checkout 和安装目录都在 `/tmp` 之外。它只读启用的端点声明，缺失绑定时使用向导首选项。每个端点在独立的临时数据库里保留原 URL、模型、shape 和策略，HTTP 和订阅凭据全部替换成合成值。命名空间只有回环接口，域名映射、测试证书和端口 443 都只在其中生效。整轮不改宿主 DNS 或信任库。
+
+每个端点用真实 socket 发一轮，修改 `/think`（存在其他档位时），再发一轮。第二次请求须带原历史或精确的上一轮响应 ID。第三轮注入损坏的流，第四轮检查恢复与未提交预览隔离。退出并用原临时目录重启后，第五轮检查历史和思考档位。每轮只允许一次模型生成提交。该项覆盖本地安装和合成服务的交互，无法证明线上密钥、供应商可用性或操作员旧 checkpoint 的兼容性。
 
 Python regression 必须用测试环境的 `PYTHONPATH=<native-build>:<checkout>/src:<checkout>` 并按 suite 设置 `PAL_NATIVE_MODEL_BUILD`、`PAL_NATIVE_LIVE_DIR` 及相应 `PAL_NATIVE_*_DRIVER`（参考 `tests/isolated_demo/developer/` fixtures），否则会出现 skip，或误测 installed/runtime 另一份代码。记录实跑的 case 与 skip，不以默认 skip 为通过。重要专项入口：
 

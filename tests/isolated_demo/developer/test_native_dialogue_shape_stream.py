@@ -32,7 +32,7 @@ ROUTES = {
 }
 
 
-def stream(shape: str, number: int) -> tuple[bytes, bytes]:
+def stream(shape: str, number: int, *, malformed_turn: int = 2) -> tuple[bytes, bytes]:
     """Reuse the existing pure-text lower-layer stream fixtures."""
     if shape in ("openai_completion", "anthropic_messages"):
         anthropic = shape == "anthropic_messages"
@@ -61,7 +61,7 @@ def stream(shape: str, number: int) -> tuple[bytes, bytes]:
         heartbeat += b'event: ping\ndata: {"type":"ping"}\n\n'
     elif shape == "gemini_interactions":
         heartbeat += f'data: {json.dumps({"event_type":"interaction.status_update", "interaction_id":f"generation-{number}", "status":"in_progress"})}\n\n'.encode()
-    remainder = b"data: not valid json\n\n" if number == 2 else b"".join(frames[split:])
+    remainder = b"data: not valid json\n\n" if number == malformed_turn else b"".join(frames[split:])
     return b"".join(frames[:split]), heartbeat + remainder
 
 

@@ -25506,3 +25506,24 @@ through MainContext. Both editor paths and the optional backend passed.
 The historical artifact child now checks the actual imported TurnExecutor
 path in the pinned checkout. All 16 artifact projection cases passed. These
 focused repairs do not replace outstanding full batch results.
+
+### Installed catalogue rehearsal with exact URL policies
+
+The read-only operator catalogue still has 0/22 declared native bindings.
+Wizard suggestions and disposable first binding without history passed
+22/22. The mixed loopback test passed all 22 independently. Simply replacing
+the URL with a loopback URL on the installed graph rejected a URL-bound
+Anthropic turn-scoped policy. The new installed test preserves the original
+authority and routing policy, using private DNS, CA and loopback TLS peers
+in a separate network namespace.
+
+With the 40290b56 installation the public pal run test exercised 19 HTTPS
+and three subscription WebSocket declarations. All 22 passed five turns
+each, including one malformed reply, recovery, restart and a persisted
+think change. For six declarations the second request reused a verified
+previous generation ID. The test counts 110 submissions, including the 22
+deliberately malformed responses. The shape, catalogue and subscription
+selection passed 29 cases. The extended catalogue audit passed six cases,
+including rejecting an invalid assembly and preserving the source database.
+See installed-catalogue5.log under build/cutover-ci-4753214c. This preview
+does not change persisted admission or establish real provider acceptance.

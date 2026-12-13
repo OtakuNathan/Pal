@@ -16,7 +16,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False,
-                       memory=False, public_cli=False, package_fixture=None, channel_fixture=None,
+                       memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
                        passive_plugins=(), ready_event=None, closed_event=None, memcheck_dir=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
@@ -46,6 +46,8 @@ def installed_services(root, url, *plugins, restart=False, management=False,
             conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
                           "{}", "{}", "created", "original", None))
+            if endpoint_fixture:
+                endpoint_fixture(conn)
             if channel_fixture:
                 channel_fixture(root, conn)
         if memory:

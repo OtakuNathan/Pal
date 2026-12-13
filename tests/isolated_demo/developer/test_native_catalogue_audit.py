@@ -37,3 +37,30 @@ def test_empty_catalogue_cannot_pass(tmp_path):
         db.execute("UPDATE llm_endpoints SET enabled=0")
     with pytest.raises(ValueError, match="No enabled endpoints"):
         enabled_declarations(tmp_path)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_installed_catalogue_replay_uses_only_private_endpoints(tmp_path, valid):
+    import os
+    import shutil
+
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix or sys.platform != "linux" or not shutil.which("bwrap"):
+        pytest.skip("requires installed private Linux prefix and bubblewrap")
+    path = _seed(tmp_path, "https://fixture.invalid/v1", {} if valid else {
+        "native_model": {**DECLARATION["native_model"], "assembly": "unregistered_assembly"}
+    })
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE llm_endpoints SET supports_streaming=1, context_window=65536, "
+                   "credential_ref='source-reference-must-not-travel'")
+    before = path.read_bytes()
+    result = subprocess.run([
+        sys.executable, "-m", "tests.isolated_demo.developer.installed_catalogue",
+        "--runtime-root", tmp_path, "--prefix", prefix,
+    ], capture_output=True, text=True, timeout=90)
+    assert result.returncode == (0 if valid else 1), (result.stdout, result.stderr)
+    assert f"Installed catalogue preview {int(valid)}/1" in result.stdout
+    if valid:
+        assert "think changes 1, submissions 5" in result.stdout
+    assert "source-reference-must-not-travel" not in result.stdout + result.stderr
+    assert before == path.read_bytes()

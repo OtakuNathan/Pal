@@ -37,7 +37,7 @@ from tests.test_native_subscription_socket import authored_request
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
-def tls_fixture(root):
+def tls_fixture(root, hosts=("api.openai.com", "auth.openai.com")):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     identity = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "isolated native subscription fixture")])
     now = datetime.now(timezone.utc)
@@ -45,8 +45,7 @@ def tls_fixture(root):
             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
             .not_valid_after(now + timedelta(days=1))
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName("api.openai.com"),
-                                                        x509.DNSName("auth.openai.com")]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host) for host in hosts]), critical=False)
             .sign(key, hashes.SHA256()))
     pem = root / "fixture-ca.pem"
     private = root / "fixture-key.pem"
