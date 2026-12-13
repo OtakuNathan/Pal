@@ -563,3 +563,142 @@ def test_channel_attachment_uses_current_turn_only(tmp_path, physical):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_native_single_endpoint_lifecycle(plugin_inspector):
+    root, url, invoke, requests = plugin_inspector
+    trace = root / "trace"
+
+    def change(operation, name="first"):
+        return invoke("manage_channel_endpoint", name=name, operation=operation)
+
+    def check(*events):
+        assert trace.read_text().splitlines() == list(events)
+        trace.write_text("")
+
+    def stored():
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            return conn.execute("SELECT enabled, detached_at IS NULL, binding_key FROM channel_endpoints "
+                                "WHERE endpoint_id='first'").fetchone()
+
+    with installed_services(root, url, "checklist", management=True, channel_fixture=_providers):
+        assert sorted(trace.read_text().splitlines()) == ["start first old", "start second old"]
+        trace.write_text("")
+        assert "channel_not_found" in change("attach", "fixture-provider")
+        assert "invalid_arguments" in change("reload")
+        for op in ("disable", "detach"):
+            assert "recovery_socket_control_channel" in change(op, "fixture-socket")
+        assert json.loads(change("attach"))["changed"] is False
+        check()
+        (root / "channel/providers/fixture-provider/revision.py").write_text('revision = "next"\n')
+        assert json.loads(change("restart"))["changed"]
+        check("stop first old", "start first old")
+        assert not json.loads(change("disable"))["enabled"]
+        assert stored() == (0, 1, "binding-first")
+        assert not json.loads(invoke("inspect_channel_endpoint", name="first"))["enabled"]
+        assert "channel_disabled" in invoke("send_channel_message", name="first", message="refuse")
+        assert json.loads(change("enable"))["enabled"]
+        assert stored() == (1, 1, "binding-first")
+        check()
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            conn.execute("""CREATE TRIGGER refuse BEFORE UPDATE OF enabled ON channel_endpoints
+                            WHEN NEW.enabled=0 BEGIN SELECT RAISE(IGNORE); END""")
+        assert "channel_state_write_failed" in change("disable")
+        assert json.loads(invoke("inspect_channel_endpoint", name="first"))["enabled"]
+        assert stored() == (1, 1, "binding-first")
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            conn.execute("DROP TRIGGER refuse")
+        assert not json.loads(change("detach"))["attached"]
+        assert stored() == (1, 0, "binding-first")
+        check("stop first old")
+        assert "channel_transition_failed" in change("restart")
+        assert "first" not in [item["name"] for item in json.loads(invoke("list_channel_endpoints"))["items"]]
+        assert json.loads(invoke("inspect_channel_endpoint", name="second"))["attached"]
+        assert '"status":"ok"' in invoke("manage_plugin", name="fixture-provider", operation="reload")
+        check("stop second old", "start second next")
+        assert json.loads(change("attach"))["attached"]
+        assert stored() == (1, 1, "binding-first")
+        check("start first next")
+        assert not json.loads(change("detach"))["attached"]
+        check("stop first next")
+    check("stop second next")
+    with installed_services(root, url, restart=True):
+        check("start second next")
+        assert json.loads(change("attach"))["attached"]
+        check("start first next")
+        assert not json.loads(change("disable"))["enabled"]
+    trace.write_text("")
+    with installed_services(root, url, restart=True):
+        check("start second next")
+        assert json.loads(change("enable"))["enabled"]
+        check("start first next")
+        assert stored() == (1, 1, "binding-first")
+    assert "private-target" not in json.dumps(requests)
+
+
+@pytest.mark.parametrize("name", ["null", "other-sink"])
+def test_native_discard_endpoint_preferences(plugin_inspector, name):
+    root, url, invoke, _ = plugin_inspector
+
+    def configure(root, conn):
+        if name != "null":
+            conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (name, "null", "/dev/null", 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None))
+
+    def change(operation):
+        result = json.loads(invoke("manage_channel_endpoint", name=name, operation=operation))
+        assert result["endpoint_id"] == name and "error_code" not in result, result
+        return result
+
+    def published():
+        return name in [item["name"] for item in json.loads(invoke("list_channel_endpoints"))["items"]]
+
+    with installed_services(root, url, management=True, passive_plugins=("null_channel",), channel_fixture=configure):
+        assert not change("attach")["changed"]
+        assert change("restart")["attached"]
+        assert not change("disable")["enabled"]
+        assert published()
+        assert "channel_disabled" in invoke("send_channel_message", name=name, message="offline")
+    with installed_services(root, url, restart=True):
+        assert not published()
+        assert change("enable")["enabled"]
+        assert published()
+        assert not change("detach")["attached"]
+        assert not published()
+        assert '"status":"ok"' in invoke("manage_plugin", name="null_channel", operation="reload")
+        assert not published()
+    with installed_services(root, url, restart=True):
+        assert not published()
+        assert change("attach")["attached"]
+        assert published()
+        assert '"status":"accepted"' in invoke("send_channel_message", name=name, message="offline")
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            assert conn.execute("SELECT endpoint_id,enabled,detached_at,binding_key FROM channel_endpoints "
+                                "WHERE channel_kind='null'").fetchall() == [(name, 1, None, "/dev/null")]
+
+
+def test_channel_reactivation_reads_committed_preferences(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+
+    def configure(root, conn):
+        _providers(root, conn)
+        source = root / "channel/providers/fixture-provider/native_physical.py"
+        source.write_text(source.read_text().replace("        self.binding = binding", """        from pal.channel.native_endpoint_record import read_physical_endpoint
+        read_physical_endpoint(binding)
+        self.binding = binding"""))
+
+    def change(name, operation):
+        return invoke("manage_channel_endpoint", name=name, operation=operation)
+
+    with installed_services(root, url, "checklist", management=True, channel_fixture=configure):
+        assert not json.loads(change("first", "disable"))["enabled"]
+        assert not json.loads(change("second", "detach"))["attached"]
+    with installed_services(root, url, restart=True):
+        assert json.loads(change("first", "enable"))["enabled"]
+        (root / "reject").touch()
+        assert "channel_transition_failed" in change("second", "attach")
+        with sqlite3.connect(root / "pal.sqlite3") as conn:
+            assert conn.execute("SELECT detached_at IS NOT NULL FROM channel_endpoints WHERE endpoint_id='second'").fetchone() == (1,)
+        (root / "reject").unlink()
+        result = change("second", "attach")
+        assert json.loads(result)["attached"], result

@@ -20,7 +20,7 @@ ObservationPayload endpoint(channel::HubObservation view, std::string name, std:
            {"publish_when_ready", state.intent},   {"last_error", detail.diagnostic_present ? "Hub diagnostic present" : ""}};
   Json value{{"endpoint_id", name},
              {"provider_id", row.provider},
-             {"enabled", row.attached},
+             {"enabled", row.attached && row.accepts},
              {"attached", row.attached},
              {"runtime_endpoint_present", state.transport},
              {"channel_kind", row.kind},
@@ -51,7 +51,7 @@ ObservationPayload endpoint(channel::HubObservation view, std::string name, std:
     auto auth = section, health = section, backlog = section;
     auth["authorized"] = true;
     health["attached"] = row.attached;
-    health["enabled"] = row.attached;
+    health["enabled"] = row.attached && row.accepts;
     health["endpoint_hub"] = hub;
     backlog["endpoint_hub"] = hub;
     backlog["attachment_outbox_size"] = 0;

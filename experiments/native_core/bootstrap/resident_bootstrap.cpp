@@ -4,6 +4,7 @@
 #include "channel_observation.hpp"
 #include "channel_send.hpp"
 #include "channel_attachment.hpp"
+#include "channel_management.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -1697,19 +1698,19 @@ public:
       }
       declarations.sockets.push_back(std::get<channel::LocalSocketDeclaration>(std::move(configured)));
     }
-    auto active_provider = std::ranges::find_if(declarations.external, &channel::ExternalChannelDeclaration::enabled);
+    auto active_provider = std::ranges::find_if(declarations.external, &channel::ExternalChannelDeclaration::opens);
     if(declarations.sockets.empty() && active_provider == declarations.external.end()) return false;
     auto channel_id = declarations.sockets.empty() ? active_provider->endpoint : declarations.sockets.front().endpoint;
     auto unmounted = declarations.unmounted + (declarations.sockets.empty() ? 0 : declarations.sockets.front().unmounted);
     std::vector<std::string> channel_ids, sink_ids;
     for(auto const& declaration : declarations.sockets) channel_ids.push_back(declaration.endpoint);
     for(auto const& declaration : declarations.sinks) {
-      if(!declaration.enabled) continue;
+      if(!declaration.opens()) continue;
       channel_ids.push_back(declaration.endpoint);
       sink_ids.push_back(declaration.endpoint);
     }
     for(auto const& declaration : declarations.external)
-      if(declaration.enabled) channel_ids.push_back(declaration.endpoint);
+      if(declaration.opens()) channel_ids.push_back(declaration.endpoint);
     auto graph = host_->transfer_text_graph(cold);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
@@ -1865,6 +1866,7 @@ public:
           tool_options.native_tools.push_back(
               channel_send::declaration([target](channel::ActiveMessage message) { return target->send_message(std::move(message)); }));
           tool_options.native_tools.push_back(channel_send::attachment(target));
+          tool_options.native_tools.push_back(channel_management::declaration(target));
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->observe(); }));

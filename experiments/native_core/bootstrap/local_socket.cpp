@@ -1229,7 +1229,7 @@ class LocalHumanSocket::Impl {
   // handle. Its immediate physical receipts use the same mount contract.
   struct NullSlot {
     channel::PhysicalHubMount hub;
-    bool manageable = false;
+    bool manageable = false, loaded = false, accepts = true, detached = false;
     [[nodiscard]] bool settled(Directory const& directory) const noexcept {
       if(hub.admitted(directory)) return true;
       auto facts = hub.lifecycle(directory);
@@ -1238,8 +1238,11 @@ class LocalHumanSocket::Impl {
     }
     [[nodiscard]] std::optional<LocalHubFailure> start(Directory& directory, channel::NullSinkDeclaration declaration) {
       manageable = !declaration.installed_version.empty();
+      loaded = declaration.enabled;
+      accepts = declaration.accepts;
+      detached = declaration.detached;
       if(auto fault = hub.begin(directory, {std::move(declaration.endpoint), std::string(declaration.provider), "null", "/dev/null"}, true)) return fault;
-      if(!declaration.enabled) return hub.detach(directory, true);
+      if(!declaration.opens()) return hub.detach(directory, true);
       return hub.publish(directory, true);
     }
     [[nodiscard]] LocalHubCloseReceipt close(Directory& directory) {
@@ -1265,11 +1268,12 @@ class LocalHumanSocket::Impl {
     std::vector<std::size_t> members;
     PluginChangeDone finish;
     bool reconnect, unloaded;
+    bool single = false, enabling = false;
     std::string failure{};
   };
   std::optional<ProviderChange> changing_;
   std::map<std::string, std::uint64_t> revisions_;
-  std::set<std::string> cleanup_failed_;
+  std::set<std::string> cleanup_failed_, inactive_providers_;
   std::function<void()> close_wake_;
   std::size_t cursor_ = 0, delivery_cursor_ = 0;
   bool transport_fault_ = false;
@@ -1373,7 +1377,8 @@ public:
       if(auto failure = add_socket(root, std::move(value))) return failure;
     for(auto& value : declarations.external) {
       channel::HubIdentity identity{value.endpoint, value.provider, value.kind, {}};
-      if(!value.enabled) {
+      if(!value.enabled) inactive_providers_.insert(value.provider);
+      if(!value.opens()) {
         // Retain the configured hub identity without constructing a physical provider.
         auto slot = std::make_unique<Slot>(nullptr, identity.kind);
         slot->route_slot = slots_.size();
@@ -1485,6 +1490,16 @@ public:
     changing_.reset();
     auto& revision = revisions_.find(change.id)->second;
     bool changed = change.unloaded || attached;
+    if(change.single) {
+      auto& selected = *slots_[change.members.front()]->declaration;
+      if(error.empty()) {
+        selected.detached = !attached;
+        if(change.enabling) selected.accepts = true;
+      }
+      return change.finish({error.empty(), changed, change.unloaded, attached, revision, std::move(error), selected.accepts});
+    }
+    if(attached) inactive_providers_.erase(change.id);
+    else inactive_providers_.insert(change.id);
     if(changed) ++revision;
     change.finish({error.empty(), changed, change.unloaded, attached, revision, std::move(error)});
   }
@@ -1502,6 +1517,7 @@ public:
     auto& change = *changing_;
     for(auto index : change.members) {
       auto& slot = *slots_[index];
+      if(!change.single && (slot.declaration->detached || !slot.declaration->accepts)) continue;
       auto prefix = next_route_slot_++;
       auto candidate = external_factory_->port->create(*loop_, *slot.declaration, prefix << human_scope_bits);
       if(!candidate || slot.hub.reconnect(directory_)) {
@@ -1514,6 +1530,11 @@ public:
       if(!slot.transport->start(provider_root_, {})) {
         (void)slot.hub.setup_failed(directory_, true);
         change.failure = "Channel provider startup failed";
+        break;
+      }
+      if(!change.enabling && !slot.declaration->accepts && slot.transport->fence(true) != IngressFence::ready) {
+        (void)slot.hub.setup_failed(directory_, true);
+        change.failure = "Channel ingress could not be paused";
         break;
       }
       if(slot.hub.publish(directory_, !slot.transport->output_pending())) {
@@ -1538,7 +1559,8 @@ public:
       slot.transport.reset();
     }
     auto& factory = external_factory_->port;
-    auto generation = factory->generation(change.id);
+    // A single transport never owns the provider generation, even if it was the last one.
+    auto generation = change.single ? std::optional<ChannelGeneration>{} : factory->generation(change.id);
     if(!cleanup_failed_.contains(change.id) && generation && factory->release(change.id, *generation) != ChannelRelease::released)
       cleanup_failed_.insert(change.id);
     if(cleanup_failed_.contains(change.id)) complete_provider(false, "Channel cleanup failed; reconciliation required");
@@ -1555,15 +1577,16 @@ public:
     if(!done) return;
     if(!on_owner()) return done({false, false, false, false, 0, "Channel provider requires its owner loop"});
     if(id == channel::NullSinkDeclaration::provider && !sinks_.empty() && sinks_.front()->manageable) {
-      auto& hub = sinks_.front()->hub;
+      auto& sink = *sinks_.front();
+      auto& hub = sink.hub;
       auto& revision = revisions_.try_emplace(id, 1).first->second;
-      const bool active = hub.admitted(directory_);
+      const bool active = sink.loaded;
       if(changing_ || !admitted() || cleanup_failed_.contains(id) || action == ToolPluginAction::enable || action == ToolPluginAction::disable)
         return done({false, false, false, active, revision, "Passive channel unavailable"});
       if((active && action == ToolPluginAction::attach) || (!active && action == ToolPluginAction::detach))
         return done({true, false, false, active, revision, {}});
       // No listener, routes or outstanding deliveries. Only the Hub owns publication.
-      if(active) {
+      if(hub.admitted(directory_)) {
         hub.begin_close(directory_, true);
         if(hub.detach(directory_, true)) {
           cleanup_failed_.insert(id);
@@ -1573,11 +1596,12 @@ public:
         }
       }
       bool attach = action != ToolPluginAction::detach;
-      if(attach && (hub.reconnect(directory_) || hub.publish(directory_, true))) {
+      if(attach && !sink.detached && sink.accepts && (hub.reconnect(directory_) || hub.publish(directory_, true))) {
         cleanup_failed_.insert(id);
         if(active) ++revision;
         return done({false, active, active, false, revision, "Passive channel publication failed"});
       }
+      sink.loaded = attach;
       return done({true, true, active, attach, ++revision, {}});
     }
     std::vector<std::size_t> members;
@@ -1586,25 +1610,106 @@ public:
     if(changing_ || !admitted() || members.empty() || !external_factory_ || !external_factory_->port)
       return done({false, false, false, false, 0, "Channel provider unavailable"});
     auto revision = revisions_.try_emplace(id, 1).first->second;
-    auto active = bool(slots_[members.front()]->transport);
+    bool active = !inactive_providers_.contains(id);
+    change_members(std::move(id), action, std::move(done), std::move(members), revision, active, false);
+  }
+  void change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone done) {
+    using A = ToolPluginAction;
+    if(!on_owner() || changing_ || !admitted()) return done({false, false, false, false, 0, "Channel endpoint unavailable"});
+    if(!sinks_.empty() && sinks_.front()->hub.endpoint() == name) {
+      auto& sink = *sinks_.front();
+      auto& hub = sink.hub;
+      const bool active = hub.admitted(directory_);
+      if(!sink.loaded || cleanup_failed_.contains("null_channel") || (!active && action == A::reload))
+        return done({false, false, false, active, 0, "Passive endpoint unavailable"});
+      bool changed = false;
+      if(action == A::enable || action == A::disable) {
+        bool enable = action == A::enable;
+        changed = sink.accepts != enable;
+        if(!enable || active || sink.detached) {
+          sink.accepts = enable;
+          return done({true, changed, false, active, 0, {}, enable});
+        }
+      }
+      bool attach = action != A::detach;
+      if(active && action == A::attach) return done({true, false, false, true, 0, {}, sink.accepts});
+      if(active) {
+        hub.begin_close(directory_, true);
+        if(hub.detach(directory_, true)) {
+          cleanup_failed_.insert("null_channel");
+          return done({false, true, true, false, 0, "Passive endpoint withdrawal failed"});
+        }
+      }
+      if(attach && (hub.reconnect(directory_) || hub.publish(directory_, true))) {
+        cleanup_failed_.insert("null_channel");
+        return done({false, true, active, false, 0, "Passive endpoint publication failed"});
+      }
+      if(action == A::enable) sink.accepts = true;
+      changed = changed || active || sink.detached == attach;
+      sink.detached = !attach;
+      return done({true, changed, active, attach, 0, {}, sink.accepts});
+    }
+    if(!external_factory_ || !external_factory_->port) return done({false, false, false, false, 0, "Channel provider unavailable"});
+    auto it = std::ranges::find_if(slots_, [&](auto const& slot) { return slot->declaration && slot->declaration->endpoint == name; });
+    if(it == slots_.end()) return done({false, false, false, false, 0, "Unknown physical endpoint"});
+    auto& slot = **it;
+    auto& declaration = *slot.declaration;
+    auto id = declaration.provider;
+    auto revision = revisions_.try_emplace(id, 1).first->second;
+    bool active = bool(slot.transport);
+    auto refuse = [&](std::string why) { done({false, false, false, active, revision, std::move(why), declaration.accepts}); };
+    if(inactive_providers_.contains(id) || cleanup_failed_.contains(id)) return refuse("Channel provider unavailable");
+    const auto index = std::size_t(it - slots_.begin());
+    if(action == A::enable || action == A::disable) {
+      bool enable = action == A::enable;
+      bool changed = enable != declaration.accepts;
+      if(changed && active) {
+        if(!enable && std::ranges::none_of(slots_, [&](auto const& other) {
+             return other.get() != it->get() && other->transport && (!other->declaration || other->declaration->accepts);
+           }))
+          return refuse("Cannot disable the last human channel");
+        if(!slot.credits.empty() || slot.transport->fence(!enable) != IngressFence::ready)
+          return refuse("Channel endpoint could not change ingress acceptance");
+      }
+      if(!active && enable && !declaration.detached) return change_members(std::move(id), A::enable, std::move(done), {index}, revision, false, true);
+      declaration.accepts = enable;
+      return done({true, changed, false, active, revision, {}, enable});
+    }
+    if(!active && action == A::reload) return refuse("Restart requires an attached endpoint");
+    if(!active && action == A::detach) {
+      bool changed = !declaration.detached;
+      declaration.detached = true;
+      return done({true, changed, false, false, revision, {}, declaration.accepts});
+    }
+    if(active && action == A::attach) return done({true, false, false, true, revision, {}, declaration.accepts});
+    change_members(std::move(id), action, std::move(done), {index}, revision, active, true);
+  }
+  void change_members(std::string id, ToolPluginAction action, PluginChangeDone done, std::vector<std::size_t> members, std::uint64_t revision, bool active,
+                      bool single) {
     auto refuse = [&](std::string why) { done({false, false, false, active, revision, std::move(why)}); };
     if(cleanup_failed_.contains(id)) return refuse("Channel cleanup requires reconciliation");
-    if(action == ToolPluginAction::disable || action == ToolPluginAction::enable)
+    if(!single && (action == ToolPluginAction::disable || action == ToolPluginAction::enable))
       return refuse("Channel startup preferences require a separate configuration transaction");
     if((active && action == ToolPluginAction::attach) || (!active && action == ToolPluginAction::detach))
       return done({true, false, false, active, revision, {}});
     bool reconnect = action != ToolPluginAction::detach;
     if(reconnect && next_route_slot_ + members.size() > (std::uint64_t{1} << (64 - human_scope_bits))) return refuse("Channel route namespace exhausted");
     if(active) {
-      if(std::cmp_equal(members.size(), std::ranges::count_if(slots_, [](auto const& slot) { return bool(slot->transport); })))
+      if(std::ranges::none_of(slots_, [&](auto const& slot) {
+           return slot->transport && (!slot->declaration || (slot->declaration->accepts &&
+                                                             (slot->declaration->provider != id || (single && slot.get() != slots_[members.front()].get()))));
+         }))
         return refuse("Cannot withdraw the last human channel");
       for(std::size_t n = 0; n < members.size(); ++n) {
         auto& slot = *slots_[members[n]];
-        auto fence = slot.credits.empty() && slot.transport ? slot.transport->fence(true) : IngressFence::busy;
+        if(!slot.transport || !slot.declaration->accepts) continue;
+        auto fence = slot.credits.empty() ? slot.transport->fence(true) : IngressFence::busy;
         if(fence == IngressFence::ready) continue;
         bool resumed = true;
-        while(n)
-          if(slots_[members[--n]]->transport->fence(false) != IngressFence::ready) resumed = false;
+        while(n) {
+          auto& prior = *slots_[members[--n]];
+          if(prior.transport && prior.declaration->accepts && prior.transport->fence(false) != IngressFence::ready) resumed = false;
+        }
         if(!resumed) {
           cleanup_failed_.insert(id);
           return refuse("Channel ingress resume failed");
@@ -1614,9 +1719,11 @@ public:
                                                            : "Channel ingress fence failed");
       }
     }
-    changing_.emplace(ProviderChange{std::move(id), std::move(members), std::move(done), reconnect, active});
-    if(active) withdraw_provider();
-    else mount_provider();
+    changing_.emplace(ProviderChange{std::move(id), std::move(members), std::move(done), reconnect, active, single, action == ToolPluginAction::enable});
+    if(active) {
+      withdraw_provider();
+      if(close_wake_) close_wake_();
+    } else mount_provider();
   }
   [[nodiscard]] LocalHubCloseReceipt begin_cleanup() {
     if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
@@ -1739,11 +1846,13 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
     channel::EndpointObservation item{id.endpoint, id.provider, id.kind, attached, state.published};
     if(id.kind == "socket" || id.kind == "null") {
       item.paired = attached;
-      item.has_destination = attached && id.kind == "null";
+      if(id.kind == "null" && !impl_->sinks_.empty()) item.accepts = impl_->sinks_.front()->accepts;
+      item.has_destination = attached && item.accepts && id.kind == "null";
     } else if(attached) {
       auto slot = std::ranges::find_if(impl_->slots_, [&](auto const& candidate) { return candidate->hub.endpoint() == id.endpoint; });
       if(slot == impl_->slots_.end() || !(*slot)->transport) return {C::stale};
-      item.has_destination = (*slot)->transport->task_default().has_value();
+      item.accepts = !(*slot)->declaration || (*slot)->declaration->accepts;
+      item.has_destination = item.accepts && (*slot)->transport->task_default().has_value();
     }
     if(!detail.empty()) {
       item.details.emplace(channel::EndpointDetails{state, row.lifecycle.epoch, {}, !row.diagnostic.empty()});
@@ -1826,7 +1935,7 @@ channel::TaskDestinations LocalHumanSocket::task_destinations(bool include_unbou
   channel::TaskDestinations result;
   if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return result;
   for(auto const& slot : impl_->slots_) {
-    if(!slot->admitted(impl_->directory_)) continue;
+    if(!slot->admitted(impl_->directory_) || (slot->declaration && !slot->declaration->accepts)) continue;
     auto endpoint = slot->hub.endpoint();
     auto facts = slot->transport->task_default();
     if(endpoint && facts) result.routes.push_back({std::move(*endpoint), slot->kind, std::move(facts->reply_target), std::move(facts->scope), {}});
@@ -1835,7 +1944,7 @@ channel::TaskDestinations LocalHumanSocket::task_destinations(bool include_unbou
   // Passive destinations have no control scope or interactive authority.
   if(include_unbound) {
     for(auto const& sink : impl_->sinks_) {
-      if(!sink->hub.admitted(impl_->directory_)) continue;
+      if(!sink->accepts || !sink->hub.admitted(impl_->directory_)) continue;
       if(auto endpoint = sink->hub.endpoint()) result.routes.push_back({std::move(*endpoint), "null", R"({"sink":"null"})", {}, {}});
     }
   }
@@ -1859,7 +1968,9 @@ LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, s
   }
   for(std::size_t index = 0; index < impl_->slots_.size(); ++index) {
     auto& slot = *impl_->slots_[index];
-    if(slot.kind != route.channel || !slot.admitted(impl_->directory_) || slot.hub.endpoint() != std::optional<std::string>{route.endpoint}) continue;
+    if((slot.declaration && !slot.declaration->accepts) || slot.kind != route.channel || !slot.admitted(impl_->directory_) ||
+       slot.hub.endpoint() != std::optional<std::string>{route.endpoint})
+      continue;
     if(slot.credits.size() >= 64) return {LocalDeliveryCode::busy, {}};
     auto value = slot.transport->task_notice(std::move(route), std::move(id), std::move(content));
     if(!value.accepted()) return value;
@@ -1900,6 +2011,9 @@ bool LocalHumanSocket::close_wakeup(std::function<void()> wake) noexcept {
   return true;
 }
 bool LocalHumanSocket::refresh_menu(channel::CommandMenu menu) noexcept { return impl_->refresh_menu(std::move(menu)); }
+void LocalHumanSocket::change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone done) {
+  impl_->change_endpoint(std::move(name), action, std::move(done));
+}
 void LocalHumanSocket::change_provider(std::string id, ToolPluginAction action, PluginChangeDone done) {
   impl_->change_provider(std::move(id), action, std::move(done));
 }

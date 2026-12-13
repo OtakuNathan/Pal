@@ -263,6 +263,56 @@ public:
     if(auto* error = std::get_if<Status>(&prepared)) return *error;
     return {};
   }
+  // Only the declared virtual discard sink may acquire a row on first mutation.
+  struct Preference {
+    Status status;
+    bool changed = false;
+  };
+  Preference set_preference(std::string id, std::string kind, std::string stamp, bool acceptance, bool value) {
+    if(!text(id) || !text(kind) || !text(stamp)) return {{Code::invalid}};
+    auto opened = open();
+    if(auto* error = std::get_if<Status>(&opened)) return {*error};
+    auto db = std::get<sqlite::Database>(std::move(opened));
+    bool changed = false;
+    auto status =
+        transaction(db.get(), [&]() -> Reply {
+          auto old = lookup(db.get(), id);
+          if(!old.status.ok()) return old;
+          if(old.rows.empty() && id == "null" && kind == "null") {
+            if(value) return {};
+            Row sink;
+            sink.id = id;
+            sink.kind = kind;
+            sink.binding = "/dev/null";
+            sink.created = sink.updated = stamp;
+            old = save(db.get(), std::move(sink));
+            if(!old.status.ok()) return old;
+          }
+          if(old.rows.size() != 1 || old.rows[0].kind != kind) return {{Code::invalid}};
+          changed = acceptance ? old.rows[0].enabled != value : old.rows[0].detached.has_value() == value;
+          if(!changed) return {};
+          auto sql = acceptance
+                         ? "UPDATE channel_endpoints SET enabled=?1,updated_at=?2 WHERE endpoint_id=?3 AND channel_kind=?4"
+                         : "UPDATE channel_endpoints SET detached_at=CASE WHEN ?1 THEN NULL ELSE ?2 END,updated_at=?2 WHERE endpoint_id=?3 AND channel_kind=?4";
+          auto prepared = prepare(db.get(), sql, {std::int64_t(value), stamp, id, kind});
+          if(auto* error = std::get_if<Status>(&prepared)) return {*error};
+          auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+          auto rc = sqlite3_step(stmt.get());
+          if(rc != SQLITE_DONE) return {failure(rc)};
+          if(sqlite3_changes(db.get()) != 1) return {{Code::storage, SQLITE_CONSTRAINT}};
+          stmt.reset();
+          auto read = lookup(db.get(), id);
+          if(!read.status.ok()) return read;
+          if(read.rows.size() != 1) return {{Code::invalid}};
+          auto& row = read.rows.front();
+          if(row.kind != kind || row.binding != old.rows.front().binding || row.updated != stamp ||
+             (acceptance ? row.enabled != value || row.detached != old.rows.front().detached
+                         : row.enabled != old.rows.front().enabled || row.detached.has_value() == value))
+            return {{Code::storage, SQLITE_CONSTRAINT}};
+          return {};
+        }).status;
+    return {status, changed && status.ok()};
+  }
   Reply apply(Command command) {
     auto candidate = open();
     if(auto* error = std::get_if<Status>(&candidate)) return {*error};

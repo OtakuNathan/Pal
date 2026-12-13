@@ -47,6 +47,7 @@ struct EndpointObservation {
   bool attached{}, published{}, has_destination{};
   std::optional<bool> paired{};
   std::optional<EndpointDetails> details{};
+  bool accepts = true;
 };
 struct HubObservation {
   HubCode code;

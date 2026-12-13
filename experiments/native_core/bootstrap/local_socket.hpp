@@ -155,6 +155,7 @@ public:
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) noexcept;
   void change_provider(std::string, ToolPluginAction, PluginChangeDone);
+  void change_endpoint(std::string, ToolPluginAction, PluginChangeDone);
   [[nodiscard]] bool poll_provider_change();
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;

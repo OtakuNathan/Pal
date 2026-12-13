@@ -103,6 +103,8 @@ inline NativeToolSpec declaration(Send send) {
       return finish({{"message_id", id}, {"status", "accepted"}}, {InvocationKind::complete, ir::Effect::applied});
     case A::missing:
       return reject("channel_not_found");
+    case A::disabled:
+      return reject("channel_disabled");
     case A::unsupported:
       return reject("active_send_unsupported");
     case A::peer_reply:

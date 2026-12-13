@@ -522,3 +522,23 @@ No default recipient is consulted. The socket protocol carries a local
 path and provides no guarantee of later file immutability. The tool
 reports queue acceptance and keeps the path and receipt ID in structured
 output. MIME hints override the built-in common extension table.
+
+### Single endpoint control
+
+The installed indirect manage_channel_endpoint action uses the channel
+loop and the existing Hub publication and physical cleanup contracts.
+A transport restart preserves the loaded provider generation. A plugin
+reload releases that generation after its endpoint receipts have joined.
+An explicitly detached endpoint remains detached across plugin reloads.
+Enable and disable on a running installed adapter use its ingress fence.
+A busy transport retains its existing routes and refuses withdrawal.
+
+Endpoint preferences are distinct from the provider startup preference.
+FF runs the SQLite transaction and the owner consumes a typed receipt.
+Activation commits first because the physical adapter reads its own
+enabled and detached flags at startup. A failed mount compensates only
+a preference that this invocation changed. Disable and detach withdraw
+first and restore the runtime preference on a failed write. Diagnostics
+identify uncertain compensation. The built-in discard sink can acquire
+a durable row on its first explicit mutation. Inspection and ordinary
+startup leave the implicit default unmaterialized.

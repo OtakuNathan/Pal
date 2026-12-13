@@ -24977,3 +24977,23 @@ tests passed again with a multi-chunk file. Physical delivery used a
 private fixture. No live service was contacted. The MIME table covers
 common extensions only. Full platform MIME parity, live adapter behavior
 and whole-process leak checks remain open. No deployment.
+
+### Installed endpoint lifecycle and durable preferences
+
+Native manage_channel_endpoint now controls an individual installed
+physical endpoint or discard sink. The existing Jacquard Hub relation
+continues to own transitions. An endpoint restart retains its provider
+generation and sibling connections. Preference writes run through FF
+and the channel record owner. Testing with read_physical_endpoint exposed
+that activation before persistence fails cold admission. iso347 commits
+the activating flag before opening the adapter and compensates a refused
+startup. Disable and detach also cover database refusal and restoration.
+
+iso347 matched installed build IDs and passed 25 channel integration tests,
+two independent comparisons and 12 native CTests. Local Hub Memcheck
+reported no lost bytes or errors. The 19-domain directory audit still
+fails at 106/111. Endpoint auth material, four memory actions, the man_tool
+rename and recall text remain. This is directory coverage only. Secondary
+socket control still needs to be separated from recovery protection.
+The independent comparison verifies discovery for endpoint management,
+not every lifecycle result presentation. No deployment.

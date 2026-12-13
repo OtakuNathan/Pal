@@ -1,5 +1,7 @@
 #include "local_resident_text.hpp"
 #include "attachment_file.hpp"
+#include "../channel/endpoint_data.hpp"
+#include "dialogue.hpp"
 #include "plugin_confirmation.hpp"
 #include "task_event_watch.hpp"
 #include "../control/command_lexer.hpp"
@@ -45,6 +47,22 @@ template <> struct cancel_error<pal::native_v1::bootstrap::UserRouteWriteError> 
 namespace pal::native_v1::bootstrap {
 namespace {
 // Channel jobs carry owned data. Only the loop joins a result.
+namespace data = channel::endpoint_data;
+struct PreferenceJob {
+  uv_loop_t* loop;
+  std::string database, name, kind;
+  ToolPluginAction action;
+};
+data::Owner::Preference execute(PreferenceJob job) noexcept {
+  auto stamp = dialogue_timestamp();
+  if(!stamp) return {{data::Code::unavailable}};
+  data::Owner owner;
+  auto status = owner.configure(std::move(job.database));
+  if(!status.ok()) return {status};
+  using A = ToolPluginAction;
+  return owner.set_preference(std::move(job.name), std::move(job.kind), std::move(*stamp), job.action == A::enable || job.action == A::disable,
+                              job.action == A::enable || job.action == A::attach);
+}
 struct AttachmentJob {
   uv_loop_t* loop;
   TaskAttachment file;
@@ -125,6 +143,23 @@ public:
 using UserRouteWriteAwaitable = ChannelWork<UserRouteWriteJob, RouteWriteResult>;
 using EventAwaitable = ChannelWork<EventJob, EventReply>;
 using AttachmentAwaitable = ChannelWork<AttachmentJob, PreparedAttachment>;
+using PreferenceAwaitable = ChannelWork<PreferenceJob, data::Owner::Preference>;
+struct PreferenceReceiver {
+  using value_type = PreferenceAwaitable::async_result_type;
+  struct Mailbox {
+    mutable PreferenceDone done;
+    void finish(data::Owner::Preference result) const {
+      auto status = result.status;
+      auto complete = std::exchange(done, {});
+      complete({status.ok(), result.changed, status.extent == data::Extent::unknown, status.system});
+    }
+  };
+  lease::access::shared_access<Mailbox const> mailbox;
+  void emplace(value_type&& reply) noexcept {
+    if(reply.has_value()) mailbox->finish(reply.value());
+    else mailbox->finish({{data::Code::unavailable, reply.error().system, 0, data::Extent::unknown}});
+  }
+};
 struct AttachmentReceiver {
   using value_type = AttachmentAwaitable::async_result_type;
   struct Mailbox {
@@ -414,6 +449,7 @@ class LocalResidentTextChannel::Impl {
   // channel check callback, and can only post into its reserved slot.
   EventReceiver::Mailbox event_mailbox_;
   AttachmentReceiver::Mailbox attachments_;
+  PreferenceReceiver::Mailbox preference_;
   void event_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
     if(event_job_ || !events_ || notice_ || staging_notice_) return event_error(UV_EPROTO);
     event_job_ = true;
@@ -1109,8 +1145,8 @@ class LocalResidentTextChannel::Impl {
     }
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
-      if(event_job_ || !attachments_.pending.empty() || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ || side_route_ ||
-         configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
+      if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ ||
+         side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
         return;
       advance<E::Close>();
       if(configuration_) configuration_->begin_close();
@@ -1225,6 +1261,7 @@ public:
     if(view.code != channel::HubCode::ok) return A::unavailable;
     if(view.rows.empty()) return A::missing;
     if(view.rows.size() != 1 || !view.rows.front().attached) return A::unavailable;
+    if(!view.rows.front().accepts) return A::disabled;
     if(view.rows.front().kind == "websocket_bridge" && pending_ && pending_->message == msg.turn && socket_->endpoint(pending_->route) == msg.endpoint)
       return A::peer_reply;
     auto destinations = socket_->task_destinations(true);
@@ -1256,9 +1293,25 @@ public:
   }
   channel::TaskDestinations task_destinations() const noexcept { return socket_ ? socket_->task_destinations(true) : channel::TaskDestinations{}; }
   void bind_plugin_control(LocalPluginControl port) { plugin_control_ = std::move(port); }
+  void save_endpoint(std::string name, std::string kind, ToolPluginAction action, PreferenceDone done) {
+    if(!on_owner() || preference_.done || action == ToolPluginAction::reload) return done({false, false, false, UV_EBUSY});
+    preference_.done = std::move(done);
+    static constexpr auto blueprint =
+        flux_foundry::make_blueprint<PreferenceJob, UserRouteWriteError>() | ff_static::await_inline<PreferenceAwaitable>() | flux_foundry::end();
+    auto runner = flux_foundry::make_runner_view(blueprint, PreferenceReceiver{lease::access::make_ro(std::as_const(preference_))});
+    if(!runner(PreferenceJob{loop_, root_ + "/pal.sqlite3", std::move(name), std::move(kind), action}))
+      preference_.finish({{data::Code::unavailable, UV_ENOMEM}});
+  }
+  void change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone finish) {
+    if(!on_owner() || !socket_ || phase_.state() != S::Serving || preference_.done || report_.system || event_job_ || notice_ || staging_notice_ ||
+       task_selection_ || notice_binding_)
+      return finish({false, false, false, false, 0, "Channel transition unavailable while delivery is pending"});
+    socket_->change_endpoint(std::move(name), action, std::move(finish));
+    wake();
+  }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) {
-    if(!on_owner() || !socket_ || phase_.state() != S::Serving || report_.system || event_job_ || notice_ || staging_notice_ || task_selection_ ||
-       notice_binding_)
+    if(!on_owner() || !socket_ || phase_.state() != S::Serving || preference_.done || report_.system || event_job_ || notice_ || staging_notice_ ||
+       task_selection_ || notice_binding_)
       return finish({false, false, false, true, 0, "Channel transition unavailable while delivery is pending"});
     socket_->change_provider(std::move(id), action, std::move(finish));
     wake();
@@ -1621,6 +1674,12 @@ channel::MessageAdmission LocalResidentTextChannel::send_message(channel::Active
 channel::HubObservation LocalResidentTextChannel::channel_inventory(std::string detail) const { return impl_->channel_inventory(std::move(detail)); }
 channel::TaskDestinations LocalResidentTextChannel::task_destinations() const noexcept { return impl_->task_destinations(); }
 void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) { impl_->bind_plugin_control(std::move(port)); }
+void LocalResidentTextChannel::change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone finish) const {
+  impl_->change_endpoint(std::move(name), action, std::move(finish));
+}
+void LocalResidentTextChannel::save_endpoint(std::string name, std::string kind, ToolPluginAction action, PreferenceDone done) const {
+  impl_->save_endpoint(std::move(name), std::move(kind), action, std::move(done));
+}
 void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) const {
   impl_->change_provider(std::move(id), action, std::move(finish));
 }

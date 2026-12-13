@@ -869,7 +869,7 @@ def test_independent_installed_channel_inventory(legacy_root):
     if not prefix:
         pytest.skip("installed private native release prefix not supplied")
     cli = Path(prefix).resolve() / "bin/pal"
-    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint", "send_channel_message", "send_channel_attachment")
+    names = ("inspect_channel_state", "list_channel_endpoints", "inspect_channel_endpoint", "send_channel_message", "send_channel_attachment", "manage_channel_endpoint")
     calls = ({"name": names[0]}, {"name": names[1]},
              {"name": names[2], "args": {"name": "socket_default"}},
              {"name": names[2], "args": {"name": "null"}},

@@ -63,7 +63,11 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
   std::optional<plugins::RuntimeChannelRoster> provider_roster;
   std::set<std::string> bindings, disabled_providers;
   for(auto& row : rows) {
-    if(!row.enabled || row.detached) continue;
+    const bool dormant = !row.enabled || row.detached;
+    if(dormant && !(row.kind == "null" && !sink.installed_version.empty()) &&
+       (source != ExternalProviderSource::declared_manifest ||
+        std::ranges::none_of(external, [&](auto const& item) { return item.kind == row.kind && item.module == "pal.channel.native_installed_provider"; })))
+      continue;
     if(row.kind != "socket" && row.kind != "null") {
       bool enabled = true;
       auto adapter = std::ranges::find_if(external, [&](auto const& item) { return item.kind == row.kind; });
@@ -135,7 +139,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
       if(adapter == external.end()) return LocalSelectionFailure{C::unsupported};
       if(selected.sockets.size() + selected.sinks.size() + selected.external.size() == max_local_endpoints) return LocalSelectionFailure{C::ambiguous};
       // The generic owner does not materialize private binding or credentials.
-      selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider, adapter->version, enabled});
+      selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider, adapter->version, enabled, row.enabled, row.detached});
       continue;
     }
     if(row.kind == "null") {
@@ -170,6 +174,8 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
     if(row.kind == "socket") selected.sockets.push_back({root, std::move(row.id), std::move(*binding.value), 0});
     else {
       sink.endpoint = std::move(row.id);
+      sink.accepts = row.enabled;
+      sink.detached = row.detached;
       selected.sinks.push_back(std::move(sink));
     }
   }
@@ -178,7 +184,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
     if(!sink.enabled) ++selected.unmounted;
     selected.sinks.push_back(std::move(sink));
   }
-  if(selected.sockets.empty() && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::enabled)) return LocalSelectionFailure{C::missing};
+  if(selected.sockets.empty() && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::opens)) return LocalSelectionFailure{C::missing};
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
   auto* closing = db.release();
   if((code = sqlite3_close(closing)) != SQLITE_OK) {

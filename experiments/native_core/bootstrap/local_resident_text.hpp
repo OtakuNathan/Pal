@@ -89,6 +89,11 @@ using ObservationClaim = std::function<std::optional<ObservationOpening>()>;
 using LocalObservationSource = std::function<ObservationClaim()>;
 enum class AttachmentFailure { inactive, missing, invalid, io, crypto, changed, worker };
 using PreparedAttachment = std::variant<TaskAttachment, AttachmentFailure>;
+struct PreferenceReceipt {
+  bool saved, changed, uncertain;
+  int system;
+};
+using PreferenceDone = std::function<void(PreferenceReceipt)>;
 using AttachmentReady = std::function<void(PreparedAttachment)>;
 class LocalResidentTextChannel final : public DialogueTextSink {
   class Impl;
@@ -112,6 +117,8 @@ public:
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
   void bind_plugin_control(LocalPluginControl);
   void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
+  void change_endpoint(std::string, ToolPluginAction, PluginChangeDone) const;
+  void save_endpoint(std::string, std::string, ToolPluginAction, PreferenceDone) const;
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) const noexcept;
   [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) const noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;

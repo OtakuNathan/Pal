@@ -24,7 +24,7 @@ inline ToolCallOutcome inspect(Query kind, std::string alias, ToolCallRequest re
     size_t attached = 0, enabled = 0, published = 0;
     for(auto& row : view.rows) {
       if(kind == Query::list && !row.published) continue;
-      bool active = row.attached;
+      bool active = row.attached && row.accepts;
       auto unavailable = [&](cfg::Fault failure) { errors[row.id] = "Channel state read failed, sqlite=" + std::to_string(failure.sqlite_code); };
       if(!records) unavailable(std::get<cfg::Fault>(read));
       else if(auto it = records->find(row.id); it != records->end()) {

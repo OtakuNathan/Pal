@@ -25,6 +25,8 @@ struct NullSinkDeclaration {
   static constexpr std::string_view provider = "null_channel";
   std::string installed_version{};
   bool enabled = true, default_enabled = true;
+  bool accepts = true, detached = false;
+  [[nodiscard]] bool opens() const noexcept { return enabled && accepts && !detached; }
 };
 // An explicitly supplied adapter declaration, not a discovered network target.
 struct ExternalChannelKind {
@@ -32,7 +34,9 @@ struct ExternalChannelKind {
 };
 struct ExternalChannelDeclaration {
   std::string endpoint, kind, provider, version;
-  bool enabled = true;
+  bool enabled = true;                   // provider preference
+  bool accepts = true, detached = false; // independent endpoint preferences
+  [[nodiscard]] bool opens() const noexcept { return enabled && accepts && !detached; }
 };
 struct ConfiguredChannelPlan {
   LocalSocketPlan sockets;
