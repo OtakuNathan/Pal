@@ -1000,9 +1000,76 @@ class LocalResidentTextChannel::Impl {
     if(configuration_ && !configuration_close_) configuration_close_ = configuration_->poll_close();
     finish_shutdown(human_close_ ? *human_close_ : socket_->poll_close());
   }
+  BackgroundIngress offer_;
+  LocalObservationSource source_;
+  std::uint64_t sequence_{};
+  struct Observation {
+    BackgroundInput input;
+    ObservationClaim claim;
+    std::string binding;
+    std::optional<channel::UserRoute> route;
+  };
+  std::optional<Observation> observation_;
+  // One reserved decision and one terminal receipt, both delivered on this
+  // owner before service shutdown. Never call back into Resident here.
+  struct ObservationInbox {
+    mutable std::optional<BackgroundAdmitted> admitted;
+    mutable std::optional<BackgroundReceipt> terminal;
+    ReceiptDelivery post(BackgroundReceipt value) const noexcept {
+      if(terminal) return ReceiptDelivery::refused;
+      if(auto* decision = std::get_if<BackgroundAdmitted>(&value)) {
+        if(admitted) return ReceiptDelivery::refused;
+        admitted.emplace(std::move(*decision));
+      } else terminal.emplace(std::move(value));
+      return ReceiptDelivery::delivered;
+    }
+  } inbox_;
+  void join_observation() noexcept {
+    if(!inbox_.terminal) return;
+    if(auto* end = std::get_if<BackgroundEnded>(&*inbox_.terminal)) {
+      if(inbox_.admitted && inbox_.admitted->owner.generation == end->owner.generation && end->exit == ExitKind::completed && end->close &&
+         end->close->memory == MemoryStatus::closed && end->close->checkpoint == ClosePoint::saved && !end->close->diagnostic)
+        ++report_.observation_completed;
+      else ++report_.observation_failed;
+    } else if(std::holds_alternative<BackgroundUnavailable>(std::get<BackgroundRefused>(*inbox_.terminal).reason)) {
+      ++report_.observation_failed;
+      offer_ = {};
+    }
+    inbox_.admitted.reset();
+    inbox_.terminal.reset();
+    observation_.reset();
+  }
+  void offer_observation() noexcept {
+    if(!offer_ || !source_ || observation_ || phase_.state() != S::Serving || route_write_ || pending_ || side_route_ || control_route_ ||
+       configuration_route_ || socket_->ready() || socket_->buffered_messages() || socket_->output_pending() || (configuration_ && configuration_->ready()))
+      return;
+    auto view = ingress_->view();
+    if(!view.serving || view.quiescing || view.compaction_active || view.control_hold || view.temporary_hold || view.source_scan_pending ||
+       view.owner_work_active || view.pending_owner_events || pal::native_v1::admission(view, TurnKind::background) != Admission::eligible)
+      return;
+    auto claim = source_();
+    if(!claim) return;
+    if(!++sequence_) {
+      ++report_.observation_failed;
+      offer_ = {};
+      return;
+    }
+    BackgroundInput input{"observation-" + session_ + "-" + std::to_string(sequence_), sequence_};
+    observation_.emplace(Observation{input, std::move(claim), {}, {}});
+    auto result = offer_(
+        {std::move(input), [box = lease::access::make_ro(std::as_const(inbox_))](BackgroundReceipt value) noexcept { return box->post(std::move(value)); }});
+    if(result != Enqueue::queued) {
+      observation_.reset();
+      if(result != Enqueue::full) {
+        ++report_.observation_failed;
+        offer_ = {};
+      }
+    }
+  }
   void pump() noexcept {
     if(!on_owner() || !socket_) return;
     if(phase_.state() == S::Closing) return poll_close();
+    join_observation();
     if(!socket_->poll_provider_change()) return;
     if(auto reply = std::exchange(event_mailbox_.reply, {})) event_join(std::move(*reply));
     constexpr unsigned budget = 16;
@@ -1077,9 +1144,28 @@ class LocalResidentTextChannel::Impl {
       }
       if(i + 1 == budget && socket_->ready()) wake();
     }
+    offer_observation();
   }
 
 public:
+  void bind_observations(BackgroundIngress offer, LocalObservationSource source) {
+    offer_ = std::move(offer);
+    source_ = std::move(source);
+    wake();
+  }
+  std::optional<ObservationOpening> take_observation(BackgroundInput input) noexcept {
+    if(!on_owner() || !observation_ || !observation_->claim || !inbox_.admitted || inbox_.terminal || inbox_.admitted->owner.turn_id != input.turn_id ||
+       input.reference != observation_->input.reference || input.turn_id != observation_->input.turn_id)
+      return {};
+    auto claim = std::exchange(observation_->claim, {});
+    auto opening = claim();
+    if(opening) {
+      observation_->binding = opening->binding;
+      observation_->route = opening->route;
+      opening->destinations = task_destinations();
+    }
+    return opening;
+  }
   channel::TaskDestinations task_destinations() const noexcept { return socket_ ? socket_->task_destinations(true) : channel::TaskDestinations{}; }
   void bind_plugin_control(LocalPluginControl port) { plugin_control_ = std::move(port); }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) {
@@ -1259,6 +1345,13 @@ public:
     return Enqueue::queued;
   }
   Reply::Result enqueue(DialogueTextDelivery value) noexcept {
+    if(on_owner() && socket_ && observation_ && observation_->route && value.message == observation_->input.turn_id && value.binding == observation_->binding) {
+      auto route = std::exchange(observation_->route, {});
+      auto sent = socket_->task_notice(std::move(*route), std::move(value.message), TaskContent{std::move(value.text)});
+      admission(sent);
+      if(!sent.accepted()) return DeliveryRejected{"native observation outbox refused reply"};
+      return OutboxAccepted{std::move(value.binding)};
+    }
     if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->message != value.message || pending_->binding != value.binding)
       return DeliveryRejected{"native text reply route is stale"};
     pending_->terminal = true;
@@ -1388,6 +1481,8 @@ public:
     }
     shutdown_done_ = std::move(done);
     // The Resident has joined its exact program before this call.
+    join_observation();
+    if(observation_ && !report_.system) report_.system = UV_EBUSY;
     // A residual route is not a successful reply.
     if(pending_) {
       if(!pending_->terminal) {
@@ -1410,6 +1505,12 @@ public:
   }
   LocalResidentChannelReport report() const { return report_; }
 };
+void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) {
+  impl_->bind_observations(std::move(offer), std::move(source));
+}
+std::optional<ObservationOpening> LocalResidentTextChannel::take_observation(BackgroundInput input) noexcept {
+  return impl_->take_observation(std::move(input));
+}
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
 bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory,

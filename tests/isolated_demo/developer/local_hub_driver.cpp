@@ -1,6 +1,9 @@
 #include "../../../experiments/native_core/bootstrap/local_socket.hpp"
 #include "../../../experiments/native_core/channel/hub_lifecycle.hpp"
 #include "../../../experiments/native_core/bootstrap/task_event_watch.hpp"
+#ifdef PAL_TEST_RESIDENT_CHANNEL
+#include "../../../experiments/native_core/bootstrap/local_resident_text.hpp"
+#endif
 #include <cassert>
 #include <cstdlib>
 #include <filesystem>
@@ -140,6 +143,96 @@ void attached_and_retired() {
   assert(owner.deliver(route, "fixture", {c::MessageEnd{}}).code == b::LocalDeliveryCode::wrong_route);
   assert(!::close(fd));
 }
+#ifdef PAL_TEST_RESIDENT_CHANNEL
+void observation_routing() {
+  namespace n = pal::native_v1;
+  Root root;
+  Loop loop;
+  c::HubDirectory directory;
+  b::LocalResidentTextChannel channel;
+  n::View view{};
+  std::optional<n::UserInput> user;
+  n::HumanLoopIngress ingress{[&](n::UserInput input) {
+                                user.emplace(std::move(input));
+                                return n::Enqueue::queued;
+                              },
+                              [] { return std::optional<n::Lease>{}; }, [](auto) { return n::Enqueue::closed; }, [&] { return view; }, [] { std::abort(); }};
+  auto refuse = [](auto...) { return n::Enqueue::closed; };
+  auto frames = [](auto...) { return c::HumanFrames{}; };
+  assert(channel.start(
+      loop.loop, root.path(), {{{root.path(), "first", root.socket()}}}, lease::access::make_rw(directory), std::move(ingress), refuse, refuse,
+      [](auto) { return b::HumanControlPlan{}; }, [](auto) { return true; }, frames, {refuse, [](auto...) { return false; }}, refuse, frames));
+  auto until = [&](auto ready) {
+    for(unsigned i = 0; i < 3000 && !ready(); ++i) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      ::usleep(1000);
+    }
+    assert(ready());
+  };
+  auto connect_user = [&] {
+    int fd = send_human(root.socket());
+    until([&] { return bool(user); });
+    auto context = channel.take_opening_context(user->binding, user->message_id);
+    assert(context.route);
+    auto before = channel.report().delivered;
+    assert(std::holds_alternative<n::OutboxAccepted>(channel.enqueue({user->binding, user->message_id, "hello"})));
+    channel.settled({user->binding, user->message_id, n::ExitKind::completed, n::MemoryStatus::closed, n::ClosePoint::saved});
+    user.reset();
+    until([&] { return channel.report().delivered > before; });
+    char data[4096];
+    assert(::recv(fd, data, sizeof(data), MSG_DONTWAIT) > 0);
+    return std::pair{fd, std::move(*context.route)};
+  };
+  auto first = connect_user();
+  auto other = connect_user();
+  unsigned claims = 0;
+  std::optional<n::BackgroundOffer> offer;
+  view.pending_users = 1;
+  channel.bind_observations(
+      [&](n::BackgroundOffer value) {
+        assert(!offer);
+        offer.emplace(std::move(value));
+        return n::Enqueue::queued;
+      },
+      [&]() -> b::ObservationClaim {
+        if(claims) return {};
+        return [&] {
+          ++claims;
+          return b::ObservationOpening{"binding", "observation", first.second};
+        };
+      });
+  uv_run(&loop.loop, UV_RUN_NOWAIT);
+  assert(!offer);
+  view.pending_users = 0;
+  until([&] { return bool(offer); });
+  auto stale = offer->input;
+  assert(!channel.take_observation(stale));
+  assert(offer->receive(n::BackgroundRefused{n::Admission::user_priority}) == n::ReceiptDelivery::delivered);
+  offer.reset();
+  until([&] { return bool(offer); });
+  n::Lease owner{offer->input.turn_id, n::TurnKind::background, 3};
+  assert(offer->receive(n::BackgroundAdmitted{owner}) == n::ReceiptDelivery::delivered);
+  assert(!channel.take_observation(stale) && !claims);
+  auto opening = channel.take_observation(offer->input);
+  assert(opening && claims == 1 && !channel.take_observation(offer->input));
+  assert(std::holds_alternative<n::DeliveryRejected>(channel.enqueue({"wrong", owner.turn_id, "wrong"})));
+  assert(std::holds_alternative<n::OutboxAccepted>(channel.enqueue({"binding", owner.turn_id, "only-first"})));
+  assert(std::holds_alternative<n::DeliveryRejected>(channel.enqueue({"binding", owner.turn_id, "duplicate"})));
+  assert(offer->receive(n::BackgroundEnded{owner, n::ExitKind::completed, n::CloseCode{n::MemoryStatus::closed, n::ClosePoint::saved, {}}}) ==
+         n::ReceiptDelivery::delivered);
+  offer.reset();
+  until([&] { return channel.report().delivered == 3 && channel.report().observation_completed == 1; });
+  char data[4096];
+  auto size = ::recv(first.first, data, sizeof(data), MSG_DONTWAIT);
+  assert(size > 0 && std::string_view(data, size).find("only-first") != std::string_view::npos);
+  assert(::recv(other.first, data, sizeof(data), MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
+  assert(!::close(first.first) && !::close(other.first));
+  channel.begin_shutdown();
+  until([&] { return channel.report().closed; });
+  assert(!channel.report().system && !channel.report().observation_failed && claims == 1);
+  assert(!uv_run(&loop.loop, UV_RUN_DEFAULT));
+}
+#endif
 void task_notices() {
   Root root;
   Loop loop;
@@ -475,6 +568,9 @@ int main() {
   event_watcher_retirement();
   attached_and_retired();
   task_notices();
+#ifdef PAL_TEST_RESIDENT_CHANNEL
+  observation_routing();
+#endif
   asynchronous_close_and_reuse();
   refused_bind();
   stable_resident_directory();

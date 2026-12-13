@@ -2422,7 +2422,10 @@ private:
     }
     deadline_timer_.data = this;
     timer_initialized_ = true;
-    if(loop_service_ && !loop_service_->attach(loop_, human_loop_ingress())) {
+    if(loop_service_ && !loop_service_->attach(loop_, human_loop_ingress(), [this](BackgroundOffer offer) {
+         if(active_owner_ != this) return Enqueue::closed;
+         return post(Event(std::move(offer)));
+       })) {
       startup_failure_ = ResidentCreateFailure{ResidentCreateCode::service_attach};
       unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot initialize resident I/O service"});
       service_shutdown_ = true;

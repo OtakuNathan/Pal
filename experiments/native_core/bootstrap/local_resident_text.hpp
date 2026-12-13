@@ -10,6 +10,7 @@ struct LocalResidentChannelReport {
   bool listener_failed = false, cleanup_complete = false;
   std::optional<LocalHubFailure> failure;
   int system = 0;
+  std::uint64_t observation_failed = 0, observation_completed = 0;
   std::uint64_t offered = 0, outbox_accepted = 0, delivered = 0, delivery_failed = 0;
   std::uint64_t preview_accepted = 0, preview_delivered = 0, preview_failed = 0, preview_refused = 0;
   bool configuration_closed = false, configuration_failure = false;
@@ -82,11 +83,16 @@ struct LocalCacheReminderPort {
   std::function<void(channel::UserRoute, std::string, bool)> settled;
   std::function<Enqueue(HumanInteractionSelection, channel::UserRoute, std::uint64_t, LocalCatalogueDone)> select;
 };
+// A peek reserves no data. Only the admitted owner can redeem the exact record.
+using ObservationClaim = std::function<std::optional<ObservationOpening>()>;
+using LocalObservationSource = std::function<ObservationClaim()>;
 class LocalResidentTextChannel final : public DialogueTextSink {
   class Impl;
   std::unique_ptr<Impl> impl_;
 
 public:
+  void bind_observations(BackgroundIngress, LocalObservationSource);
+  std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept override;
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;

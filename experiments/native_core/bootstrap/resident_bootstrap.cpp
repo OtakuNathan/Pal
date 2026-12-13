@@ -147,6 +147,18 @@ class CommonTextService final : public LoopService {
       return plugin_observation::Snapshot{std::move(*declarations), std::move(live), owner->scan_catalogue_.status, owner->scan_catalogue_.errors};
     }
     std::variant<ModelObservation, DialogueFault> inspect_model() const { return owner->effects_.inspect_model(); }
+    ObservationClaim peek_package() const {
+      if(!owner->package_jobs_) return {};
+      auto stamp = owner->package_jobs_->next_notice();
+      if(!stamp) return {};
+      return [port = owner->callback_, key = std::move(*stamp)]() -> std::optional<ObservationOpening> {
+        auto record = port->owner->package_jobs_->claim_notice(key);
+        if(!record || record->message.parts.size() != 1) return {};
+        auto* text = std::get_if<ir::Text>(&record->message.parts.front());
+        if(!text) return {};
+        return ObservationOpening{"package:" + key.job + ":completed", std::move(text->text), std::move(record->origin.route)};
+      };
+    }
     std::optional<core_observation::Snapshot> observe() const {
       if(!owner->resident_view_) return {};
       auto observed = owner->effects_.status();
@@ -1374,7 +1386,7 @@ public:
   EffectPort& effect_port() noexcept { return effects_; }
   bool report(Json value) { return output_ && output_(std::move(value)); }
   bool attach(uv_loop_s&) noexcept override { return false; }
-  bool attach(uv_loop_s& loop, HumanLoopIngress ingress) noexcept override {
+  bool attach(uv_loop_s& loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept override {
     // Cold startup only: the same existing native host composition and
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
@@ -1941,6 +1953,7 @@ public:
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
+    if(package_jobs_) socket->bind_observations(std::move(background), [port = callback_] { return port->peek_package(); });
     if(events) {
       if(int rc = socket->change_events(std::move(events))) {
         report({{"event", "error"}, {"stage", "native_event_source_start"}, {"system", rc}});
@@ -2163,6 +2176,8 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
                          {"outbox_accepted", service.channel_close.outbox_accepted},
                          {"delivered", service.channel_close.delivered},
                          {"delivery_failed", service.channel_close.delivery_failed},
+                         {"observation_completed", service.channel_close.observation_completed},
+                         {"observation_failed", service.channel_close.observation_failed},
                          {"preview_accepted", service.channel_close.preview_accepted},
                          {"preview_delivered", service.channel_close.preview_delivered},
                          {"preview_failed", service.channel_close.preview_failed},

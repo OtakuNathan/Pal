@@ -324,11 +324,14 @@ struct HumanLoopIngress {
   std::function<CacheTimerAdmission(std::uint64_t, ReceiptSink<TimerReceipt>)> cache_timer;
   std::function<bool(std::uint64_t)> cancel_cache_timer;
 };
+// This capability belongs to the loop service, never to a human envelope.
+using BackgroundIngress = std::function<Enqueue(BackgroundOffer)>;
 class LoopService {
 public:
   virtual bool attach(uv_loop_s&) noexcept = 0;
   virtual bool attach(uv_loop_s& loop, HumanLoopIngress) noexcept { return attach(loop); }
   virtual void shutdown() noexcept = 0;
+  virtual bool attach(uv_loop_s& loop, HumanLoopIngress human, BackgroundIngress) noexcept { return attach(loop, std::move(human)); }
   virtual ~LoopService() = default;
 };
 

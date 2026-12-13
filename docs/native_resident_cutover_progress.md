@@ -24574,3 +24574,29 @@ was rebuilt, portal-text passed alone and with isolated-text,
 resident-effects and cli-common-resident (portal297.log, opening297.log).
 No test expectations were relaxed. The installed channel still needs
 an idle offer source, original-route outbox and package mutation bindings.
+
+### Owner-loop admission and original-session observation delivery
+
+The common service now binds a separate background offer capability
+alongside human ingress. The local channel checks outstanding human
+and control work before offering. A per-offer claim captures the exact
+package completion stamp. Admission and joined settlement use the
+existing resident receipts. The source transfers its record only at
+OpenBackground. The channel retains reply authority outside the prompt
+and sends at most one terminal reply to the original task outbox.
+
+The local hub driver uses two simultaneous AF_UNIX clients with the
+same external request id, real route writes and a controlled source
+and resident receipts. It checks user priority, refusal and re-offer,
+stale and duplicate claims, wrong binding, duplicate output, isolation
+of the second client and shutdown. All eight focused CTests passed
+(test299.log). The local hub passed 30 consecutive runs (repeat299.log).
+Unsuppressed local hub Memcheck found no errors and no lost bytes,
+with 200 bytes reachable (bg-vg299.log). A build started during editing
+linked an outdated channel object. Rebuilding all selected targets after
+the edits completed resolved the missing symbols (job299.log).
+
+The installed focused regression passed 105 tests (iso294/bg299.log).
+This includes the independent legacy comparisons and CLI dialogue.
+The public package mutation producers and cached installer remain open.
+No installed end-to-end package mutation or release acceptance is claimed.

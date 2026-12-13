@@ -3370,10 +3370,20 @@ Clipping, snapshot spill and rollback cannot consume the notification.
 A receipt arriving before the final journal callback stays valid for that
 job only. The service drops those early receipts when the producer joins.
 
-The cached installer, idle background admission, reply routing and
-public mutation routes still need production bindings. Until those are
-connected, the notification source is exercised by the standalone
-service driver. The installed resident only exposes status observation.
+CommonTextService binds the package queue to a separate BackgroundIngress
+capability. The channel checks human demand and the owner view before
+offering a record. The resident decides admission. A refused offer leaves
+the record with its source. The observation opening redeems the exact job
+and completion timestamp once. The channel retains the original UserRoute
+until its terminal reply and uses the task outbox. A stale target cannot
+redirect the reply to a newer session. Physical delivery and background
+turn settlement have separate counters in the shutdown report.
+
+Rebuild the resident and loop service consumers together after changing
+the internal LoopService interface. The public package mutation handlers
+and cached installer still need bindings. Installed tools currently expose
+status observation only. The local hub driver supplies a controlled source
+and admission receipts to exercise delivery on two real socket sessions.
 
 The resident must retain its runtime lease and the FF receipt slot until
 all accepted work joins. Each write owns its record bytes, checks the
