@@ -321,36 +321,29 @@ class DreamingPipeline:
         return [results[cluster.cluster_id] for cluster in clusters]
 
 
-def write_requests(cluster, result):
-    documents = {doc["document_id"]: doc for doc in cluster.members}
-    for merge in result.merges:
-        sources = [documents[ref] for ref in merge.source_refs]
-        first = sources[0]
-        keys = {doc["canonical_key"] for doc in sources if doc.get("canonical_key")}
-        fields = merge.entry.model_dump()
-        payload = {"source_refs": merge.source_refs, "source_payloads": {doc["document_id"]: doc["payload"] for doc in sources}}
-        if cluster.kind == "case":
-            payload["event_id"] = event_identity(first)
-        request = L3CommitRequest(kind=first["document_kind"], scope=first["scope"], task_id=first["task_id"],
-            canonical_key=next(iter(keys)) if keys else None, payload=payload, **fields)
-        yield request, max(doc["content_revision"] for doc in sources) + 1
-
-
-def apply_merges(provider, clusters, results, *, validator=validate_result, writes=write_requests):
+def apply_merges(provider, clusters, results):
     """Apply reviewed replacements only to an unpublished candidate database."""
     repo = provider.repository
     documents = {doc["document_id"]: doc for cluster in clusters for doc in cluster.members}
     replacements = []
     with repo.write_transaction():
-        for cluster, result in zip(clusters, results, strict=True):
-            validator(cluster, result)
-            for merge, (request, revision) in zip(result.merges, writes(cluster, result), strict=True):
+        for cluster, result in zip(clusters, results):
+            validate_result(cluster, result)
+            for merge in result.merges:
                 sources = [documents[ref] for ref in merge.source_refs]
                 for doc in sources:
                     current = repo.get_document(doc["document_id"])
                     if current is None or current["content_revision"] != doc["content_revision"]:
                         raise RuntimeError("candidate source changed or was deleted")
-                created = _insert(provider, request, revision=revision)
+                first = sources[0]
+                keys = {doc["canonical_key"] for doc in sources if doc.get("canonical_key")}
+                fields = merge.entry.model_dump()
+                payload = {"source_refs": merge.source_refs, "source_payloads": {doc["document_id"]: doc["payload"] for doc in sources}}
+                if cluster.kind == "case":
+                    payload["event_id"] = event_identity(first)
+                request = L3CommitRequest(kind=first["document_kind"], scope=first["scope"], task_id=first["task_id"],
+                    canonical_key=next(iter(keys)) if keys else None, payload=payload, **fields)
+                created = _insert(provider, request, revision=max(doc["content_revision"] for doc in sources) + 1)
                 for doc in sources:
                     retire_document(repo, doc, [created.document_id], reason="dreaming_duplicate_merge")
                 replacements.append({"source_refs": merge.source_refs, "new_ref": created.document_id})

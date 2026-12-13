@@ -15,7 +15,8 @@ enum class Action : std::uint32_t {
   scheduled = 10,
   record = 11,
   reject = 12,
-  index = 13
+  index = 13,
+  merge = 14
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {

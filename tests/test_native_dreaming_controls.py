@@ -753,3 +753,48 @@ repo.close()
                          [d["document_id"] for d in g.references]] for g in groups] == expected[0]
     finally:
         image.close()
+
+
+def test_dreaming_merge_atomic_revision_and_private_boundary(tmp_path, attempt_image):
+    from contextlib import closing
+    from pal.memory.storage import MemoryStorage
+    from pal.memory.dreaming.clustering import Cluster
+    from pal.memory.dreaming.contracts import ClusterResult
+    from tests.isolated_demo.developer.test_native_memory_index_refresh import SEED
+
+    _legacy(tmp_path, SEED.replace("['first','second']", "['first','second','third','fourth']"), {})
+    storage = MemoryStorage(tmp_path)
+    with closing(storage.open(read_only=True)) as reader:
+        rows = [reader.get_document(row["document_id"]) for row in reader.list_projection_rows()]
+        workspace = storage.candidate(reader)
+    with closing(workspace) as repo:
+        before = [repo.get_document(row["document_id"]) for row in rows]
+        clusters = []
+        results = []
+        for offset in (0, 2):
+            group = Cluster(str(offset), "fact", tuple(rows[offset:offset + 2]))
+            clusters.append(group)
+            results.append(ClusterResult(cluster_id=group.cluster_id, keep_refs=[], merges=[{
+                "source_refs": [doc["document_id"] for doc in group.members],
+                "entry": dict(title="合并", summary="摘要", search_text=f"词条 {offset}", topics=["重复"]),
+                "reason": "duplicate",
+            }]))
+        with pytest.raises(RuntimeError, match="private merge unconfirmed"):
+            attempt_image.merge(tmp_path, storage.current(), clusters, results)
+
+        rows[-1]["content_revision"] += 1
+        with pytest.raises(RuntimeError, match="private merge unconfirmed"):
+            attempt_image.merge(tmp_path, repo.generation_id, clusters, results)
+        rows[-1]["content_revision"] -= 1
+        assert len(repo.list_projection_rows()) == 4
+        assert not list(repo.database.execute_sql("SELECT * FROM memory_revisions"))
+        assert [repo.get_document(row["document_id"]) for row in rows] == before
+        writes = attempt_image.merge(tmp_path, repo.generation_id, clusters, results)
+        assert {item["new_ref"] for item in writes} == {row["document_id"] for row in repo.list_projection_rows()}
+        assert list(repo.database.execute_sql("SELECT reason,COUNT(*) FROM memory_revisions GROUP BY reason")) == [
+            ("dreaming_duplicate_merge", 4)]
+        for item in writes:
+            assert repo.get_document(item["new_ref"])["content_revision"] == 2
+            assert item["new_ref"] in repo.list_fts_term_candidates(["词条"], limit=4)
+    with closing(storage.open(read_only=True)) as reader:
+        assert all(reader.get_document(row["document_id"]) == row for row in rows)

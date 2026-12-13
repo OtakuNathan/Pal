@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from pal.memory.dreaming.contracts import DreamingConfig
-from pal.memory.dreaming.pipeline import DreamingPipeline, apply_merges
+from pal.memory.dreaming.pipeline import DreamingPipeline
 from pal.memory.persistence.atomic_json import atomic_json
 from pal.memory.storage import MemoryStorage
 from pal.plugins.l3.native_review_facade import open_dreaming_preview
@@ -33,7 +33,8 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, i
         notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
         if changes is not None:
             before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
-        replacements = apply_merges(provider, batch, results, validator=pipeline.validate, writes=image.writes) if any(item.merges for item in results) else []
+        replacements = (image.merge(storage.root.parent, repo.generation_id, batch, results)
+                        if any(item.merges for item in results) else [])
         merged.extend(replacements)
         for item in replacements:
             expected.difference_update(item["source_refs"])

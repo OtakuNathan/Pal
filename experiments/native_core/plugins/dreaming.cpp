@@ -33,11 +33,61 @@ static std::string event(J const& doc) noexcept {
   return text::strip(value).empty() ? std::string{} : value;
 }
 static Receipt invalid(std::string reason) noexcept { return {Status::invalid, std::move(reason)}; }
+static Receipt invoke(Action action, std::string body) noexcept;
+static Receipt apply_review(J input) noexcept {
+  auto& batches = input["batches"];
+  if(!batches.is_array() || !input["terms"].is_object()) return invalid("invalid reviewed batch");
+  std::vector<bootstrap::ReviewedMerge> entries;
+  auto replacements = J::array();
+  for(auto& group : batches) {
+    if(!group.is_object()) return invalid("invalid reviewed cluster");
+    auto plan = invoke(Action::writes, group.dump());
+    if(plan.status != Status::ok) return plan;
+    auto writes = J::parse(plan.text, nullptr, false);
+    if(!writes.is_array()) return invalid("invalid reviewed writes");
+    std::map<std::string, uint64_t> versions;
+    for(auto& doc : group["cluster"]["members"]) {
+      if(!doc["content_revision"].is_number_unsigned()) return invalid("missing review revision");
+      versions.emplace(str(doc, "document_id"), doc["content_revision"].get<uint64_t>());
+    }
+    for(auto& row : writes) {
+      bootstrap::ReviewedMerge item{row["request"].dump(), row["revision"].get<uint64_t>(), {}};
+      auto& refs = row["request"]["payload"]["source_refs"];
+      for(auto& key : refs) {
+        auto entry = versions.find(key.get<std::string>());
+        if(entry == versions.end()) return invalid("unknown review source");
+        item.sources.emplace_back(entry->first, entry->second);
+      }
+      entries.push_back(std::move(item));
+      replacements.push_back({{"source_refs", refs}});
+    }
+  }
+  if(entries.empty()) return {Status::ok, "[]"};
+  auto image = index::load(input);
+  if(!image) return index::failure("Dreaming SQLite image unavailable");
+  auto tokens = [terms = std::move(input["terms"])](std::string encoded) {
+    auto texts = J::parse(encoded, nullptr, false);
+    if(!texts.is_array()) return std::string{};
+    auto result = J::array();
+    for(auto& text : texts) {
+      if(!text.is_string()) return std::string{};
+      auto found = terms.find(text.get<std::string>());
+      if(found == terms.end()) return std::string{};
+      result.push_back(*found);
+    }
+    return result.dump();
+  };
+  auto ids = image->private_merge(std::move(entries), std::move(tokens));
+  if(!ids || ids->size() != replacements.size()) return index::failure("Dreaming private merge unconfirmed; verify candidate source revisions");
+  for(size_t i = 0; i < ids->size(); ++i) replacements[i]["new_ref"] = std::move((*ids)[i]);
+  return {Status::ok, replacements.dump()};
+}
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
   if(action == Action::scheduled || action == Action::record || action == Action::reject) return run::apply(action, std::move(input));
+  if(action == Action::merge) return apply_review(std::move(input));
   if(action == Action::index) return index::refresh(std::move(input));
   if(action == Action::discover) return neighbors::discover_all(std::move(input));
   if(action == Action::seed) return plan::seed(std::move(input));

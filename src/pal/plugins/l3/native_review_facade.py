@@ -531,7 +531,11 @@ def open_dreaming_preview(storage: MemoryStorage) -> SQLiteVecL3Plugin:
     """Open the private dry-run copy without attaching an L2 or a live writer."""
     if storage.read_only or storage.root.parent.parent.name != "dry_runs" or storage.deletion_source is None:
         raise ValueError("Dreaming requires a private preview workspace")
-    repo = storage.open()
+    reader = storage.open(read_only=True)
+    try:
+        repo = storage.candidate(reader)
+    finally:
+        reader.close()
     try:
         return SQLiteVecL3Plugin(service=_ProjectionWithoutL2(), repository=repo)
     except BaseException:

@@ -381,7 +381,11 @@ def test_plugin_candidate_native_publication(reviewed_root, mode, attempt_image,
     def forbidden_refresh(*args, **kwargs):
         pytest.fail("Dreaming used the legacy Python index worker")
 
+    from pal.memory.dreaming import pipeline
+
     monkeypatch.setattr(SQLiteVecL3Plugin, "refresh_indexes", forbidden_refresh)
+    monkeypatch.setattr(pipeline, "_insert", forbidden_refresh)
+    monkeypatch.setattr(pipeline, "retire_document", forbidden_refresh)
     model = PortableTextModel(DuringReview(merge=mode != "unchanged"))
     if mode in ("late", "withdrawn"):
         with pytest.raises(RuntimeError, match="changed before handoff"):

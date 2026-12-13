@@ -45,9 +45,9 @@ public:
        error || ::fstat(file.get(), &after) || ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
       return {};
     auto* api = entry();
-    if(!api || api->size != sizeof(ReviewImageV1) || !api->private_identity || !api->private_prepare || !api->private_pending || !api->private_collect ||
-       !api->private_publish || !api->private_search || !api->generation || !api->review || !api->mutate || !api->binding || !api->exact || !api->search ||
-       !api->describe || !api->prepare || !api->apply || !api->embedding_input)
+    if(!api || api->size != sizeof(ReviewImageV1) || !api->private_identity || !api->private_prepare || !api->private_merge || !api->private_pending ||
+       !api->private_collect || !api->private_publish || !api->private_search || !api->generation || !api->review || !api->mutate || !api->binding ||
+       !api->exact || !api->search || !api->describe || !api->prepare || !api->apply || !api->embedding_input)
       return {};
     return std::unique_ptr<ImageBinding>(new(std::nothrow) ImageBinding(std::move(pin), *api, std::move(selection)));
   }
@@ -65,6 +65,9 @@ public:
   }
   std::optional<std::string> private_identity() noexcept { return api_.private_identity(selection_); }
   bool private_prepare(bool rebuild, ArchiveTokenizer tokenize) noexcept { return api_.private_prepare(selection_, rebuild, std::move(tokenize)); }
+  MergeReceipt private_merge(std::vector<ReviewedMerge> rows, ArchiveTokenizer tokenize) noexcept {
+    return api_.private_merge(selection_, std::move(rows), std::move(tokenize));
+  }
   std::optional<RefreshBatch> private_pending(std::uint32_t limit) noexcept { return api_.private_pending(selection_, limit); }
   std::optional<RefreshBatch> private_collect(std::uint32_t limit) noexcept { return api_.private_collect(selection_, limit); }
   refresh::Receipt private_publish(RefreshBatch batch, RefreshVectors vectors, std::string error) noexcept {

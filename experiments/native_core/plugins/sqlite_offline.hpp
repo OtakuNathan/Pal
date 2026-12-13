@@ -4,10 +4,8 @@ namespace pal::native_v1::memory::offline {
 using namespace bootstrap;
 using Selection = ReviewProviderSelection;
 using namespace candidate_index;
-template <class Work> bool candidate(Selection input, bool write, Work work) noexcept {
+template <class Work> bool workspace(Selection input, bool write, Work work) noexcept {
   if(input.provider != "sqlite_vec_l3" || !db::generation_name(input.generation)) return false;
-  auto id = embedding_identity::from_configuration(vectors::configuration(input.embedding));
-  if(!id) return false;
   data::detail::Files files;
   if(files.open(input.root, input.generation, false) || (write ? files.target_lock(false) : files.source_lock())) return false;
   auto file = db::regular(files.directory.get(), "memory.sqlite3");
@@ -16,11 +14,15 @@ template <class Work> bool candidate(Selection input, bool write, Work work) noe
   if(!file.valid() || !archive || data::detail::registered(archive->get(), input.generation, true)) return false;
   auto opened = data::detail::open(files.path, !write);
   auto* storage = std::get_if<sqlite::Database>(&opened);
-  if(!storage || !execute(storage->get(), write ? "BEGIN IMMEDIATE" : "BEGIN") || !work(storage->get(), archive->get(), *id)) return false;
+  if(!storage || !execute(storage->get(), write ? "BEGIN IMMEDIATE" : "BEGIN") || !work(storage->get(), archive->get())) return false;
   return db::same_entry(files.directory.get(), "memory.sqlite3", file.get()) &&
          db::same_entry(files.generations.get(), input.generation.c_str(), files.directory.get()) &&
          (!write || db::same_entry(files.directory.get(), "writer.lock", files.writer.get())) && !db::close_read(std::move(*storage)) &&
          !db::close_read(std::move(*archive)) && !file.close() && !files.close();
+}
+template <class Work> bool candidate(Selection input, bool write, Work work) noexcept {
+  auto id = embedding_identity::from_configuration(vectors::configuration(input.embedding));
+  return id && workspace(std::move(input), write, [&](sqlite3* db, sqlite3* archive) { return work(db, archive, *id); });
 }
 inline std::optional<std::string> identity(Selection input) noexcept {
   auto id = embedding_identity::from_configuration(vectors::configuration(input.embedding));

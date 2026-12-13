@@ -24,9 +24,16 @@ struct RefreshBatch {
 };
 using RefreshPlan = std::variant<memory::index_refresh::Receipt, RefreshBatch>;
 using RefreshVectors = std::vector<std::vector<double>>;
+struct ReviewedMerge {
+  std::string request;
+  std::uint64_t revision;
+  std::vector<std::pair<std::string, std::uint64_t>> sources;
+};
+using MergeReceipt = std::optional<std::vector<std::string>>;
 struct ReviewImageV1 {
 
   std::size_t size;
+  MergeReceipt (*private_merge)(ReviewProviderSelection, std::vector<ReviewedMerge>, ArchiveTokenizer) noexcept;
   std::optional<std::string> (*private_identity)(ReviewProviderSelection) noexcept;
   bool (*private_prepare)(ReviewProviderSelection, bool, ArchiveTokenizer) noexcept;
   std::optional<RefreshBatch> (*private_pending)(ReviewProviderSelection, std::uint32_t) noexcept;

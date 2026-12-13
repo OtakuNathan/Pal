@@ -1,4 +1,5 @@
 #include "sqlite_offline.hpp"
+#include "sqlite_reviewed_merge.hpp"
 #include "sqlite_generation.hpp"
 #include "sqlite_batch.hpp"
 #include "sqlite_space.hpp"
@@ -448,6 +449,7 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
   return {sf::Code::complete, input.provider, input.generation, memory::indexing::profile(*id).dump(), {}, {}};
 }
 constexpr ReviewImageV1 image{sizeof(ReviewImageV1),
+                              memory::offline::merge,
                               memory::offline::identity,
                               memory::offline::prepare,
                               memory::offline::pending,

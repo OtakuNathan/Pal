@@ -11,7 +11,7 @@ from pal.memory.dreaming.catalog import ReviewAttempt
 from pal.memory.dreaming.clustering import Cluster, semantic_document
 from pal.memory.dreaming.contracts import ClusterResult
 from pal.native_launch import installed_executable
-from pal.shared.text_search import archive_terms_facet
+from pal.shared.text_search import archive_terms_facet, normalize_search_text
 
 
 class DreamingImage:
@@ -36,10 +36,12 @@ class DreamingImage:
         return self._invoke(2, self._request(cluster, None))
 
     @staticmethod
-    def _request(cluster: Cluster, result: ClusterResult | None) -> str:
-        return json.dumps({"cluster": {"cluster_id": cluster.cluster_id, "kind": cluster.kind,
-                                      "members": cluster.members},
-                           "result": result.model_dump() if result else None}, ensure_ascii=False, allow_nan=False)
+    def _group(cluster: Cluster, result: ClusterResult | None) -> dict:
+        return {"cluster": {"cluster_id": cluster.cluster_id, "kind": cluster.kind, "members": cluster.members},
+                "result": result.model_dump() if result else None}
+
+    def _request(self, cluster: Cluster, result: ClusterResult | None) -> str:
+        return json.dumps(self._group(cluster, result), ensure_ascii=False, allow_nan=False)
 
     def seed(self, documents, neighbors, checked, limit: int) -> list[Cluster]:
         rows = {ref: [doc["document_kind"], int(doc.get("use_count") or 0),
@@ -149,3 +151,14 @@ class DreamingImage:
         request = json.dumps({"root": str(root), "generation": generation, "embedding": embedding}, allow_nan=False)
         receipt = await run_worker(lambda: self._invoke(13, request))
         return json.loads(receipt) if receipt else None
+
+    def merge(self, root: Path, generation: str, clusters, results) -> list[dict]:
+        batches = [self._group(cluster, result)
+                   for cluster, result in zip(clusters, results, strict=True)]
+        texts = list(dict.fromkeys(normalize_search_text(value)
+                                  for result in results for merge in result.merges
+                                  for value in (merge.entry.title, merge.entry.summary, merge.entry.search_text)))
+        terms = json.loads(archive_terms_facet(json.dumps(texts, ensure_ascii=False)))
+        request = {"root": str(root), "generation": generation, "batches": batches,
+                   "terms": dict(zip(texts, terms, strict=True))}
+        return json.loads(self._invoke(14, json.dumps(request, ensure_ascii=False, allow_nan=False)))
