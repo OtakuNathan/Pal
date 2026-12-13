@@ -1,4 +1,4 @@
-"""Search regressions against the complete authored discovery catalog.
+"""Search regressions against Python declarations and native resident registrations.
 
 Use real guidance and input schemas, without activating providers or invoking
 mutations. Test conventional task words across domains and operation boundaries.
@@ -66,9 +66,47 @@ def test_catalog_preserves_every_exact_alias_and_provider_declaration(catalog, g
             assert aliases(generation, tool.alias)[0] == tool.alias
 
 
+@pytest.mark.parametrize("arguments", [
+    {"query": "core status"},
+    {"query": "inspect core state"},
+    {"domain": "core", "query": "inspect runtime status queue cache"},
+])
+def test_installed_core_discovery_vocabulary(tmp_path, arguments):
+    """The resident owns observe_core. Exercise its actual search record."""
+    import json
+
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+    from tests.native_service_fixture import installed_services
+
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return _tool_calls_reply("queries", [("core-search", "search_tools", arguments)])
+        return _text_reply("done", "Searched.")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        with installed_services(root, url, management=True):
+            frames = _send_socket_turn(root / "pal.sock", "Find core diagnostics.")
+            assert "Searched." in str(frames), frames
+        results = [msg for msg in requests[1]["messages"]
+                   if msg["role"] == "tool" and msg["tool_call_id"] == "core-search"]
+        assert len(results) == 1
+        payload = json.loads(_message_texts({"messages": results}))
+        assert "observe_core" in [hit["alias"] for hit in payload["hits"]], payload
+        if "domain" in arguments:
+            assert all(hit["domain"] == arguments["domain"] for hit in payload["hits"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.mark.parametrize("query,expected", [
-    ("core status", "observe_core"),
-    ("inspect core state", "observe_core"),
     ("execution status", "inspect_execution_state"),
     ("execution tool count", "inspect_execution_state"),
     ("failure errors", "inspect_failure"),
@@ -225,7 +263,6 @@ def test_keyword_stage_keeps_unsupported_domains_operations_and_prefixes_unmatch
     ('llm', 'inspect active configuration model', 'inspect_llm'),
     ('llm', 'inspect connection capabilities context limit usage', 'inspect_llm'),
     ('llm', 'inspect cost status', 'inspect_llm'),
-    ('core', 'inspect runtime status queue cache', 'observe_core'),
     ('artifact', 'inspect attachment policy', 'inspect_artifact_state'),
     ('artifact', 'list files', 'search_artifacts'),
     ('plugin', 'inspect host health', 'inspect_plugin'),

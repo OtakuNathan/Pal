@@ -25541,3 +25541,27 @@ generated topology, expected negative cases and witness. The focused
 selection with the child pin passed 161 tests and mypy checked 153 files.
 The unpinned reference selection also passed 96 tests. The separate native
 suite checks Jacquard and is unaffected by the Python fixture move.
+
+### Stage 6 — installed discovery after scheduler retirement
+
+The clean 1861330d installation verified nine model images and 17 manifest
+files. The private catalogue preview passed all 22 entries and 22 think
+changes in 110 submissions. This is offline evidence only. Both installed
+failure window Valgrind runs still report three definite losses totaling
+240 bytes per process in pydantic_core, with zero indirect, possible or
+suppressed bytes. See build/cutover-ci-1861330d/{catalogue.log,vg1861}.
+
+The scheduler replay retained all 13 strict and observable differences.
+Excluding run directory names, the complete verdict and diagnostic rows
+match matrix-state. The separate receipt audit checked 83 provider, 284
+tool, 10 outbox, nine delivery and 13 closure records. The prompt deltas
+remain visible in build/cutover-ci-4753214c/matrix-scheduler.
+
+Core A at 40290b56 passed 5091 cases with eight skips. Core B passed
+4239 with 11 skips and three failures. All three queried observe_core
+through an AST catalogue limited to Python declarations. Retained the
+three queries, including the domain filter, through search_tools on the
+installed resident. The vocabulary suite and live workload/roster test
+passed 294 cases with the 1861330d installation. Without an installation
+these three checks explicitly skip. This focused run does not supersede
+the original batch result.
