@@ -1700,7 +1700,7 @@ def test_native_generated_closure_preserves_tool_protocol_and_uuid(native_module
 @pytest.mark.parametrize("tracking", [False, True])
 @pytest.mark.parametrize("count", [1, 2])
 def test_native_interjection_matches_portable_identity_parts_and_retry(native_module, table_factory, tracking, count):
-    from pal.core.interjection import prepare_interjection_batch
+    from tests.legacy_host.interjection import prepare_interjection_batch
     from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.contracts import InterjectionRejectedError
     from pal.memory.persistence.contracts import RESIDENT_HISTORY

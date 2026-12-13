@@ -9,7 +9,7 @@ import time
 
 from pal.core.native_backend import load_native_extension
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord, ToolStagnationGuardProcess
+from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord, ToolStagnationGuardProcess
 
 
 def _peak_kib() -> int:

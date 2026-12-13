@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pal.core.prompt_compiler import PromptCompiler
+from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.core.prompt_fragment_registry import PromptFragmentRegistry
 from pal.shared import PromptAssemblyContext, PromptFragment
 

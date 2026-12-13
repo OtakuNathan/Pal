@@ -126,7 +126,7 @@ def test_native_registry_preserves_quiescent_worker_withdrawal_and_callback_bind
 
 
 def test_native_registry_contributes_in_committed_order(native_module):
-    from pal.core.prompt_compiler import PromptCompiler
+    from tests.legacy_host.prompt_compiler import PromptCompiler
     from pal.core.native_prompt_layout import NativePromptLayout
 
     registry = NativePromptFragmentRegistry(native_module)

@@ -406,7 +406,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         return result
 
     monkeypatch.setattr(NativePromptLayout, "compile_l1_surface", compile_l1_surface)
-    from pal.core.prompt_compiler import PromptCompiler
+    from tests.legacy_host.prompt_compiler import PromptCompiler
     original_compile_messages = PromptCompiler._compile_prompt_ir_messages
     def compile_messages(compiler, prompt_ir, **kwargs):
         if kwargs.get("include_context") is False:
@@ -1250,9 +1250,9 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     monkeypatch.setattr(MemoryService, "append_l1_tool_result", forbidden)
     digest_observed = []
     if getattr(native_module, "TURN_STAGNATION_AUTHORED_ENABLED", False):
-        from pal.core.tool_stagnation import NativeToolStagnationGuard
+        from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard
         if getattr(native_module, "TURN_STAGNATION_ACCEPTED_ENABLED", False):
-            from pal.core.tool_stagnation import canonical_tool_signature_hash, canonical_result_fingerprint, ToolExecutionRecord
+            from tests.legacy_host.tool_stagnation import canonical_tool_signature_hash, canonical_result_fingerprint, ToolExecutionRecord
             from pal.core.runtime_config import RuntimeConfig
             from dataclasses import replace
             accepted = NativeToolStagnationGuard.observe_accepted
@@ -1262,7 +1262,7 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
                 name, args = pin.read_tool_value(part, call_id)
                 parity = NativeToolStagnationGuard(native_module, replace(RuntimeConfig.defaults(), stagnation_repeat_threshold=2))
                 accepted(parity, turn, pin, part, call_id, payload)
-                from pal.core.tool_stagnation import NativeStagnationDigestError, StagnationDigestCode
+                from tests.legacy_host.tool_stagnation import NativeStagnationDigestError, StagnationDigestCode
                 with pytest.raises(NativeStagnationDigestError) as refused:
                     accepted(parity, turn, pin, part, "not-admitted", payload)
                 assert refused.value.code == StagnationDigestCode.INVALID_LOCATOR

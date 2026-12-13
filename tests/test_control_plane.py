@@ -44,7 +44,7 @@ from tests.runtime_channel_providers import telegram_endpoint_module
 TelegramChannelEndpoint = telegram_endpoint_module().TelegramChannelEndpoint
 from pal.control import interactions as control_interactions
 from pal.llm import control_presentation as model_interactions
-from pal.core import control_presentation as core_interactions
+from tests.legacy_host import control_presentation as core_interactions
 from tests.control_factory import build_control_plane, replace_llm
 from pal.core.turns import L1CommitPayload, TurnContinuation, TurnOutcome
 from tests.legacy_host.runtime import PalCore

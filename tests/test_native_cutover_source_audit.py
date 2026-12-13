@@ -126,6 +126,7 @@ def test_retired_role_composition_cannot_reappear_unnoticed(tmp_path, monkeypatc
 def test_retired_mixed_host_cannot_reappear_unnoticed(tmp_path, monkeypatch):
     _fixture(tmp_path, monkeypatch, "def compose_runtime(): pass")
     paths = ["src/pal/bootstrap/service.py", "src/pal/runtime_app.py", "src/pal/core/native_host.py",
+             "src/pal/core/prompt_compiler.py", "src/pal/core/compaction_operation.py",
              "src/pal/core/runtime.py", "src/pal/core/turn_executor.py",
              "src/pal/core/native_profile.py", "src/pal/core/native_effects.py",
              "src/pal/core/native_bridge.py", "src/pal/core/native_control_transactions.py"]

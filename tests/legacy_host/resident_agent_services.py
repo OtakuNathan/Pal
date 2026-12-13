@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Protocol, TYPE_CHECKING
 
-from pal.core.prompt_debug_log import (append_prompt_debug_log, render_llm_outcome_debug_log,
+from tests.legacy_host.prompt_debug_log import (append_prompt_debug_log, render_llm_outcome_debug_log,
     render_prompt_debug_log, render_reply_debug_log, summarize_last_provider_payload)
 from pal.core.turns import ExternalTurnContext, TurnContinuation
 from pal.failure import FailureSignal, FailureUserFeedback
@@ -23,7 +23,7 @@ from pal.shared.tool_protocol import ToolDefinitionIR
 if TYPE_CHECKING:
     from pal.core.main_context import MainContext
     from pal.core.module_lifecycle import ModuleLifecyclePort
-    from pal.core.prompt_compiler import PromptCompiler
+    from tests.legacy_host.prompt_compiler import PromptCompiler
     from pal.core.runtime_config import RuntimeConfig
     from pal.core.tool_surface import ToolSurface
 

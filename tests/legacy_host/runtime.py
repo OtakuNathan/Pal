@@ -14,12 +14,12 @@ from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
 from pal.control import interactions as control_interactions
-from pal.core import control_presentation as core_interactions
+from tests.legacy_host import control_presentation as core_interactions
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
 from pal.control.presentation import markdown_status_block, markdown_status_field
-from pal.core.memory_maintenance import MemoryMaintenanceMixin, SLEEP_REPLY
+from tests.legacy_host.memory_maintenance import MemoryMaintenanceMixin, SLEEP_REPLY
 from tests.legacy_host.control_runtime import CoreControlRuntime
-from pal.core.resident_control_delivery import ResidentControlDelivery
+from tests.legacy_host.resident_control_delivery import ResidentControlDelivery
 from tests.legacy_host.resident_agent_services import ResidentAgentServices
 from pal.core.compaction_coordinator import (
     CompactionGate,
@@ -45,18 +45,18 @@ from pal.failure.contracts import FAILURE_RECOVERY, FailureHandlingResult, Failu
 from pal.failure.presentation import render_failure_feedback_text
 from pal.shared.ports import ServiceRef
 from pal.core.main_context import MainContext
-from pal.core.timers import TIMER_EVENT, TimerScheduler
+from tests.legacy_host.timers import TIMER_EVENT, TimerScheduler
 from pal.core.module_lifecycle import ModuleLifecycle
-from pal.core.prompt_debug_log import (
+from tests.legacy_host.prompt_debug_log import (
     append_prompt_debug_log,
     render_llm_outcome_debug_log,
     render_prompt_debug_log,
     render_reply_debug_log,
     summarize_last_provider_payload,
 )
-from pal.core.prompt_compiler import PromptCompiler
+from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.llm.resident_compaction import PalCompactionPolicy
-from pal.core.tool_stagnation import ToolStagnationGuardProcess
+from tests.legacy_host.tool_stagnation import ToolStagnationGuardProcess
 from pal.core.tool_surface import ToolSurface
 from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turn_events import TURN_END, TURN_START
@@ -633,7 +633,7 @@ class PalCore(MemoryMaintenanceMixin, ResidentControlDelivery, ResidentAgentServ
         return compaction_gate_active(self.state)
 
     async def _inject_pending_for_executor_async(self, continuation) -> bool:
-        from pal.core.interjection import inject_pending_interjection_async
+        from tests.legacy_host.interjection import inject_pending_interjection_async
 
         owner = self.state.scheduler.state.owner
         if owner is not None and owner.kind != ResidentTurnKind.CHAT:

@@ -28,7 +28,7 @@ from pal.artifact.tools import ArtifactContentSearchTool, ArtifactImportTool, Ar
 from pal.artifact.prompt import ArtifactPromptFragmentProvider
 from tests.legacy_host.runtime import PalCore
 from tests.legacy_host.capabilities import register_with_core as register_core_with_core
-from pal.core.prompt_compiler import PromptCompiler
+from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.execution import register_with_core as register_execution_with_core
 from pal.foundation import ArtifactIngestor, EventEnvelope, PalV2Database
 from pal.llm import EndpointResolver, LLMRuntime

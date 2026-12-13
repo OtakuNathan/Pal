@@ -14,9 +14,9 @@ from pal.core.module_registry import ModuleHandle
 from pal.control.capabilities import register_with_core as register_control
 from pal.control.service import ControlPlane
 from tests.legacy_host.registration import register_native_with_core
-from pal.core.memory_maintenance import SLEEP_REPLY
+from tests.legacy_host.memory_maintenance import SLEEP_REPLY
 from tests.legacy_host.native_host import NativeCoreHost
-from pal.core.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord
+from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard, ToolExecutionRecord
 from pal.foundation import EventEnvelope
 from pal.packages.notifications import PackageCompletionSource
 from pal.shared import ChannelEnvelope, EndpointConfig, EventKind, ResponseHandle, SourceKind

@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from pal.core.prompt_compiler import PromptCompiler
+from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.llm.compaction_engine import CompactionEngine, CompactionPolicy
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.tool_stagnation import ToolStagnationGuard, ToolStagnationGuardProcess
+from tests.legacy_host.tool_stagnation import ToolStagnationGuard, ToolStagnationGuardProcess
 from tests.legacy_host.turn_executor import TurnExecutor
 from pal.core.turn_state import AgentTurnRuntimeState
 from pal.llm.ir import LLMRequestIR

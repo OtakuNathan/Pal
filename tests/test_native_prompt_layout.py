@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from pal.core.native_prompt_layout import NativePromptLayout
-from pal.core.prompt_compiler import PromptCompiler
+from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.shared.prompting import PromptAssemblyContext, PromptFragment
 from tests.core_factory import build_context
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -118,8 +118,8 @@ def test_native_surface_candidates_and_reminder_match_portable(layout, freeze, m
             pytest.fail("native surface used portable classification")
         monkeypatch.setattr(compiler, "_context_candidates", forbidden)
         monkeypatch.setattr(compiler, "_render_runtime_reminder_guidance", forbidden)
-        monkeypatch.setattr("pal.core.prompt_compiler.render_runtime_reminder", forbidden)
-        monkeypatch.setattr("pal.core.prompt_compiler.normalize_prompt_messages", forbidden)
+        monkeypatch.setattr("tests.legacy_host.prompt_compiler.render_runtime_reminder", forbidden)
+        monkeypatch.setattr("tests.legacy_host.prompt_compiler.normalize_prompt_messages", forbidden)
         monkeypatch.setattr(layout, "plan_surface", forbidden)  # no resend of native-owned placement
         actual = compiler.build_canonical_prompt(assembly)
         assert actual.metadata == portable.metadata
@@ -205,7 +205,7 @@ def test_native_context_text_matches_portable_and_does_not_call_python_renderer(
     block = PromptIRBlock(block_id="test", title="　标题 ", content=body, metadata=metadata)
     expected = portable._render_user_context_parts(block)
     for name in ("render_runtime_context_update", "render_system_reminder"):
-        monkeypatch.setattr("pal.core.prompt_compiler." + name, lambda *args: pytest.fail("native text render used portable formatter"))
+        monkeypatch.setattr("tests.legacy_host.prompt_compiler." + name, lambda *args: pytest.fail("native text render used portable formatter"))
     assert native._render_user_context_parts(block) == expected
 
 
@@ -226,7 +226,7 @@ def test_native_render_trim_matches_python_unicode_edge_scalars(layout):
 
 
 def test_native_user_document_normalization_matches_portable(layout):
-    from pal.core.prompt_compiler import normalize_prompt_messages
+    from tests.legacy_host.prompt_compiler import normalize_prompt_messages
     import copy
     import random
 

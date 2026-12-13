@@ -12,7 +12,7 @@ from pal.control import interactions as control_interactions
 from pal.control.contracts import ControlAction, ControlDelivery, ControlRoute
 from pal.control.presentation import markdown_status_block, markdown_status_field
 from pal.control.routing import route_from_channel_envelope
-from pal.core import control_presentation as core_interactions
+from tests.legacy_host import control_presentation as core_interactions
 from pal.execution import CapabilityCall
 from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.foundation.diagnostics import exception_reason

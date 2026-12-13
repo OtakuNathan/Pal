@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
 from pal.control.runtime_contracts import BackgroundObservation
 from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime
 from pal.core.core_events import TURN_END, TURN_START, TURN_INPUT_ADMITTED
-from pal.core.interjection import interjection_input, prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
+from tests.legacy_host.interjection import interjection_input, prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
 from pal.core.native_backend import load_native_extension
 from tests.legacy_host.native_bridge import NativeInputFull, NativeLease
 from tests.legacy_host.turn_executor import PreparedLLMRound, RoundResourcePort

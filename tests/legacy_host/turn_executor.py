@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pal.llm.history_projection import HistoryProjection
-from pal.core.compaction_operation import CompactionOperation
+from tests.legacy_host.compaction_operation import CompactionOperation
 from pal.llm.contracts import LLM_RUNTIME
 from pal.memory.contracts import MEMORY, ToolHintPublicationPort
 
@@ -23,7 +23,7 @@ from pal.llm.compaction_contracts import CompactionService
 from pal.core.compaction_coordinator import compaction_gate_active
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.core.runtime_config import RuntimeConfig
-from pal.core.tool_stagnation import (
+from tests.legacy_host.tool_stagnation import (
     ToolExecutionRecord, AuthoredStagnationGuard, authored_tool_signature, decode_native_stagnation_verdict,
     canonical_result_fingerprint,
     canonical_tool_signature_hash,

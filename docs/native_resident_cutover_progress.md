@@ -25443,3 +25443,19 @@ and 41 file checks. This was a composite result, not a clean single run.
 Each suite now gets a separate java.io.tmpdir. All 14 runner tests passed.
 PendingControlSafety also passed with the new environment helper and TLC
 logged the private Naturals.tla path. A fresh combined run remains due.
+
+### Stage 6 — keep portable prompt and turn effects in the historical fixture
+
+Moved nine modules with no remaining installed consumers into the checkout
+fixture, including PromptCompiler, the compact operation, interjection merge,
+stagnation, timer and control delivery implementations. The live fixed
+instructions and shared plugin contracts remain unchanged. The independent
+prompt oracle still imports its own compiler from the pinned source.
+
+The staged wheel inventory decreased from 1,040 to 1,031 pal/ entries,
+exactly the retired modules. Package and provider checks, 153 mypy files
+and 642 focused cases passed (21 deprecation warnings). The checkout
+benchmarks for prompt assembly, interjection and both stagnation modes
+ran successfully. The mixed HTTP tests used the unchanged native extension.
+The next state extraction began while this selection was running, so the
+test count describes checkout integration, not an isolated release verdict.

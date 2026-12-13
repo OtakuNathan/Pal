@@ -8,7 +8,7 @@ import pytest
 from tests.legacy_host.runtime import PalCore
 from pal.core.turns import TurnContinuation
 from tests.legacy_host.capabilities import register_with_core
-from pal.core.prompt_compiler import PromptCompiler
+from tests.legacy_host.prompt_compiler import PromptCompiler
 from pal.core.prompt_fragment_registry import PromptFragmentRegistry
 from pal.foundation import EventEnvelope
 from pal.memory import MemoryService, register_with_core as register_memory

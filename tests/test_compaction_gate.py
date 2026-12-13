@@ -23,7 +23,7 @@ from pal.core.compaction_coordinator import (
     CompactionPhase,
     CompactionTrigger,
 )
-from pal.core.interjection import inject_pending_interjection_async
+from tests.legacy_host.interjection import inject_pending_interjection_async
 from tests.legacy_host.runtime import RESIDENT_COMPACTION_SCOPE, PalCore
 from pal.foundation.io import EventEnvelope
 from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR

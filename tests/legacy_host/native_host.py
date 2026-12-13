@@ -22,7 +22,7 @@ from tests.legacy_host.native_control_requests import NativeControlRequests
 from tests.legacy_host.control_runtime import ResidentControlRuntimeBusiness
 from pal.core.mailbox import Mailbox
 from pal.core.main_context import MainContext
-from pal.core.memory_maintenance import SLEEP_REPLY
+from tests.legacy_host.memory_maintenance import SLEEP_REPLY
 from tests.legacy_host.native_module_lifecycle import NativeLifecycleDirectory, NativeModuleLifecycle
 from pal.core.module_registry import ModuleHandle
 from pal.core.native_backend import load_native_extension
@@ -35,11 +35,11 @@ from tests.legacy_host.native_effects import NativeRoundEffects
 from tests.legacy_host.native_event_owner import NativeEventOwner, NativeOwnerReferences
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
 from tests.legacy_host.resident_agent_services import ResidentAgentServices
-from pal.core.resident_control_delivery import ResidentControlDelivery
+from tests.legacy_host.resident_control_delivery import ResidentControlDelivery
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.scheduling import ResidentTurnKind
 from pal.core.tool_surface import ToolSurface
-from pal.core.tool_stagnation import NativeToolStagnationGuard
+from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard
 from pal.core.turns import ExternalTurnContext, TurnContinuation, TurnOutcome
 from pal.failure.contracts import FAILURE_RECOVERY
 from pal.foundation import EventEnvelope

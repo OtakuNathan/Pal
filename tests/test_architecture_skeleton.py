@@ -40,7 +40,7 @@ from pal.control import ControlPlane, register_with_core as register_control_wit
 from pal.control.prompt import ControlPromptFragmentProvider
 from pal.llm.compaction_engine import CompactionClockKind, CompactionSnapshot
 from tests.legacy_host.runtime import MainLoop, PalCore
-from pal.core.tool_stagnation import ToolExecutionRecord, ToolStagnationGuardProcess, canonical_result_fingerprint, canonical_tool_signature_hash
+from tests.legacy_host.tool_stagnation import ToolExecutionRecord, ToolStagnationGuardProcess, canonical_result_fingerprint, canonical_tool_signature_hash
 from tests.legacy_host.capabilities import register_with_core as register_core_with_core
 from pal.core.runtime_config import RuntimeConfig
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle

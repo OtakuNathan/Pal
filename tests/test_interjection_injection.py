@@ -14,7 +14,7 @@ from pal.channel.contracts import (
     TurnDeliveryBinding,
 )
 from tests.legacy_host.agent_turn_runtime import AgentTurnRuntime, AgentTurnGuardHost
-from pal.core.interjection import inject_pending_interjection_async
+from tests.legacy_host.interjection import inject_pending_interjection_async
 from pal.core.contracts import CoreRuntimeState
 from pal.core.main_context import MainContext
 from tests.legacy_host.runtime import TurnManager

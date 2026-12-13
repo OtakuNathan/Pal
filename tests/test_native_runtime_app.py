@@ -20,7 +20,7 @@ from tests.test_runtime_stability import _MemoryEndpoint
 def test_mixed_native_runtime_app_bootstrap_and_join(native_module,tmp_path,monkeypatch):
     from tests.legacy_host.native_profile import _PILOTS
     from tests.legacy_host import native_host
-    from pal.core.tool_stagnation import NativeToolStagnationGuard
+    from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard
     native_side = native_host.NativeBtwSession
     side_guards = []
     def observed_side(core, *args):

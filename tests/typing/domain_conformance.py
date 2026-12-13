@@ -77,7 +77,7 @@ def control_conformance(plane: ControlPlane, runtime: CoreControlRuntime,
 
 
 from pal.shared.timers import TimerHandlePort, TimerScopePort
-from pal.core.timers import TimerHandle, TimerScope
+from tests.legacy_host.timers import TimerHandle, TimerScope
 from pal.llm.settings_contracts import RuntimeSettingsPort, ModelSelectionSettingsPort
 from pal.llm.repository import RuntimeSettingRepository, RuntimeSettingSnapshot
 from pal.llm.native_settings import NativeRuntimeSettingsRepository

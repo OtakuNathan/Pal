@@ -255,7 +255,7 @@ def test_conversation_read_error_preserves_commit_and_timestamp_cache(native_mod
 
 def test_compact_reference_reads_match_portable_across_seed_and_drafts(native_module, native_root, monkeypatch):
     from pal.core.artifact_lease import live_artifact_ids
-    from pal.core.compaction_operation import current_l1_result_ids
+    from tests.legacy_host.compaction_operation import current_l1_result_ids
     from pal.llm.ir import ArtifactRefPartIR, LLMMessageIR
     from pal.shared.tool_protocol import ToolResultIR, new_tool_call
 
@@ -303,7 +303,7 @@ def test_compact_reference_reads_match_portable_across_seed_and_drafts(native_mo
 
 def test_compact_result_legacy_fields_preserve_python_order_and_errors(native_module, native_root, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from pal.core.compaction_operation import current_l1_result_ids
+    from tests.legacy_host.compaction_operation import current_l1_result_ids
     from pal.memory.native_turn_storage import NativeTurnTableError, TableCode
 
     if not getattr(native_module, "HISTORY_COMPACT_REFERENCES_ENABLED", False):

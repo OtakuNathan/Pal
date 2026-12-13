@@ -8,7 +8,7 @@ from pal.control.contracts import ControlAction
 from tests.legacy_host.btw import BtwServices, prepare_btw_services
 from tests.legacy_host.agent_turn_runtime import AgentTurnGuardHost
 from pal.core.native_backend import load_native_extension
-from pal.core.tool_stagnation import NativeToolStagnationGuard
+from tests.legacy_host.tool_stagnation import NativeToolStagnationGuard
 from pal.core.core_events import TURN_END, TURN_START
 from tests.legacy_host.native_bridge import NativeLease, NativeResidentBridge
 from tests.legacy_host.native_control_admission import NativeControlLease

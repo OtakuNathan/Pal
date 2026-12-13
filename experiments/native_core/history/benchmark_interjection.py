@@ -5,7 +5,7 @@ from statistics import median
 from time import perf_counter_ns
 from types import SimpleNamespace
 
-from pal.core.interjection import interjection_input, prepare_interjection_batch
+from tests.legacy_host.interjection import interjection_input, prepare_interjection_batch
 from pal.foundation import EventEnvelope
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
 from pal.memory.native_turn_storage import native_turn_table_factory

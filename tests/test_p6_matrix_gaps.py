@@ -93,7 +93,7 @@ def test_q09_mixed_queue_consumes_supported_prefix_only(tmp_path):
 
         service.append_l1_user = recording_append
         continuation = SimpleNamespace(turn_id="turn-live", delivery_binding=None)
-        from pal.core.interjection import inject_pending_interjection_async
+        from tests.legacy_host.interjection import inject_pending_interjection_async
 
         await inject_pending_interjection_async(
             context=core.context, state=core.state, continuation=continuation,

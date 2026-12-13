@@ -427,51 +427,7 @@
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
-  "src/pal/core/memory_maintenance.py:MemoryMaintenanceMixin.memory_maintenance_busy:getattr(channel, 'mailbox', None)": {
-    "count": 1,
-    "reason": "Resident maintenance admission tolerates a channel without a mailbox during bootstrap; this only determines whether work is pending."
-  },
-  "src/pal/core/memory_maintenance.py:MemoryMaintenanceMixin.remember_user_route:getattr(channel, 'remember_user_route', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
   "src/pal/core/module_lifecycle.py:ModuleLifecycle.reattach_module:getattr(owner, 'reload_module', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/prompt_debug_log.py:summarize_last_provider_payload:getattr(invoker, 'last_payload_summary', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/prompt_debug_log.py:summarize_last_provider_payload:getattr(llm_runtime, 'endpoint_invoker', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._deliver_control_delivery_async:getattr(channel_runtime, 'queue_attachment', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._deliver_control_delivery_async:getattr(channel_runtime, 'queue_endpoint_status', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._finish_manual_compact_async:getattr(result, 'summary', '')": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._flush_control_status_async:getattr(channel_runtime, 'flush_endpoint_status', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery._route_to_channel_envelope:getattr(endpoint, 'inspect_health', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery.publish_control_catalog_async:getattr(channel_runtime, 'list_endpoints', None)": {
-    "count": 1,
-    "reason": "Existing access; migrate with the owning domain before tightening its boundary."
-  },
-  "src/pal/core/resident_control_delivery.py:ResidentControlDelivery.publish_control_catalog_async:getattr(channel_runtime, 'queue_endpoint_status', None)": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
   },
