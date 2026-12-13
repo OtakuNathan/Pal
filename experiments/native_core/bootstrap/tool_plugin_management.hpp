@@ -93,7 +93,7 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, Grant> controls{};
     PublishPluginCommands publish_controls{};
     ResolvePluginAction resolve_action{};
-    PluginControlDone control_done{};
+    PluginControlDone control_done{}, preview_terminal{};
     std::map<std::string, ControlTextCapture> control_captures{};
     std::vector<model::replay::CatalogBinding> captured{};
     std::map<std::string, ControlTextOpen> control_text{};
@@ -159,6 +159,7 @@ struct NativeToolExecutionHost::Management {
   }
   void deliver_control(PluginControlReply reply) const {
     state->captured.clear();
+    state->preview_terminal = {};
     auto done = std::exchange(state->control_done, {});
     done(std::move(reply));
   }
@@ -392,7 +393,18 @@ struct NativeToolExecutionHost::Management {
           }
           port->control_finish({true, std::move(text)});
         });
-    if(admitted != Enqueue::queued) control_finish({false, "Plugin action was not submitted."});
+    if(admitted != Enqueue::queued) return control_finish({false, "Plugin action was not submitted."});
+    // The background preview retains the grant and text loan until both
+    // participants join. Publish its start only after actual FF admission.
+    if(state->preview_terminal) {
+      auto started = std::move(state->control_done);
+      state->control_done = [port = continuation, done = std::exchange(state->preview_terminal, {})](PluginControlReply result) mutable {
+        port->state->timer_control = false;
+        done(std::move(result));
+      };
+      state->timer_control = true;
+      started({true, {}});
+    }
   }
   std::vector<graph::Node> nodes() const {
     std::vector<graph::Node> values;

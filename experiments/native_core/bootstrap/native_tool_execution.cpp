@@ -1844,6 +1844,39 @@ std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> Nativ
     return port->state->host->submit_control(std::move(call), std::move(text), std::move(done));
   };
 }
+// Only a mounted service's shared, confirmation-free review action may
+// receive a tool operation. No command parser, human route or panel permit.
+NativeToolExecutionHost::ReviewPort NativeToolExecutionHost::review_port() const {
+  if(!management_) return {};
+  return [port = management_->continuation](std::string owner, ir::Json args, PluginControlDone done, PluginControlDone preview) {
+    auto& state = *port->state;
+    auto entry = state.controls.find(owner);
+    auto registration = state.control_reviews.find(owner);
+    if(!done || entry == state.controls.end() || !entry->second.review_slot || registration == state.control_reviews.end()) return Enqueue::closed;
+    if(!state.replacement_job.empty() || state.current || state.control_done || state.review_pending) return Enqueue::full;
+    auto generation = state.host->generation();
+    auto grant = entry->second;
+    ir::Json request{{"owner", owner}, {"slot", grant.review_slot}, {"binding", grant.binding}, {"operation", "review_tool"}, {"arguments", std::move(args)}};
+    auto input = request.dump();
+    request.erase("arguments");
+    state.control_done = std::move(done);
+    auto code = state.host->submit_lane<Management::ControlWork, std::string>(
+        {generation, std::move(input)},
+        [port, generation, owner, kind = registration->second.kind, request = std::move(request), preview = std::move(preview)](std::string wire) mutable {
+          auto value = ir::Json::parse(wire, nullptr, false);
+          if(port->state->host->generation() != generation || !value.is_object() || value.value("kind", ir::Json{}) != kind ||
+             value.value("scope", ir::Json{}) != owner || value.value("confirm", ir::Json{}) != false || !value.contains("args") ||
+             !value["args"].is_object() || value.contains("text_run") != bool(preview) || (preview && value.contains("review_request")))
+            return port->control_finish({false, "Review operation refused."});
+          request["operation"] = "execute";
+          request["action"] = std::move(value);
+          port->state->preview_terminal = std::move(preview);
+          port->resolve_endpoints(std::move(request));
+        });
+    if(code != Enqueue::queued) state.control_done = {};
+    return code;
+  };
+}
 NativeToolExecutionHost::DiscoverPlugins NativeToolExecutionHost::discoverer() const {
   if(!management_) return {};
   return [port = management_->continuation](std::vector<Discovery> rows) {

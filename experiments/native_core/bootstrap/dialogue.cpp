@@ -486,7 +486,7 @@ class DialogueOwner::Impl {
     else public_summaries_.reset();
   }
   std::optional<m::keepalive::DeadlineKey> paid_key_;
-  std::optional<m::ModelAsyncTicket> paid_cancel_;
+  std::optional<m::ModelAsyncTicket> paid_cancel_, tool_capture_;
   struct SwitchIntent {
     DialogueSwitchRequest request;
     std::optional<std::string> expected_active;
@@ -2531,6 +2531,27 @@ public:
     paid_key_.emplace(std::move(key));
     return std::get<DialogueWait>(std::move(operation));
   }
+  // Read-only side query during an admitted tool batch. It cannot advance
+  // the dialogue phase, change selection or consume a human control ticket.
+  m::ModelAsyncOpened begin_tool_capture(m::HostTextEndpointQuery query) {
+    if(!on_owner()) return {{m::PollCode::wrong_owner}};
+    if(!model_ || phase_.state() != S::ToolBatch || !turn_ || pending_ || tool_capture_ || !settings_observed_) return {{m::PollCode::busy}};
+    if(query.preferred && !valid_identity(*query.preferred)) return {{m::PollCode::refused}};
+    auto opened = model_->begin_native_async(m::ModelAsyncInput(m::ModelControlInput(std::move(query))));
+    if(opened.status) tool_capture_ = opened.ticket;
+    return opened;
+  }
+  ToolCaptureTaken take_tool_capture(m::ModelAsyncTicket ticket) {
+    if(!on_owner()) return {{m::PollCode::wrong_owner}};
+    if(!model_ || !tool_capture_ || *tool_capture_ != ticket) return {{m::PollCode::stale}};
+    auto taken = model_->take_native_async(ticket);
+    if(!taken.status || !taken.value) return {taken.status, {}};
+    tool_capture_.reset();
+    auto* control = std::get_if<m::ModelControlResult>(&*taken.value);
+    if(control)
+      if(auto* endpoint = std::get_if<m::HostTextEndpointReceipt>(control)) return {taken.status, std::move(*endpoint)};
+    return {{m::PollCode::refused}, {}};
+  }
   m::ModelAsyncOpened begin_paid_cancel(m::PaidHeartbeatCancel input) {
     if(!on_owner()) return {{m::PollCode::wrong_owner}};
     if(paid_cancel_) return {{m::PollCode::busy}};
@@ -3005,7 +3026,7 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() == S::Closed) return {};
     if(side_.busy() || pending_ || starting_ || turn_ || compact_ || handoff_ || reset_candidate_ || cleanup_candidate_ || paid_key_ || paid_cancel_ ||
-       (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
+       tool_capture_ || (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
       return fault(DialogueCode::busy);
     return {};
   }
@@ -3085,6 +3106,8 @@ bool DialogueOwner::observe_reply_debug(DialogueTicket ticket, m::PromptDebugCod
 DialogueStep DialogueOwner::close_turn(DialogueTicket ticket, std::optional<DialogueCloseIntent> intent) { return impl_->close_turn(ticket, intent); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::paid_heartbeat(m::PaidHeartbeat value) { return impl_->paid_heartbeat(std::move(value)); }
+m::ModelAsyncOpened DialogueOwner::begin_tool_capture(m::HostTextEndpointQuery query) { return impl_->begin_tool_capture(std::move(query)); }
+ToolCaptureTaken DialogueOwner::take_tool_capture(m::ModelAsyncTicket ticket) { return impl_->take_tool_capture(ticket); }
 m::ModelAsyncOpened DialogueOwner::begin_paid_cancel(m::PaidHeartbeatCancel value) { return impl_->begin_paid_cancel(std::move(value)); }
 DialoguePaidCancelTaken DialogueOwner::take_paid_cancel(m::ModelAsyncTicket ticket) { return impl_->take_paid_cancel(ticket); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }

@@ -139,6 +139,8 @@ public:
   [[nodiscard]] MembershipView memberships() const;
   using DeadlinePort = std::function<Enqueue(channel::TaskDestinations, std::function<void(int)>)>;
   [[nodiscard]] DeadlinePort bind_deadline(std::function<void(bool)> changed);
+  using ReviewPort = std::function<Enqueue(std::string, ir::Json, PluginControlDone, PluginControlDone)>;
+  [[nodiscard]] ReviewPort review_port() const;
   [[nodiscard]] std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)> control_port() const;
 
   NativeToolExecutionHost(NativeToolExecutionHost const&) = delete;

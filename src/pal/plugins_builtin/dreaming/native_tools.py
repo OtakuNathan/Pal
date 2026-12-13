@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pal.control.contracts import ControlAction, ControlCommandInvocation, ControlCommandSpec
 from pal.core.control_action_registry import ControlActionSpec
+from pal.foundation.diagnostics import public_diagnostics
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeadline, FacetDestinations, FacetToolSession
 from pal.memory.dreaming.catalog import DreamingCatalog, DreamingConfigurationError
 from pal.memory.dreaming.contracts import DreamingConfig
@@ -48,13 +49,38 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
 
     def command(invocation: ControlCommandInvocation) -> ControlAction:
         argv = list(invocation.argv) or ["status"]
+        material = None
+        if argv[0] == "configure":
+            raw = invocation.raw_text.split(None, 2)
+            material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
+        return prepare(argv, material)
+
+    def tool(arguments: dict[str, object]) -> ControlAction:
+        from pal.memory.dreaming.tool_models import DreamingInput
+
+        preview_id = arguments.pop("preview_id", None)
+        request = DreamingInput.model_validate(arguments)
+        argv = [request.operation]
+        if request.operation in {"status", "report", "resume"} and request.run_id:
+            argv.append(request.run_id)
+        if request.operation == "start" and request.dry_run:
+            if not isinstance(preview_id, str) or len(preview_id) != 32 or any(c not in "0123456789abcdef" for c in preview_id):
+                raise ValueError("invalid preview identity")
+            argv.append("--dry-run")
+        elif preview_id is not None:
+            raise ValueError("unexpected preview identity")
+        action = prepare(argv, json.dumps(request.config, allow_nan=False) if request.operation == "configure" else None)
+        action.args["model_projection"] = True
+        if preview_id:
+            action.args["preview_id"] = preview_id
+        return action
+
+    def prepare(argv: list[str], material: str | None) -> ControlAction:
         args: dict[str, object] = {"argv": argv}
         manual = argv == ["start"] or (argv[0] == "resume" and len(argv) <= 2)
         if manual or argv == ["start", "--dry-run"]:
             return review_action(argv, catalog.inspect("config"), preview=not manual)
-        if argv[0] == "configure":
-            raw = invocation.raw_text.split(None, 2)
-            material = raw[2] if len(raw) == 3 else " ".join(argv[1:])
+        if material is not None:
             args["material"] = material
             try:
                 queries = catalog.endpoint_queries(json.loads(material))
@@ -63,6 +89,11 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
             if queries:
                 return TextControlAction("memory_dreaming", "dreaming", args=args, text_endpoints=queries)
         return ControlAction("memory_dreaming", "dreaming", args=args)
+
+    async def present(action: ControlAction, result: dict) -> None:
+        if action.args.get("model_projection"):
+            result = public_diagnostics(result)
+        await reply(action, json.dumps(result, ensure_ascii=False, indent=2))
 
     async def execute(action: ControlAction) -> None:
         argv = action.args["argv"] or ["status"]
@@ -79,7 +110,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
                 else:
                     result = catalog.reserve_manual(resume=operation == "resume", run_id=argv[1] if len(argv) > 1 else None)
                 if result["status"] != "reserved":
-                    await reply(action, json.dumps(result, ensure_ascii=False, indent=2))
+                    await present(action, result)
                     return
                 attempt = catalog.scheduled_input(result["run_id"])
                 review_receipt(action, {"run": attempt.run_id, "source": attempt.source, "stamp": attempt.updated_at})
@@ -100,8 +131,9 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
             if not isinstance(action, TextControlAction) or action.model is None:
                 raise RuntimeError("missing isolated model session")
             from pal.plugins_builtin.dreaming.preview import preview
-            receipt = await preview(root, DreamingConfig(**action.args["config"]), action.model, action.session)
-            await reply(action, json.dumps(receipt, ensure_ascii=False, indent=2))
+            receipt = await preview(root, DreamingConfig(**action.args["config"]), action.model, action.session,
+                                    preview_id=action.args.get("preview_id"))
+            await present(action, receipt)
             return
         if operation in {"configure", "enable", "disable"}:
             try:
@@ -123,7 +155,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
             return
         if operation != "config" and result["enabled"]:
             result["scheduler_ready"] = True
-        await reply(action, json.dumps(result, ensure_ascii=False, indent=2))
+        await present(action, result)
 
     async def reconcile(scheduler: SilentOnceSchedulerPort, routes: FacetDestinations) -> int:
         # Pending failure receipts survive disabled automatic runs and reload.
@@ -131,7 +163,7 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
         return 0
 
     return FacetToolSession(
-        review_wake=review_wake,
+        review_wake=review_wake, review_tool=tool,
         deadline=FacetDeadline(SILENT_ONCE_SCHEDULER, reconcile, nullcontext),
         control_commands=(ControlCommandSpec(name="dreaming", handler=command,
             description="Inspect or configure memory duplicate consolidation.",

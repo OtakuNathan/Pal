@@ -82,6 +82,16 @@ class Callbacks:
 
     review_wake: Callable[[], int | TextControlAction] | None = None
 
+    review_tool: Callable[[dict[str, Any]], ControlAction] | None = None
+
+    def prepare_review(self, slot: int, arguments: dict[str, Any]) -> str:
+        if self.review_tool is None or not 1 <= slot <= len(self.actions) or type(arguments) is not dict:
+            raise ValueError("review service unavailable")
+        result = self.review_tool(arguments)
+        if result.action_kind != self.actions[slot - 1][0] or result.requires_user_confirmation:
+            raise ValueError("invalid review service action")
+        return self._encode_action(result)
+
     def review_due(self, slot: int) -> str:
         if self.review_wake is None:
             raise ValueError("review wake unavailable")

@@ -1157,3 +1157,45 @@ def test_independent_installed_authorized_commit(legacy_root):
             fixture.close()
 
     assert observe(None) == observe(cli)
+
+
+def test_independent_installed_dreaming_service(legacy_root):
+    from pal.memory.storage import MemoryStorage
+
+    prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix:
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    name = "manage_memory_dreaming"
+    queries = ({"domain": "memory", "query": name},)
+    legacy, = run_discovery_queries(legacy_root, None, queries)
+    native, = run_discovery_queries(legacy_root, cli, queries)
+    assert [hit["alias"] for hit in legacy["hits"]] == [name]
+    assert legacy["hits"] == native["hits"]
+    calls = tuple({"name": name, "args": args} for args in (
+        {}, {"operation": "config"}, {"operation": "report", "run_id": "missing"},
+        {"operation": "resume", "run_id": "missing"}, {"operation": "configure", "config": {"neighbors": 9}},
+    ))
+
+    def observe(binary):
+        fixture = OperatorProvider(discovery_queries=calls, discovery_tool="call_tool")
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-dreaming-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(legacy_root, binary, fixture, root)
+                if binary:
+                    prepare_native_plugins(binary, root, env, with_local_tools=True)
+                MemoryStorage(root).create_initial()
+                replies = run_host(args, env, root, ["ORACLE_SEARCH"], native=bool(binary), tag="dreaming")
+                assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
+                rows = {row["call_id"]: row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
+                        if row.get("type") == "function_call_output"}
+                assert len(rows) == len(calls) and all(text.startswith("Dreaming:\n") for text in rows.values()), rows
+                values = [json.loads(rows[f"call_search_{i}"].split("\n", 1)[1]) for i in range(len(calls))]
+                assert values[0]["status"] == "idle" and values[2]["status"] == values[3]["status"] == "not_found"
+                assert values[4]["current_configuration"]["neighbors"] == 9
+                return values
+        finally:
+            fixture.close()
+
+    assert observe(None) == observe(cli)

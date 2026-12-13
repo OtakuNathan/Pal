@@ -4072,3 +4072,28 @@ A completed batch returns counts, references and public receipts. Neither
 the draft nor the raw provider payload is a tool result. A failed settlement
 after provider submission returns unknown effect and reconcile_first.
 The next call reads the durable receipt before considering a new write.
+
+### Dreaming from Memory
+
+Memory declares the indirect `manage_memory_dreaming` contract. The
+resident validates the operation and arguments and looks up the current
+service grant on each call. A missing grant leaves the declaration visible
+and returns unavailable. The Python plugin supplies a dedicated action
+factory. It receives no command text, slot, confirmation grant or human
+route from the caller. Only a mounted shared action without a confirmation
+requirement may accept this operation. Human /dreaming remains independent.
+
+During an admitted tool invocation the dialogue owner can read the
+selected endpoint through a separate ModelHost ticket. Only ToolBatch
+may open this read, which never changes the active selection. Plugin
+measurement and generation use the isolated side lane and the existing
+scoped text grants. Tool guidance reads through the service port so the
+text exchange can borrow the effects owner without acquiring a second
+Lease root for the same object.
+
+A manual run reports started after the generation worker accepts its
+reservation. A tool preview reports started with its private directory
+after FF admits the action. The service retains the binding until both
+the action and text watcher join. The terminal event records success
+or failure. Human previews still await the full report. A start receipt
+alone never certifies successful publication.

@@ -302,6 +302,10 @@ struct DialogueActiveCompact {
 using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
                                   DialogueHandoffReport, DialogueResetReport, DialoguePrepared, DialogueDraft, DialogueAcceptedBatch, DialogueToolRecorded,
                                   DialogueCloseReady, DialogueOpened, DialogueNeedsCompact, DialogueActiveCompact, model::PaidHeartbeatReceipt>;
+struct ToolCaptureTaken {
+  model::PollStatus status;
+  std::optional<model::HostTextEndpointReceipt> receipt;
+};
 struct DialoguePaidCancelTaken {
   model::PollStatus status;
   std::optional<model::PaidHeartbeatCancelReceipt> receipt;
@@ -400,6 +404,8 @@ public:
   [[nodiscard]] DialogueStep control(DialogueControlInput);
   // Fixed cache-owner operation, not a slash or model-generated invocation.
   [[nodiscard]] DialogueStep paid_heartbeat(model::PaidHeartbeat);
+  [[nodiscard]] model::ModelAsyncOpened begin_tool_capture(model::HostTextEndpointQuery);
+  [[nodiscard]] ToolCaptureTaken take_tool_capture(model::ModelAsyncTicket);
   [[nodiscard]] model::ModelAsyncOpened begin_paid_cancel(model::PaidHeartbeatCancel);
   [[nodiscard]] DialoguePaidCancelTaken take_paid_cancel(model::ModelAsyncTicket);
   [[nodiscard]] DialogueStep advance(DialogueTicket);

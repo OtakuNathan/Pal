@@ -25108,3 +25108,37 @@ and 12 native CTests passed. The independent audit still exits 1.
 Both list 19 owners, with 110 native entries vs 111 legacy entries.
 manage_memory_dreaming remains missing, read_tool became man_tool,
 and recall_memory has a changed description. No deployment or full gate.
+
+### Stage 6 — Dreaming through the installed Memory tool
+
+The Memory declaration resolves an installed Dreaming action grant per
+invocation. It supports status, report, config, configure, enable, disable,
+start (including private preview) and resume. No model call enters a
+human slash parser. Disabling or detaching the plugin revokes the port.
+
+The iso358 directory reached 111 entries but a real preview aborted.
+GDB identified Lease root_registry::acquire during text exchange. The
+persistent tool guidance callback now uses the existing service port.
+A second fixture showed that the idle catalogue watch rejects tool-time
+endpoint reads. During ToolBatch a dedicated read-only ModelHost ticket
+and libuv watch now return the binding without advancing the dialogue.
+An authorized isolated text session can use the side lane while the
+caller continues. No changes to the human selection gate or topology.
+
+The iso359 installed executable matched build ID
+f4def3d995f587b71a92f46eea8f958f95b7df2d. All 13 Dreaming cases passed.
+These include a real CLI/socket tool turn with two isolated loopback
+model requests and a private merge report, manual reservation, recovery,
+scheduled publication, detachment and reattachment. The independent
+27874658 CLI comparison passed on discovery and five operation receipts.
+Five dialogue cases and 12 rebuilt native CTests passed. The 22 boundary
+checks passed and contract mypy passed on 153 files. The text-exchange
+and tool-batch Jacquard checks ran TLC including their expected mutants.
+The installed source admission probe passed.
+
+The strict directory audit still returns 1 with 19 domains and 111 entries
+on both sides. The two names read_tool and man_tool have identical
+directory purpose. Native recall_memory no longer promises a recency
+write because it reads the published generation without L2 heat.
+No allowance was added to the comparator. Full release checks and live
+activation remain separate.

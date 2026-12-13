@@ -34,7 +34,7 @@ from pal.shared.ports import PortKey
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 if TYPE_CHECKING:
-    from pal.control.contracts import ControlCommandSpec, ControlInteractionSpec
+    from pal.control.contracts import ControlAction, ControlCommandSpec, ControlInteractionSpec
     from pal.core.control_action_registry import ControlActionSpec
     from pal.plugins.native_controls import Callbacks, TextControlAction
     from pal.execution.contracts import CapabilityResult
@@ -278,6 +278,7 @@ class FacetToolSession:
     observer: FacetObserver | None = None
     artifact_consumers: Mapping[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] = field(default_factory=dict)
     developer_guides: tuple[FacetDeveloperGuide, ...] = field(default=(), kw_only=True)
+    review_tool: Callable[[dict[str, Any]], ControlAction] | None = field(default=None, kw_only=True)
     review_wake: Callable[[], int | TextControlAction] | None = field(default=None, kw_only=True)
     deadline: FacetDeadline | None = None
     deadline_port: tuple[PortKey[object], object] | None = None
@@ -652,6 +653,8 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
                             for text in (guide.section, guide.title, guide.text))):
                     raise ValueError("invalid developer guide")
             session.guides[entry] = tuple(result.developer_guides)
+        if result.review_tool is not None and (result.review_wake is None or not callable(result.review_tool)):
+            raise ValueError("review operations require a mounted review service")
         if result.review_wake is not None and (entry not in session.service_providers or not result.control_action_handlers or not callable(result.review_wake)):
             raise ValueError("review deadlines require an installed service action")
         if result.control_commands or result.control_action_handlers or result.control_interactions:
@@ -659,7 +662,8 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
                 raise ValueError("human controls require the installed core:control port")
             from pal.plugins.native_controls import Callbacks
             session.controls[entry] = Callbacks(session.generation, tuple(result.control_commands),
-                                                tuple(result.control_action_handlers.items()), tuple(result.control_interactions), result.review_wake)
+                                                tuple(result.control_action_handlers.items()), tuple(result.control_interactions), result.review_wake,
+                                                result.review_tool)
         if result.publication is not None or result.observer is not None:
             if entry not in session.service_providers:
                 raise ValueError("publications require an installed service")
@@ -1171,6 +1175,8 @@ def invoke_control_generation(root: str, generation: int, wire: str) -> str:
         slot = request["slot"]
         if callbacks.generation != request["binding"] or type(slot) is not int or slot < 1:
             raise ValueError("invalid control callback binding")
+        if request["operation"] == "review_tool":
+            return callbacks.prepare_review(slot, request["arguments"])
         if request["operation"] == "review_due":
             return callbacks.review_due(slot)
         if request["operation"] == "interaction":

@@ -47,7 +47,8 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, c
     return clusters, merged, notes
 
 
-async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str) -> dict[str, Any]:
+async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, session: str, *,
+                  preview_id: str | None = None) -> dict[str, Any]:
     source = MemoryStorage(root, read_only=True)
     binding = source.committed_binding()
     if binding[1] != "sqlite_vec_l3":
@@ -56,7 +57,9 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink():
         raise RuntimeError("invalid Dreaming preview directory")
-    run_id = uuid4().hex
+    run_id = uuid4().hex if preview_id is None else preview_id
+    if len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
+        raise ValueError("invalid preview identity")
     target = directory / run_id
     target.mkdir(mode=0o700)
     storage = MemoryStorage(target)

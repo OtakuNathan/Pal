@@ -9,6 +9,7 @@
 #include "memory_observation.hpp"
 #include "memory_history.hpp"
 #include "memory_commit.hpp"
+#include "memory_dreaming.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -342,6 +343,7 @@ class CommonTextService final : public LoopService {
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
   std::function<View()> resident_view_;
+  NativeToolExecutionHost::ReviewPort review_port_;
   NativeToolExecutionHost::DeadlinePort deadline_port_;
   NativeToolExecutionHost::DetachedModules detached_modules_;
   NativeToolExecutionHost::MembershipView memberships_;
@@ -1609,8 +1611,7 @@ public:
     }
     const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
     auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
-                                           std::move(admitted), std::move(owners),
-                                           [source = lease::access::make_ro(std::as_const(effects_))] { return source->tool_guidance(); });
+                                           std::move(admitted), std::move(owners), [port = callback_] { return port->owner->effects_.tool_guidance(); });
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
       return false;
@@ -1908,6 +1909,15 @@ public:
           tool_options.native_tools.push_back(channel_management::auth_declaration(target));
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
+          tool_options.native_tools.push_back(memory_dreaming::declaration(
+              root_,
+              [port = callback_](std::string owner, ir::Json args, PluginControlDone done, PluginControlDone preview) {
+                auto& self = port->owner;
+                if(!self->review_port_ || !self->review_bound() || self->review_selection_->provider != "sqlite_vec_l3") return Enqueue::closed;
+                if(self->swap_busy()) return Enqueue::full;
+                return self->review_port_(std::move(owner), std::move(args), std::move(done), std::move(preview));
+              },
+              [port = callback_](PluginControlReply result) { port->owner->report({{"event", "dreaming_preview_finished"}, {"ok", result.ok}}); }));
           tool_options.native_tools.push_back(memory_commit::declaration(
               [port = callback_](std::string batch, CommitDone done) { return port->owner->commit_authorized(std::move(batch), std::move(done)); }));
           tool_options.native_tools.push_back(memory_history::declaration([port = callback_] { return port->history_binding(); }));
@@ -1970,6 +1980,7 @@ public:
       }
       auto tool_host = std::get<std::unique_ptr<NativeToolExecutionHost>>(std::move(created_tools));
       if(tool_host->has_tools()) {
+        review_port_ = tool_host->review_port();
         detached_modules_ = tool_host->detached_modules();
         memberships_ = tool_host->memberships();
         if(package_jobs_) {

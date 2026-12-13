@@ -308,6 +308,12 @@ class DialogueTextEffects::Impl {
   std::optional<Side> side_;
   std::optional<DialogueWait> side_wait_;
   bool side_watch_failed_ = false;
+  struct ToolCaptureWatch {
+    model::ModelAsyncTicket ticket;
+    int fd;
+    TextCaptureDone done;
+  };
+  std::optional<ToolCaptureWatch> tool_capture_;
   struct PaidCancelWatch {
     model::ModelAsyncTicket ticket;
     int fd;
@@ -442,7 +448,16 @@ class DialogueTextEffects::Impl {
     if(!taken.receipt) return watch_fd(paid_cancel_->fd);
     finish_paid_cancel(std::move(taken.receipt));
   }
+  void finish_tool_capture(std::optional<model::HostTextEndpointReceipt> result) {
+    auto capture = std::exchange(tool_capture_, {});
+    if(!result) {
+      poisoned_ = true;
+      return capture->done(Fault{FaultKind::transport, Extent::not_applied, "Tool endpoint receipt unavailable."});
+    }
+    capture->done(std::move(*result));
+  }
   void watch_failed(int fd, int status) {
+    if(tool_capture_ && tool_capture_->fd == fd) return finish_tool_capture({});
     if(paid_cancel_ && paid_cancel_->fd == fd) return finish_paid_cancel({});
     if(side_wait_ && side_wait_->fd == fd) {
       // No fabricated join. A failed receipt watch leaves the domain
@@ -497,6 +512,12 @@ class DialogueTextEffects::Impl {
       const auto fd = watch->fd;
       if(auto stopped = uv_poll_stop(handle); stopped) return self.watch_failed(fd, stopped);
       if(status) return self.watch_failed(fd, status);
+      if(self.tool_capture_ && self.tool_capture_->fd == fd) {
+        auto taken = self.owner_->take_tool_capture(self.tool_capture_->ticket);
+        if(!taken.status) return self.finish_tool_capture({});
+        if(!taken.receipt) return self.watch_fd(fd);
+        return self.finish_tool_capture(std::move(taken.receipt));
+      }
       if(self.paid_cancel_ && self.paid_cancel_->fd == fd) return self.consume_paid_cancel();
       if(self.identity_wait_ && self.identity_wait_->fd == fd) {
         auto wait = std::exchange(self.identity_wait_, {});
@@ -1216,6 +1237,14 @@ public:
   Enqueue capture_text_endpoint(model::HostTextEndpointQuery query, TextCaptureDone done) noexcept {
     if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
     if(!done) return Enqueue::invalid;
+    if(active_ && active_->invoking_tool && active_->tools_admitted && pending_ && std::holds_alternative<Request<Invoke>>(*pending_)) {
+      if(tool_capture_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
+      auto opened = owner_->begin_tool_capture(std::move(query));
+      if(!opened.status) return opened.status.code == model::PollCode::busy ? Enqueue::full : Enqueue::invalid;
+      tool_capture_.emplace(ToolCaptureWatch{opened.ticket, opened.fd, std::move(done)});
+      watch_fd(opened.fd);
+      return Enqueue::queued;
+    }
     if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
     // Use the control watch and shutdown reservation. Release it before the
     // client starts measurement from the capture callback.
@@ -1240,7 +1269,7 @@ public:
   Enqueue isolated_text(IsolatedText input, TextOperation operation, TextRunDone done) noexcept {
     if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
     if(!done) return Enqueue::invalid;
-    if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
+    if(identity_wait_ || catalogue_done_ || side_ || paid_cancel_ || tool_capture_) return Enqueue::full;
     side_.emplace(Side{{},
                        {},
                        [operation, done = std::move(done)](DialogueSideReceipt receipt) {
@@ -1481,8 +1510,8 @@ public:
   }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
-    if(catalogue_done_ || identity_wait_ || compact_stage_receipt_ || side_ || side_wait_ || paid_cancel_ || (active_ && active_->invoking_tool) ||
-       (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
+    if(tool_capture_ || catalogue_done_ || identity_wait_ || compact_stage_receipt_ || side_ || side_wait_ || paid_cancel_ ||
+       (active_ && active_->invoking_tool) || (pending_ && std::holds_alternative<Request<Reply>>(*pending_)))
       return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;
