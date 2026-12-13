@@ -25191,3 +25191,28 @@ between collection and execution reproduced four registration rollback
 failures. Resolving the current provider at exercise time passed all 29
 provider tests both normally and after the forced reload. This evidence
 is separate from the earlier four batches running against 0b4e94ce.
+
+### Stage 6 — verify first binding on independent legacy checkpoints
+
+Replacing direct SQL injection of native_model in the dialogue oracle
+exposed a real refusal. At legacy sequence 12 the unbound endpoint
+fixture-offline still had effort pins. The checked CLI returned extent 0
+with that conflict. This is now a regression for both check and replace,
+including byte preservation of the catalogue and recovery files.
+
+The independent legacy CLI can run with bindings already installed before
+the first conversation. Another case starts unbound, generates three turns
+including /think high across restart, performs an explicit legacy /compact,
+imports the full encrypted journal, and uses the offline CLI to check and
+bind three endpoints. On the next two separate native processes the provider
+receives the compact summary without the old first question. The prebound
+case retains the original dialogue. All four migration cases passed on
+the direct build and against the installed iso361 executable. These use
+loopback fixtures, with no live role histories or operator mutations.
+
+Release iso361 was built with PAL_NATIVE_LEASE_CHECKING=ON and all 110
+bundle compile commands contained -fno-exceptions. After 6d5bd5bc the
+same four driver-dependent files ran through both batch entry points
+with 46 and 124 passes, previously 21 passes and 149 skips in total.
+The batch launcher tests passed eight cases. This does not retroactively
+change the batch logs at 0b4e94ce.

@@ -27,6 +27,8 @@ CONTROL_ORACLES = ("effort", "model", "handoff", "responses", "anthropic", "gemi
     *(pytest.param(control, False, id=control) for control in (*CONTROL_ORACLES, "migration")),
     *(pytest.param(control, True, id=f"{control}-common") for control in CONTROL_ORACLES),
     pytest.param("migration", True, id="migration-common-bundle"),
+    pytest.param("migration-unbound", True, id="migration-unbound-refusal"),
+    pytest.param("migration-compact", True, id="migration-compact-first-binding"),
     pytest.param("benchmark-installed", True, id="benchmark-installed",
                  marks=pytest.mark.skipif(
                      os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1"
@@ -45,6 +47,10 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
     if not legacy or not build:
         pytest.skip("independent legacy checkout and native build not supplied")
     legacy, build = Path(legacy).resolve(), Path(build).resolve()
+    unbound = control == "migration-unbound"
+    compact_before_binding = control == "migration-compact"
+    if unbound or compact_before_binding:
+        control = "migration"
     installed = control == "benchmark-installed"
     if installed:
         prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"]).absolute()
@@ -128,7 +134,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                 shape_path = "/chat/completions" if not cross or number <= 2 else cross[2]
                 assert self.path.endswith(shape_path), self.path
                 assert body.get("model") == ("offline" if compacting and number <= 2 else target_model)
-                if compacting and number == 2:
+                if (compacting and number == 2) or (compact_before_binding and number == 4):
                     raw = json.dumps(body)
                     assert "pal.compaction.continuity.v1" in raw and "first private question" in raw
                     answer = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
@@ -254,18 +260,28 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
                            for endpoint in endpoints],
         }))
 
-        def declare_builtin_fixture_endpoints():
-            # Synthetic legacy fixture endpoints predate native image declarations.
-            # Declare their current binding in the private catalogue, not in history.
+        def bind_fixture(root, endpoint, *, conflict_sequence=None):
+            # Use the supported offline transaction even for synthetic endpoints.
             declaration = {"assembly": "default_assembly", "common_strategy": "common_strategies",
                            "replay_contract": "fixture:legacy-import", "options": {}}
-            with sqlite3.connect(new_root / "pal.sqlite3") as connection:
-                for endpoint, raw in connection.execute("SELECT endpoint_id,capabilities_blob FROM llm_endpoints").fetchall():
-                    capabilities = json.loads(raw or "{}")
-                    capabilities["native_model"] = declaration
-                    connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
-                                       (json.dumps(capabilities), endpoint))
-            manifest.unlink()
+            path = tmp_path / "first-binding.json"
+            path.write_text(json.dumps({"endpoint_id": endpoint, "wire_shape": "openai_completion",
+                                        "native_model": declaration}))
+            isolated = {**env, "PAL_HOME": str(root), "PYTHONPATH": "/pal-fixture-no-python",
+                        "PYTHONHOME": "/pal-fixture-no-python"}
+            for op in ("check-replacement", "replace"):
+                result = subprocess.run(
+                    [cli, "llm", op, "--first-binding", path, "--runtime-root", root],
+                    text=True, capture_output=True, timeout=30, env=isolated,
+                )
+                assert result.returncode == (0 if conflict_sequence is None else 2), (
+                    op, endpoint, result.stdout, result.stderr)
+                if op == "check-replacement" or conflict_sequence is not None:
+                    report = json.loads(result.stdout)
+                    assert report["route_changed"] and report["resident_history_checked"] and report["extent"] == 0
+                    if conflict_sequence is not None:
+                        assert report["resident_sequence"] == conflict_sequence
+                        assert report["status"] == "blocked" and report["conflicts"] == [endpoint]
 
         if benchmark:
             import asyncio
@@ -286,7 +302,9 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
                                          "--runtime-root", str(new_root)], text=True,
                                         capture_output=True, timeout=30, env=native_env)
                 assert result.returncode == 0, (result.stdout, result.stderr)
-                declare_builtin_fixture_endpoints()
+                for endpoint in endpoints:
+                    bind_fixture(new_root, endpoint)
+                manifest.unlink()
             else:
                 native_command.extend(["--deployment", str(manifest)])
 
@@ -452,6 +470,12 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
         lines = ["first private question",
                  "/think high" if control in ("effort", "migration") else "/reset" if control == "reset" else f"/model {target}",
                  "second private question"]
+        if common and control == "migration" and not (unbound or compact_before_binding):
+            # Let legacy produce the entire checkpoint with the explicit
+            # declarations already in place, before any replay pins exist.
+            old_root.chmod(0o700)
+            for endpoint in endpoints:
+                bind_fixture(old_root, endpoint)
         legacy_first = old("dialogue", lines)
         legacy_second = old("dialogue", ["third private question"])
         assert legacy_first["checkpoint"] == legacy_second["checkpoint"] == "l1_saved"
@@ -479,6 +503,14 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
             sequence = snapshot["sequence"]
             assert sequence > 0
             assert len(snapshot["modules"]["memory"]["payload"]["l1_turns"]) == 3
+            if compact_before_binding:
+                compacted = old("dialogue", ["/compact"])
+                assert "Context compacted." in json.dumps(compacted["frames"]), compacted
+                snapshot = open_resident_journal(old_root, read_only=True).read()
+                assert snapshot["sequence"] > sequence
+                sequence = snapshot["sequence"]
+                assert compact_summary in json.dumps(snapshot["modules"]["memory"])
+            prior_requests = 4 if compact_before_binding else 3
             legacy_file = old_root / "data/core/resident_checkpoint.json"
             original = legacy_file.read_bytes()
             assert original
@@ -557,7 +589,7 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
             assert fault["recovery_stage"] == "manifest" and fault["recovery_sequence"] == sequence
             assert fault["manifest_code"] == 3 and fault["extra_modules"] == ["execution"], fault
             assert "first private question" not in json.dumps(events)
-            assert len(requests) == 3 and not count_requests
+            assert len(requests) == prior_requests and not count_requests
             assert durable() == before and diagnostic(*args) == authenticated
             assert open_resident_journal(new_root, read_only=True).read() == snapshot
 
@@ -572,8 +604,19 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
             # the real HTTP fixture. No checkpoint record is edited.
             diagnostic("llm", "delete", "stub-stub-model", "--runtime-root", str(new_root))
             assert durable() == before
+            if unbound:
+                database = new_root / "pal.sqlite3"
+                original_db = database.read_bytes()
+                bind_fixture(new_root, "fixture-offline", conflict_sequence=sequence)
+                assert database.read_bytes() == original_db and durable() == before
+                assert open_resident_journal(new_root, read_only=True).read() == snapshot
+                assert len(requests) == 3 and not count_requests
+                return
+            if compact_before_binding:
+                for endpoint in endpoints:
+                    bind_fixture(new_root, endpoint)
             if common:
-                declare_builtin_fixture_endpoints()
+                manifest.unlink()
                 assert durable() == before
 
             async def resume_common(word):
@@ -653,8 +696,11 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
                 assert old_execution["turn_contexts"].items() <= execution["turn_contexts"].items()
                 assert not requests[-1].get("tools")
                 wire = str(message_rows(requests[-1]))
-                assert "first private question" in wire and "third private answer" in wire
-            assert len(requests) == 5 and not count_requests
+                if compact_before_binding:
+                    assert compact_summary in wire and "first private question" not in wire
+                else:
+                    assert "first private question" in wire and "third private answer" in wire
+            assert len(requests) == prior_requests + 2 and not count_requests
             assert legacy_file.read_bytes() == original
             print(f"legacy sequence {sequence}: full encrypted import, passive restore, resumed ordinary dialogue and restart pass")
             return

@@ -242,6 +242,27 @@ python scripts/check_native_catalogue.py --runtime-root "$root" --native-binary 
 `pal llm replace --first-binding binding.json --runtime-root "$offline_root"`。
 写入时会重新检查镜像、离线锁和历史。已存在的绑定（包括显式 null）不能用这个入口覆盖。
 
+#### 已有对话的首次迁移
+
+旧会话的思考深度固定记录或不可移植的 replay 可能仍引用原端点。即使协议形状相同，
+首次绑定也会按路由变化处理。用以下四个隔离用例验证真实旧版产生的数据。
+
+```bash
+python -m pytest -q tests/isolated_demo/developer/test_native_dialogue_legacy_oracle.py -k migration
+```
+
+需要设置 `PAL_NATIVE_CATALOGUE_LEGACY_ROOT` 指向固定的 27874658 旧版检出，
+`PAL_NATIVE_MODEL_BUILD` 指向完整构建。如需验证安装包，将 `PAL_NATIVE_DIALOGUE_CLI`
+指向已安装的 `pal-native`。所有模型请求都发给本地模拟服务。
+
+- 已在旧版生成历史之前绑定的端点，可在导入完整 checkpoint 后保留三轮原文继续对话。
+- 未绑定且仍有历史引用时，检查和写入都必须报告冲突。不要直接改 SQL 或删除引用。
+- 若允许用摘要替代当前上下文中的原文，可在旧版仍持有该会话时显式执行
+  `/compact`，确认成功并正常退出。先保留原数据的独立备份。离线导入时在隔离目录中执行
+  `python scripts/migrate_resident_journal.py import-v1 "$offline_root"`，核对恢复序号，
+  再逐个检查并绑定端点。已存在 mapped journal 时不能重复导入。
+  主会话压缩不会解决分身历史冲突。若仍有依赖，保持原配置，不能强行覆盖。
+
 ### A. 现有 shape 新模型或新 provider
 
 优先重用现有 shape + common strategy + 默认 assembly。可信 endpoint metadata 举例如下（只示意绑定结构，不是一个已经安装的模型）：

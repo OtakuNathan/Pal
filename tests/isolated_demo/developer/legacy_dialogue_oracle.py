@@ -233,7 +233,7 @@ def main() -> None:
                          ["first private question", "/model fixture-offline-anthropic", "second private question"],
                          ["first private question", "/model fixture-offline-gemini", "second private question"],
                          ["first private question", "/reset", "second private question"],
-                         ["third private question"])
+                         ["third private question"], ["/compact"])
         result = asyncio.run(dialogue(Path(root), lines))
         print("PAL_ORACLE_RESULT=" + json.dumps(result))
 
