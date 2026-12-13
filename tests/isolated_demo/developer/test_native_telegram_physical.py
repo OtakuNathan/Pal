@@ -1072,7 +1072,8 @@ def test_model_card_replacement_only_resends_on_proven_stale_target(deleted):
 
 
 @pytest.mark.parametrize("status", ["success", "failed", "interrupted"])
-def test_native_telegram_turn_observations(tmp_path, status):
+@pytest.mark.parametrize("overlap", [False, True])
+def test_native_telegram_turn_observations(tmp_path, status, overlap):
     import json
     from pal.shared.native_observations import post_core_observation
 
@@ -1104,10 +1105,19 @@ def test_native_telegram_turn_observations(tmp_path, status):
         await asyncio.sleep(0)
         action.assert_awaited_once_with(chat_id=43, action="typing", message_thread_id=9)
         assert endpoint._typing_owners == {"43:9": {"turn:test"}}
-        post("turn.end", dict(turn_id="test", status=status), state=empty)
+        second = dict(turn, turn_id="other")
+        if overlap:
+            post("turn.start", second, state=dict(empty, turns=[turn, second]))
+            await asyncio.sleep(0)
+            assert endpoint._typing_owners == {"43:9": {"turn:test", "turn:other"}}
+            action.assert_awaited_once()
+        remaining = dict(empty, turns=[second]) if overlap else empty
+        post("turn.end", dict(turn_id="test", status=status), state=remaining)
         await asyncio.sleep(0)
-        assert not endpoint._typing_owners
+        assert endpoint._typing_owners == ({"43:9": {"turn:other"}} if overlap else {})
         await physical.stop()
+        assert not endpoint._typing_owners
+        assert not endpoint._typing_tasks
         post("turn.start", turn, state=active)
         await asyncio.sleep(0)
         assert not endpoint._typing_owners
