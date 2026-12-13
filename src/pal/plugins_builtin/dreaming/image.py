@@ -12,7 +12,9 @@ from pal.foundation.workers import run_worker
 from pal.memory.contracts import L3CommitRequest
 from pal.memory.dreaming.catalog import ReviewAttempt
 from pal.memory.dreaming.clustering import Cluster, semantic_document
-from pal.memory.dreaming.contracts import ClusterResult, ReviewResult
+from pal.memory.dreaming.contracts import (
+    BatchResult, ClusterResult, ReviewResult, COMMON_PROMPT, FACT_PROMPT, CASE_PROMPT, REVIEW_PROMPT,
+)
 from pal.native_launch import installed_executable
 from pal.shared.isolated_text import IsolatedTextRequest, TextEndpoint
 from pal.shared.text_search import archive_terms_facet, normalize_search_text
@@ -45,13 +47,38 @@ class DreamingImage:
     def close(self) -> None:
         self._invoke(0, "")
 
+    def profile(self, models: dict[str, TextEndpoint], config, session: str) -> dict:
+        def canonical(value):
+            return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+        request = {
+            "config": canonical(asdict(config)), "session": session,
+            "models": canonical({name: json.loads(model.configuration_json) for name, model in models.items()}),
+            "routes": {name: dict(id=model.endpoint_id, levels=model.thinking_levels, limit=model.max_output_tokens)
+                       for name, model in models.items()},
+            "prompts": [COMMON_PROMPT, FACT_PROMPT, CASE_PROMPT, REVIEW_PROMPT],
+            "schemas": [json.dumps(schema.model_json_schema()) for schema in (BatchResult, ReviewResult)],
+        }
+        return json.loads(self._invoke(33, json.dumps(request, ensure_ascii=False, allow_nan=False)))
+
+    def completion(self, usage, response) -> dict:
+        delta = dict(input_tokens=response.input_tokens, output_tokens=response.output_tokens, cost=response.cost)
+        return json.loads(self._invoke(34, json.dumps(dict(usage=usage, delta=delta, finish=str(response.finish_reason)),
+                                                     allow_nan=False)))
+
+    def pending(self, storage, keyed_clusters):
+        rows = [dict(key=key, cluster=self._group(cluster, None)["cluster"]) for key, cluster in keyed_clusters]
+        request = json.dumps(dict(path=str(storage.catalog_path), rows=rows), ensure_ascii=False, allow_nan=False)
+        return json.loads(self._invoke(35, request))
+
     def endpoint_policy(self, facts: TextEndpoint, output: int) -> tuple[str | None, int]:
         request = {"levels": facts.thinking_levels, "output": output, "limit": facts.max_output_tokens}
         plan = json.loads(self._invoke(18, json.dumps(request)))
         return plan["thinking"], plan["output"]
 
-    def fits(self, request: IsolatedTextRequest, estimated: int | None, overhead: int, limit: int) -> bool:
-        facts = {"input": limit, "output": request.policy.max_output_tokens, "estimated": estimated,
+    def fits(self, request: IsolatedTextRequest, estimated: int | None, overhead: int | None, limit: int,
+             *, ready: bool = True) -> bool | None:
+        facts = {"ready": ready, "input": limit, "output": request.policy.max_output_tokens, "estimated": estimated,
                  "overhead": overhead, "user": len(request.user), "system": len(request.system)}
         return json.loads(self._invoke(19, json.dumps(facts)))
 

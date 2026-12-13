@@ -30,12 +30,19 @@ class Plan final : public BatchPlan {
   unsigned corrections_{};
   std::uint64_t ticket_{};
   static Receipt invalid() { return {Status::invalid, "invalid or stale Dreaming receipt"}; }
-  Receipt issue(Event event, const char* op, Range range, const char* decision = "", bool progress = false) {
+  Receipt issue(Event event, const char* op, Range range, const char* decision = "", bool progress = false, std::string correction = {}) {
     auto target = advance(phase_, event);
     if(!target) return {Status::unavailable, "Dreaming batch transition refused"};
+    J step{{"ticket", ticket_ + 1}, {"op", op}, {"begin", range.first}, {"end", range.last}, {"decision", decision}, {"progress", progress}};
+    bool review = *target == State::ReviewBudget || *target == State::Review;
+    bool submit = *target == State::Merge || *target == State::Review;
+    if(review || submit || *target == State::Probe || *target == State::Budget) {
+      if(range.first >= range.last || range.last > facts_.size()) return invalid();
+      step["request"] = {{"kind", facts_[range.first] ? "fact" : "case"}, {"review", review}, {"submit", submit}, {"correction", std::move(correction)}};
+    }
     phase_ = *target;
-    return {Status::ok,
-            J{{"ticket", ++ticket_}, {"op", op}, {"begin", range.first}, {"end", range.last}, {"decision", decision}, {"progress", progress}}.dump()};
+    ++ticket_;
+    return {Status::ok, step.dump()};
   }
   Receipt commit(Event event, Range range, J record, std::string keep = {}) {
     if(advance(phase_, event) != State::Commit) return {Status::unavailable, "Dreaming disposition refused"};
@@ -93,19 +100,19 @@ public:
       ++batch_.last;
       return pack(false);
     case State::Budget:
+      if(event != "fits" && event != "full") return invalid();
       item_ = batch_.first;
       oversized_ = event == "full";
       if(event == "full") {
         item_ = batch_.last - 1;
         return commit(Event::Oversized, batch_, {{"oversized", true}}, "Complete group exceeds request budget");
       }
-      if(event == "fits") return issue(Event::Submit, "merge", batch_);
-      return invalid();
+      return issue(Event::Submit, "merge", batch_);
     case State::Inspect:
+      if(event != "unchanged" && event != "candidate") return invalid();
       corrections_ = 0;
       if(event == "unchanged") return commit(Event::Unchanged, one(), {{"no_changes", true}});
-      if(event == "candidate") return issue(Event::Candidate, "review_budget", one());
-      return invalid();
+      return issue(Event::Candidate, "review_budget", one());
     case State::ReviewBudget:
       if(event == "full") return commit(Event::Oversized, one(), {{"oversized", true}}, "Complete transformation exceeds review budget");
       if(event == "fits") return issue(Event::Submit, "review", one());
@@ -114,7 +121,9 @@ public:
     case State::Review: {
       bool review = phase_ == State::Review;
       if(event == "invalid") {
-        if(++corrections_ < 3) return issue(Event::Correct, review ? "review" : "merge", review ? one() : batch_, "correct");
+        if(value.contains("detail") && !value["detail"].is_string()) return invalid();
+        if(++corrections_ < 3)
+          return issue(Event::Correct, review ? "review" : "merge", review ? one() : batch_, "correct", false, value.value("detail", std::string{}));
         return issue(Event::Invalid, "failed", {}, review ? "review" : "output");
       }
       if(event == "capacity") {

@@ -9,6 +9,7 @@
 #include "dreaming_cache.hpp"
 #include "dreaming_plan.hpp"
 #include "dreaming_frontier.hpp"
+#include "dreaming_request.hpp"
 #include "dreaming_image.hpp"
 #include "pal_native/text_trim.hpp"
 #include <nlohmann/json.hpp>
@@ -83,24 +84,12 @@ static Receipt model_policy(Action action, J input) noexcept {
   using Count = std::uint64_t;
   auto number = [&](const char* key) { return input.contains(key) && input[key].is_number_unsigned(); };
   auto decision = [](bool yes) { return Receipt{Status::ok, yes ? "true" : "false"}; };
-  if(action == Action::policy) {
-    auto& levels = input["levels"];
-    if(!levels.is_array() || !number("output") || input["output"] == 0 || !(input["limit"].is_null() || number("limit")))
-      return invalid("invalid dreaming endpoint policy");
-    for(auto const& value : levels)
-      if(!value.is_string()) return invalid("invalid reasoning level");
-    J thinking = nullptr;
-    for(auto level : {"low", "off", "minimal", "medium", "high", "xhigh", "max"})
-      if(std::find(levels.begin(), levels.end(), level) != levels.end()) {
-        thinking = level;
-        break;
-      }
-    auto output = input["output"].get<Count>();
-    if(number("limit") && input["limit"] != 0) output = std::min(output, input["limit"].get<Count>());
-    return {Status::ok, J{{"thinking", thinking}, {"output", output}}.dump()};
-  }
+  if(action == Action::policy) return request::policy(std::move(input));
   if(action == Action::fits) {
-    if(!number("input") || !number("output") || !number("overhead") || !number("user") || !number("system")) return invalid("invalid dreaming token budget");
+    if(!input["ready"].is_boolean() || !number("input") || !number("output") || !number("user") || !number("system") ||
+       (!input["overhead"].is_null() && !number("overhead")))
+      return invalid("invalid dreaming token budget");
+    if(input["ready"] == false) return decision(false);
     auto material = input["input"].get<Count>(), output = input["output"].get<Count>();
     if(input["estimated"].is_null()) {
       // Character estimates are half tokens. Compare in doubled units to
@@ -109,6 +98,8 @@ static Receipt model_policy(Action action, J input) noexcept {
       return decision(user <= output && system <= output - user && user / 2 + user % 2 <= material);
     }
     if(!number("estimated")) return invalid("invalid dreaming token estimate");
+    // An exact measurement needs the empty prompt cost once per request shape.
+    if(input["overhead"].is_null()) return {Status::ok, "null"};
     auto total = input["estimated"].get<Count>(), overhead = input["overhead"].get<Count>();
     return decision(total <= output / 2 && material >= 32 && total - std::min(total, overhead) <= material - 32);
   }
@@ -267,9 +258,43 @@ static Receipt generation_receipt(Action action, J request) noexcept {
                                                                                .dump()};
   return {Status::ok, J{{"cursor", receipt.cursor}, {"digest", std::move(receipt.digest)}}.dump()};
 }
+// Decide the complete batch against one consistent view of the cache.
+// The detached receipt is consumed only after the read transaction closes.
+static Receipt pending(J input) noexcept {
+  auto& rows = input["rows"];
+  if(!plan::id(input["path"]) || !rows.is_array()) return cache::invalid();
+  if(rows.empty()) return {Status::ok, "[]"};
+  auto db = cache::open(input["path"].get<std::string>(), false);
+  if(!db || sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK) return cache::failure();
+  auto orders = J::array();
+  std::set<std::string> seen;
+  for(auto& row : rows) {
+    if(!row.is_object() || !plan::id(row["key"]) || !row["cluster"].is_object()) return cache::invalid();
+    auto name = str(row["cluster"], "cluster_id");
+    if(name.empty() || !seen.insert(name).second) return cache::invalid();
+    auto cached = cache::lookup(db.get(), row["key"].get<std::string>());
+    if(cached.status != Status::ok) return cached;
+    if(!cached.text.empty()) {
+      row["result"] = J::parse(cached.text, nullptr, false);
+      auto check = transform(Action::validate, std::move(row));
+      if(check.status != Status::ok) return check;
+      orders.push_back({{"cached", std::move(cached.text)}});
+      continue;
+    }
+    auto disposition = transform(Action::classify, std::move(row));
+    if(disposition.status != Status::ok) return disposition;
+    if(disposition.text.empty()) orders.push_back(nullptr);
+    else orders.push_back({{"keep", std::move(disposition.text)}});
+  }
+  if(sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) return cache::failure();
+  return {Status::ok, orders.dump()};
+}
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::pending) return pending(std::move(input));
+  if(action == Action::profile) return request::profile(std::move(input));
+  if(action == Action::completion) return request::completion(std::move(input));
   if(action == Action::catalogue) return catalog::apply(std::move(input));
   if(action == Action::preview_candidate) return preview_candidate(std::move(input));
   if(action == Action::revision_terms || action == Action::flush_revisions) return revisions(action, std::move(input));

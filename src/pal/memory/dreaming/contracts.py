@@ -155,3 +155,15 @@ or the same event, every substantive qualification and case detail is retained,
 and no unsupported inference, new information or cross-cluster edit is present.
 Do not rewrite or polish the candidate. If uncertain, approved=false with issues.
 """
+
+
+def keep_result(cluster, note=""):
+    return ClusterResult(cluster_id=cluster.cluster_id, keep_refs=[doc["document_id"] for doc in cluster.members], merges=[], notes=[note] if note else [])
+
+
+class DreamingCapacityError(RuntimeError):
+    """A complete request or response exceeds its bounded capacity."""
+
+
+class DreamingOutputLimitError(DreamingCapacityError):
+    """The provider truncated a response; none of its content is usable."""

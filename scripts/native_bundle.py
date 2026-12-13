@@ -132,7 +132,22 @@ for _ in range(2):
     frame = json.loads(invoke(32, json.dumps(dict(frame=None, roots=[], results=[], writes=[], after=[], preview=True))))
     if frame["nodes"] or frame["outcome"] != "no_changes" or frame["input_records"] != 0:
         raise SystemExit("invalid Dreaming review frontier")
+    route = dict(id="local", levels=["low"], limit=100)
+    profile = dict(session="", config=json.dumps(dict(request_timeout_seconds=10, output_tokens=200)),
+                   models="{}", routes=dict(merge=route, review=route), prompts=["a", "b", "c", "d"], schemas=["{}", "{}"])
+    heads = json.loads(invoke(33, json.dumps(profile)))["heads"]
+    if len(heads) != 3 or heads[0]["policy"]["output"] != 100:
+        raise SystemExit("invalid Dreaming request profile")
+    usage = dict(calls=0, input_tokens=0, output_tokens=0, cost=0.0)
+    result = json.loads(invoke(34, json.dumps(dict(usage=usage, delta=usage, finish="length"))))
+    if result["outcome"] != "capacity" or result["usage"]["calls"] != 1:
+        raise SystemExit("invalid Dreaming completion contract")
+    if json.loads(invoke(35, json.dumps(dict(path="probe", rows=[])))) != []:
+        raise SystemExit("invalid Dreaming cache disposition")
     plan = invoke(22, "")
+    order = json.loads(plan(json.dumps(dict(ticket=0, event="start", limit=1, kinds=["fact"]))))
+    if order["request"] != dict(kind="fact", review=False, submit=False, correction=""):
+        raise SystemExit("invalid Dreaming measure order")
     plan(None)
     invoke(0, "")
 """

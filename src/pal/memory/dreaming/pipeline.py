@@ -13,7 +13,7 @@ from pal.memory.mutations import _insert, content_hash, retire_document
 from pal.memory.dreaming.clustering import Cluster, event_identity, identity, pair_fingerprint
 from pal.memory.dreaming.contracts import (
     BatchResult, ClusterResult, COMMON_PROMPT, FACT_PROMPT, CASE_PROMPT,
-    REVIEW_PROMPT, ReviewResult,
+    REVIEW_PROMPT, ReviewResult, DreamingCapacityError, DreamingOutputLimitError, keep_result,
 )
 
 
@@ -45,18 +45,6 @@ def validate_result(cluster: Cluster, result: ClusterResult) -> None:
         raise ValueError("every primary member must be accounted for exactly once")
 
 
-def keep_result(cluster, note=""):
-    return ClusterResult(cluster_id=cluster.cluster_id, keep_refs=[doc["document_id"] for doc in cluster.members], merges=[], notes=[note] if note else [])
-
-
-class DreamingCapacityError(RuntimeError):
-    """A complete request or response exceeds its bounded capacity."""
-
-
-class DreamingOutputLimitError(DreamingCapacityError):
-    """The provider truncated a response; none of its content is usable."""
-
-
 def classify(cluster: Cluster) -> str:
     if cluster.kind == "case" and not any(
         event_identity(left) and event_identity(left) == event_identity(right)
@@ -77,9 +65,6 @@ def enrich_result(cluster, result):
 
 
 class _PortablePolicy:
-    def __init__(self, validate):
-        self.validate = validate
-
     @staticmethod
     def endpoint_policy(facts, output):
         order = ("low", "off", "minimal", "medium", "high", "xhigh", "max")
@@ -96,7 +81,7 @@ class _PortablePolicy:
         if len(by_id) != len(results) or set(by_id) != {item.cluster_id for item in batch}:
             raise ValueError("batch must return each supplied cluster exactly once")
         for cluster in batch:
-            self.validate(cluster, by_id[cluster.cluster_id])
+            validate_result(cluster, by_id[cluster.cluster_id])
 
     @staticmethod
     def approved(review):
@@ -104,12 +89,8 @@ class _PortablePolicy:
 
 
 class DreamingPipeline:
-    def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None,
-                 validator=validate_result, classifier=classify, enrich=enrich_result, cache=None, policy=None):
-        self.policy = _PortablePolicy(validator) if policy is None else policy
-        self.cache = cache
-        self.enrich = enrich
-        self.validate, self.classify = validator, classifier
+    def __init__(self, *, model: IsolatedTextModel, config, storage, session: str | None = None):
+        self.policy = _PortablePolicy()
         self.model, self.config, self.storage = model, config, storage
         endpoint = config.endpoint_id or model.capture().endpoint_id
         self.endpoints = {"merge": endpoint, "review": config.review_endpoint_id or endpoint}
@@ -139,8 +120,6 @@ class DreamingPipeline:
                 raise RuntimeError("dreaming endpoint configuration changed during the run")
 
     def _cached(self, cluster):
-        if self.cache is not None:
-            return self.cache.lookup(self.storage, self.fingerprint(cluster), cluster)
         with self.storage.connection() as connection:
             row = connection.execute("SELECT result_json,review_json FROM dreaming_batches WHERE fingerprint=?", (self.fingerprint(cluster),)).fetchone()
         if row is None:
@@ -151,13 +130,10 @@ class DreamingPipeline:
             return None
         if result.merges and (not binding.get("review", {}).get("approved") or binding.get("review", {}).get("issues")):
             return None
-        self.validate(cluster, result)
+        validate_result(cluster, result)
         return result
 
     def _save(self, cluster, result, review):
-        if self.cache is not None:
-            self.cache.save(self.storage, self.fingerprint(cluster), self.config_fingerprint, cluster, result, review)
-            return
         refs = [doc["document_id"] for doc in (*cluster.members, *cluster.references)]
         with self.storage.connection(write=True) as connection:
             if set(refs).intersection(self.storage.deleted_refs()):
@@ -250,7 +226,7 @@ class DreamingPipeline:
             cached = self._cached(cluster)
             if cached is not None:
                 results[cluster.cluster_id] = cached
-            elif note := self.classify(cluster):
+            elif note := classify(cluster):
                 result = keep_result(cluster, note)
                 results[cluster.cluster_id] = result
                 self._save(cluster, result, {"no_changes": True})
@@ -300,7 +276,7 @@ class DreamingPipeline:
                 continue
             for cluster in batch:
                 result = by_id[cluster.cluster_id]
-                result = self.enrich(cluster, result)
+                result = enrich_result(cluster, result)
                 review_record = {"no_changes": True}
                 if result.merges:
                     review_payload = {"input": cluster.payload(), "candidate": result.model_dump()}

@@ -1147,14 +1147,22 @@ continuous maintenance ownership for an installed Dreaming plugin.
 
 ### Dreaming model boundary
 
-The semantic pipeline consumes `IsolatedTextModel`. It owns merge and
-review prompts, schema validation, conservative splitting and the cache
-fingerprint. Both purposes capture their endpoints independently. The
-same immutable request passed to the final budget check goes to generation.
-The portable service explicitly constructs `PortableTextModel` for its
-Python LLM service. The standalone plugin must receive its model port
-from composition. There is no runtime implementation choice in the
-pipeline and importing it does not initialize Python LLM or Core modules.
+The installed plugin uses its own Dreaming image. It does not import the
+portable Python pipeline. The image compiles immutable fact, case and
+independent review prompts once per captured endpoint pair. The adapter
+provides schema and prompt resources, preserving JSON field order and the
+canonical spelling of large provider integers and floating-point values in
+the persisted fingerprint. Each request reuses a frozen head with its own
+user body and optional structural correction.
+
+The image checks one level of cache entries in a single read transaction.
+Its Jacquard batch plan issues measurement, generation and correction
+orders for cache misses. The adapter calls the isolated text port, passes
+the same immutable measured request to generation and returns completion
+facts. The image accounts for usage and distinguishes truncated, failed
+and complete responses. The adapter still hosts JSON schema validation,
+diagnostic redaction, physical timeouts and cancellation. No read transaction
+or model response is retained by the plan across model calls.
 
 ### Native Dreaming catalogue
 

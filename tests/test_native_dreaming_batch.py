@@ -38,7 +38,11 @@ def test_plan_rejects_stale_receipts_and_pins_image(attempt_image):
     with pytest.raises(ValueError):
         step(1, "approved")
     assert step(1, "fits")["op"] == "merge"
-    assert step(2, "invalid")["decision"] == "correct"
+    with pytest.raises(ValueError):
+        step(2, "invalid", detail={})
+    retry = step(2, "invalid", detail="missing field")
+    assert retry["decision"] == "correct"
+    assert retry["request"] == dict(kind="fact", review=False, submit=True, correction="missing field")
     assert step(3, "invalid")["decision"] == "correct"
     assert step(4, "invalid")["op"] == "failed"
     with pytest.raises(ValueError):
@@ -239,3 +243,66 @@ def test_native_candidate_reader_blocks_collection_until_cancellation(attempt_im
             attempt_image.close()
 
     asyncio.run(run())
+
+
+def test_endpoint_replaced_during_measurement_never_submits(attempt_image):
+    from pal.shared.isolated_text import TextEndpoint, TextMeasurement
+
+    class Model:
+        changed = False
+
+        def capture(self, preferred=None):
+            return TextEndpoint("test", 32768, ("off",), json.dumps({"changed": self.changed}))
+
+        async def measure(self, request):
+            self.changed = True
+            return TextMeasurement(True, None)
+
+        async def generate(self, request):
+            pytest.fail("submitted a request against a changed endpoint")
+
+    pipeline = NativePipeline(image=attempt_image, model=Model(), config=portable.DreamingConfig(),
+                              storage=None, session="isolated")
+    with pytest.raises(RuntimeError, match="configuration changed"):
+        asyncio.run(pipeline._generate({}, kind="fact", review=False, correction=""))
+    assert pipeline.usage["calls"] == 0
+
+
+def test_completion_accounts_once_and_checks_overflow(attempt_image):
+    from pal.shared.isolated_text import TextCompletion
+
+    usage = dict(calls=2, input_tokens=100, output_tokens=10, cost=0.125)
+    for reason, outcome in [("stop", "complete"), ("end_turn", "complete"), ("length", "capacity"), ("error", "failed")]:
+        result = attempt_image.completion(usage, TextCompletion("partial", reason, 5, 8, 0.25))
+        assert result == dict(outcome=outcome, usage=dict(calls=3, input_tokens=105, output_tokens=18, cost=0.375))
+    with pytest.raises(ValueError, match="usage overflow"):
+        attempt_image.completion(usage, TextCompletion("", "stop", 2**64 - 1, 1, 0))
+    with pytest.raises(ValueError, match="cost overflow"):
+        attempt_image.completion(dict(usage, cost=1e308), TextCompletion("", "stop", 1, 1, 1e308))
+    assert usage == dict(calls=2, input_tokens=100, output_tokens=10, cost=0.125)
+
+
+def test_cache_read_failure_never_issues_partial_keep(attempt_image):
+    from pal.shared.isolated_text import TextEndpoint
+
+    class Model:
+        def capture(self, preferred=None):
+            return TextEndpoint("test", 32768, (), "{}")
+
+    case = portable.DreamingTests()
+    case.setUp()
+    try:
+        storage = case.storage
+        pipeline = NativePipeline(image=attempt_image, model=Model(), config=portable.DreamingConfig(),
+                                  storage=storage, session="test")
+        groups = [portable.Cluster(ref, "fact", (case.provider.repository.get_document(ref),))
+                  for ref in case.refs[:2]]
+        with storage.connection(write=True) as db:
+            db.execute("INSERT INTO dreaming_batches VALUES (?, '[]', '{}', 'broken', 'fixture')",
+                       (pipeline.fingerprint(groups[1]),))
+        with pytest.raises(ValueError, match="cache record"):
+            asyncio.run(pipeline.process(groups))
+        assert pipeline._cached(groups[0]) is None
+        assert pipeline.usage["calls"] == 0
+    finally:
+        case.tearDown()
