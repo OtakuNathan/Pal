@@ -9,10 +9,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pal.control.presentation import markdown_status_block, markdown_status_field
-from pal.llm.models import LLMEndpointModel
-from pal.llm.runtime import LLMRuntime, LLMModelCatalogueSnapshot
-from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.native_model_service import NativeEndpointPresentation
 from pal.shared import (
     INTROSPECTION_NAMESPACE,
     IntrospectionCall,
@@ -25,6 +21,10 @@ from pal.shared.result_rendering import render_titled_structured_for_llm
 from pal.shared.inspection import inspection_snapshot
 
 if TYPE_CHECKING:
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.models import LLMEndpointModel
+    from pal.llm.native_model_service import NativeEndpointPresentation
+    from pal.llm.runtime import LLMRuntime, LLMModelCatalogueSnapshot
     from pal.memory.contracts import MemoryServicePort
     from pal.shared.ports import ServiceRef
 

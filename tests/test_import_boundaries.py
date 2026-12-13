@@ -120,3 +120,14 @@ for name in ('file_state', 'file_read', 'file_write', 'file_edit', 'native_logic
              'native_file_async', 'native_file_registry', 'native_file_mutation'):
     assert 'pal.execution.' + name not in sys.modules, name
 """], check=True, capture_output=True, text=True, timeout=30)
+
+
+def test_passive_model_inspection_does_not_load_generation_owners():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-c", """import sys
+from pal.llm import LLMIntrospectionProvider, inspect_llm, llm_status_payload, render_llm_status
+for name in ('runtime', 'endpoint', 'models', 'transport', 'native_model_invocation', 'native_model_service'):
+    assert 'pal.llm.' + name not in sys.modules, name
+"""], check=True, capture_output=True, text=True, timeout=30)
