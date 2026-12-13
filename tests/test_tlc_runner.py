@@ -166,3 +166,32 @@ def test_native_tlc_file_counterexample_cannot_count_as_success(tmp_path):
         coverage(tmp_path, tmp_path)
     log.write_text("FileCommitUnsafe expected counterexample\n")
     assert coverage(tmp_path, tmp_path)["configs"] == ["FileCommitUnsafe.cfg"]
+
+
+def test_native_tlc_includes_each_package_and_dialogue_mode_in_its_own_directory(tmp_path):
+    from scripts.run_native_tlc import extra_checks
+
+    commands = extra_checks(tmp_path / "jacquard", "c++", tmp_path / "tools.jar", tmp_path)
+    assert {(cmd[1].name, cmd[-1]) for cmd in commands.values()} == {
+        ("check_package_job.py", "--switch"),
+        ("check_package_job.py", "--removal"),
+        ("check_dialogue.py", "--compact-proposal-only"),
+        ("check_dialogue.py", "--tool-batch-only"),
+    }
+    for name, command in commands.items():
+        assert command[command.index("--output") + 1] == tmp_path / name
+        assert name not in {"package_job", "dialogue"}
+
+
+def test_native_tlc_suites_do_not_share_java_extraction_paths(tmp_path):
+    import shlex
+
+    from scripts.run_native_tlc import suite_environment
+
+    original = {"JAVA_TOOL_OPTIONS": "-ea"}
+    for name in ("package switch", "package removal"):
+        scratch = tmp_path / name
+        child = suite_environment(original, scratch)
+        assert scratch.is_dir()
+        assert shlex.split(child["JAVA_TOOL_OPTIONS"]) == ["-ea", f"-Djava.io.tmpdir={scratch.resolve()}"]
+    assert original == {"JAVA_TOOL_OPTIONS": "-ea"}

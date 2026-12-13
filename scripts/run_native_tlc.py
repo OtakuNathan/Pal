@@ -64,6 +64,29 @@ def coverage(spec: Path, output: Path) -> dict:
     return {"configs": sorted(covered), "reports": dict(counts)}
 
 
+def suite_environment(env: dict[str, str], scratch: Path) -> dict[str, str]:
+    # TLC extracts standard modules such as Naturals.tla into java.io.tmpdir.
+    # Parallel suites must not parse files another JVM is still writing.
+    scratch.mkdir(mode=0o700)
+    options = env.get("JAVA_TOOL_OPTIONS", "")
+    return dict(env, JAVA_TOOL_OPTIONS=f'{options} "-Djava.io.tmpdir={scratch.resolve()}"'.strip())
+
+
+def extra_checks(jacquard: Path, cxx: str, jar: Path, output: Path) -> dict[str, list]:
+    """Additional model families sharing an entry point with a default check."""
+    commands = {}
+    for script, mode, flag in (
+        ("dialogue", "compact-proposal", "--compact-proposal-only"),
+        ("dialogue", "tool-batch", "--tool-batch-only"),
+        ("package_job", "switch", "--switch"),
+        ("package_job", "removal", "--removal"),
+    ):
+        name = f"{script}-{mode}"
+        commands[name] = [sys.executable, SPEC / f"check_{script}.py", "--jacquard", jacquard,
+                          "--cxx", cxx, "--jar", jar, "--output", output / name, flag]
+    return commands
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("jacquard", "jar", "build", "output"):
@@ -88,8 +111,9 @@ def main() -> int:
 
     def run(name, command):
         log = out / (name + ".log")
+        child_env = suite_environment(env, out / (name + ".tmp"))
         with log.open("x") as stream:
-            result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
+            result = subprocess.run(command, cwd=ROOT, env=child_env, stdout=stream, stderr=subprocess.STDOUT)
         if result.returncode:
             raise RuntimeError(f"{name} exited {result.returncode}, see {log}")
         print(f"Passed {name}", flush=True)
@@ -118,10 +142,7 @@ def main() -> int:
         if name != "archive_admission":
             command.extend(["--jar", jar, "--output", out / name])
         commands[name] = command
-    for mode in ("compact-proposal", "tool-batch"):
-        name = "dialogue-" + mode
-        commands[name] = [sys.executable, SPEC / "check_dialogue.py", "--jacquard", jac, "--cxx", args.cxx,
-                          "--jar", jar, "--output", out / name, f"--{mode}-only"]
+    commands.update(extra_checks(jac, args.cxx, jar, out))
     with ThreadPoolExecutor(args.jobs) as pool:
         tasks = [pool.submit(run, name, cmd) for name, cmd in commands.items()]
         for task in tasks:

@@ -25431,3 +25431,15 @@ difference. After repairing the fixture import, all 13 paired verdicts and
 difference texts matched the previous 64fa13d6 capture. All 13 still differ.
 The additional receipt audit checked 83 requests, 284 tool records, 10 outbox
 decisions, nine deliveries and 13 closures. This is offline evidence only.
+
+### Native TLC runner coverage and temporary directories
+
+Added the package switch and removal suites. Both passed. The parallel
+run failed in execution_registry while TLC was parsing /tmp/Naturals.tla.
+The complete registry suite passed with a private JVM temp directory.
+The coverage check over the other suites plus that full replacement suite
+accounted for 373 configurations, 354 safety reports, 1,062 mutant reports
+and 41 file checks. This was a composite result, not a clean single run.
+Each suite now gets a separate java.io.tmpdir. All 14 runner tests passed.
+PendingControlSafety also passed with the new environment helper and TLC
+logged the private Naturals.tla path. A fresh combined run remains due.
