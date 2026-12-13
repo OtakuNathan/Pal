@@ -60,6 +60,10 @@ inline bool ready(sqlite3* data, std::string ref, std::string hash, vectors::Ide
 }
 inline CandidateReceipt check(Selection input, CandidateAudit audit) noexcept {
   auto mode = audit.operation;
+  if(mode == PrivateCheck::bind_space) {
+    bool bound = candidate(input, true, [&](sqlite3* data, sqlite3*, auto const& id) { return changes::seed_local(data, input, id); });
+    return {bound, {}, bound ? "" : "Dreaming private embedding identity unavailable"};
+  }
   bool write = mode == PrivateCheck::queue_missing;
   auto docs = Json::object();
   std::string error = "Dreaming candidate workspace unavailable";

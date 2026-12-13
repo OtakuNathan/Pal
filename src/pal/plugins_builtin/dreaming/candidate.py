@@ -10,7 +10,7 @@ from pal.memory.dreaming.catalog import DreamingCatalog, ReviewAttempt
 from pal.memory.dreaming.contracts import DreamingConfig
 from pal.plugins_builtin.dreaming.batch import NativePipeline
 from pal.memory.storage import MemoryStorage
-from pal.plugins.l3.native_review_facade import EmbeddingValues, open_dreaming_candidate
+from pal.plugins.l3.native_review_facade import EmbeddingValues
 from pal.plugins_builtin.dreaming.preview import review_tree
 from pal.plugins_builtin.dreaming.image import DreamingImage
 from pal.shared.isolated_text import IsolatedTextModel
@@ -55,20 +55,22 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     before, cursor = await image.evidence(root, generation)
     if captured != cursor:
         raise RuntimeError("Dreaming snapshot cursor changed")
-    with closing(open_dreaming_candidate(storage, source, generation, embedding)) as provider:
-        repo = provider.repository
-        if repo.list_pending_embeddings(limit=1):
-            diagnostic = await image.refresh(root, repo.generation_id, embedding)
-            if diagnostic is not None:
-                diagnostics.append(diagnostic)
-        clusters, replacements, notes, documents = await review_tree(storage, binding, storage, provider, pipeline, config, image=image)
+    # Keep the existing collection fence while the isolated model awaits a reply.
+    # The SQLite image owns the embedding configuration and every candidate write.
+    with closing(storage.open(generation, read_only=True)):
+        if storage.committed_binding() != binding or storage.is_published(generation):
+            raise RuntimeError("Dreaming candidate binding changed")
+        diagnostic = await image.refresh(root, generation, embedding, bind=True)
+        if diagnostic is not None:
+            diagnostics.append(diagnostic)
+        clusters, replacements, notes, documents = await review_tree(storage, binding, storage, generation, pipeline, config, image=image)
         report = dict(outcome="merged" if replacements else "no_changes", processed_groups=len(clusters),
                       merged_groups=len(replacements), notes=notes, usage=pipeline.usage, endpoints=pipeline.endpoints,
                       config_fingerprint=pipeline.config_fingerprint, preparation_diagnostics=diagnostics,
                       input_records=sum(len(group.members) for group in clusters), groups=len(clusters))
         if replacements:
-            await image.verify(root, repo.generation_id, embedding, documents)
-            report.update(replacements=replacements, generation_id=repo.generation_id, review_attempt=attempt.updated_at)
+            await image.verify(root, generation, embedding, documents)
+            report.update(replacements=replacements, generation_id=generation, review_attempt=attempt.updated_at)
         pipeline.assert_configuration()
         raw = json.dumps(report, allow_nan=False)
         receipt = None

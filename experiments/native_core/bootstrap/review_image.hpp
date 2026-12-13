@@ -30,7 +30,7 @@ struct ReviewedMerge {
   std::vector<std::pair<std::string, std::uint64_t>> sources;
 };
 using MergeReceipt = std::optional<std::vector<std::string>>;
-enum class PrivateCheck : unsigned { read, queue_missing, verify };
+enum class PrivateCheck : unsigned { read, queue_missing, verify, bind_space };
 struct CandidateAudit {
   PrivateCheck operation;
   std::vector<std::string> expected;

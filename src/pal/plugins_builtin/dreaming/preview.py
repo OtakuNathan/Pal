@@ -10,17 +10,15 @@ from pal.memory.dreaming.contracts import DreamingConfig
 from pal.plugins_builtin.dreaming.batch import NativePipeline
 from pal.memory.persistence.atomic_json import atomic_json
 from pal.memory.storage import MemoryStorage
-from pal.plugins.l3.native_review_facade import open_dreaming_preview
 from pal.plugins_builtin.dreaming.image import DreamingImage
 from pal.shared.isolated_text import IsolatedTextModel
 
 
-async def review_tree(source, binding, storage, provider, pipeline, config, *, image: DreamingImage, changes=None):
-    repo = provider.repository
+async def review_tree(source, binding, storage, generation, pipeline, config, *, image: DreamingImage, changes=None):
     merged = []
     notes = []
-    documents = image.snapshot(storage.root.parent, repo.generation_id)
-    clusters = image.discover(storage, repo.generation_id, documents, config, pipeline.config_fingerprint)
+    documents = image.snapshot(storage.root.parent, generation)
+    clusters = image.discover(storage, generation, documents, config, pipeline.config_fingerprint)
     tree = image.level(clusters, documents.get)
     expected = {doc["document_id"] for cluster in clusters for doc in cluster.members}
     originals = expected.copy()
@@ -34,10 +32,10 @@ async def review_tree(source, binding, storage, provider, pipeline, config, *, i
         notes.extend({"cluster_id": item.cluster_id, "level": level, "notes": item.notes} for item in results if item.notes)
         if changes is not None:
             before = {doc["document_id"]: doc for cluster in batch for doc in cluster.members}
-        replacements = (image.merge(storage.root.parent, repo.generation_id, batch, results)
+        replacements = (image.merge(storage.root.parent, generation, batch, results)
                         if any(item.merges for item in results) else [])
         if replacements:
-            documents = image.snapshot(storage.root.parent, repo.generation_id)
+            documents = image.snapshot(storage.root.parent, generation)
         merged.extend(replacements)
         for item in replacements:
             expected.difference_update(item["source_refs"])
@@ -79,10 +77,9 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     changes = []
     generation, _ = await image.reserve(target, storage.current())
-    with closing(open_dreaming_preview(storage, generation)) as provider:
-        repo = provider.repository
+    with closing(storage.open(generation)) as repo:
         storage.purge_forgotten(repo, storage.deleted_refs())
-        clusters, _, notes, _ = await review_tree(source, binding, storage, provider, pipeline, config, image=image, changes=changes)
+        clusters, _, notes, _ = await review_tree(source, binding, storage, generation, pipeline, config, image=image, changes=changes)
     report = {"outcome": "preview" if changes else "no_changes", "processed_groups": len(clusters),
               "merged_groups": len(changes), "notes": notes, "usage": pipeline.usage,
               "endpoints": pipeline.endpoints, "config_fingerprint": pipeline.config_fingerprint}

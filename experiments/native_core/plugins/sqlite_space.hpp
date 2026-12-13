@@ -30,14 +30,10 @@ inline Json configuration(bootstrap::ReviewEmbeddingConfiguration settings, vect
   common["retry_cooldown_seconds"] = settings.cooldown;
   return Json{{"kind", "ollama_fallback"}, {"parameters", std::move(common)}, {"providers", std::move(providers)}};
 }
-inline bool seed_space(sqlite3* data, sqlite3* catalog, bootstrap::ReviewProviderSelection input, vectors::Identity const& id, bool& claim) noexcept {
-  auto published = one(catalog, "SELECT profile_json FROM generation_bindings WHERE generation_id=?1", input.generation);
+inline bool seed_local(sqlite3* data, bootstrap::ReviewProviderSelection input, vectors::Identity const& id) noexcept {
   auto local = one(data, "SELECT profile_json FROM memory_embedding_space WHERE singleton=?1", "1");
   auto expected = indexing::profile(id);
-  if(!published || !published->is_object() || !local) return false;
-  claim = published->empty();
-  if((!claim && nlohmann::json(*published) != nlohmann::json(expected)) || (!local->is_null() && nlohmann::json(*local) != nlohmann::json(expected)))
-    return false;
+  if(!local || (!local->is_null() && nlohmann::json(*local) != nlohmann::json(expected))) return false;
   if(local->is_null()) {
     auto present = one(data, "SELECT 'true' WHERE ?1 IS NOT NULL AND (EXISTS(SELECT 1 FROM memory_embeddings) OR EXISTS(SELECT 1 FROM memory_embedding_vec))",
                        input.generation);
@@ -54,5 +50,12 @@ inline bool seed_space(sqlite3* data, sqlite3* catalog, bootstrap::ReviewProvide
   }
   auto value = configuration(input.embedding, id);
   return !ir::validate_wire_json(value) && execute(data, "INSERT OR REPLACE INTO memory_embedding_configuration VALUES(1,?1)", {value.dump()});
+}
+inline bool seed_space(sqlite3* data, sqlite3* catalog, bootstrap::ReviewProviderSelection input, vectors::Identity const& id, bool& claim) noexcept {
+  auto published = one(catalog, "SELECT profile_json FROM generation_bindings WHERE generation_id=?1", input.generation);
+  if(!published || !published->is_object()) return false;
+  claim = published->empty();
+  if(!claim && nlohmann::json(*published) != nlohmann::json(indexing::profile(id))) return false;
+  return seed_local(data, std::move(input), id);
 }
 }

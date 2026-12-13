@@ -168,8 +168,8 @@ class DreamingImage:
         run_id, raw = json.loads(receipt)
         return run_id, raw
 
-    async def refresh(self, root: Path, generation: str, embedding: tuple) -> dict | None:
-        request = json.dumps({"root": str(root), "generation": generation, "embedding": embedding}, allow_nan=False)
+    async def refresh(self, root: Path, generation: str, embedding: tuple, *, bind: bool = False) -> dict | None:
+        request = json.dumps({"root": str(root), "generation": generation, "embedding": embedding, "bind": bind}, allow_nan=False)
         receipt = await run_worker(lambda: self._invoke(13, request))
         return json.loads(receipt) if receipt else None
 

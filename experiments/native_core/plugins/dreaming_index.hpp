@@ -69,6 +69,10 @@ inline Receipt execute(Action action, Json request) noexcept {
   if(!routes || routes->targets.empty()) return failure("Dreaming embedding route unavailable");
   auto image = load(request, std::move(settings));
   if(!image) return failure("Dreaming SQLite image unavailable");
+  if(request.value("bind", Json(false)) == true) {
+    auto bound = image->private_check({b::PrivateCheck::bind_space, {}, {}});
+    if(!bound.accepted) return failure(std::move(bound.diagnostic));
+  }
   // Only unpublished generations pass the SQLite image's private checks.
   // End the read transaction before IO. Publication checks each row again.
   for(;;) {
