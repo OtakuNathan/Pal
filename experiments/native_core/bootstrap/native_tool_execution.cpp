@@ -414,15 +414,19 @@ struct SharedFacetState {
   }
 };
 
-// One physical admission owns this ticket. Copied delivery callbacks borrow
-// the same custody; shutdown joins the last callback's destruction as well
-// as the libuv job. This adds no second delivery settlement authority.
+// One admission owns one pin until libuv closes the job. Only a result
+// with a delivery token can extend it beyond close. Moving the ticket
+// transfers both obligations without acquiring another generation pin.
 struct FacetReceiptCustody {
   std::shared_ptr<SharedFacetState> state;
-  std::atomic<bool> worker_done{false};
   std::uint64_t generation;
   FacetReceiptCustody(std::shared_ptr<SharedFacetState> value, std::uint64_t id) : state(std::move(value)), generation(id) { ++state->pins[generation].count; }
+  FacetReceiptCustody(FacetReceiptCustody const&) = delete;
+  FacetReceiptCustody& operator=(FacetReceiptCustody const&) = delete;
+  FacetReceiptCustody(FacetReceiptCustody&&) noexcept = default;
+  FacetReceiptCustody& operator=(FacetReceiptCustody&&) = delete;
   ~FacetReceiptCustody() {
+    if(!state) return;
     state->release_generation(generation);
     state->complete();
   }
@@ -478,8 +482,10 @@ struct NativeToolExecutionHost::Impl {
 
   struct FacetWorkJob {
     uv_async_t async{};
-    std::shared_ptr<SharedFacetState> shared;
-    std::shared_ptr<FacetReceiptCustody> custody;
+    std::atomic<bool> sent{false};
+    FacetReceiptCustody admission;
+    std::shared_ptr<FacetReceiptCustody> delivery;
+    FacetWorkJob(std::shared_ptr<SharedFacetState> state, std::uint64_t generation) : admission(std::move(state), generation) {}
     ToolFacetInvokeRequest invoke_req;
     std::optional<TransformPolicy> transform_policy;
     std::optional<recall_tool::Work> recall;
@@ -923,14 +929,13 @@ struct NativeToolExecutionHost::Impl {
                                  make_error_result(req, "unavailable", "Memory provider is not ready for writes", "inspect_storage", "builtin:memory"));
       mutation.emplace(std::move(binding), std::move(*prepared));
     }
-    auto* job = new(std::nothrow) FacetWorkJob{};
-    if(!job) return Enqueue::full;
-    job->shared = shared_facet_;
-    if(!job->shared->calls.try_acquire()) {
-      delete job;
-      return Enqueue::closed;
-    }
+    if(!shared_facet_->calls.try_acquire()) return Enqueue::closed;
     const auto generation = resumed_generation ? resumed_generation : generation_;
+    std::unique_ptr<FacetWorkJob> job(new(std::nothrow) FacetWorkJob(shared_facet_, generation));
+    if(!job) {
+      shared_facet_->complete();
+      return Enqueue::full;
+    }
     if(management && service_deadline_ && std::ranges::find(deadline_writes_, alias) != deadline_writes_.end()) {
       // The write is durable before its physical callback returns. Even a
       // lost reply must re-read the ledger, never repeat the operation.
@@ -940,7 +945,6 @@ struct NativeToolExecutionHost::Impl {
       };
     }
     if(management) job->management.emplace(std::move(*management));
-    job->custody = std::make_shared<FacetReceiptCustody>(job->shared, generation);
     job->recall = std::move(recall);
     job->mutation = std::move(mutation);
     auto route = transform_routes_.find(alias);
@@ -952,19 +956,18 @@ struct NativeToolExecutionHost::Impl {
     job->max_inline_chars = max_inline_chars_;
     job->snapshot_root = snapshot_root_;
     job->finish = std::move(finish);
-    job->async.data = job;
+    job->async.data = job.get();
 
     if(uv_async_init(loop_, &job->async, [](uv_async_t* handle) {
          auto* self = static_cast<FacetWorkJob*>(handle->data);
          // The send may wake the resident before it returns on the
          // producer. Do not close its handle until that call has finished.
-         if(!self->custody->worker_done.load(std::memory_order_acquire)) {
+         if(!self->sent.load(std::memory_order_acquire)) {
            (void)uv_async_send(handle);
            return;
          }
          auto cb = std::move(self->finish);
-         auto shared = self->shared;
-         auto custody = self->custody;
+         const auto generation = self->admission.generation;
          auto original = std::move(self->original);
          auto reply = std::move(self->reply);
          auto max_chars = self->max_inline_chars;
@@ -978,9 +981,9 @@ struct NativeToolExecutionHost::Impl {
          // publication happened, so release that reservation on the owner.
          auto abort_unpublished = [&]() noexcept {
            if(!reply.delivery_token || reply.delivery_token->empty()) return true;
-           return shared && shared->facet && shared->facet->settle_delivery(*reply.delivery_token, ToolFacetDeliveryAction::abort);
+           return self->admission.state->facet && self->admission.state->facet->settle_delivery(*reply.delivery_token, ToolFacetDeliveryAction::abort);
          };
-         if(!shared || !shared->alive.load(std::memory_order_acquire) || !cb) {
+         if(!self->admission.state->alive.load(std::memory_order_acquire) || !cb) {
            if(!abort_unpublished()) std::fputs("native tool delivery abort failed after consumer retirement\n", stderr);
            return;
          }
@@ -998,11 +1001,11 @@ struct NativeToolExecutionHost::Impl {
              return;
            }
            auto key = SharedFacetState::TransformKey{self->invoke_req.turn_id, self->invoke_req.call_id};
-           if(shared->calls.closing() || !shared->suspended.emplace(std::move(key), std::move(self->invoke_req)).second) {
+           if(self->admission.state->calls.closing() || !self->admission.state->suspended.emplace(std::move(key), std::move(self->invoke_req)).second) {
              cb(Fault{FaultKind::stale, Extent::not_applied, "tool transform no longer admissible"});
              return;
            }
-           ++shared->pins[custody->generation].count;
+           ++self->admission.state->pins[generation].count;
            reply.transform->policy = *self->transform_policy;
            cb(std::move(*reply.transform));
            return;
@@ -1043,6 +1046,8 @@ struct NativeToolExecutionHost::Impl {
          out.success_hint = std::move(reply.success_hint);
          out.contexts = std::move(reply.contexts);
          if(reply.delivery_token && !reply.delivery_token->empty()) {
+           auto custody = std::make_shared<FacetReceiptCustody>(std::move(self->admission));
+           self->delivery = custody;
            auto token = *reply.delivery_token;
            out.commit_delivery = [custody, token]() noexcept {
              return custody->state->facet && custody->state->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
@@ -1073,35 +1078,31 @@ struct NativeToolExecutionHost::Impl {
              refused.diagnostic = "refresh requires a managed provider receipt";
              return complete(std::move(refused));
            }
-           return (*self->management)->refresh(std::move(reply.refresh_provider), custody->generation, std::move(complete));
+           return (*self->management)->refresh(std::move(reply.refresh_provider), generation, std::move(complete));
          }
          cb(std::move(out));
-       }) != 0) {
-      delete job;
-      return Enqueue::full;
-    }
+       }) != 0) return Enqueue::full;
 
-    flux_foundry::task_wrapper_sbo work{[access = lease::access::make_rw<lease::access::shared>(*job), custody = job->custody]() mutable noexcept {
+    // The libuv close callback owns destruction after successful init.
+    auto* pending = job.release();
+    flux_foundry::task_wrapper_sbo work{[access = lease::access::make_rw<lease::access::shared>(*pending)]() mutable noexcept {
+      uv_async_t* signal = nullptr;
       {
         auto writer = std::move(access);
-        writer.write([](FacetWorkJob& value) {
+        writer.write([&](FacetWorkJob& value) {
           if(value.recall) value.reply = value.recall->execute();
           else if(value.mutation) value.reply = value.mutation->execute();
-          else if(value.shared && value.shared->facet) value.reply = value.shared->facet->invoke(value.invoke_req);
-          (void)uv_async_send(&value.async);
+          else if(value.admission.state->facet) value.reply = value.admission.state->facet->invoke(value.invoke_req);
+          signal = &value.async;
         });
       }
-      // Publish only after the cross-thread write authority and send call
-      // have both ended; the resident may now close and destroy the job.
-      // The job retains custody until it observes this signal. Drop the
-      // worker's owning copy first so the final release and drain callback
-      // cannot migrate onto this worker thread.
-      auto* done = &custody->worker_done;
-      custody.reset();
-      done->store(true, std::memory_order_release);
+      // As in submit_lane, end the worker lease before waking the owner.
+      // The owner may close this handle only after the send has returned.
+      (void)uv_async_send(signal);
+      static_cast<FacetWorkJob*>(signal->data)->sent.store(true, std::memory_order_release);
     }};
     if(!shared_facet_->worker || !shared_facet_->worker->submit(std::move(work))) {
-      uv_close(reinterpret_cast<uv_handle_t*>(&job->async), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
+      uv_close(reinterpret_cast<uv_handle_t*>(&pending->async), [](uv_handle_t* h) { delete static_cast<FacetWorkJob*>(h->data); });
       return Enqueue::full;
     }
     return Enqueue::queued;

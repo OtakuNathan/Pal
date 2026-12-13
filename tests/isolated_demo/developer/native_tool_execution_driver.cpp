@@ -609,7 +609,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       rep.status = "ok";
       rep.content = "HEAD-" + std::string(400, 'X') + "-TAIL";
       rep.provider_id = "mock.facet";
-      rep.delivery_token = "tok-" + req.call_id;
+      if(req.call_id != "no-delivery") rep.delivery_token = "tok-" + req.call_id;
       return rep;
     }
     bool lifecycle(b::ToolFacetLifecycleKind kind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override {
@@ -738,6 +738,35 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     check(retired.aborted.load() == 1 && retired.committed.load() == 0 && retired.acked.load() == 0);
     host.reset();
     check(retired.destroyed.load() == 1);
+    check(uv_loop_close(&loop) == 0);
+  }
+
+  // A plain result may outlive the host. The job owns the only physical
+  // admission until libuv close, even when quiesce starts inside finish.
+  {
+    Stats plain;
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), plain);
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    std::optional<b::ToolCallResult> held;
+    unsigned joined = 0;
+    check(host->submit_call({"plain", "no-delivery", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
+                            [&](b::ToolCallOutcome result) {
+                              held = take<b::ToolCallResult>(std::move(result));
+                              check(!held->commit_delivery && !held->abort_delivery && !held->acknowledge);
+                              host->quiesce([&] {
+                                check(plain.destroyed.load() == 1);
+                                ++joined;
+                                host.reset();
+                              });
+                              check(!joined && plain.destroyed.load() == 0);
+                            }) == n::Enqueue::queued);
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(joined == 1 && !host && held && held->result.value.ok);
+    held.reset();
+    check(plain.invocations.load() == 1 && plain.acked.load() == 0 && plain.aborted.load() == 0);
     check(uv_loop_close(&loop) == 0);
   }
 
@@ -1592,6 +1621,6 @@ int main(int argc, char** argv) {
   test_preference_observation();
   test_transform_scope();
   test_facet_search_rank();
-  std::cout << "native tool execution host passed (10/10 incl. 4 shapes + snapshot spill + facet search rank)\n";
+  std::cout << "native tool execution host passed (4 shapes + delivery lifetime + snapshot spill + facet search rank)\n";
   return 0;
 }
