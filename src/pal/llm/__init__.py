@@ -19,7 +19,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "LLMThinkLevelSnapshot": ("pal.llm.capabilities", "LLMThinkLevelSnapshot"),
     "inspect_llm": ("pal.llm.capabilities", "inspect_llm"),
     "llm_status_payload": ("pal.llm.capabilities", "llm_status_payload"),
-    "register_with_core": ("pal.llm.capabilities", "register_with_core"),
     "render_llm_status": ("pal.llm.capabilities", "render_llm_status"),
     "LLMGenerationResult": ("pal.llm.contracts", "LLMGenerationResult"),
     "LLMPreflightAdvice": ("pal.llm.contracts", "LLMPreflightAdvice"),

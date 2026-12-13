@@ -13,9 +13,9 @@ from telegramify_markdown import convert
 
 from pal.control import ControlEvent, ControlPlane
 from tests.legacy_host.runtime import PalCore
+from tests.legacy_host.llm_registration import register_with_core as register_llm_with_core
 from pal.llm.capabilities import (
     LLMIntrospectionProvider,
-    register_with_core as register_llm_with_core,
     render_llm_status,
 )
 from pal.llm.contracts import generation_result_from_values, request_ir_from_prompt

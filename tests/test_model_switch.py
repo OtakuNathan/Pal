@@ -1,6 +1,6 @@
 """Model selection must preserve replay and cross the idle boundary once."""
 from tests.control_factory import replace_llm
-from pal.llm import control_presentation as model_interactions
+from tests.legacy_host import llm_control_presentation as model_interactions
 import asyncio
 import json
 import tempfile
@@ -136,7 +136,7 @@ class ReplayCompatibilityTests(unittest.TestCase):
         self.assertNotIn(old_binding, compatible_replay_bindings(target, (target,)))
 
     def test_model_command_preserves_full_endpoint_name(self):
-        from pal.llm.commands import command_specs
+        from tests.legacy_host.llm_commands import command_specs
         name = "OpenRouter openai/gpt-6.2-sol openai_response"
         model = next(spec for spec in command_specs() if spec.name == "model")
         for args in ((name,), tuple(name.split())):
@@ -801,7 +801,7 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
     from pal.llm.native_model_service import NativeModelHost
     from pal.llm.native_model_invocation import NativeProjectionBridge
     from pal.llm.request_contracts import NativeSwitchPrompt
-    from pal.llm.control import LLMControl
+    from tests.legacy_host.llm_control import LLMControl
     from pal.llm.ir import ReasoningPartIR, InstructionScopeIR
     from pal.llm.compaction import native_origin
     from pal.memory.native_turn_storage import native_turn_table_factory, NativeTurnTable

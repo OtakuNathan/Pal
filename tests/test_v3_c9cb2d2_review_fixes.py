@@ -360,7 +360,7 @@ class C3RecoveryReentryTests(unittest.TestCase):
         the APP'S OWN executor (real PromptCompiler path) answers two rounds;
         the summary and each user message ride the wire exactly once."""
 
-        from pal.llm.capabilities import register_with_core as register_llm_with_core
+        from tests.legacy_host.llm_registration import register_with_core as register_llm_with_core
         from tests.test_resident_checkpoint import _build_app
         from tests.test_v3_n3_vertical_trace import CapturingTransport, _runtime
 

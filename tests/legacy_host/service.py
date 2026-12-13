@@ -30,6 +30,7 @@ from pal.llm.native_settings import NativeRuntimeSettingsRepository
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_usage import NativeUsageLedger
 from pal.llm.usage import LLMUsageLedger
+from tests.legacy_host.llm_registration import register_with_core as register_llm_with_core
 from pal.llm import (
     EndpointResolver,
     LLMEndpointRepository,
@@ -37,7 +38,6 @@ from pal.llm import (
     LLMCredentialResolver,
     RuntimeSettingRepository,
     build_default_endpoint_invoker,
-    register_with_core as register_llm_with_core,
 )
 from pal.llm.secret_store import EncryptedFileSecretStore
 from pal.memory import L3ProviderSelector, MemoryService, register_with_core as register_memory_with_core

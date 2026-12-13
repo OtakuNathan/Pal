@@ -408,11 +408,18 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             self.assertTrue(hasattr(module, name))
         self.assertIsNone(importlib.util.find_spec("pal.core.capabilities"))
 
+    def test_llm_control_registration_is_fixture_only(self) -> None:
+        module = importlib.import_module("tests.legacy_host.llm_registration")
+        self.assertTrue(callable(module.register_with_core))
+        self.assertFalse(hasattr(importlib.import_module("pal.llm"), "register_with_core"))
+        for name in ("commands", "control", "control_presentation"):
+            self.assertIsNone(importlib.util.find_spec(f"pal.llm.{name}"))
+
     def test_public_modules_export_introspection_surface(self) -> None:
         exports = {
             "pal.channel": ("ChannelIntrospectionProvider", "register_with_core", "inspect_channel"),
             "pal.identity": ("IdentityIntrospectionProvider", "register_with_core", "inspect_identity"),
-            "pal.llm": ("LLMIntrospectionProvider", "register_with_core", "inspect_llm"),
+            "pal.llm": ("LLMIntrospectionProvider", "inspect_llm"),
             "pal.memory": ("MemoryIntrospectionProvider", "register_with_core", "inspect_memory"),
             "pal.execution": ("ExecutionIntrospectionProvider", "register_with_core", "inspect_execution"),
             "pal.bunshin": ("BunshinWorkflowService", "register_with_core", "inspect_bunshin"),
@@ -1312,7 +1319,8 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                 endpoint_resolver=llm_module.EndpointResolver(repository=llm_module.LLMEndpointRepository()),
                 settings_repository=llm_module.RuntimeSettingRepository(),
             )
-            llm_module.register_with_core(core.context, llm_runtime)
+            from tests.legacy_host.llm_registration import register_with_core as register_llm
+            register_llm(core.context, llm_runtime)
             memory_service = MemoryService()
             register_memory_with_core(core.context, memory_service)
             l3_plugin = MockL3Plugin()

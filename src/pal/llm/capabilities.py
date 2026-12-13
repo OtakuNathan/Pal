@@ -9,9 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pal.control.presentation import markdown_status_block, markdown_status_field
-from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.llm.models import LLMEndpointModel
-from pal.llm.contracts import LLM_RUNTIME
 from pal.llm.runtime import LLMRuntime, LLMModelCatalogueSnapshot
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.native_model_service import NativeEndpointPresentation
@@ -27,7 +25,6 @@ from pal.shared.result_rendering import render_titled_structured_for_llm
 from pal.shared.inspection import inspection_snapshot
 
 if TYPE_CHECKING:
-    from pal.core.main_context import MainContext
     from pal.memory.contracts import MemoryServicePort
     from pal.shared.ports import ServiceRef
 
@@ -605,29 +602,3 @@ def render_llm_status(payload: dict[str, Any]) -> str:
             ))
         blocks.append(markdown_status_block("🔌 By endpoint", *rows))
     return "\n\n".join(blocks)
-
-
-def register_with_core(context: MainContext, runtime: LLMRuntime) -> ModuleHandle:
-    from pal.llm.commands import command_specs, interaction_specs
-    from pal.llm.control import LLMControl
-    from pal.llm.settings_contracts import LLM_SETTINGS
-
-    from pal.memory.contracts import MEMORY
-
-    provider = LLMIntrospectionProvider(runtime=runtime, memory=context.port_registry.observe(MEMORY))
-    control = LLMControl(context, runtime, lambda: render_llm_status(llm_status_payload(provider)))
-    handle = ModuleHandle(
-        module_id="llm",
-        tier=MODULE_TIER_CORE_FOUNDATION,
-        detachable=False,
-        introspection_provider=provider,
-        control_action_handlers=control.handlers(),
-        control_status_provider=control.status,
-        control_commands=command_specs(),
-        control_interactions=interaction_specs(),
-        ports={"llm": runtime, "settings": runtime.settings_repository},
-        port_contracts=(LLM_RUNTIME, LLM_SETTINGS),
-        shutdown_sync=runtime.close,
-    )
-    context.register_module(handle)
-    return handle

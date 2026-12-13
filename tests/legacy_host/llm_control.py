@@ -16,7 +16,7 @@ from pal.core.control_action_registry import ControlActionSpec
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import LLMRequestIR, ThinkingLevel
 from pal.llm.request_contracts import NativeSwitchPrompt, NativeSwitchAdviceSupport
-from pal.llm import control_presentation as presentation
+from tests.legacy_host import llm_control_presentation as presentation
 from pal.foundation.diagnostics import exception_reason
 
 if TYPE_CHECKING:

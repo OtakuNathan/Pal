@@ -395,8 +395,13 @@ cache identity. Incompatible route changes require a source semantic handoff.
 ### Native model service (ABI 77)
 
 A complete native resident selects required direct native model execution.
-The Python runtime/control adapter supplies endpoint identity, semantic IR
-and owner pins, and observes typed settlement receipts. It does not run a
+Resident model controls use the native command table. The historical
+Python command parser, panel renderer, control handlers and host registration
+live in tests/legacy_host/llm_*.py. The package retains passive inspection
+and no longer exports pal.llm.register_with_core.
+
+In the mixed-host test composition the Python adapter supplies endpoint
+identity, semantic IR and owner pins, and observes typed settlement receipts. It does not run a
 provider SDK, shape encoder, response hook, credential resolver, cache
 strategy, independent retry loop, or compatibility worker for that route.
 Unsupported capabilities and missing images fail explicitly before submission;

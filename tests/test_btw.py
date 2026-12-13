@@ -14,7 +14,7 @@ from tests.control_factory import build_control_plane
 from tests.legacy_host.btw import BTW_INSTRUCTION, cancel_btw, start_btw
 from pal.llm.contracts import LLMGenerationResult, LLMPreflightAdvice
 from pal.llm.runtime import LLMRuntime
-from pal.llm.capabilities import register_with_core as register_llm
+from tests.legacy_host.llm_registration import register_with_core as register_llm
 from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMResponseIR, MessageRole, TextPartIR
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.service import MemoryService

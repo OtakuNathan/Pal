@@ -10,7 +10,8 @@ import pytest
 from tests.legacy_host.runtime import PalCore
 from pal.core.tool_surface import ToolSurface
 from pal.execution import register_with_core as register_execution
-from pal.llm.capabilities import LLMIntrospectionProvider, register_with_core
+from pal.llm.capabilities import LLMIntrospectionProvider
+from tests.legacy_host.llm_registration import register_with_core
 from pal.llm.runtime import EndpointResolver, LLMRuntime
 from pal.shared import IntrospectionCall
 from pal.shared.tool_protocol import new_tool_call

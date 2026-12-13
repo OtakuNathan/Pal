@@ -179,7 +179,7 @@ def test_x07_refresh_revokes_live_ticket_before_switch(tmp_path):
 
         # The user switches endpoint/settings mid warm-generate.
         from tests.legacy_host.capabilities import register_with_core
-        from pal.llm.control import LLMControl
+        from tests.legacy_host.llm_control import LLMControl
         from tests.test_control_plane import _FakeLLMRuntime, _FakeSettingsRepository
         register_with_core(core)
         llm_control = LLMControl(core.context, _FakeLLMRuntime(_FakeSettingsRepository()), lambda: "")

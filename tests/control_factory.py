@@ -2,7 +2,7 @@
 from pal.control.service import ControlPlane
 from tests.legacy_host import commands as core_commands
 from pal.control import commands as control_commands
-from pal.llm import commands as llm_commands
+from tests.legacy_host import llm_commands
 from pal.memory import commands as memory_commands
 
 
@@ -15,7 +15,7 @@ def build_control_plane() -> ControlPlane:
 
 
 def replace_llm(core, runtime):
-    from pal.llm.capabilities import register_with_core
+    from tests.legacy_host.llm_registration import register_with_core
     previous = core.context.module_registry.get("llm")
     if previous is not None:
         core.withdraw_module_capabilities("llm")
