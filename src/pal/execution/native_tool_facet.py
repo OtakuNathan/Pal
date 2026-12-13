@@ -377,6 +377,13 @@ class _RootToolSession:
 
 _LOCK = threading.Lock()
 _SESSIONS: dict[str, _RootToolSession] = {}
+# A root has one physical owner even before publication and during teardown.
+_ROOT_CLAIMS: set[str] = set()
+
+
+def _release_root(key: str) -> None:
+    with _LOCK:
+        _ROOT_CLAIMS.remove(key)
 
 
 def _canonical_root(root: str) -> str:
@@ -822,33 +829,26 @@ def open_installed_tool_facet(
     disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) >= 3 and not row[2])
     key = _canonical_root(root)
     with _LOCK:
+        if key in _ROOT_CLAIMS:
+            return 1
         if key in _SESSIONS:
             current = _SESSIONS[key]
             if (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, declarations, disabled):
                 return 1
             return 0
         session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=declarations, disabled_modules=disabled)
-        try:
-            _load_declared_providers(session)
-            session.detachable = frozenset(
-                entry for entry, aliases in session.aliases.items()
-                if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None))
-                and _has_contribution(session, entry)
-                and all(_detachable_tool(session.tools[alias]) for alias in aliases)
-            ) | frozenset(session.dormant)
-            session.bindings[1] = _bindings(session)
-        except Exception as exc:
-            logging.getLogger(__name__).error("Native tool registration failed (%s)",
-                                              str(exc) if isinstance(exc, NativeFacetVersionError) else type(exc).__name__)
-            for closer in reversed(session.close_callbacks.values()):
-                try:
-                    # The unpublished facet has no loop or admitted work.
-                    value = closer()
-                    if inspect.isawaitable(value):
-                        asyncio.run(_resolved(value))
-                except Exception as cleanup:
-                    logging.getLogger(__name__).error("Native tool rollback failed (%s)", type(cleanup).__name__)
-            return 1
+        _ROOT_CLAIMS.add(key)
+    # Imports, registration and rollback can call other facets. Never hold
+    # the directory lock over provider code or expose a partial generation.
+    try:
+        _load_declared_providers(session)
+        session.detachable = frozenset(
+            entry for entry, aliases in session.aliases.items()
+            if (entry != session.owned_provider or (entry in session.reload_scopes and session.events is not None))
+            and _has_contribution(session, entry)
+            and all(_detachable_tool(session.tools[alias]) for alias in aliases)
+        ) | frozenset(session.dormant)
+        session.bindings[1] = _bindings(session)
         session.original_direct = {
             entry: frozenset(alias for alias in aliases if session.tools[alias].descriptor.mode == "direct")
             for entry, aliases in session.aliases.items()
@@ -866,8 +866,18 @@ def open_installed_tool_facet(
         session.deadline_ports = {}
         session.deadlines = {}
         session.reader = ""
+    except BaseException as exc:
+        logging.getLogger(__name__).error("Native tool registration failed (%s)",
+                                          str(exc) if isinstance(exc, NativeFacetVersionError) else type(exc).__name__)
+        if _join_facet(key, session):
+            logging.getLogger(__name__).error("Native tool rollback failed")
+        if not isinstance(exc, (Exception, asyncio.CancelledError)):
+            raise
+        return 1
+    with _LOCK:
         _SESSIONS[key] = session
-        return 0
+        _ROOT_CLAIMS.remove(key)
+    return 0
 
 
 def _detachable_tool(tool: _RegisteredTool) -> bool:
@@ -1683,8 +1693,12 @@ def start_tool_delivery(root: str, token: str, action: int, complete: Callable[[
 def close_tool_facet(root: str) -> int:
     key = _canonical_root(root)
     with _LOCK:
+        if key in _ROOT_CLAIMS:
+            return 1
         session = _SESSIONS.get(key)
-        if session is not None and session.loop_thread is threading.current_thread():
+        if session is None:
+            return 0
+        if session.loop_thread is threading.current_thread():
             # A provider may retire itself before returning a result. Never join
             # its own loop or stop it before unpublished delivery cleanup runs.
             task = asyncio.current_task()
@@ -1692,20 +1706,35 @@ def close_tool_facet(root: str) -> int:
             if (task is None or loop is None or session.deliveries or session.close_callbacks
                     or session.pending_cleanup or session.approvals or session.tasks.difference({task})):
                 return 1
+
+            def stopped(_: asyncio.Task[Any]) -> None:
+                loop.stop()
+                _release_root(key)
+
+            _ROOT_CLAIMS.add(key)
             del _SESSIONS[key]
-            task.add_done_callback(lambda _: loop.stop())
+            task.add_done_callback(stopped)
             return 0
-        if session is not None:
-            del _SESSIONS[key]
-            for pending in session.approvals.values():
-                pending.close()
-    if session is None:
-        return 0
+        _ROOT_CLAIMS.add(key)
+        del _SESSIONS[key]
+        approvals = tuple(session.approvals.values())
+    failed = False
+    for pending in approvals:
+        try:
+            pending.close()
+        except (Exception, asyncio.CancelledError) as error:
+            logging.getLogger(__name__).error("Final approval withdrawal failed (%s)", type(error).__name__)
+            failed = True
+    return _join_facet(key, session) or int(failed)
+
+
+def _join_facet(key: str, session: _RootToolSession) -> int:
     if session.loop is None and not (session.deliveries or session.close_callbacks or session.pending_cleanup):
+        _release_root(key)
         return 0
 
-    # Called only at the host's final language-image join. The native admission
-    # gate has drained. Run one ordered cleanup on the existing plugin loop.
+    # An unpublished registration or the final host join has no admitted
+    # work. Drain callbacks on the plugin loop before its image can unload.
     loop = _facet_loop(session)
     thread = session.loop_thread
     completed = False
@@ -1731,6 +1760,7 @@ def close_tool_facet(root: str) -> int:
             completed = ok
         finally:
             loop.call_soon(loop.stop)
+            _release_root(key)
 
     if thread is None or _submit(session, retire):
         return 1

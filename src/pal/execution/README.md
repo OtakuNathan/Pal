@@ -447,3 +447,16 @@ remains available for comparison outside the mounted provider.
 Exercise parity with `tests/test_native_facet_process.py` and mounted
 delivery with `tests/test_native_execution_tools.py`. The separate Shell
 plugin still owns its target selection and external workers.
+
+### Physical facet publication
+
+The language adapter claims the canonical runtime root before loading any
+provider. A claim prevents another open or close of that root during
+registration and teardown. The directory lock guards only the lookup and
+publication here. Provider imports, registration and cleanup may call
+other roots. Failed registration publishes no tools and drains acquired
+closers in reverse order on the plugin loop before returning to the
+loader. A host that already runs an event loop can use the same path.
+This join applies only to unpublished rollback and final host teardown.
+Mounted invocation, delivery and generation retirement keep their
+asynchronous Portal replies.

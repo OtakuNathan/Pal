@@ -185,3 +185,47 @@ def test_release_keeps_registration_fenced_until_async_cleanup_finishes(provider
         loops[0].call_soon_threadsafe(release.set)
     assert done.wait(3) and codes == [0]
     assert json.loads(fixture_calls.stage_tool_generation(root, 2, 4, plugin.__name__, True))["ok"]
+
+
+def test_unpublished_registration_rolls_back_on_its_own_loop(provider, tmp_path, monkeypatch):
+    plugin, root = provider
+    plugin.PAL_TOOL_FACET_API = 2
+    other = str(tmp_path / "other")
+    broken = ModuleType("fixture_broken_provider")
+    broken.PAL_TOOL_FACET_API = 2
+    monkeypatch.setitem(sys.modules, broken.__name__, broken)
+    config = tmp_path / "config/native_tool_providers.json"
+    config.write_text(json.dumps({"modules": [plugin.__name__, broken.__name__]}))
+    seen = []
+
+    def register(*_):
+        if facet._LOCK.locked():
+            raise AssertionError("registration holds the directory lock")
+        seen.append(("register", facet.open_tool_facet(root), facet.close_tool_facet(root)))
+        assert facet.open_tool_facet(other) == 0
+
+        async def cleanup():
+            await asyncio.sleep(0)
+            seen.append(("cleanup", facet.open_tool_facet(root), facet.close_tool_facet(root)))
+            assert facet.close_tool_facet(other) == 0
+
+        return facet.FacetToolSession(close=cleanup)
+
+    def refuse(*_):
+        raise ValueError("registration rejected")
+
+    plugin.register_native_tools = register
+    broken.register_native_tools = refuse
+
+    async def start():
+        # A host can already have a running loop when it calls the loader.
+        assert facet.open_tool_facet(root) == 1
+
+    asyncio.run(start())
+    assert seen == [("register", 1, 1), ("cleanup", 1, 1)]
+    assert root not in facet._SESSIONS and other not in facet._SESSIONS
+    config.write_text(json.dumps({"modules": [plugin.__name__]}))
+    assert facet.open_tool_facet(root) == 0
+    assert facet.close_tool_facet(root) == 0
+    assert seen[-2:] == [("register", 1, 1), ("cleanup", 1, 1)]
+    assert other not in facet._SESSIONS
