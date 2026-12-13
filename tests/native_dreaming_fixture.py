@@ -20,6 +20,9 @@ def dreaming_image(tmp_path, monkeypatch):
     target.mkdir(parents=True)
     for name in ("dreaming.so", "_pal_dreaming.so", "vec0.so", "sqlite_vec_l3.so"):
         shutil.copyfile(bundle / name, target / name)
+    for library in bundle.glob("libpal_native_ir.*"):
+        if library.is_file() and not library.is_symlink():
+            shutil.copyfile(library, target / library.name)
     monkeypatch.setattr(image, "installed_executable", lambda: prefix / "bin/pal-native")
     monkeypatch.setattr(native_launch, "installed_executable", lambda: prefix / "bin/pal-native")
     return image.DreamingImage, target

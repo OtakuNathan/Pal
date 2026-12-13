@@ -389,7 +389,9 @@ inline int replay(sqlite3* source, sqlite3* dest, std::uint64_t after, std::uint
   return SQLITE_OK;
 }
 }
-inline Receipt run(std::string root, unsigned action, std::string source_id, std::string candidate_id, std::uint64_t after, std::string stamp) {
+enum class Workspace { file, private_preview };
+inline Receipt run(std::string root, unsigned action, std::string source_id, std::string candidate_id, std::uint64_t after, std::string stamp,
+                   Workspace layout = Workspace::file) {
   using namespace detail;
   Receipt result;
   metadata::detail::Connection catalogue;
@@ -424,6 +426,9 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
     return finish(Stage::input, EINVAL);
   auto op = static_cast<Operation>(action);
   bool workspace = op == Operation::workspace_snapshot;
+  bool preview = layout == Workspace::private_preview;
+  if(preview && (!workspace || candidate_id.size() != 32 || candidate_id.find_first_not_of("0123456789abcdef") != candidate_id.npos))
+    return finish(Stage::input, EINVAL);
   bool snapshot = op == Operation::snapshot || op == Operation::reserve_snapshot || workspace;
   bool writing = snapshot || op == Operation::replay;
   bool reserve_new = op == Operation::reserve_snapshot;
@@ -451,7 +456,10 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
   }
   if(auto error = source_files.open(root, source_id, false)) return finish(Stage::generation, error);
   if(auto error = source_files.source_lock()) return finish(Stage::lease, error);
-  if(workspace) {
+  if(preview) {
+    if(auto error = candidate_files.open(root + "/memory/dry_runs/" + candidate_id, "preview", true)) return finish(Stage::generation, error);
+    if(auto error = candidate_files.target_lock(true)) return finish(Stage::lease, error);
+  } else if(workspace) {
     if(auto error = candidate_files.open_workspace(candidate_id)) return finish(Stage::generation, error);
   } else if(writing) {
     if(auto error = candidate_files.open(root, candidate_id, snapshot)) return finish(Stage::generation, error);
@@ -476,10 +484,10 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
     return finish(Stage::complete);
   }
   if(snapshot) {
-    auto name = workspace ? "source.sqlite3" : "memory.sqlite3";
+    auto name = workspace && !preview ? "source.sqlite3" : "memory.sqlite3";
     Descriptor file(::openat(candidate_files.directory.get(), name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if(file.valid()) result.created = true;
-    else if(workspace && errno == EEXIST) {
+    else if(workspace && !preview && errno == EEXIST) {
       // Dreaming can recapture the same private run after a source change.
       // SQLite backup replaces its own committed private database, not
       // the registered generation. An alias to the source is refused.

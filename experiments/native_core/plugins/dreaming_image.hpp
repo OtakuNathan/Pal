@@ -31,7 +31,8 @@ enum class Action : std::uint32_t {
   preview = 25,
   source_guard = 26,
   revision_terms = 27,
-  flush_revisions = 28
+  flush_revisions = 28,
+  preview_candidate = 29
 };
 enum class Status : std::uint32_t { ok, invalid, unavailable };
 struct Receipt {

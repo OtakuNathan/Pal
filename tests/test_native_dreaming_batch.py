@@ -166,3 +166,35 @@ def test_dreaming_revision_flush_matches_portable_and_refuses_stale_terms(attemp
         assert len(records) == 2
         snapshots.append((sorted(records), sorted(_table(storage, "archive_fts"))))
     assert snapshots[0] == snapshots[1]
+
+
+def test_native_preview_copies_once_and_purges_only_the_private_candidate(attempt_image):
+    from contextlib import closing
+    import sqlite3
+
+    fixture = portable.DreamingTests()
+    fixture.setUp()
+    try:
+        storage = fixture.storage
+        root = storage.root.parent
+        removed, kept = fixture.refs
+        key = "a" * 32
+        target = storage.root / "dry_runs" / key
+        target.mkdir(parents=True)
+        with storage.connection(write=True) as db:
+            db.execute("INSERT INTO deleted_memories VALUES (?, 'now')", (removed,))
+        before = asyncio.run(attempt_image.evidence(root, fixture.head))
+        generation = asyncio.run(attempt_image.preview_candidate(root, fixture.head, key))
+        assert set(attempt_image.snapshot(target, generation)) == {kept}
+        assert not (target / "memory/source.sqlite3").exists()
+        with closing(sqlite3.connect(target / "memory/archive.sqlite3")) as db:
+            assert db.execute("SELECT generation_id,published_at FROM generations").fetchall() == [(generation, None)]
+            assert db.execute("SELECT * FROM memory_head").fetchall() == []
+            assert db.execute("SELECT document_id FROM deleted_memories").fetchall() == [(removed,)]
+        with pytest.raises(RuntimeError, match="directory creation"):
+            asyncio.run(attempt_image.preview_candidate(root, fixture.head, key))
+        assert asyncio.run(attempt_image.evidence(root, fixture.head)) == before
+        assert storage.current() == fixture.head
+        assert set(attempt_image.snapshot(target, generation)) == {kept}
+    finally:
+        fixture.tearDown()

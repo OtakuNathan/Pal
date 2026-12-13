@@ -1,7 +1,6 @@
 """Private Dreaming preview. Only the read-only generation is borrowed."""
 from __future__ import annotations
 
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -64,18 +63,11 @@ async def preview(root: Path, config: DreamingConfig, model: IsolatedTextModel, 
     target.mkdir(mode=0o700)
     storage = MemoryStorage(target)
     storage.deletion_source = source
-    storage.initialize()
-    snapshot = storage.root / "source.sqlite3"
     await image.source_guard(root, source_id)
-    await image.preview_snapshot(root, source_id, run_id)
-    storage.migrate(snapshot)
-    storage.inherit_deletions(source)
+    generation = await image.preview_candidate(root, source_id, run_id)
     pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
     changes = []
-    generation, _ = await image.reserve(target, await image.source_guard(target))
-    with closing(storage.open(generation)) as repo:
-        storage.purge_forgotten(repo, storage.deleted_refs())
-        clusters, _, notes, _ = await review_tree(root, source_id, storage, generation, pipeline, config, image=image, changes=changes)
+    clusters, _, notes, _ = await review_tree(root, source_id, storage, generation, pipeline, config, image=image, changes=changes)
     report = {"outcome": "preview" if changes else "no_changes", "processed_groups": len(clusters),
               "merged_groups": len(changes), "notes": notes, "usage": pipeline.usage,
               "endpoints": pipeline.endpoints, "config_fingerprint": pipeline.config_fingerprint}

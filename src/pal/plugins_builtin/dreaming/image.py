@@ -210,9 +210,9 @@ class DreamingImage:
         receipt = json.loads(await run_worker(lambda: self._invoke(24, request)))
         return receipt["digest"], receipt["cursor"]
 
-    async def preview_snapshot(self, root: Path, source: str, key: str) -> None:
-        request = json.dumps({"root": str(root), "source": source, "preview": key})
-        await run_worker(lambda: self._invoke(25, request))
+    async def preview_candidate(self, root: Path, source: str, key: str) -> str:
+        request = json.dumps({"root": str(root), "source": source, "preview": key, "time": utc_now()})
+        return await run_worker(lambda: self._invoke(29, request))
 
     def snapshot(self, root: Path, generation: str) -> dict:
         return json.loads(self._invoke(15, json.dumps({"root": str(root), "generation": generation})))

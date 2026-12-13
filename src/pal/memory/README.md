@@ -1155,3 +1155,19 @@ The portable service explicitly constructs `PortableTextModel` for its
 Python LLM service. The standalone plugin must receive its model port
 from composition. There is no runtime implementation choice in the
 pipeline and importing it does not initialize Python LLM or Core modules.
+
+### Native Dreaming workspaces
+
+The Dreaming image checks the current SQLite provider, generation and
+tombstones in one catalogue read before each review level and again before
+accepting coverage. No read transaction spans a model request. Revision
+projection shares the SQLite indexer's lexical preparation. Only text needing
+dictionary segmentation crosses the jieba boundary. The archive writer
+rechecks the provider, generation and exact revision rows in its transaction.
+
+A dry run creates one private generation under
+`memory/dry_runs/<id>/memory/generations/preview`. Its separate catalogue
+has no published head. SQLite backup copies the borrowed source directly to
+the candidate. The SQLite plugin purges inherited tombstones before discovery.
+An existing workspace is rejected, including one left by a failed run.
+The preview never migrates or publishes the active generation.

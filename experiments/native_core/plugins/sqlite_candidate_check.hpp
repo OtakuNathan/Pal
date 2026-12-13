@@ -1,5 +1,6 @@
 #pragma once
 #include "sqlite_offline.hpp"
+#include "sqlite_revision.hpp"
 #include "pal_native/text_trim.hpp"
 namespace pal::native_v1::memory::offline {
 inline bool lexical_hit(sqlite3* data, Json const& terms, std::string ref, int limit) noexcept {
@@ -60,6 +61,19 @@ inline bool ready(sqlite3* data, std::string ref, std::string hash, vectors::Ide
 }
 inline CandidateReceipt check(Selection input, CandidateAudit audit) noexcept {
   auto mode = audit.operation;
+  if(mode == PrivateCheck::purge_preview) {
+    bool purged = input.generation == "preview" && workspace(input, true, [&](sqlite3* data, sqlite3* catalog) {
+                    auto deleted = one(catalog, "SELECT json_group_array(document_id) FROM deleted_memories WHERE ?1 IS NOT NULL", input.generation);
+                    if(!deleted || !deleted->is_array()) return false;
+                    for(auto& item : *deleted) {
+                      if(!item.is_string()) return false;
+                      auto ref = item.get<std::string>();
+                      if((ref.starts_with("case:") || ref.starts_with("fact:")) && !changes::erase(data, std::move(ref))) return false;
+                    }
+                    return true;
+                  });
+    return {purged, {}, purged ? "" : "Dreaming preview deletion cleanup failed"};
+  }
   if(mode == PrivateCheck::bind_space) {
     bool bound = candidate(input, true, [&](sqlite3* data, sqlite3*, auto const& id) { return changes::seed_local(data, input, id); });
     return {bound, {}, bound ? "" : "Dreaming private embedding identity unavailable"};

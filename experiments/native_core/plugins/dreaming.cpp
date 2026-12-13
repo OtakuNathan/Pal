@@ -200,6 +200,47 @@ static Receipt revisions(Action action, J request) noexcept {
     return failure(flushed);
   return {Status::ok, {}};
 }
+static Receipt preview_candidate(J request) noexcept {
+  namespace archive = memory::revision_archive;
+  namespace catalog = memory::catalogue;
+  namespace data = memory::data;
+  auto root = str(request, "root"), key = str(request, "preview"), source = str(request, "source"), stamp = str(request, "time");
+  if(!root.starts_with('/') || root.find('\0') != root.npos || key.size() != 32 || key.find_first_not_of("0123456789abcdef") != key.npos || source.empty() ||
+     stamp.empty() || stamp.find('\0') != stamp.npos)
+    return invalid("invalid Dreaming preview identity");
+  auto target = root + "/memory/dry_runs/" + key;
+  auto failure = [](std::string operation, auto const& result) {
+    return Receipt{Status::unavailable,
+                   "Dreaming preview " + operation + " failed " +
+                       J{{"stage", result.stage}, {"system", result.system}, {"sqlite", result.sqlite}, {"cleanup", result.cleanup}}.dump()};
+  };
+  // A dry run never publishes a head. Its one private candidate and catalogue
+  // are exclusive to the new run directory, even if an earlier attempt failed.
+  persistence::Descriptor directory(::open(target.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!directory.valid() || ::mkdirat(directory.get(), "memory", 0700) || ::mkdirat(directory.get(), "memory/generations", 0700))
+    return {Status::unavailable, "Dreaming preview directory creation failed " + std::to_string(errno)};
+  if(auto code = directory.close()) return {Status::unavailable, "Dreaming preview directory close failed " + std::to_string(code)};
+  auto init = catalog::initialize(target);
+  if(init.stage != catalog::Stage::complete || init.extent != catalog::Extent::committed || init.cleanup || init.head) return failure("catalogue", init);
+  auto copy = data::run(root, static_cast<unsigned>(data::Operation::workspace_snapshot), source, key, 0, stamp, data::Workspace::private_preview);
+  if(copy.stage != data::Stage::complete || copy.cleanup || !copy.created || copy.candidate != data::Extent::committed) return failure("copy", copy);
+  auto refs = archive::run(root, static_cast<unsigned>(archive::Operation::deleted_refs), "", "null", stamp);
+  if(refs.stage != archive::Stage::complete || refs.cleanup) return failure("deletions", refs);
+  auto inherited = archive::run(target, static_cast<unsigned>(archive::Operation::inherit), "", J(std::move(refs.rows)).dump(), stamp);
+  if(inherited.stage != archive::Stage::complete || inherited.cleanup || inherited.extent != archive::Extent::committed)
+    return failure("inheritance", inherited);
+  {
+    auto db = cache::open(target + "/memory/archive.sqlite3", true);
+    if(!db) return {Status::unavailable, "Dreaming private catalogue unavailable"};
+    if(auto code = data::detail::reserve(db.get(), "preview", stamp); code != SQLITE_OK)
+      return {Status::unavailable, "Dreaming preview reservation failed " + std::to_string(code)};
+  }
+  auto image = index::load(J{{"root", target}, {"generation", "preview"}});
+  if(!image) return {Status::unavailable, "Dreaming SQLite image unavailable"};
+  auto purge = image->private_check({bootstrap::PrivateCheck::purge_preview, {}, {}});
+  if(!purge.accepted) return {Status::unavailable, std::move(purge.diagnostic)};
+  return {Status::ok, "preview"};
+}
 static Receipt generation_receipt(Action action, J request) noexcept {
   namespace data = memory::data;
   auto root = str(request, "root"), source = str(request, "source");
@@ -232,6 +273,7 @@ static Receipt generation_receipt(Action action, J request) noexcept {
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::preview_candidate) return preview_candidate(std::move(input));
   if(action == Action::revision_terms || action == Action::flush_revisions) return revisions(action, std::move(input));
   if(action == Action::source_guard) return source_guard(std::move(input));
   if(action == Action::reserve || action == Action::evidence || action == Action::preview) return generation_receipt(action, std::move(input));
