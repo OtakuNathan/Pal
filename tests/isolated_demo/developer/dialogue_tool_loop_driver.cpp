@@ -296,7 +296,9 @@ public:
   }
 
   ir::ToolBatch frozen_tools() const noexcept override { return tools_; }
-  bool begin_turn(std::string turn_id, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override {
+  bool begin_turn(std::string turn_id, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations) noexcept override {
+    if(route && route->scope == "denied") return false;
+    if(turn_id.starts_with("package:")) check(route && route->scope == "initiating-scope" && route->reply_target == "private-destination");
     began.push_back(std::move(turn_id));
     return true;
   }
@@ -342,7 +344,16 @@ struct TestTrace final : n::Observer {
   }
 };
 
+constexpr char observation_id[] = "package:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:completed";
 struct TestSink final : b::DialogueTextSink {
+  bool taken{};
+  std::optional<b::ObservationOpening> take_observation(n::BackgroundInput input) noexcept override {
+    if(input.turn_id == observation_id && input.reference == 40)
+      return b::ObservationOpening{"denied-binding", "not admitted", {"fixture", "local", "private-destination", "denied", {}}};
+    if(input.turn_id != observation_id || input.reference != 42 || std::exchange(taken, true)) return {};
+    return b::ObservationOpening{"original-binding", "Background package result for demo", {"fixture", "local", "private-destination", "initiating-scope", {}}};
+  }
+  void interject(std::string_view, std::string_view message, b::InterjectionAccess) noexcept override { check(message != observation_id); }
   ScenarioResult& result;
   explicit TestSink(ScenarioResult& r) : result(r) {}
   b::OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override {
@@ -361,7 +372,7 @@ struct TestSink final : b::DialogueTextSink {
 ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root, std::string const& server_url, bool tools_enabled,
                             std::function<b::ToolCallOutcome(b::ToolCallRequest const&)> tool_fn,
                             std::function<void(n::Resident&, n::Trace const&, FixtureToolPort*)> hook = {}, std::uint64_t tool_delay_ms = 2,
-                            bool hold_tools = false) {
+                            bool hold_tools = false, bool observation = false) {
   ScenarioResult out;
   TestTrace trace;
   b::DialogueTextEffects effects;
@@ -437,13 +448,32 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
   if(hook) {
     trace.on_trace = [&](n::Trace const& ev) { hook(*resident, ev, raw_port); };
   }
-  check(resident->post(n::UserInput{"turn-1", std::string{"run tools please"}, "binding-1"}) == n::Enqueue::queued);
-
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-  while(trace.releases.load(std::memory_order_acquire) < 1 && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  auto await_release = [&](unsigned count) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while(trace.releases.load(std::memory_order_acquire) < count && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(trace.releases.load(std::memory_order_acquire) >= count);
+  };
+  if(observation) {
+    for(unsigned i = 0; i < 4; ++i) {
+      auto receive = [expected = i == 2](n::BackgroundReceipt receipt) noexcept {
+        if(auto* started = std::get_if<n::BackgroundAdmitted>(&receipt)) {
+          check(started->owner.turn_id == observation_id && started->owner.kind == n::TurnKind::background);
+          return;
+        }
+        auto* ended = std::get_if<n::BackgroundEnded>(&receipt);
+        check(ended && ended->owner.turn_id == observation_id && ended->close.has_value() == expected);
+        if(expected)
+          check(ended->exit == n::ExitKind::completed && ended->close->memory == n::MemoryStatus::closed && ended->close->checkpoint == n::ClosePoint::saved);
+        else check(ended->exit == n::ExitKind::aborted);
+      };
+      check(resident->post(n::BackgroundOffer{{observation_id, i < 2 ? 40u + i : 42u}, std::move(receive)}) == n::Enqueue::queued);
+      await_release(i + 1);
+    }
+  } else {
+    check(resident->post(n::UserInput{"turn-1", std::string{"run tools please"}, "binding-1"}) == n::Enqueue::queued);
+    await_release(1);
   }
-  check(trace.releases.load(std::memory_order_acquire) >= 1);
   auto drain = resident->stop_and_join();
   check(drain.clean && drain.unresolved.empty() && !drain.terminal_close);
   check(service.closure.closed);
@@ -544,6 +574,33 @@ void test_multi_round_and_restore(std::string const& lib_dir) {
   cleanup_dir(dir);
 }
 
+void test_background(std::string const& lib_dir) {
+  auto dir = make_temp_dir("background");
+  int round = 0;
+  LoopbackModelServer server([&](std::string const& body) {
+    ++round;
+    check(body.find("Background package result for demo") != body.npos);
+    for(auto private_value : {"original-binding", "private-destination", "initiating-scope", "run tools please"}) check(body.find(private_value) == body.npos);
+    if(round == 1) return completion_tools_json("observation-1", "", {{"call_bg", R"({"v":"verify"})"}});
+    check(body.find("echo:verify") != body.npos);
+    return completion_text_json("observation-2", "Package verified.");
+  });
+  auto res = run_scenario(lib_dir, dir, server.url(), true, [](b::ToolCallRequest const& request) { return make_echo_result(request); }, {}, 1, false, true);
+  check(round == 2 && res.tool_calls.size() == 1 && res.tool_began.size() == 1 && res.tool_ended.size() == 1);
+  check(res.outbox.size() == 1 && res.outbox[0].binding == "original-binding" && res.outbox[0].message == observation_id &&
+        res.outbox[0].text == "Package verified.");
+  check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::completed);
+  auto restored = b::read_cold_restore(dir, descriptors());
+  check(restored.code == b::ColdRestoreCode::prepared && restored.memory && restored.memory->records->index().keys.size() == 1);
+  auto key = restored.memory->records->lookup(observation_id);
+  auto series = take<h::MessageSeries>(restored.memory->records->read_messages(observation_id, key.token));
+  check(series && !series->empty());
+  auto const& opening = series->front();
+  check(opening.message_id == observation_id && opening.semantic_kind == "runtime_context_artifact" && opening.role == ir::Role::user);
+  check(std::holds_alternative<std::monostate>(opening.owner.conversation.origin));
+  check(std::get<ir::Text>(opening.parts.at(0)).text == "Background package result for demo");
+  cleanup_dir(dir);
+}
 void test_interject_between_rounds(std::string const& lib_dir) {
   auto dir = make_temp_dir("interject");
   int round = 0;
@@ -716,6 +773,7 @@ void test_text_only_still_refuses_tool_calls(std::string const& lib_dir) {
 int main(int argc, char** argv) {
   check(argc >= 2);
   std::string lib_dir = argv[1];
+  test_background(lib_dir);
   test_multi_round_and_restore(lib_dir);
   test_interject_between_rounds(lib_dir);
   test_stagnation_triggers_finalization_and_fallback(lib_dir);
@@ -724,6 +782,6 @@ int main(int argc, char** argv) {
   test_invalid_result_encoding(lib_dir);
   test_interrupt_drains_accepted_batch(lib_dir);
   test_text_only_still_refuses_tool_calls(lib_dir);
-  std::cout << "native dialogue active tool loop passed (8/8)\n";
+  std::cout << "native dialogue active tool loop passed (9/9)\n";
   return 0;
 }

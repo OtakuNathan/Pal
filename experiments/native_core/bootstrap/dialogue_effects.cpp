@@ -273,6 +273,7 @@ class DialogueTextEffects::Impl {
     bool invoking_tool = false;
     std::string last_tool_name, last_tool_summary;
     std::string opening_scope{};
+    bool tools_admitted{};
   };
   struct Watch {
     uv_poll_t handle{};
@@ -644,6 +645,16 @@ class DialogueTextEffects::Impl {
     auto value = std::exchange(compact_stage_receipt_, {});
     complete_active_compact(std::move(*value));
   }
+  void opening_result(Terminal<Open> result) {
+    if(std::holds_alternative<Request<Open>>(*pending_)) return complete<Open>(std::move(result));
+    // A proved pre-open failure releases a background reservation without
+    // CloseTurn. Discard only this attempt and its admitted tool scope.
+    if(auto* error = std::get_if<Fault>(&result); error && error->extent == Extent::not_applied && active_) {
+      if(active_->tools_admitted) tool_port_->end_turn(active_->lease.turn_id);
+      active_.reset();
+    }
+    complete<OpenBackground>(std::move(result));
+  }
   void consume(DialogueStep step) {
     if(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->delta && active_ && pending_ && std::holds_alternative<Request<Generate>>(*pending_)) {
@@ -654,7 +665,7 @@ class DialogueTextEffects::Impl {
     }
     if(catalogue_done_) return control_result(std::move(step));
     if(!pending_) return io_fault(UV_EINVAL);
-    if(std::holds_alternative<Request<Open>>(*pending_)) {
+    if(std::holds_alternative<Request<Open>>(*pending_) || std::holds_alternative<Request<OpenBackground>>(*pending_)) {
       if(auto* opened = std::get_if<DialogueOpened>(&step)) {
         if(!opened->point) {
           auto ticket = opened->ticket;
@@ -663,18 +674,20 @@ class DialogueTextEffects::Impl {
         }
         auto result = point(std::move(*opened->point));
         active_->boundary = std::move(*opened);
-        return complete<Open>(result);
+        return opening_result(result);
       }
       if(std::holds_alternative<DialogueFault>(step)) {
         bool published = std::holds_alternative<DialogueOpened>(active_->boundary);
         bool unknown = std::get<DialogueFault>(step).code == DialogueCode::invariant;
         if(!published && !unknown) active_->boundary = NoRecord{};
         auto error = stopped_or_failed(std::move(step), published ? Extent::applied : unknown ? Extent::uncertain : Extent::not_applied);
-        return complete<Open>(std::move(error));
+        return opening_result(std::move(error));
       }
       auto applied =
           std::holds_alternative<DialogueCloseReady>(step) || (std::holds_alternative<DialogueTurn>(step) && std::get<DialogueTurn>(step).history_opened);
-      return fail_step<Open>(std::move(step), applied ? Extent::applied : Extent::not_applied);
+      auto error = stopped_or_failed(step, applied ? Extent::applied : Extent::not_applied);
+      save_boundary(std::move(step));
+      return opening_result(std::move(error));
     }
     if(std::holds_alternative<Request<Preflight>>(*pending_)) {
       if(auto* needed = std::get_if<DialogueNeedsCompact>(&step)) {
@@ -791,18 +804,7 @@ class DialogueTextEffects::Impl {
     auto user = std::move(request.input.opening);
     auto lease = request.ticket.owner;
     active_.emplace(Active{lease, user.binding, user.message_id, NoRecord{}});
-    if(!recipe_) {
-      auto diagnostic = selection_absent_ ? "No active model. Select one with /model." : "Native selected model recipe unavailable.";
-      sink_->diagnose({DialogueCode::settings_unobserved, FaultKind::unavailable, diagnostic});
-      return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, diagnostic});
-    }
-    auto now = dialogue_timestamp();
-    auto epoch = owner_->epoch();
-    if(auto* error = std::get_if<DialogueFault>(&epoch)) {
-      diagnose(*error);
-      return complete<Open>(failure(*error, Extent::not_applied));
-    }
-    if(!now || bool(user.text) == bool(user.human_body) || user.body || user.binding.empty() || request.ticket.owner.kind != TurnKind::chat ||
+    if(bool(user.text) == bool(user.human_body) || user.body || user.binding.empty() || request.ticket.owner.kind != TurnKind::chat ||
        lease.turn_id != user.message_id) {
       return complete<Open>(Fault{FaultKind::schema, Extent::not_applied, "invalid native human opening"});
     }
@@ -815,6 +817,33 @@ class DialogueTextEffects::Impl {
         return complete<Open>(Fault{unsupported ? FaultKind::unsupported : FaultKind::schema, Extent::not_applied, diagnostic});
       }
     }
+    begin_text(user.text ? std::move(*user.text) : std::string{}, std::move(user.human_body), {});
+  }
+  void begin_observation(BackgroundInput input, Lease lease) {
+    if(!input.reference || input.turn_id != lease.turn_id || lease.kind != TurnKind::background)
+      return opening_result(Fault{FaultKind::schema, Extent::not_applied, "invalid native observation identity"});
+    auto opening = sink_->take_observation(std::move(input));
+    if(!opening) return opening_result(Fault{FaultKind::stale, Extent::not_applied, "unavailable native observation"});
+    if(opening->binding.empty() || opening->route.scope.empty() || opening->text.empty() || !ir::valid_utf8(opening->text))
+      return opening_result(Fault{FaultKind::schema, Extent::not_applied, "invalid native observation"});
+    active_.emplace(Active{lease, std::move(opening->binding), lease.turn_id, NoRecord{}});
+    auto text = std::move(opening->text);
+    begin_text(std::move(text), {}, std::move(opening));
+  }
+  void begin_text(std::string text, std::optional<history::HumanBody> human_body, std::optional<ObservationOpening> observation) {
+    auto lease = active_->lease;
+    if(!recipe_) {
+      auto diagnostic = selection_absent_ ? "No active model. Select one with /model." : "Native selected model recipe unavailable.";
+      sink_->diagnose({DialogueCode::settings_unobserved, FaultKind::unavailable, diagnostic});
+      return opening_result(Fault{FaultKind::unavailable, Extent::not_applied, diagnostic});
+    }
+    auto now = dialogue_timestamp();
+    if(!now) return opening_result(Fault{FaultKind::unavailable, Extent::not_applied, "opening timestamp unavailable"});
+    auto epoch = owner_->epoch();
+    if(auto* error = std::get_if<DialogueFault>(&epoch)) {
+      diagnose(*error);
+      return opening_result(failure(*error, Extent::not_applied));
+    }
     auto observed = std::get<prompt::EpochObservation>(std::move(epoch));
     auto policy = recipe_->policy;
     policy.timestamp = *now;
@@ -826,21 +855,23 @@ class DialogueTextEffects::Impl {
       frozen_tools = tool_port_->frozen_tools();
       surface.policy.tool_choice = tool_port_->tool_choice();
     }
-    auto opening = sink_->take_opening_context(user.binding, user.message_id);
+    auto opening = observation ? OpeningContext{std::move(observation->route), {}, std::move(observation->destinations)}
+                               : sink_->take_opening_context(active_->binding, active_->message);
     if(opening.route) active_->opening_scope = opening.route->scope;
     if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route), std::move(opening.destinations)))
-      return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
+      return opening_result(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
+    active_->tools_admitted = bool(tool_port_);
     auto contributions = observed.cold() ? recipe_->cold : recipe_->warm;
     if(observed.cold() && recipe_->persisted_identity && tools_enabled) contributions = prompt::with_tool_authors(std::move(contributions), tool_guidance());
     active_->boundary = std::monostate{};
     auto turn = lease.turn_id;
     auto response = turn + "-assistant";
     consume(owner_->begin({std::move(turn),
-                           std::move(user.message_id),
-                           user.text ? std::move(*user.text) : std::string{},
+                           active_->message,
+                           std::move(text),
                            std::move(*now),
                            std::move(response),
-                           "resident-human-text",
+                           observation ? "resident-observation" : "resident-human-text",
                            std::move(observed),
                            std::move(contributions),
                            prompt::RuntimePlacement::history,
@@ -851,10 +882,11 @@ class DialogueTextEffects::Impl {
                            recipe_->stream,
                            false,
                            bool(auto_profile_),
-                           std::move(user.human_body),
+                           std::move(human_body),
                            std::move(frozen_tools),
                            tools_enabled,
-                           std::move(opening.handoffs)}));
+                           std::move(opening.handoffs),
+                           observation ? DialogueSource::observation : DialogueSource::human}));
   }
   void submit_tool(Ticket ticket, std::size_t part_index, CallPosition position, std::optional<ToolTransformResult> resumed = {}) {
     auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[part_index]);
@@ -1266,7 +1298,7 @@ public:
     auto ticket = std::visit([](auto const& request) { return request.ticket; }, effect);
     if(!ticket.sequence || !ticket.owner.generation || ticket.sequence <= last_sequence_) return Enqueue::duplicate;
     if(active_ && !same(active_->lease, ticket.owner)) return Enqueue::invalid;
-    if(!active_ && !std::holds_alternative<Request<Open>>(effect)) return Enqueue::invalid;
+    if(!active_ && !std::holds_alternative<Request<Open>>(effect) && !std::holds_alternative<Request<OpenBackground>>(effect)) return Enqueue::invalid;
     last_sequence_ = ticket.sequence;
     pending_ = std::move(effect);
     if(poisoned_) {
@@ -1276,6 +1308,9 @@ public:
     if(auto* open = std::get_if<Request<Open>>(&*pending_)) {
       if(active_) fault_pending({FaultKind::stale, Extent::not_applied, "existing native record"});
       else begin(*open);
+    } else if(auto* background = std::get_if<Request<OpenBackground>>(&*pending_)) {
+      if(active_) fault_pending({FaultKind::stale, Extent::not_applied, "existing native record"});
+      else begin_observation(std::move(background->input.opening), background->ticket.owner);
     } else if(std::holds_alternative<Request<CloseTurn>>(*pending_)) {
       // A failed or interrupted model round can have a committed Compact
       // proposal too. Retry its staged owner data before final closure.
@@ -1294,7 +1329,7 @@ public:
       if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) consume(owner_->preflight(opened->ticket, finalizing));
       else if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) consume(owner_->preflight(prepared->ticket, finalizing));
       else if(auto* settled = std::get_if<DialogueCloseReady>(&active_->boundary); settled && settled->batch_round && settled->round_point) {
-        if(!active_->stop_latched && !finalizing) {
+        if(active_->lease.kind == TurnKind::chat && !active_->stop_latched && !finalizing) {
           RoundInput input(lease::access::make_rw(*owner_), settled->ticket, active_->message + "-interject-" + std::to_string(active_->round_index) + "-");
           sink_->interject(active_->binding, active_->message, lease::access::make_rw(static_cast<HumanInterjection&>(input)));
           if(input.evidence) diagnose(*input.evidence);

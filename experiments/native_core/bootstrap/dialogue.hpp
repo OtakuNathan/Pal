@@ -314,6 +314,7 @@ struct IsolatedText {
   std::uint32_t timeout_ms;
 };
 enum class TextOperation { measure, generate };
+enum class DialogueSource { human, observation };
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -330,6 +331,7 @@ struct DialogueInput {
   ir::ToolBatch frozen_tools{};
   bool tools_enabled = false;
   std::vector<background::Item> handoffs{};
+  DialogueSource source = DialogueSource::human;
 };
 struct DialogueClarification {
   std::string message, text, timestamp;

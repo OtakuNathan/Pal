@@ -24549,3 +24549,28 @@ children after exec.
 The installed human dialogue effect host still needs OpenBackground,
 idle offer and original-route reply integration. The tests here cover
 the source, publication and claim separately from real admission.
+
+### Native dialogue opening for admitted background observations
+
+DialogueTextEffects now resolves OpenBackground by exact reference on
+the owner loop. The common dialogue pipeline preserves a separate reply
+binding and does not collect human interjections for background turns.
+The L1 opening uses runtime_context_artifact without the human-origin
+annotation. A proved pre-open failure releases the local attempt without
+waiting for a CloseTurn the resident will never issue.
+
+The resident tool-loop driver used a controlled source and loopback
+model. It offered a refused tool scope, a stale reference, a valid
+observation and a duplicate on one resident. Only the valid offer led
+to generation, tool execution and a reply. Cold restore showed one
+turn with the observation body and no human origin. All six selected
+CTest cases passed. Unsuppressed native_dialogue_tool_loop_driver
+Memcheck passed nine scenarios with zero errors and zero lost bytes,
+656 reachable bytes (bg-vg296.log).
+
+The focused Python run passed 104 of 105 tests (iso294/bg296.log).
+The separate native_text_portal_driver executable was stale. After it
+was rebuilt, portal-text passed alone and with isolated-text,
+resident-effects and cli-common-resident (portal297.log, opening297.log).
+No test expectations were relaxed. The installed channel still needs
+an idle offer source, original-route outbox and package mutation bindings.

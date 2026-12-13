@@ -2080,6 +2080,16 @@ outboxes and asynchronous physical socket joins before the host
 retires. Provider failures retain safe structured kind, submission
 extent and HTTP status without crossing a DSO pin.
 
+The native dialogue effects accept `OpenBackground` from an admitted
+resident background turn. The sink resolves a single-use reference into
+text and a reply binding. A missing reference or refused tool admission
+releases that attempt without a synthetic close. Once opened, the same
+dialogue owner handles checkpoint, generation, tools, reply and final
+settlement. The opening has semantic kind `runtime_context_artifact`.
+It carries neither a human author marker nor a channel target. Human
+interjections remain exclusive to chat. A sink without an observation
+source refuses the reference before any model request.
+
 The same graph loan now also authorizes the retained human controller,
 including its actual command registry and scope-bound one-use
 confirmation tokens. Catalogue and think operations, model switch

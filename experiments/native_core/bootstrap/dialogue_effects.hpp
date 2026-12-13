@@ -59,9 +59,17 @@ struct OpeningContext {
   std::vector<background::Item> handoffs;
   channel::TaskDestinations destinations{};
 };
+// A single-use record retained by its source until native admission.
+// The reply binding and route never enter the model-facing text.
+struct ObservationOpening {
+  std::string binding, text;
+  channel::UserRoute route;
+  channel::TaskDestinations destinations{};
+};
 class DialogueTextSink {
 public:
   virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
+  virtual std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept { return {}; }
   virtual OpeningContext take_opening_context(std::string_view, std::string_view) noexcept { return {}; }
   virtual void interject(std::string_view, std::string_view, InterjectionAccess) noexcept {}
   virtual void preview(DialogueTextDelivery) noexcept {}

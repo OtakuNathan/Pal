@@ -2141,6 +2141,9 @@ public:
             phase == S::SealingRound || phase == S::RoundSettled || phase == S::Saving);
   }
   static bool valid_text_input(DialogueInput const& input) {
+    if(input.source == DialogueSource::observation &&
+       (input.transient || input.human_body || input.text.empty() || !input.handoffs.empty() || input.turn != input.message))
+      return false;
     const bool valid_tools = input.tools_enabled
                                  ? (!input.transient && (input.surface.policy.tool_choice == "auto" || input.surface.policy.tool_choice == "none") &&
                                     (!input.frozen_tools || input.frozen_tools->unique_names))
@@ -2247,10 +2250,14 @@ public:
     auto& turn = *turn_;
     auto opening = memory_->write([&](ColdMemory& state) {
       auto& table = *state.records;
+      const bool observation = turn.input.source == DialogueSource::observation;
       h::IngressMessage body = turn.input.human_body ? h::IngressMessage{h::IngressParts{turn.input.message, std::move(*turn.input.human_body)}}
-                                                     : h::IngressMessage{h::IngressText{turn.input.message, std::move(turn.input.text), "{}", "user_request"}};
+                                                     : h::IngressMessage{h::IngressText{turn.input.message, std::move(turn.input.text), "{}",
+                                                                                        observation ? "runtime_context_artifact" : "user_request"}};
       turn.input.human_body.reset();
-      h::OpeningInput opening{"{}", std::move(body), turn.input.timestamp, std::string{}};
+      // A source timestamp marks a human contribution in the conversation
+      // projection. An internal observation has no human author.
+      h::OpeningInput opening{"{}", std::move(body), observation ? std::nullopt : std::optional{turn.input.timestamp}, std::string{}};
       if(settings_bound_ && effort_route_) {
         auto current = state.cut->read();
         if(current.status != h::Status::ok || !current.stamp || !observed_effort_)
