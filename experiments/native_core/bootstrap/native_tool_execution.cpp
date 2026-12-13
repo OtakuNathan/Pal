@@ -7,6 +7,8 @@
 #include "mutation_tool.hpp"
 #include "../execution/output_geometry.hpp"
 #include "../execution/snapshot_file_io.hpp"
+#include "../execution/tool_delivery.hpp"
+#include <list>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -375,6 +377,16 @@ struct FacetState {
   mutable std::map<std::uint64_t, Pins> pins;
   // Owner-loop delivery handles may outlive their original admission and
   // submit settlement while the FF gate is already closed to new invocations.
+  struct Reservation {
+    std::string token;
+    std::function<bool()> check_snapshot, remove_snapshot;
+    execution::ToolDelivery phase;
+    std::size_t refs{};
+    bool local_ok = true;
+    Reservation(std::string value, std::function<bool()> check, std::function<bool()> remove)
+        : token(std::move(value)), check_snapshot(std::move(check)), remove_snapshot(std::move(remove)) {}
+  };
+  mutable std::list<Reservation> reservations;
   mutable std::size_t deliveries{};
   bool drained() const noexcept { return calls.drained() && !deliveries; }
   using TransformKey = std::pair<std::string, std::string>;
@@ -436,7 +448,7 @@ struct InvocationPin {
   InvocationPin(FacetAccess value, std::uint64_t id) : state(std::move(value)), generation(id) { ++state->pins[generation].count; }
   InvocationPin(InvocationPin const&) = delete;
   InvocationPin& operator=(InvocationPin const&) = delete;
-  [[nodiscard]] DeliveryPin delivery() const noexcept;
+  [[nodiscard]] DeliveryPin delivery(std::string token, std::function<bool()> check = {}, std::function<bool()> remove = {}) const noexcept;
   ~InvocationPin() {
     state->release_generation(generation);
     state->complete();
@@ -449,28 +461,62 @@ struct InvocationPin {
 struct DeliveryPin {
   FacetAccess state;
   std::uint64_t generation;
-  DeliveryPin(DeliveryPin const& prior) : state(prior.state), generation(prior.generation) { retain(); }
-  DeliveryPin(DeliveryPin&& prior) noexcept : state(std::move(prior.state)), generation(std::exchange(prior.generation, 0)) {}
+  std::list<FacetState::Reservation>::iterator slot;
+  DeliveryPin(DeliveryPin const& prior) : state(prior.state), generation(prior.generation), slot(prior.slot) { retain(); }
+  DeliveryPin(DeliveryPin&& prior) noexcept : state(std::move(prior.state)), generation(std::exchange(prior.generation, 0)), slot(prior.slot) {}
   DeliveryPin& operator=(DeliveryPin const&) = delete;
   DeliveryPin& operator=(DeliveryPin&&) = delete;
   ~DeliveryPin() {
     if(!generation) return;
+    if(!--slot->refs) state->reservations.erase(slot);
     // Retirement may re-enter quiesce or destroy the host. Retain the drain
     // obligation until the generation callback has returned.
     state->release_generation(generation);
     if(--state->deliveries == 0) state->notify_drained();
   }
 
+  // Admit before any snapshot effect. Only the owner loop touches this slot.
+  bool begin(ToolFacetDeliveryAction action) const noexcept {
+    switch(action) {
+    case ToolFacetDeliveryAction::commit:
+      if(!slot->phase.commit()) return false;
+      if(slot->check_snapshot && !slot->check_snapshot()) return finish(false);
+      return true;
+    case ToolFacetDeliveryAction::abort:
+      if(!slot->phase.abort()) return false;
+      slot->local_ok = !slot->remove_snapshot || slot->remove_snapshot();
+      return true;
+    case ToolFacetDeliveryAction::acknowledge:
+      return slot->phase.acknowledge();
+    }
+    return false;
+  }
+  bool finish(bool ok) const noexcept {
+    ok = ok && slot->local_ok;
+    return slot->phase.complete(ok) && ok;
+  }
+  bool settle(ToolFacetDeliveryAction action) const noexcept {
+    if(!begin(action)) return false;
+    return finish(state->facet && state->facet->settle_delivery(slot->token, action));
+  }
+
 private:
   friend struct InvocationPin;
-  DeliveryPin(FacetAccess access, std::uint64_t id) noexcept : state(std::move(access)), generation(id) { retain(); }
+  DeliveryPin(FacetAccess access, std::uint64_t id, std::string token, std::function<bool()> check, std::function<bool()> remove) noexcept
+      : state(std::move(access)), generation(id),
+        slot(state->reservations.emplace(state->reservations.end(), std::move(token), std::move(check), std::move(remove))) {
+    retain();
+  }
   void retain() noexcept {
     if(!generation) return;
+    ++slot->refs;
     ++state->pins.find(generation)->second.count;
     ++state->deliveries;
   }
 };
-DeliveryPin InvocationPin::delivery() const noexcept { return DeliveryPin(state, generation); }
+DeliveryPin InvocationPin::delivery(std::string token, std::function<bool()> check, std::function<bool()> remove) const noexcept {
+  return DeliveryPin(state, generation, std::move(token), std::move(check), std::move(remove));
+}
 
 } // namespace
 
@@ -558,9 +604,11 @@ struct NativeToolExecutionHost::Impl {
     DeliveryPin custody;
     explicit DeliveryJob(DeliveryPin pin) : custody(std::move(pin)) {}
     DeliveryDone done;
-    static void submit(uv_loop_t* loop, DeliveryPin custody, std::string token, ToolFacetDeliveryAction action, DeliveryDone done) noexcept {
+    static void submit(uv_loop_t* loop, DeliveryPin custody, ToolFacetDeliveryAction action, DeliveryDone done) noexcept {
+      if(!custody.begin(action)) return done(false);
+      auto token = custody.slot->token;
       auto job = std::unique_ptr<DeliveryJob>(new(std::nothrow) DeliveryJob{std::move(custody)});
-      if(!job) return done(false);
+      if(!job) return done(custody.finish(false));
       job->async.data = job.get();
       job->result = -1;
       if(uv_async_init(loop, &job->async, [](uv_async_t* handle) {
@@ -571,9 +619,9 @@ struct NativeToolExecutionHost::Impl {
            }
            auto finish = std::move(self->done);
            uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* closed) { delete static_cast<DeliveryJob*>(closed->data); });
-           finish(self->result == 0);
+           finish(self->custody.finish(self->result == 0));
          }))
-        return done(false);
+        return done(job->custody.finish(false));
       job->done = std::move(done);
       auto* pending = job.release();
       flux_foundry::task_wrapper_sbo task{
@@ -1102,7 +1150,7 @@ struct NativeToolExecutionHost::Impl {
            if(!reply.delivery_token || reply.delivery_token->empty()) return finish(true);
            auto& facet = self->admission.state->facet;
            if(!facet || !facet->asynchronous_delivery()) return finish(facet && facet->settle_delivery(*reply.delivery_token, ToolFacetDeliveryAction::abort));
-           DeliveryJob::submit(handle->loop, self->admission.delivery(), std::move(*reply.delivery_token), ToolFacetDeliveryAction::abort, std::move(finish));
+           DeliveryJob::submit(handle->loop, self->admission.delivery(std::move(*reply.delivery_token)), ToolFacetDeliveryAction::abort, std::move(finish));
          };
          if(!self->admission.state->alive.load(std::memory_order_acquire) || !cb)
            return abort_unpublished({FaultKind::stale, Extent::uncertain, "tool consumer retired"});
@@ -1153,26 +1201,20 @@ struct NativeToolExecutionHost::Impl {
          out.stagnation_text = std::move(reply.stagnation_text);
          out.success_hint = std::move(reply.success_hint);
          out.contexts = std::move(reply.contexts);
+         attach_spill(out, std::move(spilled.capture));
          if(reply.delivery_token && !reply.delivery_token->empty()) {
-           auto custody = self->admission.delivery();
-           auto token = *reply.delivery_token;
+           auto custody =
+               self->admission.delivery(std::move(*reply.delivery_token), std::exchange(out.commit_delivery, {}), std::exchange(out.abort_delivery, {}));
            if(custody.state->facet->asynchronous_delivery()) {
-             out.physical_delivery = [loop = handle->loop, custody, token = std::move(token)](ToolFacetDeliveryAction action, DeliveryDone done) {
-               DeliveryJob::submit(loop, custody, token, action, std::move(done));
+             out.physical_delivery = [loop = handle->loop, custody](ToolFacetDeliveryAction action, DeliveryDone done) {
+               DeliveryJob::submit(loop, custody, action, std::move(done));
              };
            } else {
-             out.commit_delivery = [custody, token]() noexcept {
-               return custody.state->facet && custody.state->facet->settle_delivery(token, ToolFacetDeliveryAction::commit);
-             };
-             out.abort_delivery = [custody, token]() noexcept {
-               return custody.state->facet && custody.state->facet->settle_delivery(token, ToolFacetDeliveryAction::abort);
-             };
-             out.acknowledge = [custody, token]() noexcept {
-               return custody.state->facet && custody.state->facet->settle_delivery(token, ToolFacetDeliveryAction::acknowledge);
-             };
+             out.commit_delivery = [custody]() noexcept { return custody.settle(ToolFacetDeliveryAction::commit); };
+             out.abort_delivery = [custody]() noexcept { return custody.settle(ToolFacetDeliveryAction::abort); };
+             out.acknowledge = [custody]() noexcept { return custody.settle(ToolFacetDeliveryAction::acknowledge); };
            }
          }
-         attach_spill(out, std::move(spilled.capture));
          if(!reply.refresh_provider.empty()) {
            auto complete = [cb = std::move(cb), out = std::move(out)](ToolPluginReceipt publication) mutable {
              if(!publication.ok) {

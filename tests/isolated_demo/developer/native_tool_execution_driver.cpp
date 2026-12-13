@@ -567,7 +567,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   struct Stats {
     std::atomic<bool> ran_off_loop{false};
     std::atomic<int> committed{0}, acked{0}, began{0}, sealed{0}, ended{0}, aborted{0}, destroyed{0};
-    bool transport_ok = true, abort_ok = true, deferred = false;
+    bool transport_ok = true, commit_ok = true, abort_ok = true, deferred = false;
     std::thread::id worker_thread{};
     std::atomic<unsigned> invocations{0};
     std::atomic<bool> same_worker{true};
@@ -626,8 +626,10 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       done->finish(settle_delivery(std::move(token), action) ? 0 : 1);
     }
     bool settle_delivery(std::string, b::ToolFacetDeliveryAction action) noexcept override {
-      if(action == b::ToolFacetDeliveryAction::commit) stats_.committed.fetch_add(1);
-      else if(action == b::ToolFacetDeliveryAction::acknowledge) stats_.acked.fetch_add(1);
+      if(action == b::ToolFacetDeliveryAction::commit) {
+        stats_.committed.fetch_add(1);
+        return stats_.commit_ok;
+      } else if(action == b::ToolFacetDeliveryAction::acknowledge) stats_.acked.fetch_add(1);
       else if(action == b::ToolFacetDeliveryAction::abort) {
         stats_.aborted.fetch_add(1);
         return stats_.abort_ok;
@@ -688,8 +690,10 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
                                     check(::unlink(path.c_str()) == 0);
                                     check(!value.commit_delivery());
                                   }
-                                  if(index == 5) check(value.commit_delivery() && value.acknowledge());
-                                  else {
+                                  if(index == 5) {
+                                    check(value.commit_delivery() && value.acknowledge());
+                                    check(!value.abort_delivery() && ::access(path.c_str(), F_OK) == 0);
+                                  } else {
                                     check(value.abort_delivery());
                                     check(::access(path.c_str(), F_OK) != 0 && errno == ENOENT);
                                   }
@@ -779,54 +783,79 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
   }
 
   for(bool deferred : {false, true}) {
-    Stats retained;
-    retained.deferred = deferred;
-    uv_loop_t loop;
-    check(uv_loop_init(&loop) == 0);
-    b::NativeToolHostOptions options;
-    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retained);
-    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
-    std::optional<b::ToolCallResult> held;
-    check(host->submit_call({"retained", "retained-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
-                            [&](b::ToolCallOutcome result) { held = take<b::ToolCallResult>(std::move(result)); }) == n::Enqueue::queued);
-    bool joined = false;
-    host->quiesce([&] {
-      check(retained.destroyed.load() == 1);
-      joined = true;
-      host.reset();
-    });
-    uv_run(&loop, UV_RUN_DEFAULT);
-    check(held.has_value() && !joined && retained.destroyed.load() == 0);
-    if(deferred) {
-      auto dispatch = held->physical_delivery;
-      held.reset();
-      bool committed = false, acknowledged = false;
-      dispatch(b::ToolFacetDeliveryAction::commit, [&](bool ok) { committed = ok; });
-      uv_run(&loop, UV_RUN_DEFAULT);
-      check(committed && !joined);
-      auto last = dispatch;
-      dispatch = {};
-      host.reset();
-      last(b::ToolFacetDeliveryAction::acknowledge, [&](bool ok) {
-        check(!joined && !retained.destroyed.load());
-        acknowledged = ok;
+    for(bool accepted : {false, true}) {
+      Stats retained;
+      retained.commit_ok = accepted;
+      retained.deferred = deferred;
+      uv_loop_t loop;
+      check(uv_loop_init(&loop) == 0);
+      b::NativeToolHostOptions options;
+      options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retained);
+      auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+      std::optional<b::ToolCallResult> held;
+      check(host->submit_call({"retained", "retained-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
+                              [&](b::ToolCallOutcome result) { held = take<b::ToolCallResult>(std::move(result)); }) == n::Enqueue::queued);
+      bool joined = false;
+      host->quiesce([&] {
+        check(retained.destroyed.load() == 1);
+        joined = true;
+        host.reset();
       });
-      // The queued ACK is now the only handle pinning the retired generation.
-      last = {};
-      check(!joined && !retained.destroyed.load());
       uv_run(&loop, UV_RUN_DEFAULT);
-      check(acknowledged);
-    } else {
-      check(held->commit_delivery());
-      auto acknowledge = held->acknowledge;
-      held.reset();
-      check(!joined);
-      acknowledge();
-      acknowledge = {};
+      check(held.has_value() && !joined && retained.destroyed.load() == 0);
+      using Action = b::ToolFacetDeliveryAction;
+      if(deferred) {
+        auto dispatch = held->physical_delivery;
+        held.reset();
+        bool committed = false, acknowledged = false;
+        unsigned denied = 0;
+        auto reject = [&](bool ok) {
+          check(!ok);
+          ++denied;
+        };
+        dispatch(Action::acknowledge, reject);
+        dispatch(Action::commit, [&](bool ok) {
+          check(ok == accepted);
+          committed = true;
+        });
+        dispatch(Action::commit, reject);
+        dispatch(Action::abort, reject);
+        dispatch(Action::acknowledge, reject);
+        check(denied == 4);
+        uv_run(&loop, UV_RUN_DEFAULT);
+        check(committed && !joined);
+        auto last = dispatch;
+        dispatch = {};
+        host.reset();
+        last(Action::commit, reject);
+        last(accepted ? Action::abort : Action::acknowledge, reject);
+        auto terminal = accepted ? Action::acknowledge : Action::abort;
+        last(terminal, [&](bool ok) {
+          check(!joined && !retained.destroyed.load());
+          acknowledged = ok;
+        });
+        last(terminal, reject);
+        check(denied == 7);
+        // Only the queued terminal job will pin the retired generation.
+        last = {};
+        check(!joined && !retained.destroyed.load());
+        uv_run(&loop, UV_RUN_DEFAULT);
+        check(acknowledged);
+      } else {
+        check(!held->acknowledge());
+        check(held->commit_delivery() == accepted);
+        check(!held->commit_delivery());
+        check(!(accepted ? held->abort_delivery : held->acknowledge)());
+        auto acknowledge = accepted ? held->acknowledge : held->abort_delivery;
+        held.reset();
+        check(!joined);
+        check(acknowledge() && !acknowledge());
+        acknowledge = {};
+      }
+      check(retained.committed.load() == 1 && retained.acked.load() == int(accepted));
+      check(joined && retained.destroyed.load() == 1 && retained.aborted.load() == int(!accepted));
+      check(uv_loop_close(&loop) == 0);
     }
-    check(retained.committed.load() == 1 && retained.acked.load() == 1);
-    check(joined && retained.destroyed.load() == 1 && retained.aborted.load() == 0);
-    check(uv_loop_close(&loop) == 0);
   }
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
@@ -1474,6 +1503,7 @@ void test_live_registry() {
   check(drained == std::vector<std::uint64_t>({1, 2, 3}));
   check(host->begin_turn("next"));
   auto delivery = take<b::ToolCallResult>(invoke({"next", "hold", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
+  check(delivery.commit_delivery());
   auto acknowledge = delivery.acknowledge;
   delivery = {};
   check(!host->publish_routes(4, ReloadFacet::manifest(5, true), retire));

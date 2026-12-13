@@ -628,3 +628,20 @@ retirement behavior still apply after commit. Portable ledgers and
 noncanonical legacy reference metadata retain an explicit small reference
 reader. A rejected delivery restores the exact history predecessor and
 its reference ownership before releasing pending delivery references.
+
+### Facet delivery receipts
+
+Each published physical delivery has one reservation in its facet owner's
+ledger. Copied callbacks and a queued FF job pin the reservation and its
+plugin generation. Only the owner loop advances the Jacquard relation in
+`tool_delivery_phase.inc`. The worker receives a detached token for the
+physical operation. The Python facade retains the callable on its own loop.
+
+A reservation permits commit or abort. Successful commit permits only ACK.
+Failed commit permits only abort. While a callback is in flight, other
+actions fail before snapshot checks, file removal or worker submission.
+ACK and abort consume the reservation even on failure. The caller receives
+the failure and must not replay the physical action. Run
+`spec/check_execution_worker.py` from the native tree to check the generated
+relation, ordering invariant and three invalid transitions. The native tool
+execution driver also exercises callback copies across retirement.
