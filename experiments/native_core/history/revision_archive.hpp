@@ -293,8 +293,9 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
   // Resident reads and deletion must observe the selected publication
   // inside the same catalogue transaction as the tombstones.
   if(expected_provider) {
-    if((op != Operation::forget && op != Operation::pending && op != Operation::history && op != Operation::search) || generation.empty() ||
-       expected_provider->empty())
+    if((op != Operation::forget && op != Operation::pending && op != Operation::unarchived && op != Operation::flush && op != Operation::history &&
+        op != Operation::search) ||
+       generation.empty() || expected_provider->empty())
       return finish(Stage::input, EINVAL);
     auto check = [&]() -> int {
       auto prepared = statement(

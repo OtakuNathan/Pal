@@ -79,7 +79,6 @@ async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, 
     if observed != (before, cursor):
         raise RuntimeError("Dreaming source changed before handoff")
     if receipt is None:
-        with closing(storage.open(source, read_only=True)) as reader:
-            storage.flush_revisions(reader)
+        await image.flush_revisions(root, source)
     catalog.record_review(attempt, raw)
     return receipt

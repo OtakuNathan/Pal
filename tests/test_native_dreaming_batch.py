@@ -124,3 +124,45 @@ def test_review_guard_checks_current_head_private_candidate_and_deletions(attemp
             await guard(tmp_path, head)
 
     asyncio.run(exercise())
+
+
+def test_dreaming_revision_flush_matches_portable_and_refuses_stale_terms(attempt_image, tmp_path, monkeypatch):
+    from contextlib import closing
+    from pal.plugins_builtin.dreaming import image
+    from tests.test_native_revision_archive import _revision, _storage, _table
+
+    snapshots = []
+    for native in (False, True):
+        root = tmp_path / ("native" if native else "portable")
+        storage = _storage(root, None)
+        with closing(storage.open()) as repo:
+            _revision(repo, "old", ("next",))
+            _revision(repo, "archived", archived=1)
+            if native:
+                tokenize = image.archive_terms_facet
+
+                def change_rows(batch):
+                    assert "original_index" not in batch and "private" not in batch
+                    with closing(storage.open()) as writer:
+                        _revision(writer, "second", title="新条目")
+                    return tokenize(batch)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(image, "archive_terms_facet", change_rows)
+                    with pytest.raises(RuntimeError, match="revisions changed"):
+                        asyncio.run(attempt_image.flush_revisions(root, "initial"))
+                assert not _table(storage, "archive_records")
+                assert not _table(storage, "archive_fts")
+                for _ in range(2):
+                    asyncio.run(attempt_image.flush_revisions(root, "initial"))
+                with storage.connection(write=True) as db:
+                    db.execute("UPDATE generation_bindings SET provider_id='replacement'")
+                with pytest.raises(RuntimeError, match="revision archive failed"):
+                    asyncio.run(attempt_image.flush_revisions(root, "initial"))
+            else:
+                _revision(repo, "second", title="新条目")
+                storage.flush_revisions(repo)
+        records = [row[:5] for row in _table(storage, "archive_records")]
+        assert len(records) == 2
+        snapshots.append((sorted(records), sorted(_table(storage, "archive_fts"))))
+    assert snapshots[0] == snapshots[1]

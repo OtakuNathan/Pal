@@ -1,7 +1,7 @@
 #pragma once
 #include "sqlite_space.hpp"
 #include "../history/generation_data.hpp"
-#include "../history/revision_text.hpp"
+#include "revision_terms.hpp"
 namespace pal::native_v1::memory::candidate_index {
 using changes::Json;
 using changes::Tokenizer;
@@ -10,35 +10,9 @@ using documents::one;
 using Selection = bootstrap::ReviewProviderSelection;
 namespace db = l3_inventory::detail;
 inline std::optional<std::string> archive(std::string payload, Tokenizer tokenize) noexcept {
-  auto raw = Json::parse(payload, nullptr, false);
-  if(!raw.is_array()) return {};
-  Json rows = Json::array(), texts = Json::array();
-  std::vector<std::size_t> positions;
-  for(auto& item : raw) {
-    if(!item.is_string()) return {};
-    auto row = Json::parse(item.get_ref<std::string const&>(), nullptr, false);
-    if(!row.is_array() || row.size() != 5 || !row[1].is_number_integer() || !row[0].is_string() || !row[2].is_string() || !row[3].is_string() ||
-       !row[4].is_string())
-      return {};
-    auto value = revision_text::lexical(row[2].get<std::string>());
-    if(value) {
-      positions.push_back(rows.size());
-      texts.push_back(search_text::normalize(*value, false));
-    }
-    row.push_back(nullptr);
-    rows.push_back(std::move(row));
-  }
-  auto reply = search_terms::terms(std::move(texts), std::move(tokenize));
-  if(!reply || reply->size() != positions.size()) return {};
-  for(std::size_t i = 0; i < positions.size(); ++i) {
-    std::string joined;
-    for(auto& word : (*reply)[i]) {
-      if(!joined.empty()) joined += ' ';
-      joined += word.get_ref<std::string const&>();
-    }
-    rows[positions[i]][5] = std::move(joined);
-  }
-  return rows.dump();
+  auto projection = revision_terms::prepare(std::move(payload));
+  if(!projection) return {};
+  return revision_terms::finish(std::move(*projection), std::move(tokenize));
 }
 inline bool reset(sqlite3* data, Selection input, vectors::Identity const& id) noexcept {
   auto tables =

@@ -189,6 +189,16 @@ class DreamingImage:
         request = json.dumps({"root": str(root), "expected": expected, "candidate": candidate, "refs": sorted(refs)})
         return await run_worker(lambda: self._invoke(26, request))
 
+    async def flush_revisions(self, root: Path, source: str) -> None:
+        def project() -> None:
+            request = {"root": str(root), "source": source}
+            plan = json.loads(self._invoke(27, json.dumps(request)))
+            texts = plan["texts"]
+            terms = json.loads(archive_terms_facet(json.dumps(texts, ensure_ascii=False))) if texts else []
+            request.update(time=utc_now(), fingerprint=plan["fingerprint"], terms=dict(zip(texts, terms, strict=True)))
+            self._invoke(28, json.dumps(request, ensure_ascii=False))
+        await run_worker(project)
+
     async def reserve(self, root: Path, source: str) -> tuple[str, int]:
         candidate = "gen_" + uuid4().hex
         request = json.dumps({"root": str(root), "source": source, "candidate": candidate, "time": utc_now()})

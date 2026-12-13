@@ -1,5 +1,7 @@
 #include "dreaming_batch_plan.hpp"
 #include "dreaming_index.hpp"
+#include "revision_terms.hpp"
+#include "../history/revision_archive.hpp"
 #include "../history/generation_data.hpp"
 #include "dreaming_run.hpp"
 #include "dreaming_neighbors.hpp"
@@ -162,6 +164,42 @@ static Receipt source_guard(J request) noexcept {
   if(!head.value || head.value->empty() || sqlite3_step(statement.get()) != SQLITE_DONE) return {Status::unavailable, "invalid Dreaming source head"};
   return {Status::ok, std::move(*head.value)};
 }
+static Receipt revisions(Action action, J request) noexcept {
+  namespace archive = memory::revision_archive;
+  namespace terms = memory::revision_terms;
+  auto root = str(request, "root"), source = str(request, "source"), stamp = str(request, "time");
+  if(!root.starts_with('/') || source.empty()) return invalid("invalid Dreaming archive identity");
+  auto failure = [](archive::Receipt const& result) {
+    return Receipt{
+        Status::unavailable,
+        "Dreaming revision archive failed " +
+            J{{"stage", result.stage}, {"system", result.system}, {"sqlite", result.sqlite}, {"cleanup", result.cleanup}, {"extent", result.extent}}.dump()};
+  };
+  auto snapshot = archive::run(root, static_cast<unsigned>(archive::Operation::unarchived), source, "null", stamp, "sqlite_vec_l3");
+  if(snapshot.stage != archive::Stage::complete || snapshot.system || snapshot.sqlite || snapshot.cleanup || snapshot.extent != archive::Extent::not_applied)
+    return failure(snapshot);
+  // Only detached lexical fields cross the tokenizer boundary. Recheck the
+  // snapshot after tokenization and again inside the archive write transaction.
+  auto payload = J(std::move(snapshot.rows)).dump();
+  auto fingerprint = plan::sha256(payload);
+  if(fingerprint.empty()) return plan::digest_failure();
+  auto projection = terms::prepare(std::move(payload));
+  if(!projection) return invalid("invalid Dreaming revision rows");
+  if(action == Action::revision_terms) {
+    J texts = J::array();
+    for(auto& text : projection->texts)
+      if(!memory::search_terms::ascii_terms(text.get_ref<std::string const&>())) texts.push_back(text.get<std::string>());
+    return {Status::ok, J{{"fingerprint", fingerprint}, {"texts", std::move(texts)}}.dump()};
+  }
+  if(fingerprint != str(request, "fingerprint")) return {Status::unavailable, "Dreaming revisions changed during tokenization"};
+  if(!request["terms"].is_object()) return invalid("missing Dreaming revision terms");
+  auto encoded = terms::finish(std::move(*projection), index::tokenizer(std::move(request)));
+  if(!encoded) return invalid("invalid Dreaming revision terms");
+  auto flushed = archive::run(root, static_cast<unsigned>(archive::Operation::flush), source, std::move(*encoded), stamp, "sqlite_vec_l3");
+  if(flushed.stage != archive::Stage::complete || flushed.system || flushed.sqlite || flushed.cleanup || flushed.extent != archive::Extent::committed)
+    return failure(flushed);
+  return {Status::ok, {}};
+}
 static Receipt generation_receipt(Action action, J request) noexcept {
   namespace data = memory::data;
   auto root = str(request, "root"), source = str(request, "source");
@@ -194,6 +232,7 @@ static Receipt generation_receipt(Action action, J request) noexcept {
 static Receipt invoke(Action action, std::string body) noexcept {
   auto input = J::parse(body, nullptr, false);
   if(!input.is_object()) return invalid("invalid dreaming request");
+  if(action == Action::revision_terms || action == Action::flush_revisions) return revisions(action, std::move(input));
   if(action == Action::source_guard) return source_guard(std::move(input));
   if(action == Action::reserve || action == Action::evidence || action == Action::preview) return generation_receipt(action, std::move(input));
   if(action == Action::lookup || action == Action::save) return cache::dispatch(action, std::move(input));
