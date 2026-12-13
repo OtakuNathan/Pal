@@ -263,6 +263,32 @@ python -m pytest -q tests/isolated_demo/developer/test_native_dialogue_legacy_or
   再逐个检查并绑定端点。已存在 mapped journal 时不能重复导入。
   主会话压缩不会解决分身历史冲突。若仍有依赖，保持原配置，不能强行覆盖。
 
+#### 离线恢复演练
+
+先确认旧宿主和新宿主均不会再写待恢复的目录，保留切换前完整冷快照、
+匹配的旧安装包、解释器和配置。首次启动失败且尚无新写入时，可由外部维护者
+恢复原快照和原版本。若已有新写入，直接切回旧快照会丢掉这些写入。
+
+需要把 Native 产生的最新会话交还给旧版时，先保存当前完整冷快照。以它为源，
+在单独的私有目录准备匹配的 SQLite 备份、配置、插件数据和原有的
+`data/security/runtime_state.key`，目标中不能已有 resident checkpoint 或 journal。
+用候选版本的脚本和匹配的 Python 环境执行以下操作。
+
+```sh
+python scripts/migrate_resident_journal.py export-v1 "$offline_root" "$recovery_root"
+```
+
+核对导出序号与源的 `pal-native check-checkpoint --runtime-root "$offline_root"`
+一致。导出只转换 resident 恢复点，不会复制密钥、数据库，也不会回退插件或数据库
+schema。用原版本在隔离副本上确认模块可恢复、最近对话可见、下一轮可持久化，
+再单独安排外部切换。任何检查失败都保留两份快照和错误信息，禁止覆盖源目录、
+跳过模块或自动切回。两个宿主不能共用写目录或同时连接真实 channel。
+
+上面的 migration 用例覆盖三条成功路径和一条冲突拒绝路径。成功路径在 Native
+第四、第五轮结束后导出到新目录，随后由独立旧版进程发送第六轮并保存。
+测试只覆盖夹具中的 Memory、Checklist、Execution 及本地模拟端点。
+线上插件、分身和外部副作用仍须按各自契约核验。
+
 ### A. 现有 shape 新模型或新 provider
 
 优先重用现有 shape + common strategy + 默认 assembly。可信 endpoint metadata 举例如下（只示意绑定结构，不是一个已经安装的模型）：

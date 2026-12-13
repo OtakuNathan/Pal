@@ -87,7 +87,8 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
                "second private question": "second private answer",
                "third private question": "third private answer",
                "fourth private question": "fourth private answer",
-               "fifth private question": "fifth private answer"}
+               "fifth private question": "fifth private answer",
+               "sixth private question": "sixth private answer"}
     if benchmark:
         answers = {line: f"private benchmark answer {index:03d}" for index, line in enumerate(benchmark_lines())}
 
@@ -184,10 +185,11 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control, common):
            "PAL_ORACLE_LEGACY_ROOT": str(legacy),
            "PAL_DIALOGUE_ORACLE_KEY": "local-synthetic", "LANG": "C.UTF-8"}
 
-    def old(mode, lines=None, *extra):
-        result = subprocess.run([sys.executable, str(oracle), mode, str(old_root), *extra],
+    def old(mode, lines=None, *extra, runtime=old_root):
+        result = subprocess.run([sys.executable, str(oracle), mode, str(runtime), *extra],
                                 input=None if lines is None else json.dumps(lines),
-                                text=True, capture_output=True, timeout=180 if mode == "benchmark" else 75, env=env, cwd=legacy)
+                                text=True, capture_output=True, timeout=180 if mode == "benchmark" else 75,
+                                env={**env, "PAL_HOME": str(runtime)}, cwd=legacy)
         if result.returncode != 0:
             pytest.fail(result.stdout + "\n" + result.stderr)
         if mode in ("dialogue", "benchmark"):
@@ -702,6 +704,29 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
                     assert "first private question" in wire and "third private answer" in wire
             assert len(requests) == prior_requests + 2 and not count_requests
             assert legacy_file.read_bytes() == original
+            # Recover onto a distinct root after both native writes. Reading
+            # the stale legacy checkpoint would silently lose two exchanges.
+            recovery = tmp_path / "recovery"
+            recovery.mkdir(mode=0o700)
+            (recovery / "data/security").mkdir(parents=True, mode=0o700)
+            shutil.copy2(new_root / "data/security/runtime_state.key", recovery / "data/security/runtime_state.key")
+            with sqlite3.connect(new_root / "pal.sqlite3") as db, sqlite3.connect(recovery / "pal.sqlite3") as target_db:
+                db.backup(target_db)
+            frozen = durable()
+            exported = subprocess.run(
+                [sys.executable, str(current / "scripts/migrate_resident_journal.py"), "export-v1",
+                 str(new_root), str(recovery)], text=True, capture_output=True, timeout=30, env=local_env)
+            assert exported.returncode == 0, (exported.stdout, exported.stderr)
+            assert exported.stdout == f"Verified resident recovery sequence {restored['sequence']}\n"
+            assert open_resident_journal(recovery, read_only=True).read() == restored
+            recovered = old("dialogue", ["sixth private question"], runtime=recovery)
+            assert recovered["checkpoint"] == "l1_saved"
+            assert "sixth private answer" in json.dumps(recovered["frames"])
+            assert len(requests) == prior_requests + 3
+            wire = str(message_rows(requests[-1]))
+            assert all(f"{word} private {part}" in wire for word in ("fourth", "fifth") for part in ("question", "answer"))
+            assert "sixth private question" in wire
+            assert durable() == frozen and legacy_file.read_bytes() == original
             print(f"legacy sequence {sequence}: full encrypted import, passive restore, resumed ordinary dialogue and restart pass")
             return
         requests.clear()
@@ -891,7 +916,7 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
         else:
             first = native(lines) if control == "effort" else native_switch()
             second = native(["third private question"])
-        # The migration fixture also declares fourth/fifth answers, but
+        # The migration fixture also declares fourth through sixth answers, but
         # this comparison sends only its own explicit human inputs.
         expected_replies = [answers[line] for line in (*lines, "third private question") if line in answers]
         assert [event["text"] for event in first + second if event["event"] == "reply"] == expected_replies
