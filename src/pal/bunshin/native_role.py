@@ -30,7 +30,7 @@ from pal.foundation.persistence import utc_now
 from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
 
 
-# A turn is over when the resident says so; anything else is a frame to pass on.
+# A tool round closes its visible text but keeps the same turn and connection.
 TERMINAL_FRAMES = frozenset({"llm_done", "done", "error"})
 # The control messages today's worker answers; only cancel has a path here.
 CANCEL_MESSAGES = frozenset({"cancel", "cancel_requested"})
@@ -81,14 +81,18 @@ def _interrupted_payload(cancel: Mapping[str, object] | None) -> dict[str, Any]:
     return payload
 
 
+def _tool_round_end(frame: Mapping[str, Any]) -> bool:
+    return frame.get("type") == "llm_done" and frame.get("finish_reason") == "tool_calls"
+
+
 def role_events(
     frames: list[dict[str, Any]], identity: RoleIdentity, *, cancel: Mapping[str, object] | None = None,
 ) -> list[dict[str, Any]]:
     """The worker events for the frames of one finished turn.
 
     A channel carries what a person would see: reply text and how the turn
-    ended. Tool rounds are the resident's own and are not on the channel, so a
-    native role reports no per-round telemetry. A stopped turn ends with the
+    ended. Intermediate messages are progress only. The summary belongs to the
+    final message. A stopped turn ends with the
     resident's interrupted closure and is reported as the worker's cooperative
     cancel; ``cancel`` is the payload of the control message the bridge
     delivered, when it delivered one. A frame after the terminal one, or of a
@@ -111,6 +115,8 @@ def role_events(
         elif kind == "llm_error" and position + 1 < len(frames) and _is_interrupted_closure(frames[position : position + 2]):
             events.append(_event(identity, "terminal", _interrupted_payload(cancel)))
             closure = True
+        elif _tool_round_end(frame):
+            reply.clear()
         elif kind in {"llm_done", "done"}:
             if frame.get("finish_reason", "stop") != "stop":
                 raise ValueError(f"unknown role channel ending: {frame.get('finish_reason')!r}")
@@ -185,7 +191,7 @@ class RoleChannel:
                 while True:
                     frame = read_sidecar_message_sync(stream)
                     yield frame
-                    if frame.get("type") in TERMINAL_FRAMES:
+                    if frame.get("type") in TERMINAL_FRAMES and not _tool_round_end(frame):
                         return
 
     def interrupt(
@@ -431,11 +437,18 @@ class NativeRoleDriver:
             self._cancel = previous
         return admitted
 
-    async def close(self, *, timeout_seconds: float = 30.0) -> None:
-        """Leave the dialogue the way a person does. With no channel left, the process owner's own close is what remains."""
+    async def close(self, *, timeout_seconds: float = 30.0) -> str:
+        """Report a missing or refused close so the process owner can reap the role."""
+        request_id = f"quit-{time.monotonic_ns()}"
         try:
-            await asyncio.get_running_loop().run_in_executor(
-                None, lambda: self._channel.turn(QUIT_TEXT, request_id=f"quit-{time.monotonic_ns()}", timeout_seconds=timeout_seconds),
-            )
-        except (OSError, EOFError, ValueError):
-            pass
+            async with asyncio.timeout(timeout_seconds):
+                frames = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: self._channel.turn(QUIT_TEXT, request_id=request_id, timeout_seconds=timeout_seconds),
+                )
+        except (OSError, EOFError, ValueError) as exc:
+            return f"role /quit receipt unavailable ({type(exc).__name__})"
+        if not frames or frames[-1].get("request_id") != request_id or frames[-1].get("type") != "done":
+            return "role /quit was not acknowledged"
+        if frames[-1].get("finish_reason") != "stop":
+            return "role /quit returned an unexpected ending"
+        return ""

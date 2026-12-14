@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.role_runtime import RoleSupervisor
+import asyncio
 import json
 from pal.bunshin.semantic_orchestration.callbacks import WorkerEventPublisher
 from pal.bunshin.semantic_orchestration.callbacks import BrokerRunRegistrar
@@ -163,7 +164,13 @@ class WorkerExecution:
                 if native is None:
                     raise RuntimeError("Bunshin role execution requires a NativeRoleAttempt")
                 worker_error = await self._drive_native(owner, native, pack, deliver)
-                await owner.wait()
+                # Only the post-turn exit is bounded. The shell owns cleanup
+                # and keeps the lease until the process group is reaped.
+                try:
+                    async with asyncio.timeout(owner.reap_timeout_seconds):
+                        await owner.wait()
+                except TimeoutError:
+                    worker_error = worker_error or "role resident did not exit after /quit acknowledgement"
         finally:
             # The model entry was this attempt's; the resident is gone with its process.
             if native is not None:
@@ -191,6 +198,8 @@ class WorkerExecution:
         try:
             async for event in native.driver.events(invocation_text(pack), request_id=native.request_id):
                 await deliver(event)
-        finally:
-            await native.driver.close()
-        return ""
+        except BaseException as exc:
+            if detail := await native.driver.close():
+                exc.add_note(detail)
+            raise
+        return await native.driver.close()
