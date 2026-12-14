@@ -56,6 +56,7 @@ struct Request {
     std::vector<Bounds> blocks;
     bool multi = false, defer = false;
     bool cache_is_display = false; // Registry ingress transfers one exact visibility set.
+    bool speculative = false;
 };
 enum class Failure : std::uint64_t {
     none,
@@ -87,6 +88,7 @@ struct Source {
     LineNumber total = 0;
     std::size_t normalized = 0;
     bool bom = false, carriage = false, full = false;
+    bool deferred_to_invoke = false;
     Source() = default;
     explicit Source(Request input) noexcept : request(std::move(input)) {}
 };
@@ -256,6 +258,13 @@ inline void observe(Source& source) {
     }
     if (!file_commit::regular(info)) {
         fail(source, Failure::kind, file_io::Stage::kind, UV_EINVAL);
+        return;
+    }
+    // Avoid retaining large files and pseudo-files with unknown extent.
+    // No bytes were read. Only the matching Invoke may launch the scalar read.
+    if (request.speculative && (!info.st_size || info.st_size > 1024 * 1024)) {
+        source.deferred_to_invoke = true;
+        require(source.flow.dispatch<Flow::Event::Fail>());
         return;
     }
     file_io::State io(

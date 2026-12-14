@@ -326,6 +326,20 @@ def register_native_tools(
     _ = set_approval_policy
     allowed, workspace = _load_role_pack_constraints(runtime_root)
     actions = NATIVE_EXECUTION_ALIASES if allowed is None else allowed
+    return _mount_execution(register, runtime_root, actions, workspace)
+
+
+def bind_local_file_tools(register: Callable[[FacetToolDescriptor, FacetToolHandler], None],
+                          runtime_root: Path) -> FacetToolSession:
+    """Bind one file authority behind a host provider's existing aliases."""
+    allowed, workspace = _load_role_pack_constraints(runtime_root)
+    actions = tuple(alias for alias in ("read_file", "edit_file", "write_file")
+                    if allowed is None or alias in allowed)
+    return _mount_execution(register, runtime_root, actions, workspace)
+
+
+def _mount_execution(register: Callable[[FacetToolDescriptor, FacetToolHandler], None],
+                     runtime_root: Path, actions: tuple[str, ...], workspace: dict[str, Any] | None) -> FacetToolSession:
     if not actions:
         return FacetToolSession(close=None)
     runtime = _FacetExecutionRuntime(runtime_root=Path(runtime_root))

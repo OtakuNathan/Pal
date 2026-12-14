@@ -1768,10 +1768,10 @@ class ModelHostState {
         return compile_endpoint_policies(
             std::move(declarations), std::move(value), bool(secrets_),
             [this](HostBindingPolicyQuery query) { return typed_binding_policy(std::move(query)); },
-            [this](ColdImageArtifact shape, ColdImageArtifact strategy) {
-                return registry_.validate_shape_strategy(
+            [this](ColdImageArtifact shape, ColdImageArtifact strategy, BindingPolicyQuery facts) {
+                return registry_.resolve_shape_strategy(
                     std::move(shape.path), std::move(shape.identity), std::move(strategy.path),
-                    std::move(strategy.identity));
+                    std::move(strategy.identity), std::move(facts));
             });
     }
     HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {

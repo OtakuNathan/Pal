@@ -109,8 +109,6 @@ def _default_capabilities(
         explicit = (PromptCacheDialect.OPENROUTER_ANTHROPIC_EXPLICIT if gateway
                     else PromptCacheDialect.ANTHROPIC_EXPLICIT)
     elif ((gateway or provider in {"openai", "chatgpt"})
-          and re.fullmatch(r"(?:gpt-5\.6|gpt-6-astra)(?:-[a-z0-9.-]+)?|gpt-6-(?:sol|luna)|gpt-6\.1-(?:sol|terra)|gpt-6\.2-(?:astra|sol)",
-                           model_id.lower().removeprefix("openai/"))
           and shape in (WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION)):
         explicit = (PromptCacheDialect.OPENROUTER_OPENAI_EXPLICIT if gateway else
                     PromptCacheDialect.OPENAI_RESPONSES_EXPLICIT if shape == WireShape.OPENAI_RESPONSE

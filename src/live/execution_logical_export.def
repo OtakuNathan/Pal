@@ -18,6 +18,15 @@ BEGIN_CLASS(pal_live, FileAuthority)
     BEGIN_MEMBER_CALLABLE_GROUP(invalidate)
         DECL_MEMBER_FUNCTION(unsigned, std::string)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(start_sources)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::SourceTicket, std::string, unsigned, ::portal::pal_live::SourceRequests)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(poll_sources)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::SourcePoll, unsigned, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(claim_read)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::FileTicket, std::string, unsigned, ::portal::pal_live::ReadRequest)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(start_read)
         DECL_MEMBER_FUNCTION(::portal::pal_live::FileTicket, ::portal::pal_live::ReadRequest)
     END_MEMBER_CALLABLE_GROUP

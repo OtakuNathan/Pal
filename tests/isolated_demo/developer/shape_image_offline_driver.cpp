@@ -153,7 +153,8 @@ int stream_corpus(m::ModuleV1 descriptor, std::string shape, bool stateless) {
 }
 
 int main(int argc, char** argv) {
-    bool corpus = argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture";
+    bool encode = argc == 4 && std::string_view(argv[1]) == "--encode-policy";
+    bool corpus = encode || (argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture");
     check(corpus ? argc == 4 || (argc == 5 && std::string_view(argv[4]) == "stateless")
                  : argc == 3);
     auto shape = argv[corpus ? 2 : 1];
@@ -174,6 +175,41 @@ int main(int argc, char** argv) {
     check(descriptor && descriptor->version == m::module_abi &&
           descriptor->size == sizeof(m::ModuleV1) && descriptor->shape_id == spec.shape);
     check(descriptor->create && descriptor->destroy);
+    if (encode) {
+        auto data = ir_test::take(
+            ir::parse_json(std::string(std::istreambuf_iterator<char>(std::cin), {})));
+        auto io = std::make_shared<FixtureHttp>();
+        m::EndpointConfig config{"fixture",
+                                 data.at("model").get<std::string>(),
+                                 "https://example.invalid/v1",
+                                 {std::string(spec.shape)},
+                                 {},
+                                 data.at("options")};
+        auto service = std::unique_ptr<m::Service, decltype(descriptor->destroy)>(
+            descriptor->create(config, {io}), descriptor->destroy);
+        check(bool(service));
+        auto input = request_input();
+        input["policy"]["thinking_level"] = data.at("level");
+        input["policy"]["temperature"] = 0.3;
+        auto opened = run(service->generate({ir_test::take(ir::decode_request(std::move(input))),
+                                             "assistant", false, 1000}),
+                          *io);
+        check(std::holds_alternative<m::StreamOpened>(opened));
+        auto id = std::get<m::StreamOpened>(opened).id;
+        io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
+        io->observations.emplace_back(http::Chunk{std::string(spec.payload)});
+        io->observations.emplace_back(http::End{});
+        for (int i = 0; i < 16; ++i) {
+            auto next = run(service->next({id}), *io);
+            if (!std::holds_alternative<m::Activity>(next))
+                break;
+        }
+        check(io->request && io->request->body);
+        std::cout << *io->request->body << '\n';
+        check(std::holds_alternative<m::Joined>(
+            run(service->close({id, m::GenerationDisposition::discard}), *io)));
+        return 0;
+    }
     if (corpus)
         return stream_corpus(*descriptor, shape, argc == 5);
     std::optional<std::string> baseline_body;

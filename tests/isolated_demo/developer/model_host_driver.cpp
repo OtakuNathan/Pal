@@ -1,5 +1,6 @@
 #include "pal_native/model_host_port.hpp"
 #include "cache_anchor_book.hpp"
+#include "strategy/paid_terms.hpp"
 #include "compact_unicode_decimal.hpp"
 #include <filesystem>
 #include <chrono>
@@ -989,7 +990,8 @@ int main(int argc, char** argv) {
                         artifact("anthropic_messages"), artifact("gemini_interactions")};
         query.assemblies = {artifact("default_assembly",
                                      mode == "revision" ? "fixture-image-v2" : "fixture-image-v1"),
-                            artifact("gemini_assembly"), artifact("deepseek_assembly")};
+                            artifact("gemini_assembly"), artifact("deepseek_assembly"),
+                            artifact("chatgpt_assembly")};
         query.strategies = {artifact("common_strategies")};
         query.selections = {
             {"fixture-Unicode/模型", "default_assembly", "common_strategies"},
@@ -1135,6 +1137,22 @@ int main(int argc, char** argv) {
                    {"window", route.physical_window},
                    {"max_input", route.max_input},
                    {"standard", route.standard_input}}}});
+            if (mode == "declared-export") {
+                auto const& r = row.declaration.persisted;
+                for (auto ttl : {"30m", "5m", "1h"}) {
+                    m::CacheLifetimeQuery q{r.provider,  r.model_id,  r.wire_shape, r.base_url,
+                                            r.auth_kind, r.transport, {ttl}};
+                    auto terms = m::declared_paid_terms(row.declaration.request_capabilities.value(
+                        "prompt_cache", ir::Json::object()));
+                    check(terms.has_value());
+                    q.paid_terms = *terms;
+                    auto l = host.cache_lifetime({row.assembly.path, std::move(q)});
+                    check(bool(l));
+                    if (auto t = l.value.paid)
+                        out.back()["paid"][ttl] = {t->read,  t->write, t->output,
+                                                   t->price, t->ttl,   t->output_limit};
+                }
+            }
         }
         std::cout << ir::Json{{"code", static_cast<unsigned>(result.code)},
                               {"storage", static_cast<unsigned>(result.storage)},
@@ -1571,8 +1589,11 @@ int main(int argc, char** argv) {
             check(cold.cache_turn_plan == (expected || option == "anthropic_keepalive"));
             check(cold.mount_options.value(option, false) == expected);
         };
+        ir::Json tariff = {
+            {"read", .05}, {"write", 1.25}, {"output", 5.}, {"price", 2.}, {"output_limit", 16u}};
         auto response = [&](ir::Json cache, bool secrets, bool expected,
                             std::string url = "https://api.openai.com/v1") {
+            cache["paid_terms"]["30m"] = tariff;
             observe("openai", "gpt-6.2-sol", "openai_response", std::move(url), std::move(cache),
                     secrets, expected, "response_keepalive");
         };
@@ -1583,7 +1604,8 @@ int main(int argc, char** argv) {
         response({{"enabled", false}}, true, false);
         response({{"mode", "explicit"}}, true, false, "https://fixture.invalid/v1");
         observe("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com",
-                {{"mode", "explicit"}}, true, true, "anthropic_keepalive");
+                {{"mode", "explicit"}, {"paid_terms", {{"1h", tariff}}}}, true, true,
+                "anthropic_keepalive");
         observe("anthropic", "claude-sonnet-5-5", "anthropic_messages", "https://api.anthropic.com",
                 {{"mode", "explicit"}}, true, false, "anthropic_keepalive");
         check(bool(host.shutdown()));
@@ -1598,6 +1620,7 @@ int main(int argc, char** argv) {
             "openai",      "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1",
             "api_key_ref", "http",        {"30m"},           {},
             false};
+        query.paid_terms.push_back({.05, 1.25, 5., 2., 1800, 16});
         auto original = host.cache_lifetime({argv[2], query});
         auto replacement = host.cache_lifetime({argv[3], query});
         check(bool(original) && original.value.ttl == 1800 && original.value.paid &&

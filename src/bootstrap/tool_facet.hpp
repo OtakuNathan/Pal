@@ -65,6 +65,7 @@ struct ToolFacetInvokeRequest {
     std::uint64_t batch_size = 1;
     std::optional<ToolTransformResult> transform{};
     std::uint64_t generation{};
+    std::string source_hints{};
 };
 
 struct ToolFacetInvokeReply {

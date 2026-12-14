@@ -28,16 +28,6 @@ inline SamplingPolicy sampling_policy(EndpointConfig const& config) {
             return SamplingPolicy::requires_no_reasoning;
         return SamplingPolicy::standard; // explicit, validated override
     }
-    if (config.shape.value == "openai_completion" || config.shape.value == "openai_response") {
-        std::string_view model = config.model_id;
-        if (model.starts_with("openai/"))
-            model.remove_prefix(7);
-        if (model == "gpt-6.2-astra" || model == "gpt-6.2-sol" || model == "gpt-6-astra" ||
-            model == "gpt-6.1-sol")
-            return SamplingPolicy::unsupported;
-        if (model == "gpt-6.1-terra" || model == "gpt-6-sol" || model == "gpt-6-luna")
-            return SamplingPolicy::requires_no_reasoning;
-    }
     return SamplingPolicy::standard;
 }
 inline bool allows_temperature(EndpointConfig const& config, ir::Policy const& policy,

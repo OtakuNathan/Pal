@@ -1280,11 +1280,26 @@ class DialogueTextEffects::Impl {
             events_.fire("turn.tool_call_before", tool_event_,
                          events_.observed() && position.index == 0 ? observed_model() : nullptr);
         }
+        ToolCallRequest request{
+            active_->lease.turn_id, call.call_id, call.name, call.arguments,
+            active_->round_index,   position,     true,      std::move(resumed)};
+        // A hint from the accepted batch only. Invoke and delivery remain scalar.
+        auto width = resumed_once ? 1 : tool_port_->source_width(call.name);
+        for (auto i = position.index + 1; i < position.count && i - position.index < width; ++i) {
+            auto const& next = active_->batch->calls[i];
+            auto const& parts = active_->batch->response->message.parts;
+            if (next.part_index >= parts.size())
+                break;
+            auto candidate = std::get_if<ir::ToolCall>(&parts[next.part_index]);
+            if (!candidate || candidate->name != call.name || candidate->call_id != next.call_id ||
+                !candidate->arguments.is_object() || ir::validate_wire_json(candidate->arguments) ||
+                !ir::valid_utf8(candidate->call_id))
+                break;
+            request.following.push_back(candidate->arguments);
+        }
         auto admitted = tool_port_->submit_call(
-            {active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index,
-             position, true, std::move(resumed)},
-            [this, ticket, call_id = call.call_id, tool_name = call.name, part_index,
-             resumed_once](ToolCallOutcome outcome) mutable {
+            std::move(request), [this, ticket, call_id = call.call_id, tool_name = call.name,
+                                 part_index, resumed_once](ToolCallOutcome outcome) mutable {
                 if (resumed_once && std::holds_alternative<ToolTransform>(outcome))
                     outcome =
                         Fault{FaultKind::schema, Extent::uncertain, "repeated tool transformation"};

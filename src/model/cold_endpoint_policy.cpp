@@ -26,10 +26,11 @@ struct ColdEndpointInspector {
                                             std::move(query.expected_image)),
                     std::move(shape));
             },
-            [&images](ColdImageArtifact shape, ColdImageArtifact strategy) {
-                return images.validate_shape_strategy(
+            [&images](ColdImageArtifact shape, ColdImageArtifact strategy,
+                      BindingPolicyQuery facts) {
+                return images.resolve_shape_strategy(
                     std::move(shape.path), std::move(shape.identity), std::move(strategy.path),
-                    std::move(strategy.identity));
+                    std::move(strategy.identity), std::move(facts));
             });
         auto close = images.shutdown();
         if (!inspected)

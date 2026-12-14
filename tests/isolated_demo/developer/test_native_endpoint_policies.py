@@ -56,6 +56,28 @@ database.close()
                             env={**os.environ, "PYTHONPATH": f"{legacy_root / 'src'}:{legacy_root}"},
                             capture_output=True, text=True, timeout=30, check=True)
     expected = json.loads(oracle.stdout)
+    # Pin the retired defaults in this legacy migration fixture. Keep the
+    # independently computed Python oracle unchanged.
+    with sqlite3.connect(db) as connection:
+        for old in expected:
+            source = old["payload"]
+            if source["provider"] == "fixture":
+                continue
+            caps = dict(source["capabilities_blob"])
+            facts = {"count_input": True}
+            if source["provider"] == "openai":
+                caps.update(compaction_strategy="openai_responses", physical_context_window=1050000)
+                facts.update(max_input=922000, standard_input=272000,
+                             effort_allowed_levels=["low", "medium", "high", "xhigh", "max"])
+            elif source["provider"] == "anthropic":
+                caps.update(physical_context_window=1000000)
+                facts.update(effort_updates=True, turn_scoped_instructions=True)
+            else:
+                caps.update(physical_context_window=1048576)
+                facts.update(standard_input=200000)
+            caps["strategy_options"] = facts
+            connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                               (json.dumps(caps), source["endpoint_id"]))
 
     def read(mode="valid", *, memcheck=False):
         command = [str(driver), "--endpoint-policies", str(db), str(image_root), mode]
@@ -286,13 +308,21 @@ database.close()
     expected = subprocess.run([sys.executable, "-c", program, str(db)], cwd=legacy_root,
                               env={**os.environ, "PYTHONPATH": f"{legacy_root / 'src'}:{legacy_root}"},
                               capture_output=True, text=True, timeout=30, check=True)
+    legacy = json.loads(expected.stdout)
+    with sqlite3.connect(db) as connection:
+        for old in legacy:
+            caps = old["capabilities"]
+            caps["compaction_strategy"] = old["compact_mode"]
+            if "gpt-5.6-" in old["endpoint"]:
+                caps["strategy_options"] = {"replay_family": "fixture-reviewed-family"}
+            connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id=?",
+                               (json.dumps(caps), old["endpoint"]))
     command = [str(image_root / "native_model_host_driver"), "--endpoint-policies", str(db), str(image_root), "catalogue"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60,
                             env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
     assert result.returncode == 0, (result.stdout, result.stderr)
     actual = json.loads(result.stdout)
     assert actual["generation"] == 2
-    legacy = json.loads(expected.stdout)
     assert [row["endpoint"] for row in actual["rows"]] == [row["endpoint"] for row in legacy]
     for native, old in zip(actual["rows"], legacy):
         assert native["metadata"]["route_origin"] == old["origin"]

@@ -44,6 +44,24 @@ binding can conflict with replay or effort pins. Preserve the session
 and report the conflict. Only compact with authorization. Never delete
 history, edit the recovery ledger or bypass a failed binding check.
 
+### Verify the active file provider
+
+Inspect the selected root's `config/native_tool_providers.json` and the
+loaded package before diagnosing `read_file`. With `pal_shell_native.native_tools`
+the Shell facade owns registration. Its `bind_local_file_tools` binding shares
+one resident authority across local reads, edits and writes. Keep remote
+targets on their worker and preserve approval, delivery and checkpoint hooks.
+Never transfer local edit evidence to a remote target or vice versa.
+
+The resident can overlap up to four consecutive direct local file reads.
+Only source observation runs ahead. Results, visibility checks and L1 delivery
+ACKs stay ordered. A write ends the window. In an isolated root with the same
+provider, check two reads, a missing file, an edit and a reread. Verify result
+order and final bytes. For the packaged Shell provider run
+`PAL_TEST_SHELL_NATIVE=1 python -m pytest -q tests/test_native_read_window.py`
+with `PAL_NATIVE_RELEASE_TEST_PREFIX` set to the candidate installation.
+Check actual worker overlap separately before claiming a speedup.
+
 ### Keep the resident running
 
 1. Inspect /status from the operator channel and locate the installed
@@ -177,6 +195,33 @@ is presentation only. For example, `openrouter-openai/gpt-6.2-sol`,
 `bigmodel-glm-5.4`, `zai-glm-5.4`, and `chatgpt-gpt-6.2-sol`.
 `wire_shape` is configuration, not identity. Replace the existing pair instead
 of registering another protocol variant. Use `provider=chatgpt` for ChatGPT OAuth.
+
+### Compose and refresh a native endpoint
+
+1. Inspect the installed CLI help and the selected root's endpoint declaration.
+   Verify the exact provider model ID, URL, authentication, transport, wire
+   shape, limits and thinking levels. Check the provider's current contract
+   before copying any capability, price or replay setting from another model.
+2. In `llm_endpoints.capabilities_blob`, `native_model.assembly` and
+   `native_model.common_strategy` select registered images. The assembly owns
+   model hooks. Check `native_model.replay_contract` against retained history.
+   The sibling fields `strategy_options`, `prompt_cache` and
+   `compaction_strategy` configure the selected implementations. For fields
+   beyond the CLI, consult `docs/native_model_development.md` and validate an
+   isolated copy first. Preserve unknown fields and credential references.
+   Reuse compatible images for new model IDs. New implementations require
+   trusted image registration before selection.
+3. Verify cache protocol and compaction independently. In the built-in common
+   strategy, `auto` uses `semantic_checkpoint`. Only select `openai_responses`
+   compaction for a supported official OpenAI HTTP Responses API-key route.
+4. Inspect the refresh receipt or use `/refresh_llm_endpoint` if needed.
+   Check `published`, `generation` and the endpoint in `/model`. A rejected
+   row blocks publication of the entire candidate catalog. Inspect `refused`
+   and `diagnostic`, correct the declaration and refresh again. The previous
+   generation stays live but a rejected refresh does not undo database edits.
+5. Verify generation with an authorized minimal request in an isolated session.
+   Menu visibility alone cannot verify provider access. Preserve the active
+   conversation and never resend a request with uncertain submission status.
 
 For older runtimes use `pal llm migrate-ids --dry-run --runtime-root ...` and
 resolve any duplicate pair by choosing its old ID with `--keep`. The actual

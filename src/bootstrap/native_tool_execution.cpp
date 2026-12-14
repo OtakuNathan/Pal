@@ -1438,6 +1438,9 @@ struct NativeToolExecutionHost::Impl {
                            req.position.count,
                            std::move(req.transform),
                            generation};
+        if (job->invoke_req.mode == "direct" && job->invoke_req.alias == "read_file" &&
+            job->invoke_req.canonical == "op_file_read")
+            job->invoke_req.source_hints = ir::Json(std::move(req.following)).dump();
         job->original = std::move(req);
         job->max_inline_chars = max_inline_chars_;
         job->snapshot_root = snapshot_root_;

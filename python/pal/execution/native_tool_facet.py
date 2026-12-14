@@ -67,7 +67,7 @@ _FailureFact = tuple[str, str, str]
 ToolFacetReply = _FailureFact | _BaseReply | tuple[*_BaseReply, str] | tuple[*_BaseReply, tuple[FacetCaptureWire, ...]] | tuple[str, str]
 
 _Call = tuple[str, str, str, str, str, str, int, int, int]
-ToolFacetRequest = _Call | tuple[*_Call, tuple[bool, str]]
+ToolFacetRequest = _Call | tuple[*_Call, tuple[bool, str]] | tuple[*_Call, str]
 
 
 @dataclass(frozen=True)
@@ -1411,7 +1411,8 @@ async def _resolved(value: Any) -> Any:
 async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: int, request: ToolFacetRequest, decide: _Decide) -> ToolFacetReply:
     key = str(session.root)
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request[:9]
-    resumed = request[-1] if len(request) == 10 else None
+    extra = request[-1] if len(request) == 10 else None
+    resumed = None if isinstance(extra, str) else extra
     registered = table.tools.get(alias)
     if registered is None or registered.descriptor.canonical != canonical:
         return ("unknown_tool", "python.tool_facet", alias)
@@ -1457,6 +1458,16 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
     consent = decide(registered.descriptor.requires_approval, registered.descriptor.consent, policy_passed)
     if consent not in ("none", "required", "on_request"):
         return ("policy_denied", registered.descriptor.provider_id, alias)
+
+    # Only the fixed local file provider can admit detached sources. Hints
+    # are separate from arguments and never supplied to an approval callback.
+    if (isinstance(extra, str) and alias == "read_file" and canonical == "op_file_read"
+            and mode == "direct" and registered.descriptor.module_id == "execution"
+            and not registered.descriptor.requires_approval and registered.approval_policy is None
+            and consent == registered.descriptor.consent and consent in ("none", "on_request")
+            and type(parsed_args.get("target", 0)) is int and parsed_args.get("target", 0) == 0):
+        context["source_window"] = (json.dumps([generation, turn_id, round_index]), call_index,
+                                    json.loads(extra)[:min(3, max(0, batch_size - call_index - 1))])
 
     approval_key = generation, turn_id, call_id
     invocation = None
