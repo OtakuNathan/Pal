@@ -844,9 +844,10 @@ model route. Warm recipes retain no fixed author text; only a cold
 opening holds the detached author bodies. The actual DialogueOwner
 owns capture, admission, independent stream and receipt settlement.
 
-The private local socket now admits a side question from a distinct
-peer while an ordinary text receipt is outstanding. One exact
-route/peer outbox and preview prefix belong to each operation.
+The private local socket now admits a side question from the same or another
+peer while an ordinary text receipt is outstanding. Each operation has its own
+request ID and preview prefix. A peer serializes physical writes through
+one outbox, including terminal batches from concurrent operations.
 Independent libuv receipt watches advance the two owner slots outside
 callbacks. Either terminal can be delivered first. If the ordinary
 turn completes while the side is active, its reply is published
@@ -1092,7 +1093,7 @@ observation for the rest of the process epoch, even after a later
 successful join; it is reported separately from physical join and any
 prior turn failure.
 
-A distinct private TTY peer may query status while a receipt is
+Any private TTY peer with a fresh request ID may query status while a receipt is
 outstanding. It shares the existing bounded independent human reply
 route with the explicitly allowed interrupt command; the read-only
 branch neither calls stop nor changes the active presentation.
@@ -2160,7 +2161,7 @@ Status uses the actual owner model, effort, usage and activity
 joined with the common admission/queue view.
 
 The common socket also admits an explicitly authored `/btw` side
-question in idle state or from a distinct exact peer during ordinary
+question in idle state or on an independent request route during ordinary
 generation. It captures the existing read-only transient projection
 on the actual DialogueOwner and consumes SideQuestionPhase's separate
 model receipts on the same libuv loop. Side and main receipt FDs,

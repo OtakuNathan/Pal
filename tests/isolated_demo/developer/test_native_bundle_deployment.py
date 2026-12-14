@@ -835,11 +835,9 @@ def test_bundle_introduces_execution_while_recovering_predecessor_active_record(
         prior = open_resident_journal(root, read_only=True).read()
         assert prior["sequence"] == 1 and set(prior["modules"]) == {"memory", "checklist"}
         assert prior["modules"]["memory"]["payload"]["l1_turns"][-1]["state"] == "active"
-        # Remove only the private fixture's abandoned listener paths. The
-        # installed executable still refuses to remove a preexisting path.
+        # Leave both abandoned sockets in place for the next root owner.
         for path in (root / "pal.sock", root / "data/control/config.sock"):
             assert path.is_socket()
-            path.unlink()
         manifest.unlink()
         second = await asyncio.create_subprocess_exec(str(executable), "dialogue-resident-socket", "--runtime-root", str(root),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())

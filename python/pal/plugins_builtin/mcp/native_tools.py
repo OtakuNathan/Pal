@@ -1,7 +1,6 @@
 """Project one Manager snapshot onto an installed native plugin generation."""
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,7 @@ from pal.mcp.artifact_inputs import resolve_local_input
 from pal.mcp.compiler import McpToolCall
 from pal.mcp.model import McpDiscoverySnapshot
 from pal.mcp.plugin import McpManagerPluginProvider, _STARTUP_RESCAN_TIMEOUT_SECONDS
-from pal.plugins_builtin.native_service_guard import check_service_root
+from pal.plugins_builtin.native_service_guard import check_service_root, reclaim_manager_socket
 from pal.plugins_builtin.native_tool_support import (
     FacetRegister, NativeToolMountError, _settle, facet_descriptor, mount_native_tool_provider,
 )
@@ -55,8 +54,7 @@ class _ResidentMcp(McpManagerPluginProvider):
         return super()._request_or_error(method, params, start_manager=True)
 
     def _cleanup_stale_endpoint(self) -> None:
-        if any(os.path.lexists(path) for path in (self.client.socket_path, self.client.port_path)):
-            raise NativeToolMountError("mcp: endpoint still occupied")
+        reclaim_manager_socket(self.runtime_root, "mcp", self.client.socket_path, self.client.port_path)
 
     def _check_owner(self, health: dict[str, Any]) -> None:
         self._validate_health(health)

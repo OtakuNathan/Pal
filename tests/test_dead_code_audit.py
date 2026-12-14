@@ -28,7 +28,7 @@ def report_for(graph, **kwargs):
 
 def test_finds_referenced_but_disconnected_cycle_and_test_only_chain():
     graph = graph_for({
-        "src/pkg/app.py": "def main(): pass\ndef alpha(): beta()\ndef beta(): alpha()\ndef orphan(): pass\n",
+        "python/pkg/app.py": "def main(): pass\ndef alpha(): beta()\ndef beta(): alpha()\ndef orphan(): pass\n",
         "tests/test_app.py": "from pkg.app import alpha\ndef test_old(): alpha()\n",
     })
     report = report_for(graph)
@@ -38,42 +38,42 @@ def test_finds_referenced_but_disconnected_cycle_and_test_only_chain():
     assert candidates["beta"]["category"] == "test_only"
     assert candidates["orphan"]["category"] == "unreachable"
     assert candidates["alpha"]["incoming_references"] > 0
-    assert any(set(group["members"]) == {"src/pkg/app.py:alpha", "src/pkg/app.py:beta"}
+    assert any(set(group["members"]) == {"python/pkg/app.py:alpha", "python/pkg/app.py:beta"}
                for group in report["chains"])
 
 
 def test_import_does_not_make_unused_imported_function_live():
     graph = graph_for({
-        "src/pkg/app.py": "from pkg.lib import old\ndef main(): pass\n",
-        "src/pkg/lib.py": "def old(): pass\n",
+        "python/pkg/app.py": "from pkg.lib import old\ndef main(): pass\n",
+        "python/pkg/lib.py": "def old(): pass\n",
     })
     assert any(item["name"] == "old" for item in report_for(graph)["candidates"])
 
 
 def test_relative_reexports_and_module_aliases_resolve_current_entry():
     graph = graph_for({
-        "src/pkg/__init__.py": "from .lib import entry as entry\n",
-        "src/pkg/app.py": "import pkg as alias\ndef main(): alias.entry()\n",
-        "src/pkg/lib.py": "def entry(): helper()\ndef helper(): pass\n",
+        "python/pkg/__init__.py": "from .lib import entry as entry\n",
+        "python/pkg/app.py": "import pkg as alias\ndef main(): alias.entry()\n",
+        "python/pkg/lib.py": "def entry(): helper()\ndef helper(): pass\n",
     })
     assert report_for(graph)["candidates"] == []
 
 
 def test_wildcard_export_preserves_public_definitions():
     graph = graph_for({
-        "src/pkg/app.py": "from pkg.lib import *\ndef main(): exported()\n",
-        "src/pkg/lib.py": "def exported(): pass\ndef _private(): pass\n",
+        "python/pkg/app.py": "from pkg.lib import *\ndef main(): exported()\n",
+        "python/pkg/lib.py": "def exported(): pass\ndef _private(): pass\n",
     })
     assert {item["name"] for item in report_for(graph)["candidates"]} == {"_private"}
 
 
 def test_unresolved_entry_is_visible_in_report():
-    graph = graph_for({"src/pkg/app.py": "def main(): pass\n"}, entries=("pkg.app:typo",))
+    graph = graph_for({"python/pkg/app.py": "def main(): pass\n"}, entries=("pkg.app:typo",))
     assert report_for(graph)["unresolved_entries"] == ["pkg.app:typo"]
 
 
 def test_self_reference_does_not_confuse_same_named_methods():
-    graph = graph_for({"src/pkg/app.py": """
+    graph = graph_for({"python/pkg/app.py": """
 class Used:
     def run(self): self._helper()
     def _helper(self): pass
@@ -88,7 +88,7 @@ def main(): Used.run(None)
 
 
 def test_registration_strings_decorators_exports_and_interfaces_are_preserved():
-    graph = graph_for({"src/pkg/app.py": """
+    graph = graph_for({"python/pkg/app.py": """
 __all__ = ['exported']
 def exported(): pass
 @register
@@ -101,8 +101,8 @@ def main(): getattr(Handler, 'hook')
 """})
     assert not {"exported", "registered", "callback", "hook"} & {
         item["name"] for item in report_for(graph)["candidates"]}
-    assert graph.runtime_roots["src/pkg/app.py:registered"]
-    assert graph.runtime_roots["src/pkg/app.py:ExternalInterface.callback"]
+    assert graph.runtime_roots["python/pkg/app.py:registered"]
+    assert graph.runtime_roots["python/pkg/app.py:ExternalInterface.callback"]
 
 
 def test_manifest_convention_and_project_entry_points(tmp_path):
@@ -111,8 +111,8 @@ def test_manifest_convention_and_project_entry_points(tmp_path):
     project = tmp_path / "pyproject.toml"
     project.write_text('[project.scripts]\ncli = "pkg.app:main"\n')
     graph = graph_for({
-        "src/pkg/app.py": "def main(): pass\n",
-        "src/pkg/plugin.py": "def build_plugin(): helper()\ndef helper(): pass\n",
+        "python/pkg/app.py": "def main(): pass\n",
+        "python/pkg/plugin.py": "def build_plugin(): helper()\ndef helper(): pass\n",
     }, entries=())
     graph.external_roots([manifest, project], tmp_path, [])
     assert report_for(graph)["candidates"] == []
@@ -130,7 +130,7 @@ def test_provider_manifest_loads_relative_python_entrypoint(tmp_path):
 
 def test_installed_package_alias_resolves_back_to_repository_source():
     sources = {
-        "src/pkg/app.py": "from installed_demo.api import entry\ndef main(): entry()\n",
+        "python/pkg/app.py": "from installed_demo.api import entry\ndef main(): entry()\n",
         "providers/demo/api.py": "def entry(): helper()\ndef helper(): pass\n",
     }
     facts = [FactVisitor(path).facts(ast.parse(source)) for path, source in sources.items()]
@@ -141,30 +141,30 @@ def test_installed_package_alias_resolves_back_to_repository_source():
 
 def test_estimates_tests_through_transitive_imports_without_running_them():
     graph = graph_for({
-        "src/pkg/app.py": "from pkg.lib import helper\ndef main(): helper()\n",
-        "src/pkg/lib.py": "def helper(): pass\n",
+        "python/pkg/app.py": "from pkg.lib import helper\ndef main(): helper()\n",
+        "python/pkg/lib.py": "def helper(): pass\n",
         "tests/test_app.py": "from pkg.app import main\ndef test_app(): main()\n",
         "tests/test_other.py": "def test_other(): pass\n",
     })
-    assert graph.affected_tests(["src/pkg/lib.py"]) == ["tests/test_app.py"]
-    report = graph.report(limit=100, focus=[], changed=["src/pkg/lib.py"])
+    assert graph.affected_tests(["python/pkg/lib.py"]) == ["tests/test_app.py"]
+    report = graph.report(limit=100, focus=[], changed=["python/pkg/lib.py"])
     assert report["priority_test_files"] == []
-    report = graph.report(limit=100, focus=[], changed=["src/pkg/app.py"])
+    report = graph.report(limit=100, focus=[], changed=["python/pkg/app.py"])
     assert report["priority_test_files"] == ["tests/test_app.py"]
 
 
 def test_unknown_receiver_is_conservative_and_labelled():
-    graph = graph_for({"src/pkg/app.py": """
+    graph = graph_for({"python/pkg/app.py": """
 class Handler:
     def hook(self): pass
 def main(receiver): receiver.hook()
 """})
     assert not any(item["name"] == "hook" for item in report_for(graph)["candidates"])
-    assert any(item["kind"] == "attribute_name" for item in graph.evidence["src/pkg/app.py:Handler.hook"])
+    assert any(item["kind"] == "attribute_name" for item in graph.evidence["python/pkg/app.py:Handler.hook"])
 
 
 def test_chained_call_receiver_does_not_resolve_to_lexical_same_name_method():
-    graph = graph_for({"src/pkg/app.py": """
+    graph = graph_for({"python/pkg/app.py": """
 class Manager:
     def inspect(self): helper()
 class Facade:
@@ -183,17 +183,17 @@ def main(): Facade.inspect(None)
 ])
 def test_bare_method_call_skips_class_namespace(helper_source):
     graph = graph_for({
-        "src/pkg/app.py": helper_source + """
+        "python/pkg/app.py": helper_source + """
 class Facade:
     def helper(self): helper()
 def main(): Facade.helper(None)
 """,
-        "src/pkg/lib.py": "def helper(): leaf()\ndef leaf(): pass\n",
+        "python/pkg/lib.py": "def helper(): leaf()\ndef leaf(): pass\n",
     })
     candidates = {item["id"] for item in report_for(graph)["candidates"]}
     helper_module = "app" if helper_source.startswith("def ") else "lib"
-    assert f"src/pkg/{helper_module}.py:helper" not in candidates
-    assert f"src/pkg/{helper_module}.py:leaf" not in candidates
+    assert f"python/pkg/{helper_module}.py:helper" not in candidates
+    assert f"python/pkg/{helper_module}.py:leaf" not in candidates
 
 
 def test_cache_reuses_unchanged_facts_invalidates_edits_and_prunes_deletions(tmp_path):

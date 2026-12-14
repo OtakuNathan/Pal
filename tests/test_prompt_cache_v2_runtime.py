@@ -100,7 +100,10 @@ def summary_response_payload(index=1, usage=None):
 def test_disabled_and_mismatched_profiles_fail_before_transport(profile):
     ctx = _astra_context({"prompt_cache": {"enabled": False, "cache_profile": profile}})
     assert not PromptCacheCoordinator().plan(_request(), ctx).enabled
-    for override in ({"model_id": "other"},):
+    for override in (
+        {"provider_id": "compatible", "base_url": "https://compatible.example/v1"},
+        {"wire_shape": WireShape.ANTHROPIC_MESSAGES},
+    ):
         with pytest.raises(CacheProfileError):
             PromptCacheCoordinator().plan(_request(), replace(ctx, capabilities={"prompt_cache": {"cache_profile": profile}}, **override))
 

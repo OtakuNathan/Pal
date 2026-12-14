@@ -1,7 +1,6 @@
 """Indirect LSP tools. Only the installed resident may start a Manager."""
 from collections.abc import Callable
 from dataclasses import replace
-import os
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +10,7 @@ from pal.execution.contracts import CapabilityResult
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolSession
 from pal.lsp.plugin import LspManagerPluginProvider
 from pal.lsp.skills import lsp_declared_skills
-from pal.plugins_builtin.native_service_guard import check_service_root
+from pal.plugins_builtin.native_service_guard import check_service_root, reclaim_manager_socket
 from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, mount_native_tool_provider
 from pal.shared import RuntimeStatus
 
@@ -36,9 +35,7 @@ class _ResidentLsp(LspManagerPluginProvider):
             raise NativeToolMountError("lsp: Manager shutdown failed")
 
     def _cleanup_stale_endpoint(self) -> None:
-        # The Manager removes its own endpoint. Never unlink an unknown listener.
-        if any(os.path.lexists(path) for path in (self.client.socket_path, self.client.port_path)):
-            raise NativeToolMountError("lsp: endpoint still occupied")
+        reclaim_manager_socket(self.runtime_root, "lsp", self.client.socket_path, self.client.port_path)
 
     def check_rescan(self, payload: dict[str, Any], *, startup: bool = False) -> None:
         self._validate_health(payload)

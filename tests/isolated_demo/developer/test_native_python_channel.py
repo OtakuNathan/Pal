@@ -79,6 +79,13 @@ def _installed_language_args(build, root, extra_paths=()):
     return command
 
 
+def _conversation_replies(replies):
+    # Status can overtake generation. Only /quit must wait for both terminals.
+    assert len(replies) == 3 and replies[-1]["request"] == "python-private-2", replies
+    by_id = {item["request"]: item for item in replies}
+    return [by_id[f"python-private-{i}"] for i in range(3)]
+
+
 @pytest.mark.parametrize("provider", ["provider_rejected"], indirect=True)
 def test_physical_channel_receives_safe_submitted_failure(tmp_path, provider):
     url, seen = provider
@@ -92,7 +99,7 @@ def test_physical_channel_receives_safe_submitted_failure(tmp_path, provider):
                             env=_edge_environment(), timeout=30)
     records = [json.loads(line) for line in result.stdout.splitlines()]
     assert result.returncode == 0 and len(seen) == 1, (records, result.stderr)
-    failure, status, closed = [item["text"] for item in records if item["event"] == "python_reply"]
+    failure, status, closed = [item["text"] for item in _conversation_replies([r for r in records if r["event"] == "python_reply"])]
     assert "HTTP 400" in failure and "The request was submitted." in failure, failure
     assert "private fixture refusal" not in failure and "model_extent" not in failure
     assert "Pal status" in status and closed == "Closing native dialogue."
@@ -330,7 +337,7 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         ready, *replies, closed = messages
         assert ready["event"] == "ready" and ready["restored"] == bool(iteration)
         assert ready["channel_endpoints"] == ["fixture-external"]
-        assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)], json.dumps(messages)
+        replies = _conversation_replies(replies)
         assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
@@ -643,7 +650,7 @@ def test_actual_physical_channel_owns_normalized_image_body(tmp_path, provider, 
         records = [json.loads(line) for line in result.stdout.splitlines()]
         ready, *replies, closed = records
         assert ready["event"] == "ready" and ready["restored"] == restored
-        assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)]
+        replies = _conversation_replies(replies)
         assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
@@ -973,7 +980,7 @@ def native_registration():
         assert result.returncode == 0, (result.stdout, result.stderr)
         events = [json.loads(line) for line in result.stdout.splitlines()]
         replies = [e for e in events if e["event"] == "python_reply"]
-        assert [r["request"] for r in replies] == [f"python-private-{i}" for i in range(3)]
+        replies = _conversation_replies(replies)
         assert "Usage" in replies[1]["text"] and "Closing native dialogue" in replies[2]["text"], replies
         assert len(seen) == 1 and "external fixture question" in json.dumps(seen[0])
         assert "private-fixture-peer" not in json.dumps(seen[0])

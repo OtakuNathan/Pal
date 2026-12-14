@@ -111,7 +111,7 @@ class Bot:
             raise OSError("offline cache card receipt unknown")
         await asyncio.sleep(.02)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "")
-        if markup is None and (mode in ("model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card", "cache-panel-card") or mode.startswith("cache-owner-")):
+        if markup is None and (mode in ("same-actor-controls", "model-controls", "model-confirmation-card", "reset-confirmation-card", "model-menu-card", "control-panel-card", "cache-panel-card") or mode.startswith("cache-owner-")):
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
@@ -183,6 +183,25 @@ class App:
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
+        if mode == "same-actor-controls":
+            from pathlib import Path
+
+            marker = Path(os.environ["PAL_FIXTURE_CONTROL_DIR"])
+            async def post(text, identity):
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message(text, identity)), None)
+
+            await post("HOLD_MAIN", 11)
+            async with asyncio.timeout(8):
+                while not (marker / "main-started").exists():
+                    await asyncio.sleep(.01)
+                for i, (command, reply) in enumerate((("/status", "Pal status"), ("/btw SIDE_QUERY", "SIDE_REPLY"),
+                                                      ("/interrupt", "Interrupt requested")), 12):
+                    await post(command, i)
+                    kind, _, text = await self.cards.get()
+                    assert kind == "text" and reply in text.replace(chr(92), ""), text
+                (marker / "controls-complete").touch()
+                await post("/quit", 15)
+            return
         if mode.startswith("execution-consent-"):
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Check consent.", 11)), None)
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Include this clarification.", 12)), None)

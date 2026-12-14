@@ -27,16 +27,19 @@ def send(coordinator, request, ctx, identity):
     return plan, encoded, diagnostics
 
 
-@pytest.mark.parametrize("model", [
-    "openai/gpt-6.2-terra",
-    "openai/gpt-6x2-astra", "openai/gpt-6.2-solar", "other/gpt-6.2-astra",
+@pytest.mark.parametrize("changes", [
+    {"provider_id": "compatible"},
+    {"wire_shape": WireShape.GEMINI_INTERACTIONS},
+    {"provider_id": "openrouter", "capabilities": {"prompt_cache": {"mode": "hybrid", "protocol": "openrouter_automatic"}}},
+    {"provider_id": "openrouter", "capabilities": {"prompt_cache": {"mode": "hybrid", "protocol": "general"}}},
 ])
-def test_unverified_openrouter_models_do_not_enable_explicit_controls(model):
-    ctx = replace(context("hybrid", provider="openrouter"), model_id=model)
+def test_protocols_without_explicit_controls_stay_implicit(changes):
+    ctx = replace(context("hybrid", provider="openrouter"), **changes)
     assert available_modes(ctx) == ("implicit",)
     with pytest.raises(CacheProfileError):
         resolve_mode(ctx)
-    assert resolve_mode(replace(ctx, capabilities={"prompt_cache": {"mode": "implicit"}})) == "implicit"
+    implicit_caps = {"prompt_cache": {**ctx.capabilities["prompt_cache"], "mode": "implicit"}}
+    assert resolve_mode(replace(ctx, capabilities=implicit_caps)) == "implicit"
 
 
 @pytest.mark.parametrize("shape", [WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION])
@@ -181,9 +184,16 @@ def test_capabilities_defaults_overrides_and_unknown_models():
     assert resolve_mode(replace(ctx, capabilities={"prompt_cache": {
         "mode": "hybrid", "cache_profile": "obsolete", "dialect": "obsolete"}})) == "hybrid"
     assert resolve_mode(replace(ctx, capabilities={"prompt_cache": {"mode": "invalid", "enabled": False}})) == "disabled"
-    for unknown in (replace(context(), provider_id="compatible"), replace(context(), model_id="gpt-99")):
+    for unknown in (
+        replace(context(), provider_id="compatible"),
+        replace(context(), wire_shape=WireShape.GEMINI_INTERACTIONS),
+        replace(context(), capabilities={"prompt_cache": {"mode": "explicit", "protocol": "openai_automatic"}}),
+    ):
         with pytest.raises(CacheProfileError):
             resolve_mode(unknown)
+    unlisted = replace(ctx, model_id="gpt-99")
+    assert resolve_mode(unlisted) == "implicit"
+    assert resolve_mode(replace(context(), model_id="gpt-99")) == "explicit"
     anthro = replace(context(), provider_id="anthropic", wire_shape=WireShape.ANTHROPIC_MESSAGES)
     assert resolve_mode(anthro) == "explicit"
     with pytest.raises(CacheProfileError):

@@ -548,8 +548,14 @@ class LocalResidentTextChannel::Impl {
     // FF copies receivers. The sole join runs on this loop before the
     // channel check callback, and can only post into its reserved slot.
     EventReceiver::Mailbox event_mailbox_;
+    lease::access::shared_access<EventReceiver::Mailbox const> event_mailbox_port_ =
+        lease::access::make_ro(std::as_const(event_mailbox_));
     AttachmentReceiver::Mailbox attachments_;
+    lease::access::shared_access<AttachmentReceiver::Mailbox const> attachments_port_ =
+        lease::access::make_ro(std::as_const(attachments_));
     PreferenceReceiver::Mailbox preference_;
+    lease::access::shared_access<PreferenceReceiver::Mailbox const> preference_port_ =
+        lease::access::make_ro(std::as_const(preference_));
     void event_work(std::string claim = {},
                     TaskDisposition disposition = TaskDisposition::refused) noexcept {
         if (event_job_ || !events_ || notice_ || staging_notice_)
@@ -558,7 +564,7 @@ class LocalResidentTextChannel::Impl {
         static constexpr auto blueprint =
             flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() |
             ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
-        EventReceiver receiver{lease::access::make_ro(std::as_const(event_mailbox_))};
+        EventReceiver receiver{event_mailbox_port_};
         auto runner = flux_foundry::make_runner_view(blueprint, std::move(receiver));
         auto selection = claim.empty() ? std::exchange(task_selection_, {}) : std::nullopt;
         if (!runner(EventJob{loop_, std::move(events_), std::move(claim), disposition,
@@ -1435,6 +1441,8 @@ class LocalResidentTextChannel::Impl {
             return ReceiptDelivery::delivered;
         }
     } inbox_;
+    lease::access::shared_access<ObservationInbox const> inbox_port_ =
+        lease::access::make_ro(std::as_const(inbox_));
     void join_observation() noexcept {
         if (!inbox_.terminal)
             return;
@@ -1479,9 +1487,9 @@ class LocalResidentTextChannel::Impl {
                               sequence_};
         observation_.emplace(Observation{input, std::move(claim), {}, {}});
         auto result =
-            offer_({std::move(input),
-                    [box = lease::access::make_ro(std::as_const(inbox_))](
-                        BackgroundReceipt value) noexcept { return box->post(std::move(value)); }});
+            offer_({std::move(input), [box = inbox_port_](BackgroundReceipt value) noexcept {
+                        return box->post(std::move(value));
+                    }});
         if (result != Enqueue::queued) {
             observation_.reset();
             if (result != Enqueue::full) {
@@ -1545,12 +1553,11 @@ class LocalResidentTextChannel::Impl {
                     [this](std::string text) {
                         return immediate_control(classify_(std::move(text)).route);
                     })) {
-                auto scope = request->message.envelope.route.scope;
-                if ((pending_ && pending_->route.scope == scope) ||
-                    (side_route_ && side_route_->presentation.route.scope == scope) ||
-                    (control_route_ && control_route_->route.scope == scope)) {
-                    // A provider may not manufacture a second active reply for the
-                    // same actor, even if its transport-specific queue is incorrect.
+                // A control may share the conversation but never an active request.
+                auto route = request->message.envelope.route;
+                if ((pending_ && pending_->route == route) ||
+                    (side_route_ && side_route_->presentation.route == route) ||
+                    (control_route_ && control_route_->route == route)) {
                     report_.system = UV_EPROTO;
                     stop_admission();
                     ingress_->stop();
@@ -1640,9 +1647,8 @@ class LocalResidentTextChannel::Impl {
             return done(AttachmentFailure::worker);
         auto ticket = attachments_.next++;
         attachments_.pending.emplace(ticket, std::move(done));
-        auto runner = flux_foundry::make_runner_view(
-            blueprint,
-            AttachmentReceiver{lease::access::make_ro(std::as_const(attachments_)), ticket});
+        auto runner = flux_foundry::make_runner_view(blueprint,
+                                                     AttachmentReceiver{attachments_port_, ticket});
         if (!runner(AttachmentJob{loop_, std::move(file)}))
             attachments_.take(ticket)(AttachmentFailure::worker);
     }
@@ -1730,8 +1736,8 @@ class LocalResidentTextChannel::Impl {
         static constexpr auto blueprint =
             flux_foundry::make_blueprint<PreferenceJob, UserRouteWriteError>() |
             ff_static::await_inline<PreferenceAwaitable>() | flux_foundry::end();
-        auto runner = flux_foundry::make_runner_view(
-            blueprint, PreferenceReceiver{lease::access::make_ro(std::as_const(preference_))});
+        auto runner =
+            flux_foundry::make_runner_view(blueprint, PreferenceReceiver{preference_port_});
         if (!runner(PreferenceJob{loop_, root_ + "/pal.sqlite3", std::move(name), std::move(kind),
                                   std::move(action)}))
             preference_.finish({{data::Code::unavailable, UV_ENOMEM}});

@@ -229,7 +229,7 @@ class AnthropicDecoder final {
             identity_fact(id.tier, evidence.service_tier);
     }
     ir::Status report(ir::Json const& counters, ir::Json const& diagnostics, bool final) {
-        if (usage.observe(lease::access::make_ro(counters), final)) {
+        if (counters.is_object() && usage.observe(lease::access::make_ro(counters), final)) {
             ANTHROPIC_TRY(snapshot, usage.exclusive_snapshot());
             evidence.usage = std::move(snapshot);
             emit_evidence = true;
