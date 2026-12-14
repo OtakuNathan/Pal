@@ -1,4 +1,5 @@
 #include "pal_native/model_service.hpp"
+#include "../../../src/model/strategy/builtin_plan.hpp"
 
 namespace m = pal::native_v1::model;
 namespace {
@@ -12,6 +13,15 @@ public:
     return {{}, std::move(paths)};
   }
 };
+// A private strategy ID proves that selection reaches this DSO before
+// assembly. The common resolver must refuse this same configuration.
+m::BindingStrategyPlan fixture_plan(m::BindingPolicyQuery facts) noexcept {
+  if(facts.capabilities.is_object() && facts.capabilities.contains("compaction_strategy") &&
+     facts.capabilities.at("compaction_strategy") == "fixture_semantic") {
+    facts.capabilities["compaction_strategy"] = "semantic_checkpoint";
+  }
+  return m::assembly::binding::resolve(std::move(facts));
+}
 m::StrategyAccess policy() noexcept {
   static const StableOnly instance;
   static const auto root = lease::access::make_ro(static_cast<m::CommonStrategy const&>(instance));
@@ -19,6 +29,6 @@ m::StrategyAccess policy() noexcept {
 }
 }
 extern "C" [[gnu::visibility("default")]] m::StrategyModuleV1 const* pal_model_strategy_v1() noexcept {
-  static constexpr m::StrategyModuleV1 descriptor{m::module_abi, sizeof(m::StrategyModuleV1), "fixture_strategy", policy};
+  static constexpr m::StrategyModuleV1 descriptor{m::module_abi, sizeof(m::StrategyModuleV1), "fixture_strategy", policy, fixture_plan};
   return &descriptor;
 }

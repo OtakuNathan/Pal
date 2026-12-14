@@ -28,8 +28,8 @@ Registry ── bound generation ──┬── Model assembly image (.so)
 |---|---|---|
 | Resident / core | Turn、L/R、工具与历史权限、统一模型服务接口、预算/重试机制、owner lane | provider JSON 字段、模型名称分支、DeepSeek 等私有修补 |
 | Model host | endpoint binding、generation/stream 生命周期、FF 编排、IO capability 注入、收发 typed command/receipt | 认识某个模型的 shape 或私有提示词规则 |
-| Common strategy | 通用 cache marker/anchor 选择等可复用规则，输入输出均为 typed facts | HTTP 路径、shape 的 JSON 位置、模型身份 |
-| Model assembly | URL/模型绑定、认证及访问计划、cache lifetime/warm/reminder、compact/count 能力及策略、retry/recovery、model-specific hook | 直接创建另一个 executor、自己写传输栈、把工具执行权给网络返回 |
+| Common strategy | 从配置生成缓存、计数和压缩计划，运行时选择 marker/anchor | 发送 HTTP、访问凭证、定位 JSON 字段 |
+| Model assembly | URL/模型绑定、认证及访问计划、cache lifetime/warm/reminder、将策略计划绑定到具体能力、retry/recovery、model-specific hook | 直接创建另一个 executor、自己写传输栈、把工具执行权给网络返回 |
 | Shape | 对应 wire grammar，IR↔provider 数据，SSE/terminal decoder，raw replay 与语义一致性 | 根据 model_id 加业务特例、直接读取数据库、决定当前 turn 要执行哪个工具 |
 | Transport | HTTPS、连接池、URL/headers/body 的传递、SSE framing、WebSocket、背压、超时、物理 join | 理解 Responses/Messages/Interactions、model_id、reasoning、tool call 或 compact |
 
@@ -225,6 +225,39 @@ python scripts/native/spec/check_model_registry.py \
 该 checker 包括 model registry/generation、host stream、shape stream、Responses item、Anthropic block、Gemini step 等安全模型与 targeted mutants。修改状态边时同步 generated implementation relation 和 spec inventory，要求所有 safe case 通过、预定 mutants 被 spec 拒绝；不改变 topology 时也须回归 guards、payload 与 conformance。需要全仓库模型时遵循 [spec/README](../spec/README.md)。
 
 ## 7. 如何添加功能 / model / shape
+
+### 端点策略装配（module ABI 102，Model Host SOVERSION 170）
+
+首次采用此接口时应一起构建并部署 host 和模型镜像。旧策略描述符缺少 `resolve`，不能混载。
+
+数据库的 `llm_endpoints.capabilities_blob` 通过 `native_model.common_strategy` 选择已注册的策略镜像。在保留原有 `native_model` 声明的基础上，可在同级独立设置以下字段。
+
+```json
+{
+  "prompt_cache": {"enabled": true, "mode": "explicit"},
+  "compaction_strategy": "semantic_checkpoint"
+}
+```
+
+- `common_strategies` 根据 provider、shape 和可选的 `prompt_cache.protocol` 解析缓存方式。省略模式时默认隐式缓存，旧 profile 和 dialect 仍按各自声明解析。关闭缓存使用 `enabled: false`。显式策略无需登记型号，配置者应确认服务端支持相应协议。
+- 在官方 OpenAI HTTP Responses API key 路线上，可显式选 `openai_responses`。其他路线仍校验协议、地址、传输与认证条件。`auto` 走 `semantic_checkpoint`。迁移时显式保存旧端点的实际选择。
+- 离线准入与在线刷新共用 `compile_endpoint_policies`。Registry 在策略镜像有效期内调用 `resolve`，返回值为 `BindingStrategyPlan`，不携带跨镜像回调。装配器收到计划再校验访问与挂载条件。独立调用装配器的兼容探针没有目录选择，使用内置解析器。
+- 修改配置后使用 `/refresh_llm_endpoint`。若某行策略解析失败，候选目录不会发布。替换镜像要遵守第 8 节的可信部署和代际规则。刷新数据库不能令未注册的动态库自动获得加载权。
+
+`strategy_options` 与 `prompt_cache` 同级。复制端点时逐项核对能力和价格。
+
+| 字段 | 作用 |
+|---|---|
+| `count_input`、`max_input`、`standard_input` | 计数路由、输入上限和普通计价上限。物理窗口使用顶层 `physical_context_window`。 |
+| `effort_allowed_levels`、`effort_updates` | 支持的思考档位及是否允许追加档位变更。菜单仍使用数据库的 `thinking_levels_blob`。 |
+| `instructions_are_suffix`、`turn_scoped_instructions`、`always_adaptive` | Responses 后缀指令、Messages 单轮指令、Messages 强制自适应思考。 |
+| `replay_family` | 仅在完成兼容性审查后配置。同组仍须通过地址、凭证、协议和回放契约校验。 |
+
+采样使用顶层 `sampling_policy`。付费保活在 `prompt_cache.paid_terms` 中按 `5m`、`30m`、`1h` 映射到 `read`、`write`、`output`、`price`、`output_limit`。未配置价格不会获得付费保活能力。
+
+`scripts/native/model/migrate_endpoint_policy.py` 需要带 `declared-export` 的升级前后两份原生测试构建，且两个构建的 Shape ABI 必须与离线驱动兼容。先以 `--old`、`--new`、`--runtime-root` 只读演练。仅在停机备份后加 `--apply-offline`。脚本使用合成凭证引用，比较策略、挂载选项、价格和各档位的合成请求，仅更新 `capabilities_blob`。旧内核无法识别新增字段，回退时需同时恢复原配置。
+
+回归入口为 `tests/test_native_endpoint_strategy.py`。使用隔离安装目录和同次构建的测试镜像，分别设置 `PAL_NATIVE_RELEASE_TEST_PREFIX` 与 `PAL_NATIVE_MODEL_BUILD`。
 
 ### 为旧端点首次绑定原生模型
 

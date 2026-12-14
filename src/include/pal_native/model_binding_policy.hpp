@@ -5,6 +5,29 @@
 #include "pal_native/replay_policy_values.hpp"
 
 namespace pal::native_v1::model {
+struct BindingEconomics {
+  bool gateway = false;
+  std::uint64_t minimum = 0, threshold = 0;
+  double read = 0, anchor = 0, frontier = 0;
+  std::string generation;
+};
+struct BindingMarker {
+  bool gateway = false;
+  std::uint64_t limit = 0;
+};
+struct BindingRoutePolicy {
+  std::string counter, compact = "semantic_checkpoint";
+  std::uint64_t physical_window = 0, max_input = 0, standard_input = 0;
+};
+// Value-only result from the selected strategy image. No image-owned code escapes.
+struct BindingStrategyPlan {
+  bool valid = false;
+  std::string diagnostic;
+  std::string mode, dialect, profile_id, strategy, affinity, affinity_profile;
+  std::optional<BindingMarker> marker;
+  std::optional<BindingEconomics> economic;
+  BindingRoutePolicy route;
+};
 // The cold compiler receives only persisted configuration facts.
 struct ColdBindingRequest {
   std::string replay_origin;
@@ -22,20 +45,7 @@ struct BindingPolicyQuery {
   bool strict_endpoint = false;
   std::string credential_ref;
   std::optional<ColdBindingRequest> cold{};
-};
-struct BindingEconomics {
-  bool gateway = false;
-  std::uint64_t minimum = 0, threshold = 0;
-  double read = 0, anchor = 0, frontier = 0;
-  std::string generation;
-};
-struct BindingMarker {
-  bool gateway = false;
-  std::uint64_t limit = 0;
-};
-struct BindingRoutePolicy {
-  std::string counter, compact = "semantic_checkpoint";
-  std::uint64_t physical_window = 0, max_input = 0, standard_input = 0;
+  std::optional<BindingStrategyPlan> strategy_plan{};
 };
 // Data-only cold plan from the actual selected image. It never contains
 // resolved secrets or a provider submission permit.
@@ -52,14 +62,8 @@ struct BindingColdPolicy {
   bool recovery_enabled = false;
   std::uint64_t recovery_upper = 0, recovery_attempts = 0;
 };
-struct BindingPolicy {
-  bool valid = false;
-  std::string diagnostic;
-  std::string mode, dialect, profile_id, strategy, affinity, affinity_profile;
-  std::optional<BindingMarker> marker;
-  std::optional<BindingEconomics> economic;
+struct BindingPolicy : BindingStrategyPlan {
   ir::Json wire_options = ir::Json::object();
-  BindingRoutePolicy route;
   std::optional<BindingColdPolicy> cold{};
 };
 }

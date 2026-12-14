@@ -185,6 +185,7 @@ int main(int argc, char** argv) {
       config.model_options["instructions"] = true;
       if(option.ends_with("-scoped")) {
         config.model_id = "claude-opus-5-5";
+        config.model_options["always_adaptive"] = true;
         config.model_options["turn_scoped_instructions"] = true;
         config.model_options["effort_updates"] = true;
       }

@@ -3,6 +3,7 @@
 #include "pal_native/json_values.hpp"
 #include "request_policy.hpp"
 #include "human_cache_observation.hpp"
+#include "strategy/paid_terms.hpp"
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -401,6 +402,9 @@ public:
     auto const& value = *row.cache_declaration;
     auto const& target = row.replay_policy->target;
     CacheLifetimeQuery query{value.provider, target.model, target.shape, value.base_url, row.access->input.auth, row.access->input.transport};
+    auto terms = declared_paid_terms(value.options);
+    if(!terms) return {};
+    query.paid_terms = std::move(*terms);
     if(auto ttl = value.options.find("reminder_ttl_seconds"); ttl != value.options.end() && !ttl->is_null()) {
       if(!ttl->is_number_integer() || (!ttl->is_number_unsigned() && ttl->get<std::int64_t>() <= 0) || *ttl == 0) return {};
       query.reminder_ttl = ttl->get<std::uint64_t>();

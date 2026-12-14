@@ -304,7 +304,9 @@ def test_gpt6_astra_uses_explicit_cache_for_openai_and_openrouter() -> None:
 
 def test_openrouter_pre56_automatic_cache_does_not_report_inert_breakpoints() -> None:
     request = _request()
-    context = _explicit_context(
+    # Exercise the actual automatic default. The helper explicitly opts
+    # into markers when the endpoint offers the option.
+    context = _ShapeContext(
         wire_shape=WireShape.OPENAI_RESPONSE,
         endpoint_id="openrouter",
         model_id="openai/gpt-5.5",

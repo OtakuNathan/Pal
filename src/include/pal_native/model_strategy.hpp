@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/model_binding_policy.hpp"
 #include <lease/lease.hpp>
 #include <compare>
 #include <cstddef>
@@ -41,6 +42,7 @@ struct StrategyModuleV1 {
   std::size_t size;
   char const* identity;
   StrategyAccess (*policy)() noexcept;
+  BindingStrategyPlan (*resolve)(BindingPolicyQuery) noexcept;
 };
 using StrategyEntry = StrategyModuleV1 const* (*)() noexcept;
 }

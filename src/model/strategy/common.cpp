@@ -1,4 +1,5 @@
 #include "pal_native/model_service.hpp"
+#include "builtin_plan.hpp"
 #include <algorithm>
 
 namespace pal::native_v1::model {
@@ -30,6 +31,6 @@ StrategyAccess policy() noexcept {
 }
 extern "C" [[gnu::visibility("default")]] pal::native_v1::model::StrategyModuleV1 const* pal_model_strategy_v1() noexcept {
   using namespace pal::native_v1::model;
-  static constexpr StrategyModuleV1 descriptor{module_abi, sizeof(StrategyModuleV1), "common_strategies", policy};
+  static constexpr StrategyModuleV1 descriptor{module_abi, sizeof(StrategyModuleV1), "common_strategies", policy, assembly::binding::resolve};
   return &descriptor;
 }

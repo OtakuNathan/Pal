@@ -121,9 +121,9 @@ inline std::optional<Artifacts> registry(std::vector<ColdImageArtifact> input) {
   return out;
 }
 }
-template <class Describe, class Validate>
+template <class Describe, class Resolve>
 HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInventory declarations, HostEndpointPolicyQuery query, bool secrets_available,
-                                                      Describe describe, Validate validate) {
+                                                      Describe describe, Resolve resolve) {
   using namespace endpoint_policy;
   if(!declarations) {
     auto result = refuse(declarations.field == endpoints::DeclarationField::none ? HostEndpointPolicyCode::storage : HostEndpointPolicyCode::declaration,
@@ -168,13 +168,6 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
       return refuse(HostEndpointPolicyCode::missing_image, row.endpoint_id, "native endpoint declared image not registered");
     auto const& assembly = registered_assembly->second;
     auto const& strategy = registered_strategy->second;
-    auto checked = validate(shape->second, strategy);
-    if(!checked) {
-      auto rejected = refuse(HostEndpointPolicyCode::assembly_refused, row.endpoint_id, "native shape or strategy image refused");
-      rejected.image_status = checked;
-      return rejected;
-    }
-
     auto origin = replay_origin(declaration);
     if(!origin) return refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native endpoint replay origin unavailable");
     // Actual selected SO performs provider and shape policy admission.
@@ -191,6 +184,22 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
                              true,
                              row.credential_ref,
                              ColdBindingRequest{*origin, declaration.levels, row.supports_vision, secrets_available, query.default_recovery_attempts}};
+    auto facts = input;
+    facts.credential_ref.clear();
+    facts.cold.reset();
+    auto checked = resolve(shape->second, strategy, std::move(facts));
+    if(!checked) {
+      auto rejected = refuse(HostEndpointPolicyCode::assembly_refused, row.endpoint_id, "native shape or strategy image refused");
+      rejected.image_status = checked.status;
+      return rejected;
+    }
+
+    if(!checked.value.valid || !checked.value.diagnostic.empty()) {
+      auto diagnostic = std::move(checked.value.diagnostic);
+      if(diagnostic.empty() || !ir::valid_utf8(diagnostic)) diagnostic = "native endpoint strategy refused";
+      return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, std::move(diagnostic));
+    }
+    input.strategy_plan = std::move(checked.value);
     auto policy = describe(HostBindingPolicyQuery{assembly.path, std::move(input), assembly.identity});
     if(!policy.status || !policy.value.valid || !policy.diagnostic.empty()) {
       // Preserve the selected image's existing safe typed diagnostic.

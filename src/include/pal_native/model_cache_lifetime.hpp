@@ -10,6 +10,7 @@ struct CacheLifetimeQuery {
   std::vector<std::string> requested_ttls;
   std::optional<std::uint64_t> reminder_ttl;
   bool general = false;
+  std::vector<keepalive::Terms> paid_terms{};
 };
 enum class CacheLifetimeSource : std::uint8_t { fallback, provider, model, endpoint, request };
 struct CacheLifetime {

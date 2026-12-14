@@ -45,7 +45,7 @@ struct AnthropicConverter {
     if(key == "anthropic_keepalive") return value.is_boolean();
     if(key == "anthropic_cache_binding") return value.is_string() && !value.get_ref<std::string const&>().empty();
     if(key == "anthropic_cache_policy") return bool(economic_policy(value));
-    if(key == "turn_scoped_instructions" || key == "effort_updates") return value.is_boolean();
+    if(key == "always_adaptive" || key == "turn_scoped_instructions" || key == "effort_updates") return value.is_boolean();
     if(key == "thinking_levels") return value.is_array() && std::all_of(value.begin(), value.end(), valid_effort);
     if(key == "native_origin") {
       if(!value.is_string()) return false;
@@ -55,20 +55,6 @@ struct AnthropicConverter {
     return generation_option(key, value, true);
   }
 
-  // Native model strategy. Canonicalize only the name comparison, not the
-  // actual upstream ID, and do not construct a temporary normalized string.
-  static bool always_adaptive(std::string_view model) noexcept {
-    auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c; };
-    constexpr std::string_view prefix = "anthropic/";
-    if(model.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), model.begin(), [&](char a, char b) { return a == lower(b); }))
-      model.remove_prefix(prefix.size());
-    if(model.size() >= 9 && (model[model.size() - 9] == '-' || model[model.size() - 9] == '.') &&
-       std::all_of(model.end() - 8, model.end(), [](char c) { return c >= '0' && c <= '9'; }))
-      model.remove_suffix(9);
-    constexpr std::string_view target = "claude-opus-5-5";
-    return model.size() == target.size() &&
-           std::equal(target.begin(), target.end(), model.begin(), [&](char a, char b) { return a == (b == '.' ? '-' : lower(b)); });
-  }
   struct EconomicProjection {
     anthropic_cache::SpanAudit audit;
     anthropic_cache::WireSites messages, system;
@@ -293,7 +279,7 @@ struct AnthropicConverter {
     if(!state.system.empty()) body["system"] = economic ? ir::Json::array() : std::move(state.system.tail);
     auto const& policy = r.policy;
     bool thinking = policy.thinking_level && *policy.thinking_level != ir::Thinking::off;
-    bool const adaptive = always_adaptive(config.model_id);
+    bool const adaptive = model_boolean(config, "always_adaptive");
     if(!adaptive && allows_temperature(config, policy, true)) body["temperature"] = *policy.temperature;
     if(policy.thinking_level == ir::Thinking::minimal) return unsupported_request("messages minimal thinking");
     if(policy.thinking_budget_tokens && (!thinking || *policy.thinking_budget_tokens < 1024 || *policy.thinking_budget_tokens >= policy.max_output_tokens))

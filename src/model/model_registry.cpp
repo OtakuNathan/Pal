@@ -188,7 +188,8 @@ RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path pa
     auto policies = reinterpret_cast<StrategyEntry>(::dlsym(generation->strategy_library, "pal_model_strategy_v1"));
     if(::dlerror() || !policies) return {{RegistryCode::entry_missing}};
     auto* common = policies();
-    if(!common || common->version != module_abi || common->size != sizeof(StrategyModuleV1) || !common->identity || !*common->identity || !common->policy)
+    if(!common || common->version != module_abi || common->size != sizeof(StrategyModuleV1) || !common->identity || !*common->identity || !common->policy ||
+       !common->resolve)
       return {{RegistryCode::abi_mismatch}};
     auto policy = common->policy();
     if(!policy) return {{RegistryCode::bind_refused}};
@@ -443,20 +444,24 @@ RegistryValue<CacheLifetime> BoundService::describe_cache(CacheLifetimeQuery val
   return result;
 }
 
-RegistryStatus Registry::validate_shape_strategy(std::filesystem::path shape, std::string shape_id, std::filesystem::path strategy,
-                                                 std::string strategy_id) const noexcept {
-  if(!state_->on_owner()) return {RegistryCode::wrong_owner};
-  if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {RegistryCode::closed};
+RegistryValue<BindingStrategyPlan> Registry::resolve_shape_strategy(std::filesystem::path shape, std::string shape_id, std::filesystem::path strategy,
+                                                                    std::string strategy_id, BindingPolicyQuery query) const noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {{RegistryCode::closed}};
   auto shape_status = validate_descriptor<ModuleV1, ModuleEntry>(std::move(shape), "pal_model_module_v1", [&](ModuleV1 const& value) -> RegistryStatus {
     if(!value.shape_id || !value.create || !value.destroy) return {RegistryCode::abi_mismatch};
     return shape_id == value.shape_id ? RegistryStatus{} : RegistryStatus{RegistryCode::invalid_identity};
   });
-  if(!shape_status) return shape_status;
-  return validate_descriptor<StrategyModuleV1, StrategyEntry>(
-      std::move(strategy), "pal_model_strategy_v1", [&](StrategyModuleV1 const& value) -> RegistryStatus {
-        if(!value.identity || !value.policy) return {RegistryCode::abi_mismatch};
-        return strategy_id == value.identity ? RegistryStatus{} : RegistryStatus{RegistryCode::invalid_identity};
+  if(!shape_status) return {shape_status};
+  RegistryValue<BindingStrategyPlan> result;
+  result.status =
+      validate_descriptor<StrategyModuleV1, StrategyEntry>(std::move(strategy), "pal_model_strategy_v1", [&](StrategyModuleV1 const& value) -> RegistryStatus {
+        if(!value.identity || !value.policy || !value.resolve) return {RegistryCode::abi_mismatch};
+        if(strategy_id != value.identity) return {RegistryCode::invalid_identity};
+        result.value = value.resolve(std::move(query));
+        return {};
       });
+  return result;
 }
 RegistryValue<BindingPolicy> Registry::describe_binding(std::filesystem::path image, BindingPolicyQuery query, std::string expected_identity) const noexcept {
   if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
