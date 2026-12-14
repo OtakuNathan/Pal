@@ -18,6 +18,9 @@ template <> struct Codec<read_view::Bounds> : Record<read_view::Bounds, std::str
 template <>
 struct Codec<read_view::Request> : Record<read_view::Request, files::StoreNumber, pal_live::exec::file_commit::Bytes, std::string, std::string, std::string,
                                           pal_live::Visible, pal_live::Visible, std::vector<read_view::Bounds>, bool, bool> {};
+template <> struct Codec<pal_live::SourceTicket> {
+  static Object to(pal_live::SourceTicket ticket) noexcept { return receipt(static_cast<unsigned>(ticket.code), ticket.id, ticket.fd, ticket.windowed); }
+};
 template <> struct Codec<pal_live::FileTicket> {
   static Object to(pal_live::FileTicket ticket) noexcept { return receipt(static_cast<unsigned>(ticket.code), ticket.id, ticket.fd); }
 };

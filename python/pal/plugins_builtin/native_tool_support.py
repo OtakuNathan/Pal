@@ -188,11 +188,21 @@ def _facet_handler(
                 structured={"error": {"code": "invalid_arguments", "retry": "correct_input"}},
                 receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT),
             )
-        call = CapabilityCall(
-            name=record.canonical_path,
-            args=dump_input(validated),
-            meta={"turn_id": str(ctx.get("turn_id") or ""), "call_id": str(ctx.get("call_id") or "")},
-        )
+        meta: dict[str, Any] = {"turn_id": str(ctx.get("turn_id") or ""), "call_id": str(ctx.get("call_id") or "")}
+        if "source_window" in ctx and record.module_id == "execution" and record.alias == "read_file":
+            batch, index, hints = ctx["source_window"]
+            validated_hints = []
+            for hint in hints:
+                try:
+                    candidate = dump_input(input_model.model_validate(hint, strict=True))
+                except (ValidationError, TypeError):
+                    break  # The actual invocation owns rejection and diagnostics.
+                target = candidate.get("target", 0)
+                if type(target) is not int or target != 0:
+                    break
+                validated_hints.append({k: v for k, v in candidate.items() if k != "target"})
+            meta["source_window"] = (batch, index, validated_hints)
+        call = CapabilityCall(name=record.canonical_path, args=dump_input(validated), meta=meta)
         try:
             result = binding.async_callable(call) if binding.async_callable is not None else binding.callable(call)
             if inspect.isawaitable(result):

@@ -102,7 +102,9 @@ public:
   }
   bool helper = false;
   auto control() const noexcept { return control_; }
-  template <class Request> FileTicket start(unsigned id, Request input, lease::access::shared_access<FilePort> route) noexcept {
+  template <class Request>
+  FileTicket start(unsigned id, Request input, lease::access::shared_access<FilePort> route,
+                   std::optional<logical::Receipt<read_view::Source>> joined = {}) noexcept {
     if(!control_) return {logical::Code::allocation_failed};
     if(uv_loop_init(&loop_) != 0) return {logical::Code::unavailable};
     initialized_ = true;
@@ -111,7 +113,7 @@ public:
     auto sink = [reply = lease::access::make_ro(reply_)](Receipt value) { reply.read([&](auto const& port) { port.send(std::move(value)); }); };
     if constexpr(std::is_same_v<Request, ReadRequest>) {
       auto check = [route](auto const& value) { return route.read([&](auto const& port) { return port.check(value); }); };
-      read_view::start(&loop_, std::move(input), check, authorize, publish, sink, control_);
+      read_view::start(&loop_, std::move(input), check, authorize, publish, sink, control_, std::move(joined));
     } else {
       auto admit = [route](auto& value) { return route.read([&](auto const& port) { return port.admit(value); }); };
       helper = input.helper;

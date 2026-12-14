@@ -1,4 +1,4 @@
-#include "facet_file_job.hpp"
+#include "facet_read_window.hpp"
 
 namespace portal::pal_live {
 namespace logical = ::pal::native_v1::execution::logical;
@@ -26,15 +26,16 @@ class FileAuthority {
   // Reserved before dispatch. Conversion of the much larger plan can
   // fail after replacement. Keep independent physical facts until ACK.
   std::map<unsigned, exec::file_commit::Result> effects_;
+  std::unique_ptr<FacetReadWindow> window_;
   unsigned serial_ = 0;
-  auto pending() const noexcept { return reads_.size() + effects_.size(); }
-  template <class Jobs, class Input> FileTicket submit(Jobs& jobs, Input input) noexcept {
+  auto pending() const noexcept { return reads_.size() + effects_.size() + (window_ && window_->ticket); }
+  template <class Jobs, class Input> FileTicket submit(Jobs& jobs, Input input, std::optional<SourceReceipt> joined = {}) noexcept {
     if(pending() >= 32) return {logical::Code::full};
     if(serial_ == std::numeric_limits<unsigned>::max()) return {logical::Code::overflow};
     using Job = typename Jobs::mapped_type::element_type;
     auto job = std::unique_ptr<Job>(new(std::nothrow) Job);
     if(!job) return {logical::Code::allocation_failed};
-    auto ticket = job->start(++serial_, std::move(input), route_);
+    auto ticket = job->start(++serial_, std::move(input), route_, std::move(joined));
     if(ticket.id) jobs.emplace(ticket.id, std::move(job));
     return ticket;
   }
@@ -43,6 +44,7 @@ public:
   explicit FileAuthority(std::string scope) noexcept : scope_(std::move(scope)) {}
   ContextResult begin(std::string input, Turn retention) noexcept {
     if(port_->retired()) return {logical::Code::closed};
+    if(window_ && window_->ticket) return {logical::Code::full};
     return port_->begin({scope_, std::move(input), retention});
   }
   ContextResult record(Evidence delivery) noexcept {
@@ -66,12 +68,56 @@ public:
     if(port_->retired()) return static_cast<unsigned>(logical::Code::closed);
     return static_cast<unsigned>(port_->invalidate({scope_, std::move(file)}).code);
   }
+  SourceTicket start_sources(std::string batch, unsigned index, SourceRequests inputs) noexcept {
+    if(port_->retired()) return {logical::Code::closed};
+    if(pending()) return {logical::Code::full};
+    if(batch.empty() || inputs.empty() || inputs.size() > 4) return {logical::Code::invalid};
+    std::array<rw::Candidate, 4> candidates{};
+    for(std::size_t i = 0; i < inputs.size(); ++i) {
+      auto const& input = inputs[i];
+      if(input.session != scope_ || input.store.value != 1 || input.path.value != input.file_key || !input.defer) return {logical::Code::invalid};
+      if(auto code = port_.check(input); code != logical::Code::ok) return {code};
+      candidates[i] = {exec::EffectKind::local_read, rw::Isolation::detached};
+    }
+    if(window_ && window_->matches(batch, index, inputs.front())) return {logical::Code::ok, 0, -1, true};
+    window_.reset();
+    if(inputs.size() == 1) return {logical::Code::ok};
+    if(serial_ == std::numeric_limits<unsigned>::max()) return {logical::Code::overflow};
+    auto plan = rw::Window::plan(candidates);
+    if(!plan || plan->size() != inputs.size()) return {logical::Code::invalid};
+    window_.reset(new(std::nothrow) FacetReadWindow(*plan, std::move(batch), index));
+    if(!window_) return {logical::Code::allocation_failed};
+    auto result = window_->start(std::move(inputs), ++serial_);
+    if(!result.id) window_.reset();
+    return {result.code, result.id, result.fd, result.id != 0};
+  }
+  SourcePoll poll_sources(unsigned id, bool cancel) noexcept {
+    if(!id || !window_ || window_->ticket != id) return static_cast<unsigned>(logical::Code::missing);
+    auto result = window_->poll(cancel);
+    if(result && *result != 0) window_.reset();
+    return result;
+  }
+  FileTicket claim_read(std::string batch, unsigned index, ReadRequest input) noexcept {
+    if(!window_) return {logical::Code::missing};
+    if(pending()) return {logical::Code::full};
+    if(port_->retired()) return {logical::Code::closed};
+    if(!input.defer || input.store.value != 1 || input.path.value != input.file_key || !window_->matches(batch, index, input)) return {logical::Code::stale};
+    auto result = window_->take();
+    if(window_->done() || result.code != logical::Code::ok) window_.reset();
+    if(result.code != logical::Code::ok) return {result.code};
+    if(result.value.deferred_to_invoke) return submit(reads_, std::move(input));
+    return submit(reads_, std::move(input), std::move(result));
+  }
   FileTicket start_read(ReadRequest input) noexcept {
+    if(window_ && window_->ticket) return {logical::Code::full};
+    window_.reset();
     if(port_->retired()) return {logical::Code::closed};
     if(input.session != scope_ || input.store.value != 1 || input.path.value != input.file_key) return {logical::Code::invalid};
     return submit(reads_, std::move(input));
   }
   FileTicket start_change(Change input) noexcept {
+    if(window_ && window_->ticket) return {logical::Code::full};
+    window_.reset();
     if(port_->retired()) return {logical::Code::closed};
     if(input.scope != scope_ || input.bucket >= 256 || input.edit == input.edits.empty() || (input.edit && !input.content.value.empty()))
       return {logical::Code::invalid};
@@ -137,6 +183,7 @@ public:
   }
   unsigned close() noexcept {
     if(pending()) return static_cast<unsigned>(logical::Code::full);
+    window_.reset();
     return static_cast<unsigned>(port_->close());
   }
 };
@@ -253,5 +300,5 @@ PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_execution_logical", nullp
 }
 PyMODINIT_FUNC PyInit__pal_execution_logical() {
   return portal::image::create<portal::exports::FileAuthority>(
-      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 3) == 0; });
+      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 4) == 0; });
 }

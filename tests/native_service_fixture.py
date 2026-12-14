@@ -15,7 +15,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 
 @contextmanager
-def installed_services(root, url, *plugins, restart=False, management=False,
+def installed_services(root, url, *plugins, restart=False, management=False, execution=False, shell_execution=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
                        passive_plugins=(), observation_plugins=None, ready_event=None, closed_event=None, memcheck_dir=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
@@ -59,6 +59,12 @@ def installed_services(root, url, *plugins, restart=False, management=False,
         modules = [f"pal.plugins_builtin.{name}.native_tools" for name in plugins]
         if memory:
             modules.append("pal.plugins_builtin.memory.native_tools")
+        if execution and shell_execution:
+            raise ValueError("choose one execution provider")
+        if execution:
+            modules.append("pal.execution.native_tools")
+        if shell_execution:
+            modules.append("pal_shell_native.native_tools")
         if management:
             modules.append("pal.plugins.native_tools")
         if modules or observation_plugins:

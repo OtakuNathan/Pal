@@ -50,7 +50,7 @@ struct SourceOperation {
   }
   static Result consume(State& state) noexcept {
     require(state.phase.state() == file_io::Phase::State::Joined);
-    if(state.value.failure == Failure::none) require(state.value.flow.dispatch<Flow::Event::Observe>());
+    if(state.value.failure == Failure::none && !state.value.deferred_to_invoke) require(state.value.flow.dispatch<Flow::Event::Observe>());
     return std::move(state.value);
   }
 };
@@ -129,7 +129,7 @@ struct RenderOperation {
 // loan is scoped inside that call. Only owning Source/Result crosses work.
 template <class Preflight, class Authorize, class Publish, class Sink>
 void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization, Publish publication, Sink sink,
-           file_cancellation::Control control = {}) noexcept {
+           file_cancellation::Control control = {}, std::optional<logical::Receipt<Source>> joined = {}) noexcept {
   using R = logical::Receipt<Result>;
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
   try {
@@ -194,6 +194,11 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
       }
 #endif
     };
+    if(joined) {
+      joined->value.request = std::move(request);
+      observed(std::move(*joined));
+      return;
+    }
     file_backend::start<SourceOperation>(loop, std::move(request), file_backend::Receiver<SourceOperation, decltype(observed)>{std::move(observed)}, control);
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
   } catch(...) { sink(R{logical::Code::allocation_failed}); }

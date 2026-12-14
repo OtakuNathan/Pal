@@ -137,6 +137,7 @@ struct Batch {
       auto plan = rw::Window::plan(std::span(jobs).first(n));
       CHECK(plan.has_value());
       n = plan->size();
+      if(mix && i < 4) CHECK(i + n <= 4);
       if(mode == Mode::Split) gate.emplace(*plan);
       co_await Group{this, i, n, false};
       if(mode == Mode::Split) {
@@ -189,7 +190,10 @@ int main(int argc, char** argv) {
       unsigned repeats = smoke ? 1 : delayed ? 35 : len >= 1048576 ? 25 : len >= 65536 ? 61 : 151;
       std::vector<unsigned> widths{1, 2};
       if(count >= 4) widths.push_back(4);
-      if(count >= 8 && !mix) widths.push_back(8);
+      if(count >= 8) widths.push_back(8);
+      // Widths 1, 2 and 4 land exactly on the write. Include a partial
+      // window as well as one whose initial plan would straddle the write.
+      if(mix) widths.push_back(3);
       std::array<std::vector<double>, 9> times;
       auto sample = [&](Mode mode, unsigned width, bool record) {
         if(mix) {
@@ -240,7 +244,7 @@ int main(int argc, char** argv) {
         if(j) std::shuffle(widths.begin(), widths.end(), rng);
         for(auto w : widths) { sample(w == 1 && !delayed ? Mode::Serial : Mode::Split, w, j >= 5); }
       }
-      for(auto w : {1, 2, 4, 8}) {
+      for(auto w : {1, 2, 3, 4, 8}) {
         auto& v = times[w];
         if(v.empty()) continue;
         std::sort(v.begin(), v.end());

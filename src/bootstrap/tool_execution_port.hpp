@@ -22,6 +22,7 @@ struct ToolCallRequest {
   CallPosition position{0, 1, 0};
   bool allow_tools = true;
   std::optional<ToolTransformResult> transform{};
+  std::vector<ir::Json> following{};
 };
 // Execution facts travel beside the rendered result. Unspecified by an
 // extension is distinct from an explicit no-effect completion.
@@ -85,6 +86,7 @@ public:
   virtual bool tools_enabled() const noexcept { return bool(frozen_tools()); }
   virtual std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
   [[nodiscard]] virtual bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept { return true; }
+  virtual std::size_t source_width(std::string_view) const noexcept { return 1; }
   virtual Enqueue submit_call(ToolCallRequest, std::function<void(ToolCallOutcome)> finish) noexcept = 0;
   virtual void seal_batch(std::string const& turn_id) noexcept { (void)turn_id; }
   virtual void interrupt_turn(std::string const& turn_id) noexcept { (void)turn_id; }

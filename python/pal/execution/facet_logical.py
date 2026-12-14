@@ -48,6 +48,9 @@ class FileAuthority(Protocol):
     def snapshot(self, file: str, digest: str, /) -> tuple[int, SnapshotValue | None]: ...
     def set_snapshot(self, file: str, digest: str, lines: int, complete: bool, mutation: bool, /) -> int: ...
     def invalidate(self, file: str, /) -> int: ...
+    def start_sources(self, batch: str, index: int, requests: tuple[ReadRequest, ...], /) -> tuple[int, int, int, bool]: ...
+    def poll_sources(self, ticket: int, cancel: bool, /) -> int | None: ...
+    def claim_read(self, batch: str, index: int, request: ReadRequest, /) -> tuple[int, int, int]: ...
     def start_read(self, request: ReadRequest, /) -> tuple[int, int, int]: ...
     def poll_read(self, ticket: int, cancel: bool, /) -> tuple[int, ReadResult | None] | None: ...
     def start_change(self, change: Change, /) -> tuple[int, int, int]: ...
@@ -80,7 +83,7 @@ def execution_image(kind: Literal["logical", "process"]) -> ModuleType:
 def installed_authority() -> Callable[[str], FileAuthority]:
     module = execution_image("logical")
     return bind_native_factory(lambda: ((module.EXECUTION_LOGICAL_VERSION,), module.FileAuthority),
-                               (3,), "Incompatible execution logical image")
+                               (4,), "Incompatible execution logical image")
 
 
 async def _join(poll: Callable[[int, bool], T | None], ticket: int, fd: int) -> tuple[T, Exception | asyncio.CancelledError | None]:
@@ -134,11 +137,29 @@ class FacetLogicalState:
 
     async def read_view(self, path: Path, *, session: str, offset: int, blocks: tuple[tuple[int, int], ...],
                         multi: bool, defer: bool, cache_visible: frozenset[str] | None,
-                        display_visible: frozenset[str] | None) -> CapabilityResult:
+                        display_visible: frozenset[str] | None, window: tuple[str, int] | None = None,
+                        following: list[tuple[Path, int, tuple[tuple[int, int], ...], bool]] | None = None) -> CapabilityResult:
         owner = self._bound(session)
         request = read_request(1, path, session=session, offset=offset, blocks=blocks, multi=multi,
                                defer=defer, cache_visible=cache_visible, display_visible=display_visible)
-        code, ticket, fd = owner.start_read(request)
+        if window is not None and defer:
+            batch, index = window
+            requests = [request]
+            for other, start, ranges, multiple in following or ():
+                requests.append(read_request(1, other, session=session, offset=start, blocks=ranges,
+                                             multi=multiple, defer=True, cache_visible=None, display_visible=None))
+            code, ticket, fd, windowed = owner.start_sources(batch, index, tuple(requests))
+            if code:
+                return present_read(path, code, None)
+            if ticket:
+                status, interrupted = await _join(owner.poll_sources, ticket, fd)
+                if interrupted is not None:
+                    raise interrupted
+                if status:
+                    return present_read(path, status, None)
+            code, ticket, fd = owner.claim_read(batch, index, request) if windowed else owner.start_read(request)
+        else:
+            code, ticket, fd = owner.start_read(request)
         if code:
             return present_read(path, code, None)
         result, interrupted = await _join(owner.poll_read, ticket, fd)

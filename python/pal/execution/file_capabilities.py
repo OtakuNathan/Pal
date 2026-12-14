@@ -306,7 +306,8 @@ async def _file_tool_result_async(tool, call: IntrospectionCall, *, defer_delive
                                   context: LogicalExecutionContext, hints: dict[str, str]) -> IntrospectionResult:
     prepared = _prepare_file_tool(tool, call, context)
     try:
-        result = await tool.ainvoke(dict(prepared[0].args))
+        options = {"source_window": call.meta.get("source_window")} if isinstance(tool, _FacetReadTool) else {}
+        result = await tool.ainvoke(dict(prepared[0].args), **options)
         return _complete_file_tool(result, prepared, defer_delivery=defer_delivery, hints=hints)
     except BaseException:
         _abort_file_tool(prepared, context)
@@ -354,8 +355,22 @@ class _FacetReadTool(FileReadTool):
         if isinstance(prepared, CapabilityResult):
             return prepared
         path, offset, limit = prepared
+        window = kwargs.get("source_window")
+        following = []
+        if window is not None:
+            for hint in window[2]:
+                try:
+                    candidate = _prepare_read(hint)
+                except (ValueError, OSError, RuntimeError):
+                    # A later invalid path cannot reject the current invocation.
+                    break
+                if isinstance(candidate, CapabilityResult):
+                    break
+                other, start, count = candidate
+                following.append((other, start, _requested_blocks(hint, start, count), _used_explicit_ranges(hint)))
         return await self.cache.backend.read_view(
-            path, session=self.cache.context.execution_lifetime_id, offset=offset,
+            window=window[:2] if window is not None else None, following=following,
+            path=path, session=self.cache.context.execution_lifetime_id, offset=offset,
             blocks=_requested_blocks(args, offset, limit), multi=_used_explicit_ranges(args),
             defer=bool(self.defer_delivery), cache_visible=self.cache.visible_result_ids,
             display_visible=cast(SessionFileVisibilityCache, self.visibility_cache).visible_result_ids)

@@ -456,6 +456,14 @@ template <> struct CheckedPython::converter<b::ToolFacetInvokeRequest> {
                            Backend::converter<std::string>::to(ctx, std::move(value.mode)), static_cast<unsigned long long>(value.round_index),
                            static_cast<unsigned long long>(value.call_index), static_cast<unsigned long long>(value.batch_size),
                            value.transform->completed ? Py_True : Py_False, Backend::converter<std::string>::to(ctx, std::move(value.transform->text)));
+    if(!value.source_hints.empty())
+      return Py_BuildValue("(NNNNNNKKKN)", Backend::converter<std::string>::to(ctx, std::move(value.turn_id)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.call_id)), Backend::converter<std::string>::to(ctx, std::move(value.alias)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.canonical)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.arguments_json)),
+                           Backend::converter<std::string>::to(ctx, std::move(value.mode)), static_cast<unsigned long long>(value.round_index),
+                           static_cast<unsigned long long>(value.call_index), static_cast<unsigned long long>(value.batch_size),
+                           Backend::converter<std::string>::to(ctx, std::move(value.source_hints)));
     return Py_BuildValue("(NNNNNNKKK)", Backend::converter<std::string>::to(ctx, std::move(value.turn_id)),
                          Backend::converter<std::string>::to(ctx, std::move(value.call_id)), Backend::converter<std::string>::to(ctx, std::move(value.alias)),
                          Backend::converter<std::string>::to(ctx, std::move(value.canonical)),

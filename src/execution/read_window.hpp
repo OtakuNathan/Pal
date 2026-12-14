@@ -63,6 +63,7 @@ public:
   Window& operator=(Window const&) = delete;
   [[nodiscard]] bool stop() noexcept { return phase_.state() == S::Collecting && phase_.dispatch<E::Stop>(); }
   [[nodiscard]] Receipt receive(std::size_t slot, Outcome outcome) noexcept {
+    if(outcome != Outcome::failed && outcome != Outcome::success) return Receipt::invalid;
     if(slot >= width_ || received_[slot] || (phase_.state() != S::Collecting && phase_.state() != S::Draining)) return Receipt::invalid;
     auto last = received_.count() + 1 == width_;
     if(!(last ? phase_.dispatch<E::Join>() : phase_.dispatch<E::Receive>())) return Receipt::invalid;

@@ -165,6 +165,7 @@ public:
   void interrupt_turn(std::string const& turn_id) noexcept override;
   void end_turn(std::string const& turn_id) noexcept override;
   void quiesce(std::function<void()> joined) noexcept override;
+  std::size_t source_width(std::string_view name) const noexcept override { return name == "read_file" ? 4 : 1; }
   [[nodiscard]] Enqueue submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept override;
 };
 

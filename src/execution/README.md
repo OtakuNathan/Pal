@@ -702,11 +702,32 @@ jar for generated phase conformance, safety and negative controls. The
 timeout, cancellation and abandoned owners under Valgrind. The model checks
 ordering. OS behavior and output bytes require the driver and process tests.
 
-## Parallel read experiment
+## Ordered local read windows
 
-`read_window.hpp` is exercised by the native test drivers only. The resident
-still submits one tool at a time. Use the existing NativeBootstrap test build
-to reproduce the experiment on a private temporary directory.
+The resident submits one Invoke at a time. For consecutive direct calls
+to the same registered local reader, execution can request up to four
+detached file observations from the accepted batch. It passes hints
+outside tool arguments. An edit, another alias, invalid input, a nonlocal
+target or a required approval ends the eligible run. A hint cannot invoke
+a handler, grant edit authority or publish a result.
+
+The local file facet validates each hint against its registered input
+model. `FileAuthority.start_sources` runs separate FF source operations
+on one libuv loop. Files reported larger than 1 MiB or with zero size
+are opened only on their own Invoke when encountered in lookahead.
+This size check controls speculation at stat time, not bytes after a
+concurrent external file change. The window identifies a source by the
+facet generation, turn, model round, position, scope, resolved path and
+range plan. Visibility is taken from the current call at claim time.
+A joined source is a snapshot at observation time. External changes
+between observations and delivery can therefore be visible later.
+
+The Shell provider binds `bind_local_file_tools` once for its local read,
+edit and write aliases. All three use the same file authority. Remote
+targets keep the worker's delivery and checkpoint protocol. The local
+binding retains the published tool descriptors and consent policy.
+
+Use the NativeBootstrap test build to reproduce the source benchmark.
 
 ```sh
 cmake --build "$build" --target native_read_window_driver native_read_window_benchmark
@@ -714,12 +735,30 @@ ctest --test-dir "$build" -R native_read_window --output-on-failure
 UV_THREADPOOL_SIZE=4 "$build/native_read_window_benchmark"
 ```
 
+With a matching installed prefix and model build, also run the file
+authority probe and the resident socket regression.
+
+```sh
+PYTHONPATH=python PAL_NATIVE_RELEASE_TEST_PREFIX="$prefix" PAL_NATIVE_MODEL_BUILD="$build" \
+  python -m pytest -qs tests/test_native_read_window.py
+```
+
+The probe seeds outdated snapshots, starts up to four source tickets and
+compares serial, ordered and unordered polling. Unordered polling is a
+negative control. Its stale count depends on timing. Only compare latency
+between runs with all successful receipts. The socket test independently
+checks result order, a missing path, an edit and subsequent reads. It does
+not measure overlap on its own. Set `PAL_TEST_SHELL_NATIVE=1` with a
+prefix containing the matching Shell provider to exercise both providers.
+The authority regression removes files after join to detect rereads and
+checks that only delivered results grant edit access.
+
 Only an explicitly detached operation with a resolved read or no-effect
 classification can enter the next window. Treat unknown targets, control
 operations and writes as barriers. Resolve indirect targets again after a
 barrier. An effect label alone cannot establish independence.
 
-The coroutine overlaps FF source jobs on libuv workers. Their owner joins
+The benchmark coroutine overlaps FF source jobs on libuv workers. Their owner joins
 all receipts before claiming slots in call order. It authorizes, renders
 and publishes each read before claiming the next. Deferred reads can
 invalidate old snapshots and advance the shared store revision. Concurrent

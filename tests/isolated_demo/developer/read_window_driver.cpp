@@ -25,9 +25,28 @@ int main() {
     CHECK(!Window::plan(std::span(batch).subspan(3)));
   }
   batch[3] = read;
+  for(unsigned n = 1; n <= 8; ++n) {
+    for(unsigned mask = 0; mask < (1u << n); ++mask) {
+      Window w(*Window::plan(std::span(batch).first(n)));
+      for(unsigned i = n; i > 0; --i) {
+        CHECK(!w.claim());
+        auto outcome = mask & (1u << (i - 1)) ? Outcome::success : Outcome::failed;
+        CHECK(w.receive(i - 1, outcome) == (i == 1 ? Receipt::joined : Receipt::stored));
+      }
+      for(unsigned i = 0; i < n; ++i) {
+        auto c = w.claim();
+        bool ok = mask & (1u << i);
+        CHECK(c && c->index == i && c->outcome == (ok ? Outcome::success : Outcome::failed));
+        CHECK(w.settle(i, static_cast<Delivery>(99)) == Settlement::invalid);
+        CHECK(w.settle(i, Delivery::committed) == (ok ? Settlement::success_committed : Settlement::failure_committed));
+      }
+      CHECK(w.settled() && !w.stop() && !w.claim());
+    }
+  }
   std::array<std::size_t, 8> slots{0, 1, 2, 3, 4, 5, 6, 7};
   do {
     Window w(*Window::plan(batch));
+    CHECK(w.receive(0, static_cast<Outcome>(99)) == Receipt::invalid);
     CHECK(w.receive(8, Outcome::success) == Receipt::invalid);
     for(auto i : slots) {
       CHECK(!w.claim() && !w.settled());
