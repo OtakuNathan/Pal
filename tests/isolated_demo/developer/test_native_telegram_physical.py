@@ -22,7 +22,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
-VERSION = "0.3.24"
+VERSION = "0.3.25"
 
 
 def _endpoint_row(db, *, retain=False):
@@ -293,6 +293,12 @@ def test_actual_installed_telegram_native_control_panel(tmp_path, provider, cach
     assert result.returncode == 0, (records, result.stderr)
     callbacks = [item["text"] for item in records if item["event"] == "telegram_panel_callback"]
     widths = [e["widths"] for e in records if e["event"] == "telegram_edit"]
+    resolved = [item for item in records if item["event"] == "telegram_panel_resolved"]
+    keyboards = [item for item in records if item["event"] == "telegram_keyboard"]
+    assert resolved and "Pal status" in resolved[0]["text"].replace("\\", "")
+    assert resolved[0]["message_id"] == keyboards[0]["message_id"]
+    assert keyboards[1]["message_id"] != keyboards[0]["message_id"]
+    assert not any("Pal status" in item["text"].replace("\\", "") for item in records if item["event"] == "telegram_send")
     assert widths.count([3, 1]) == 2
     assert len(callbacks) == (23 if cache else 19), callbacks
     assert all("unavailable" in callbacks[i] for i in (0, 1, 2, 3, 5)), callbacks
@@ -1165,3 +1171,48 @@ def test_native_telegram_turn_observations(tmp_path, status, overlap):
         assert not endpoint._typing_owners
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["ok", "deleted", "timeout", "long"])
+def test_consumed_panel_resolves_only_on_exact_terminal_route(outcome):
+    from telegram.error import BadRequest
+
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    cards = module.MemoryCards()
+    bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=41)),
+        edit_message_text=AsyncMock(side_effect={
+            "ok": None, "deleted": BadRequest("Message to edit not found"), "timeout": TimeoutError(), "long": None,
+        }[outcome]),
+    )
+    endpoint = SimpleNamespace(application=SimpleNamespace(bot=bot), endpoint=SimpleNamespace(send_policy={}),
+                               _send_reply_async=AsyncMock())
+    handle = ResponseHandle("tg", {"user_id": 200, "chat_id": 100, "thread_id": 7, "message_id": "41"})
+    panel = module.Projection("open", "control_panel", "control_panel_test", "control_panel_test", "Panel",
+                              ((module.Button("Status", "opaque"),),), ())
+    asyncio.run(cards.render(endpoint, handle, panel))
+    data = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    assert not asyncio.run(cards.resolve_panel(endpoint, handle, "unrelated"))
+    choice = cards.callback((100, 7, 200), 41, data)
+    assert choice is not None
+    cards.consume(choice)
+    for field in ("chat_id", "thread_id", "user_id", "message_id"):
+        wrong = ResponseHandle("tg", {**handle.reply_target, field: 999})
+        assert not asyncio.run(cards.resolve_panel(endpoint, wrong, "unrelated"))
+    bot.edit_message_text.assert_not_awaited()
+    if outcome == "timeout":
+        with pytest.raises(TimeoutError):
+            asyncio.run(cards.resolve_panel(endpoint, handle, "Status"))
+    else:
+        reply = "Status" if outcome != "long" else "Status " * 900
+        assert asyncio.run(cards.resolve_panel(endpoint, handle, reply))
+        if outcome == "long":
+            assert bot.send_message.await_count > 1
+            followups = [call.kwargs for call in bot.send_message.await_args_list[1:]]
+            assert all(kwargs["message_thread_id"] == 7 for kwargs in followups)
+            texts = [bot.edit_message_text.await_args.kwargs["text"], *(kwargs["text"] for kwargs in followups)]
+            assert "".join(texts).replace(" ", "") == "Status" * 900
+    assert bot.edit_message_text.await_count == 1
+    assert bot.edit_message_text.await_args.kwargs["reply_markup"] is None
+    assert endpoint._send_reply_async.await_count == int(outcome == "deleted")
+    assert not asyncio.run(cards.resolve_panel(endpoint, handle, "repeat"))

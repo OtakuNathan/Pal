@@ -229,6 +229,11 @@ the Native owner independently refuses stale/foreign/repeated choices.
 The reset button opens the existing confirmation card, not a committed
 reset. A consumed or replaced panel can be reopened with `/control`.
 
+Since 0.3.25 a terminal text reply to a panel selection replaces the
+consumed card and clears its keyboard. A submenu still edits the same
+card with fresh buttons. Long replies continue in the original topic.
+Only a confirmed stale target permits a replacement send after an edit fails.
+
 ### Native task completion notices (0.3.15)
 
 A paired Telegram endpoint can deliver a plain task result after the

@@ -29,7 +29,7 @@ from .native_approvals import ApprovalCards, PREFIX
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.24"
+_VERSION = "0.3.25"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -450,6 +450,9 @@ class TelegramPhysical(NativeEndpointAdapter):
             self._partial.pop(key, None)
             if text:
                 messages.append(text)
+        if kind == "terminal" and len(messages) == 1 and isinstance(messages[0], str):
+            if await self._telegram.memory_cards.resolve_panel(self._telegram, handle, messages[0]):
+                return
         for message in messages:
             if isinstance(message, ChannelStreamUpdate):
                 # Keep the reply route until turn termination. A Portal receipt
