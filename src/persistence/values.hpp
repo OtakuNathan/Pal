@@ -281,14 +281,28 @@ inline Outcome<Json> index_turn(Json turn) {
     turn["message_records"] = std::move(message_records);
     return {{}, std::move(turn)};
 }
+inline bool same_object_keys(Json const& a, Json const& b) noexcept {
+    if (!a.is_object() || !b.is_object() || a.size() != b.size())
+        return false;
+    for (auto x = a.begin(), y = b.begin(); x != a.end(); ++x, ++y)
+        if (x.key() != y.key())
+            return false;
+    return true;
+}
 inline Outcome<Json> index_snapshot(Json value) {
     if (!identity(value, false))
         return {{Code::invalid}};
-    value.erase("sequence");
-    auto* payload = memory_payload(value);
+    Json canonical = {{"schema_version", std::move(value["schema_version"])},
+                      {"logical_coroutine_id", std::move(value["logical_coroutine_id"])},
+                      {"workflow_id", std::move(value["workflow_id"])},
+                      {"stage_key", std::move(value["stage_key"])},
+                      {"producer_fencing_token", std::move(value["producer_fencing_token"])},
+                      {"runtime_spec_hash", std::move(value["runtime_spec_hash"])},
+                      {"modules", std::move(value["modules"])}};
+    auto* payload = memory_payload(canonical);
     if (!payload)
-        return has_memory(value) ? Outcome<Json>{{Code::invalid}}
-                                 : Outcome<Json>{{}, std::move(value)};
+        return has_memory(canonical) ? Outcome<Json>{{Code::invalid}}
+                                     : Outcome<Json>{{}, std::move(canonical)};
     auto turns = payload->find("l1_turns");
     if (turns == payload->end() || !turns->is_array() || payload->contains("turn_order") ||
         payload->contains("turn_records"))
@@ -307,7 +321,7 @@ inline Outcome<Json> index_snapshot(Json value) {
     payload->erase("l1_turns");
     (*payload)["turn_order"] = std::move(order);
     (*payload)["turn_records"] = std::move(records);
-    return {{}, std::move(value)};
+    return {{}, std::move(canonical)};
 }
 inline Outcome<Json> restore_order(Json& order, Json& records, std::string_view id_field) {
     if (!order.is_array() || !records.is_object() || order.size() != records.size())
