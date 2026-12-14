@@ -378,6 +378,7 @@ _SESSIONS: dict[str, _RootToolSession] = {}
 # A root has one physical owner even before publication and during teardown.
 _ROOT_CLAIMS: set[str] = set()
 _RETIRING_LOOPS: dict[str, threading.Thread] = {}
+_JOIN_TIMEOUT_SECONDS = 30.0
 
 
 def _release_root(key: str) -> None:
@@ -1809,7 +1810,7 @@ def close_tool_facet(root: str) -> int:
             del _SESSIONS[key]
             approvals = tuple(session.approvals.values())
     if retiring is not None:
-        retiring.join(timeout=30)
+        retiring.join(timeout=_JOIN_TIMEOUT_SECONDS)
         return 0 if not retiring.is_alive() else 1
     failed = False
     for pending in approvals:
@@ -1830,6 +1831,8 @@ def _join_facet(key: str, session: _RootToolSession) -> int:
     # work. Drain callbacks on the plugin loop before its image can unload.
     loop = _facet_loop(session)
     thread = session.loop_thread
+    with _LOCK:
+        session.retiring_key = key
     completed = False
 
     async def retire() -> None:
@@ -1853,11 +1856,10 @@ def _join_facet(key: str, session: _RootToolSession) -> int:
             completed = ok
         finally:
             loop.call_soon(loop.stop)
-            _release_root(key)
 
     if thread is None or _submit(session, retire):
         return 1
-    thread.join(timeout=30)
+    thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
     return 0 if not thread.is_alive() and completed else 1
 
 
