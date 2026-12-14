@@ -30,6 +30,20 @@ bool configure_socket(int fd) noexcept {
 #endif
   return true;
 }
+// The resident holds the runtime root lease. Only its two well-known
+// sockets may be reclaimed after a crash. Custom bindings stay exclusive.
+bool reclaim_refused_socket(sockaddr_un address) noexcept {
+  struct stat before{}, after{};
+  if(::lstat(address.sun_path, &before) || !S_ISSOCK(before.st_mode) || before.st_uid != ::geteuid() || before.st_nlink != 1 || (before.st_mode & 0777) != 0600)
+    return false;
+  persistence::Descriptor probe(::socket(AF_UNIX, SOCK_STREAM, 0));
+  if(!probe.valid() || !configure_socket(probe.get())) return false;
+  if(::connect(probe.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 || errno != ECONNREFUSED) return false;
+  if(::lstat(address.sun_path, &after) || before.st_dev != after.st_dev || before.st_ino != after.st_ino || before.st_mode != after.st_mode ||
+     before.st_uid != after.st_uid || after.st_nlink != 1)
+    return false;
+  return ::unlink(address.sun_path) == 0;
+}
 // MessagePack/length framing is owned by this adapter, not the
 // dialogue owner. The terminal batch is bounded before admission.
 using WireBatch = std::vector<std::uint8_t>;
@@ -646,7 +660,13 @@ public:
     addr.sun_family = AF_UNIX;
     std::copy(path_.begin(), path_.end(), addr.sun_path);
     fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if(fd_ < 0 || !configure_socket(fd_) || ::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) {
+    if(fd_ < 0 || !configure_socket(fd_)) {
+      fail();
+      return false;
+    }
+    auto bind_path = [&] { return ::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)); };
+    if(bind_path() &&
+       (errno != EADDRINUSE || (profile_ != SocketProfile::configuration && path_ != root + "/pal.sock") || !reclaim_refused_socket(addr) || bind_path())) {
       fail();
       return false;
     }

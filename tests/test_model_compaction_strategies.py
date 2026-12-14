@@ -100,10 +100,19 @@ def test_verified_official_models_bind_native(model):
     assert bind_model_adapter(LLMEndpointSpec.from_value(endpoint(model=model))).compaction_strategy == "openai_responses"
 
 
+@pytest.mark.parametrize("model_id", ["gpt-6.2-unknown", "glm-5.3", "deepseek-v4.1-pro", "gemini-4-argon"])
+def test_unlisted_official_responses_models_default_semantic_and_allow_explicit_native(model_id):
+    ep = endpoint(model=model_id)
+    assert bind_model_adapter(LLMEndpointSpec.from_value(ep)).compaction_strategy == "semantic_checkpoint"
+    ep.capabilities_blob["compaction_strategy"] = "openai_responses"
+    assert bind_model_adapter(LLMEndpointSpec.from_value(ep)).compaction_strategy == "openai_responses"
+
+
 @pytest.mark.parametrize("changes", [
-    {"model_id": "gpt-6.2-unknown"}, {"model_id": "glm-5.3"}, {"model_id": "deepseek-v4.1-pro"},
-    {"model_id": "gemini-4-argon"}, {"base_url": "https://openrouter.ai/api/v1"},
-    {"transport": "websocket"}, {"auth_kind": "oauth"},
+    {"base_url": "https://openrouter.ai/api/v1"},
+    {"transport": "websocket"},
+    {"auth_kind": "oauth"},
+    {"wire_shape": "openai_completion"},
 ])
 def test_unverified_routes_fall_back_and_reject_forced_native(changes):
     ep = endpoint(model="gpt-6-luna", **changes)

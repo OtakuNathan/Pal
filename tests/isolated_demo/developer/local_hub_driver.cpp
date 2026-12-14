@@ -119,6 +119,12 @@ void attached_and_retired() {
   assert(attached.code == c::HubCode::ok && !attached.ticket && attached.epoch == 1);
   assert((attached.value == c::HubSnapshot{c::HubState::Attached, true, true, true, true}));
   assert(owner.start(root.path())->hub == c::HubCode::busy);
+  {
+    b::LocalHumanSocket contender(&loop.loop);
+    auto refused = contender.start(root.path());
+    assert(refused && refused->stage == b::LocalHubStage::transport_setup);
+    assert(!contender.close() && std::filesystem::is_socket(root.socket()));
+  }
   auto fd = send_human(root.socket());
   auto request = opening(&loop.loop, owner);
   assert(std::get<std::string>(request.envelope.input) == "hello" && request.request_id == "fixture");
@@ -169,11 +175,35 @@ void observation_routing() {
     }
     assert(ready());
   };
+  // A completion can dispatch another write before the old receiver dies.
+  unsigned writes = 0;
+  channel.save_endpoint("first", "socket", b::ToolPluginAction::attach, [&](auto result) {
+    assert(result.system != UV_EBUSY);
+    ++writes;
+    channel.save_endpoint("first", "socket", b::ToolPluginAction::detach, [&](auto nested) {
+      assert(nested.system != UV_EBUSY);
+      ++writes;
+    });
+  });
+  until([&] { return writes == 2; });
   auto connect_user = [&] {
     int fd = send_human(root.socket());
     until([&] { return bool(user); });
     auto context = channel.take_opening_context(user->binding, user->message_id);
     assert(context.route);
+    unsigned completed = 0;
+    auto finish = [&](b::PreparedAttachment result) {
+      auto failure = std::get<b::AttachmentFailure>(result);
+      assert(failure != b::AttachmentFailure::inactive && failure != b::AttachmentFailure::worker);
+      ++completed;
+    };
+    channel.prepare_attachment(user->message_id, {}, [&](auto result) {
+      finish(std::move(result));
+      channel.prepare_attachment(user->message_id, {}, finish);
+    });
+    channel.prepare_attachment(user->message_id, {}, finish);
+    assert(!completed);
+    until([&] { return completed == 3; });
     auto before = channel.report().delivered;
     assert(std::holds_alternative<n::OutboxAccepted>(channel.enqueue({user->binding, user->message_id, "hello"})));
     channel.settled({user->binding, user->message_id, n::ExitKind::completed, n::MemoryStatus::closed, n::ClosePoint::saved});
@@ -208,6 +238,7 @@ void observation_routing() {
   auto stale = offer->input;
   assert(!channel.take_observation(stale));
   assert(offer->receive(n::BackgroundRefused{n::Admission::user_priority}) == n::ReceiptDelivery::delivered);
+  auto retained_receiver = offer->receive;
   offer.reset();
   until([&] { return bool(offer); });
   n::Lease owner{offer->input.turn_id, n::TurnKind::background, 3};

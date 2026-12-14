@@ -84,6 +84,9 @@ def test_stale_presentation_cannot_grant(tmp_path, monkeypatch, case, approval_i
         def identity(self):
             return "id"
         def settle(self, identity, operation, prompt, value):
+            if self.closed:
+                return 0
+            self.closed = True
             return value
     if not approval_image:
         monkeypatch.setattr(consent, "installed_permit", lambda: Permit)

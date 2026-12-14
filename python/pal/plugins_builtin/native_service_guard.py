@@ -1,8 +1,11 @@
-"""Read-only admission checks for public resident service facets."""
+"""Admission and endpoint checks for public resident service facets."""
+import errno
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
+import stat
 
 from pal.packages.uninstall import removal_record
 from pal.plugins_builtin.native_tool_support import NativeToolMountError
@@ -22,3 +25,28 @@ def check_service_root(root: Path, plugin_id: str, *, enabling: bool = False) ->
             raise NativeToolMountError(f"{plugin_id}: plugin disabled")
     finally:
         db.close()
+
+
+def reclaim_manager_socket(root: Path, plugin_id: str, path: Path, port: Path) -> None:
+    """Recover a refused Unix endpoint under the resident's exclusive root lease."""
+    occupied = f"{plugin_id}: endpoint still occupied"
+    if os.path.lexists(port):
+        raise NativeToolMountError(occupied)
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return
+    if (os.name != "posix" or path != root / "data" / plugin_id / "manager.sock"
+            or not stat.S_ISSOCK(before.st_mode) or before.st_uid != os.geteuid() or before.st_nlink != 1):
+        raise NativeToolMountError(occupied)
+    for directory in (root, root / "data", path.parent):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or (directory == root and info.st_mode & 0o077):
+            raise NativeToolMountError(occupied)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.setblocking(False)
+        if probe.connect_ex(os.fspath(path)) != errno.ECONNREFUSED:
+            raise NativeToolMountError(occupied)
+    if not os.path.samestat(before, path.lstat()) or os.path.lexists(port):
+        raise NativeToolMountError(occupied)
+    path.unlink()
