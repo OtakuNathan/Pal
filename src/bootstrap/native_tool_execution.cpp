@@ -1734,6 +1734,20 @@ struct NativeToolExecutionHost::Impl {
                 std::move(finish),
                 make_error_result(req, "invalid_arguments",
                                   "expected a JSON object with valid wire values"));
+        // Only resident discovery, snapshot reads and the canonical file read are
+        // audited here. In particular call_tool cannot tunnel a mutation.
+        if (req.read_only) {
+            const bool discovery = discovery_builtins_ &&
+                                   (req.tool_name == "search_tools" || req.tool_name == "man_tool");
+            const bool snapshot =
+                snapshot_reader_builtin_ && req.tool_name == "read_result_snapshot";
+            if (req.transform || (!discovery && !snapshot && req.tool_name != "read_file"))
+                return schedule_deferred(
+                    std::move(finish),
+                    make_error_result(
+                        req, "invalid_route",
+                        "This side question permits read-only tools only. Leave changes to the main conversation."));
+        }
         if (req.transform && (!discovery_builtins_ || req.tool_name != "call_tool"))
             return schedule_deferred(std::move(finish), Fault{FaultKind::stale, Extent::not_applied,
                                                               "invalid transform route"});
@@ -1913,6 +1927,11 @@ struct NativeToolExecutionHost::Impl {
                 std::move(finish),
                 make_error_result(req, "unknown_tool", "unknown tool alias: " + req.tool_name));
         }
+        if (req.read_only &&
+            (canonical.canonical != "op_file_read" || native_handlers_.contains(normalized)))
+            return schedule_deferred(
+                std::move(finish),
+                make_error_result(req, "invalid_route", "Unaudited side-question tool binding."));
         if (auto found = native_handlers_.find(normalized); found != native_handlers_.end()) {
             auto outer = req.tool_name;
             return invoke_native(found->second, std::move(req), std::move(outer),

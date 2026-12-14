@@ -796,11 +796,12 @@ This is the ordinary human control/session boundary of the independent
 native composition. It is not the production channel adapter, plugin
 route-registration lifecycle or general model/tool dispatch.
 
-### Explicit native one-shot text side question
+### Native side questions and private tool rounds
 
 The independent human control registry includes `/btw <question>`.
-This entry admits an ordinary text response, not a tool-bearing agent
-turn. It captures the exact committed prompt epoch and ordinary closed
+The resident uses the ordinary frozen tool definitions and tool choice,
+including on cold start. Only the private user tail carries the read-only
+instruction. It captures the exact committed prompt epoch and ordinary closed
 history selection, retains the existing immutable L batches, and seals
 a separate active input containing the side question. The cold fixed
 prompt uses the same epoch renderer without publishing a preamble.
@@ -816,6 +817,15 @@ slot, generated SideQuestionPhase, exact ticket and FF model port join
 the independent stream. Model usage snapshots carry a ledger revision:
 the observer accepts only newer snapshots, so interleaved receipts
 cannot rewind the aggregate. Missing accounting remains explicit.
+
+After a physical model join, a sealed call batch can enter the generated
+Tools phase. The execution port admits resident discovery, snapshot reads
+and the canonical read_file binding. It rejects other calls including
+indirect dispatch. A read discards delivery custody so it cannot authorize
+an edit in the main conversation. Each continuation measures the pinned
+prefix plus the private question, assistant calls and ordered results.
+The limit is eight tool batches and 32 calls in total. Tool-free hosts,
+isolated text generation and transformations retain text-only admission.
 
 An ordinary turn can advance while the side slot is active. A side reply,
 refusal or interruption has no history publication, checkpoint or
@@ -2158,7 +2168,7 @@ reply routes and accepted preview prefixes do not share authority;
 the same terminal formatter verifies each canonical prefix. When
 both are active, human interruption targets the ordinary turn, and
 after ordinary settlement it targets the side question. A side question
-never opens History or submits tools. A different ordinary request or
+never opens a main History record. Its tool messages use the side route. A different ordinary request or
 mutable control waits until the side receipt has joined. Shutdown
 stops admission, latches a side stop and waits for the actual side
 terminal before domain and physical output retirement.

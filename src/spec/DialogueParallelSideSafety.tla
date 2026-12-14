@@ -48,7 +48,7 @@ SideBegin ==
   /\ UNCHANGED <<main,mainEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 SideArm ==
   /\ sideCredit=NoTicket /\ nextSide<=Limit /\ S!Next
-  /\ sideEvent'\in {"Measure","Open","Observe","Join"}
+  /\ sideEvent'\in {"Measure","Open","Observe","Join","ReadBatch"}
   /\ sideCredit' = <<"side",nextSide>> /\ nextSide'=nextSide+1 /\ last'="side-arm"
   /\ UNCHANGED <<main,mainEvent,mainCredit,nextMain,claimed,checkpoint>>
 SideTake ==
@@ -58,7 +58,7 @@ SideTake ==
   /\ sideCredit'=NoTicket /\ last'="side-take"
   /\ UNCHANGED <<main,mainEvent,side,sideEvent,mainCredit,nextMain,nextSide,checkpoint>>
 SideFinish ==
-  /\ sideCredit=NoTicket /\ S!Next /\ sideEvent'\in {"Finish","Fault"} /\ last'="side-finish"
+  /\ sideCredit=NoTicket /\ S!Next /\ sideEvent'\in {"Finish","Fault","Resume"} /\ last'="side-finish"
   /\ UNCHANGED <<main,mainEvent,mainCredit,sideCredit,nextMain,nextSide,claimed,checkpoint>>
 Next ==
   /\ (MainBegin \/ MainBoundary \/ MainArm \/ MainTake \/ MainFinish \/ Exclusive \/ SideBegin \/ SideArm \/ SideTake \/ SideFinish)

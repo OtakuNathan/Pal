@@ -17,7 +17,8 @@ from pal.channel.native_physical_queue import CacheNoticeShow, NativeInteraction
 from pal.shared.agent_io import ChannelDeliveryError, ResponseHandle
 
 from .endpoint import (
-    _deliver_interaction_segment, _safe_int, _telegram_interaction_target_is_stale, _telegram_text_segments,
+    _deliver_interaction_segment, _safe_int, _telegram_interaction_target_is_stale,
+    _telegram_message_is_not_modified, _telegram_text_segments,
 )
 
 if TYPE_CHECKING:
@@ -256,6 +257,48 @@ class MemoryCards:
 
     def clear(self) -> None:
         self._cards.clear()
+
+    async def resolve_panel(self, endpoint: NativeTelegramEndpoint, handle: ResponseHandle, text: str) -> bool:
+        """Replace the consumed panel only when its terminal reply arrives."""
+        message_id = _safe_int(handle.reply_target.get("message_id"))
+        if message_id is None or not self._cards or _safe_int(handle.reply_target.get("user_id")) is None:
+            return False
+        scope = scope_of(handle)
+        card = next((item for item in self._cards.values()
+                     if item.kind == "control_panel" and not item.selectable
+                     and item.scope == scope and message_id in item.keyboards), None)
+        if card is None:
+            return False
+        if endpoint.application is None:
+            raise _bad()
+        # Detach before SDK I/O. A later /control must not reuse this result.
+        self._cards.pop((scope, card.identity))
+        bot = endpoint.application.bot
+        limit = int(endpoint.endpoint.send_policy.get("max_message_chars") or 4096)
+        segments = _telegram_text_segments(text, limit=limit)
+        from telegram.error import BadRequest
+
+        for target in card.keyboards:
+            kwargs = dict(chat_id=scope[0], message_id=target, reply_markup=None)
+            try:
+                if target == message_id and segments:
+                    await _deliver_interaction_segment(bot.edit_message_text, segments[0], kwargs)
+                else:
+                    await bot.edit_message_reply_markup(**kwargs)
+            except BadRequest as error:
+                if _telegram_message_is_not_modified(error):
+                    continue
+                if not _telegram_interaction_target_is_stale(error):
+                    raise
+                if target == message_id:
+                    await endpoint._send_reply_async(handle, text)
+                    segments = []
+        for segment in segments[1:]:
+            kwargs = {"chat_id": scope[0]}
+            if scope[1] is not None:
+                kwargs["message_thread_id"] = scope[1]
+            await _deliver_interaction_segment(bot.send_message, segment, kwargs)
+        return True
 
     async def cache_notice(self, endpoint: NativeTelegramEndpoint, handle: ResponseHandle, projection: CacheNoticeShow) -> None:
         if endpoint.application is None or not valid_cache_projection(projection):

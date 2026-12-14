@@ -117,6 +117,14 @@ struct RecoveryCountBinding {
     RecoveryBindingRef binding;
     std::uint64_t ticket;
 };
+inline bool valid_human_tools(ir::RequestRef request, bool allows_calls) {
+    if (!request)
+        return false;
+    if (!allows_calls)
+        return ir::tool_definitions(request->tools).empty() &&
+               request->policy.tool_choice == "none";
+    return request->policy.tool_choice == "none" || request->policy.tool_choice == "auto";
+}
 struct HumanUsageEvidence {
     usage::Identity identity;
     Extent extent = Extent::unknown;
@@ -2814,12 +2822,9 @@ class ModelHostState {
         std::optional<HumanUsageEvidence> human;
         if (input.accounting == GenerationAccounting::human) {
             auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
-            const bool conversation = input.context.purpose == GenerationPurpose::conversation;
-            const bool valid_tools =
-                retained && (conversation ? (retained->policy.tool_choice == "none" ||
-                                             retained->policy.tool_choice == "auto")
-                                          : (ir::tool_definitions(retained->tools).empty() &&
-                                             retained->policy.tool_choice == "none"));
+            const bool valid_tools = valid_human_tools(
+                retained, input.context.purpose == GenerationPurpose::conversation ||
+                              input.context.purpose == GenerationPurpose::side_question);
             if (!identity || identity->endpoint != input.input.endpoint || !valid_tools ||
                 input.retry.limit != 1 || input.recovery.capture || input.recovery.continuation ||
                 input.cache_scope) {
@@ -7009,12 +7014,9 @@ class ModelHostLane {
     template <class Done>
     static void generate_human_on_lane(ModelHostState& state, BoundHumanGenerate value, Done done) {
         auto const& seed = value.input.opening.seed;
-        const bool ordinary = value.kind == HumanGenerateKind::ordinary;
-        const bool valid_tools =
-            seed.right && (ordinary ? (seed.right->policy.tool_choice == "none" ||
-                                       seed.right->policy.tool_choice == "auto")
-                                    : (ir::tool_definitions(seed.right->tools).empty() &&
-                                       seed.right->policy.tool_choice == "none"));
+        const bool conversation_tools = value.kind == HumanGenerateKind::ordinary ||
+                                        value.kind == HumanGenerateKind::side_question;
+        const bool valid_tools = valid_human_tools(seed.right, conversation_tools);
         if (!seed.catalog ||
             bool(seed.semantic_prefix) != (value.kind == HumanGenerateKind::semantic_compact) ||
             seed.opaque_prefix || seed.opaque_successor ||

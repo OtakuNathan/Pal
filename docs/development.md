@@ -99,8 +99,11 @@ Keep commands, revision, results and limitations in the relevant report.
 scripts/build_package.sh
 ```
 
-The output is `dist/pal_v2-install-bundle.tar.gz`, containing the Pal wheel,
-runtime overlay, channel-provider wheels and installer. See
+The default target requires a configured Release tree at `build/native-release`
+or `PAL_NATIVE_RELEASE_BUILD`. It packages the CLI wheel, channel-provider
+wheels, native executable, shared libraries, manifest and installer in
+`dist/pal_v2-install-bundle.tar.gz`. For a Python-only packaging check use
+`scripts/build_package.sh --wheel-only`. See
 [Getting Started](getting_started.md#build-a-release-from-source) for installation.
 
 ## Runtime Activation

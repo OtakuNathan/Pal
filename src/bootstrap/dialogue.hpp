@@ -10,9 +10,7 @@
 #include "pal_native/model_host_values.hpp"
 
 namespace pal::native_v1::bootstrap {
-// Explicit human text input, not an agent task or execution capability.
-// The ordinary dialogue service does not expose a tool surface or use a
-// provider response to initiate another generation.
+// Physical model and dialogue ownership faults.
 enum class DialogueCode {
     wrong_owner,
     busy,
@@ -201,6 +199,8 @@ struct DialogueTurn {
     bool history_opened = false;
     model::PromptDebugCode debug_failure = model::PromptDebugCode::not_requested;
     std::optional<std::uint64_t> measured_input{};
+    std::optional<DialogueTicket> side_batch{};
+    std::vector<ir::ToolCallLocator> side_calls{};
 };
 // The user names a committed target. Advice carries no access descriptor,
 // provider submission or setting-write authority.
@@ -390,6 +390,8 @@ class DialogueOwner final {
     [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
     [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
     [[nodiscard]] DialogueStep begin(DialogueInput);
+    [[nodiscard]] DialogueStep resume_side(DialogueTicket, std::vector<ir::AuthoredToolResult>,
+                                           bool cancel);
     [[nodiscard]] DialogueStep capture_text_endpoint(model::HostTextEndpointQuery);
     [[nodiscard]] DialogueStep isolated_text(IsolatedText, TextOperation);
     [[nodiscard]] DialogueStep transform(DialogueTicket, std::string call_id, ToolTransform);

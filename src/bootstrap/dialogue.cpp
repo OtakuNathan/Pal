@@ -267,6 +267,9 @@ class SideOwner {
         bool prompt_debug = false;
         m::HumanGenerateKind kind = m::HumanGenerateKind::side_question;
         bool measure_only = false;
+        std::size_t round = 0;
+        std::optional<DialogueTicket> batch{};
+        std::set<std::string> seen_calls{};
     };
     std::optional<Current> current_;
     template <E Event, class Input>
@@ -384,7 +387,8 @@ class SideOwner {
     }
     SideStep observed(m::ModelHostPort& model, m::Observed value) {
         auto& turn = *current_;
-        auto wave = reduce_text_observation(turn.report, turn.staged, std::move(value), false,
+        auto wave = reduce_text_observation(turn.report, turn.staged, std::move(value),
+                                            turn.projection.has_tools(),
                                             turn.kind == m::HumanGenerateKind::isolated_text);
         return wave.more ? observe(model, std::move(wave.delta)) : join(model);
     }
@@ -399,10 +403,67 @@ class SideOwner {
         }
         turn.report.joined = std::get<m::Joined>(std::move(value.physical));
         turn.stream.reset();
+        if (turn.projection.has_tools() && !turn.stop && !turn.report.failure &&
+            !turn.report.cancelled && turn.staged) {
+            auto calls = extract_tool_calls(turn.staged);
+            if (!calls)
+                turn.report.failure = fault(DialogueCode::unsupported_response);
+            else if (!calls->empty()) {
+                if (turn.round >= 8 || calls->size() > 32 - turn.seen_calls.size() ||
+                    next_ == std::numeric_limits<std::uint64_t>::max())
+                    turn.report.failure = fault(DialogueCode::exhausted);
+                else
+                    for (auto const& call : *calls)
+                        if (!turn.seen_calls.insert(call.call_id).second)
+                            turn.report.failure = fault(DialogueCode::invalid);
+                if (!turn.report.failure) {
+                    if (!phase_.dispatch<E::ReadBatch>())
+                        return {fault(DialogueCode::invariant)};
+                    turn.batch = DialogueTicket{session_, next_++, DialogueOperation::record_tool};
+                    auto report = std::move(turn.report);
+                    turn.report = DialogueTurn{report.turn};
+                    turn.report.transient = true;
+                    report.response = turn.staged;
+                    report.side_batch = turn.batch;
+                    report.side_calls = std::move(*calls);
+                    return {std::move(report), std::move(value.accounting)};
+                }
+            }
+        }
         return finish(true, std::move(value.accounting));
     }
 
   public:
+    SideStep resume(m::ModelHostPort& model, DialogueTicket ticket,
+                    std::vector<ir::AuthoredToolResult> results, bool cancel) {
+        if (!current_ || current_->batch != ticket || pending_ || phase_.state() != S::Tools)
+            return {fault(DialogueCode::stale)};
+        auto& turn = *current_;
+        if (cancel) {
+            turn.stop = true;
+            return finish(true);
+        }
+        auto calls = extract_tool_calls(turn.staged);
+        if (!calls || calls->size() != results.size())
+            return fail_before_stream(fault(DialogueCode::invalid));
+        for (std::size_t i = 0; i < results.size(); ++i)
+            if (results[i].value.call_id != (*calls)[i].call_id ||
+                results[i].value.name !=
+                    std::get<ir::ToolCall>(turn.staged->message.parts[(*calls)[i].part_index]).name)
+                return fail_before_stream(fault(DialogueCode::invalid));
+        if (!turn.projection.append_round(turn.staged->message, std::move(results)))
+            return fail_before_stream(fault(DialogueCode::prompt));
+        turn.batch.reset();
+        turn.staged = {};
+        turn.response = turn.report.turn + "-assistant-" + std::to_string(++turn.round);
+        if (!phase_.dispatch<E::Resume>())
+            return {fault(DialogueCode::invariant)};
+        auto result =
+            arm<E::Measure>(model, DialogueOperation::prepare, turn.projection.preparation());
+        if (auto* error = std::get_if<DialogueFault>(&result))
+            return fail_before_stream(std::move(*error));
+        return {std::get<DialogueWait>(std::move(result))};
+    }
     [[nodiscard]] bool owns(DialogueTicket ticket) const noexcept {
         return session_ && ticket.session == session_;
     }
@@ -2901,7 +2962,7 @@ class DialogueOwner::Impl {
             return false;
         const bool valid_tools =
             input.tools_enabled
-                ? (!input.transient &&
+                ? ((!input.transient || bool(input.frozen_tools)) &&
                    (input.surface.policy.tool_choice == "auto" ||
                     input.surface.policy.tool_choice == "none") &&
                    (!input.frozen_tools || input.frozen_tools->unique_names))
@@ -3002,7 +3063,7 @@ class DialogueOwner::Impl {
             return pr::TransientProjection::capture(
                 *state.records, *state.cut, std::move(input.epoch), std::move(input.contributions),
                 std::move(input.message), std::move(input.text), std::move(input.policy),
-                std::move(input.surface), input.limits);
+                std::move(input.surface), input.limits, std::move(input.frozen_tools));
         });
         if (auto* error = std::get_if<h::TableOutcome>(&captured))
             return history_fault(*error);
@@ -3019,6 +3080,12 @@ class DialogueOwner::Impl {
         if (setting)
             prompt_debug_ = *setting;
         return prompt_debug_;
+    }
+    DialogueStep resume_side(DialogueTicket ticket, std::vector<ir::AuthoredToolResult> results,
+                             bool cancel) {
+        if (!on_owner() || !model_)
+            return fault(DialogueCode::wrong_owner);
+        return side_result(side_.resume(*model_, ticket, std::move(results), cancel));
     }
     DialogueStep begin(DialogueInput input) {
         if (!on_owner())
@@ -4253,6 +4320,10 @@ DialogueStep DialogueOwner::capture_text_endpoint(model::HostTextEndpointQuery q
 }
 DialogueStep DialogueOwner::isolated_text(IsolatedText input, TextOperation operation) {
     return impl_->isolated_text(std::move(input), operation);
+}
+DialogueStep DialogueOwner::resume_side(DialogueTicket ticket,
+                                        std::vector<ir::AuthoredToolResult> results, bool cancel) {
+    return impl_->resume_side(ticket, std::move(results), cancel);
 }
 DialogueStep DialogueOwner::begin(DialogueInput input) {
     return impl_->begin(std::move(input));

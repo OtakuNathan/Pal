@@ -153,20 +153,24 @@ There is no automatic fallback. Run the Python version from a separate
 
 Follow the [bootstrap guide](src/bootstrap/README.md)
 to configure a full Release build with the resident and plugin adapters.
-From the repository root, point the packager at that build directory and
-use the same Python ABI as the build.
+The packager builds the `pal-native-bundle` target incrementally from the
+configured `build/native-release` directory. Set `PAL_NATIVE_RELEASE_BUILD`
+to use another configured build from this checkout. Use a matching Python
+ABI with pip, setuptools and wheel available.
 
 ```bash
-export PAL_NATIVE_RELEASE_BUILD="$PWD/build/native-release"
-cmake --build "$PAL_NATIVE_RELEASE_BUILD" --target pal-native-bundle
 bash scripts/build_package.sh
 ```
 
-The resulting archive is `dist/pal_v2-install-bundle.tar.gz`. Its installer
+The resulting archive is `dist/pal_v2-install-bundle.tar.gz`, alongside the
+unpacked `dist/install_bundle/` tree and `dist/install-pal.sh`. Its installer
 checks the component hashes, platform and ABI before replacing a virtual
 environment. For a separate CMake installation, use the
 [`NativeBootstrap` component](src/bootstrap/README.md#explicit-native-installation-component)
 in the CLI prefix.
+
+Install directly from this checkout with `./dist/install-pal.sh`, or extract
+`dist/pal_v2-install-bundle.tar.gz` on a matching host and run `./install-pal.sh`.
 
 For a private native bundle, optionally set `PAL_NATIVE_RELEASE_WHEELS`
 to a dedicated directory containing only the reviewed dependency wheels
@@ -176,9 +180,12 @@ a service and verifies pip installation receipts in the new environment.
 Other dependencies still use the configured resolver. Keep private builds
 out of public releases. See the [private Memcheck recipe](docs/native_plugin_memcheck.md).
 
-Without `PAL_NATIVE_RELEASE_BUILD` the build remains wheel-only and needs a separate
-`NativeBootstrap` install. The transitional `PAL_BUILD_NATIVE=1` wheel is
-reserved for differential testing. Packaging does not activate a service.
+The Python wheel alone requires a separate matching `NativeBootstrap` install.
+For Python packaging work, `bash scripts/build_package.sh --wheel-only` writes
+wheels to `dist/wheel-only/` and leaves the complete release untouched. Unset
+native release inputs for that mode. The transitional `PAL_BUILD_NATIVE=1`
+wheel is reserved for differential testing. Packaging does not activate a
+service.
 
 ## Explore the Documentation
 

@@ -19,9 +19,10 @@ required components and optional fallbacks.
 
 ## Install a Release
 
-A Pal release bundle contains the `pal-v2` wheel, a runtime-root overlay,
-independently installable channel-provider wheels under `providers/`, and
-`install-pal.sh`. Bundled providers currently include Telegram and the WebSocket bridge.
+A Pal release bundle contains the `pal-v2` wheel, the native resident bundle
+(`pal-native`, shared libraries, and `native.json`), independently installable
+channel-provider wheels under `providers/`, and `install-pal.sh`. Bundled
+providers currently include Telegram and the WebSocket bridge.
 
 Extract the bundle and run the installer:
 
@@ -180,7 +181,11 @@ OS services, so inspect the existing runtime before rerunning it.
 
 ## Build a Release From Source
 
-Maintainers can build the distributable bundle with:
+Configure a full Release NativeBootstrap build with the language adapters
+in `build/native-release` as described in the [bootstrap guide](../src/bootstrap/README.md).
+Alternatively set `PAL_NATIVE_RELEASE_BUILD` to a configured directory in this
+checkout. The packager runs the incremental native build and checks its
+contracts before publishing the archive.
 
 ```bash
 scripts/build_package.sh
@@ -192,7 +197,12 @@ The result is:
 dist/pal_v2-install-bundle.tar.gz
 ```
 
-For editable development rather than a packaged installation:
+To build just the CLI and provider wheels in `dist/wheel-only/`, unset
+`PAL_NATIVE_RELEASE_BUILD` and `PAL_NATIVE_RELEASE_WHEELS` and run
+`scripts/build_package.sh --wheel-only`. These wheels require the matching
+native component to run the resident.
+
+For editable development with the native component installed in the same prefix:
 
 ```bash
 python -m pip install -e '.[test]'
