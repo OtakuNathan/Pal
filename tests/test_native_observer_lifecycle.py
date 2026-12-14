@@ -213,3 +213,83 @@ def test_observer_preference_survives_restart_without_channel_metadata():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_resident_panel_observes_round_usage_and_each_tool():
+    from tests.native_service_fixture import installed_services
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+
+    requests = []
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            reply = _tool_calls_reply("first", [
+                (call_id, "call_tool", {"name": "manage_plugin", "args": {
+                    "name": "panel", "operation": "attach"}})
+                for call_id in ("one", "two")
+            ])
+        else:
+            reply = _text_reply("done", "Finished.")
+        reply["usage"]["prompt_tokens_details"] = {"cached_tokens": 10}
+        return reply
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(prefix="obs-") as tmp:
+            root = Path(tmp)
+            config = install(root)
+            path = root / "plugins/community/panel/panel_runtime.py"
+            path.write_text(SOURCE.replace('        self.log("start")', '''
+        import json
+        def observe(topic, event):
+            if topic == "turn.tool_call_before":
+                late = self.bus.open_subscription({"turn.end"})
+                initial, state = late.get(timeout=1)
+                late.close()
+                assert initial == "runtime.snapshot"
+            else:
+                state = self.bus.snapshot()
+            self.log(json.dumps([topic, event, state]))
+        for topic in ("runtime.snapshot", "turn.start", "turn.end",
+                      "turn.tool_call_before", "turn.tool_call_after"):
+            self.bus.subscribe(topic, observe)
+'''))
+            with installed_services(root, url, management=True, observation_plugins=config):
+                frames = _send_socket_turn(root / "pal.sock", "private input", "check")
+                assert frames[-1]["type"] == "llm_done", frames
+            rows = [json.loads(line) for line in (root / "audit").read_text().splitlines()
+                    if line.startswith("[")]
+            assert [item[0] for item in rows] == [
+                "runtime.snapshot", "turn.start", "turn.tool_call_before", "turn.tool_call_after",
+                "turn.tool_call_before", "turn.tool_call_after", "turn.end",
+            ]
+            assert "private input" not in json.dumps(rows)
+            assert '"args"' not in json.dumps(rows)
+            assert rows[0][1]["model"]["model_id"] == "offline"
+            assert rows[0][1]["model"]["context_window"] == 65536
+            assert "cache_hit_rate" not in rows[0][1]["model"]
+            for index, (_, event, state) in enumerate(rows[2:6]):
+                assert event["round"] == 1
+                assert event["tool_count"] == 1 + index // 2
+                assert event["component"] == "manage_plugin"
+                assert state["model"] == event["model"]
+                assert state["model"]["successful_request_count"] == 1
+                assert state["model"]["cache_hit_rate"] == .5
+                turn, = state["turns"]
+                if index % 2:
+                    assert "tool" not in turn
+                else:
+                    assert turn["tool"]["call_id"] == event["call_id"]
+            _, end, state = rows[-1]
+            assert state["turns"] == []
+            assert end["round"] == end["tool_count"] == 2
+            assert end["model"]["successful_request_count"] == 2
+            assert end["model"]["latest_input_tokens"] == 24
+            assert end["model"]["latest_output_tokens"] == 10
+            assert end["model"]["cache_hit_rate"] == pytest.approx(20 / 44)
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -38,6 +38,34 @@ Emotion renderers use the separate `emotion.renderers.v1` facet publication.
 The active renderer generation participates in `show_emotion` and reports its
 result. Lossy display events cannot replace these receipts.
 
+### Native panel observations
+
+Subscribe to `turn.start`, `turn.tool_call_before`, `turn.tool_call_after`,
+`turn.end` and `model.changed`. Read the first `runtime.snapshot` and replace
+local state on every resync. Direct plugin callbacks can also read
+`scope.context.core_event_bus.snapshot()`. A panel needs no LLM port.
+
+* The optional top-level `model` object on snapshots and these events contains
+  `endpoint_id`, `model_id`, `effort` and `context_window` when known.
+  The event's outer `endpoint_id` still identifies the channel. Catalogue
+  updates can publish `model.changed` even outside a turn.
+* `successful_request_count` counts successful logical requests across
+  endpoints since startup. Other usage fields describe the selected endpoint.
+  Display `latest_input_tokens + latest_output_tokens` against the window only
+  when `latest_usage_reported` and `latest_provider_response_count == 1`.
+  This estimates the last exchange, not the size of a pending prompt.
+  `cache_hit_rate` is cumulative `cached_input_tokens / input_tokens` on
+  this endpoint. An absent rate means unknown. Never substitute zero.
+* Main turns start with `round` and `tool_count` at zero. Tool events report
+  the one-based generation round and cumulative calls in this turn.
+  Multiple calls can share a round. End includes the final counts even for
+  a text-only last round. These are boundary observations, not token updates.
+* Match tools by `turn_id` and `call_id`. Show `component` for an indirect
+  `call_tool`, otherwise `tool_name`. During execution, the corresponding
+  item in `turns` contains `tool` and the latest observed counts. Clear that
+  tool on its matching after event and discard the whole turn on end.
+  Never relay full local routing objects to an external display.
+
 ## Legacy host
 
 `MainContext.core_event_bus` owns system observations and their current-state

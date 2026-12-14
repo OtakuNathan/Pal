@@ -274,7 +274,7 @@ class DialogueTextEffects::Impl {
     Boundary boundary;
     std::optional<TextRef> text;
     std::optional<ActiveBatch> batch;
-    std::uint64_t round_index = 0;
+    std::uint64_t round_index = 0, observed_calls = 0;
     bool stop_latched = false;
     bool invoking_tool = false;
     std::string last_tool_name, last_tool_summary;
@@ -314,10 +314,37 @@ class DialogueTextEffects::Impl {
                                          {"reply_request_id", std::move(reply)},
                                          {"scope_key", turn_event_["scope_key"]}});
   }
+  ir::Json observed_model() const {
+    if(!on_owner()) return nullptr;
+    auto result = owner_->status();
+    auto* status = std::get_if<DialogueStatus>(&result);
+    if(!status) return nullptr;
+    auto facts = ir::Json::object();
+    if(status->endpoint) facts["endpoint_id"] = *status->endpoint;
+    if(status->active_model) facts["model_id"] = *status->active_model;
+    if(status->effort) facts["effort"] = *status->effort;
+    if(status->context_window) facts["context_window"] = *status->context_window;
+    if(!status->usage) return facts;
+    facts["successful_request_count"] = status->usage->total.successful_request_count;
+    for(auto const& row : status->usage->by_endpoint) {
+      if(row.endpoint_id != status->endpoint) continue;
+      facts["latest_usage_reported"] = row.latest_usage_reported;
+      facts["latest_provider_response_count"] = row.latest_provider_response_count;
+      facts["latest_input_tokens"] = row.latest_input_tokens;
+      facts["latest_output_tokens"] = row.latest_output_tokens;
+      facts["input_tokens"] = row.input_tokens;
+      if(row.input_tokens && std::ranges::find(row.reported_fields, "cached_input_tokens") != row.reported_fields.end()) {
+        facts["cached_input_tokens"] = row.cached_input_tokens;
+        facts["cache_hit_rate"] = row.cache_hit_rate;
+      }
+      break;
+    }
+    return facts;
+  }
   void end_event(std::string status) {
     if(turn_event_.is_null()) return;
     turn_event_["status"] = std::move(status);
-    events_.fire("turn.end", std::exchange(turn_event_, nullptr));
+    events_.fire("turn.end", std::exchange(turn_event_, nullptr), events_.observed() ? observed_model() : nullptr);
   }
   void tool_done(bool ok) {
     if(tool_event_.is_null()) return;
@@ -448,6 +475,7 @@ class DialogueTextEffects::Impl {
       selection_absent_ = std::holds_alternative<NoSelectedDialogueRecipe>(change);
       if(auto* unresolved = std::get_if<UnresolvedDialogueRecipe>(&change)) unresolved_control_ = unresolved->code;
     }
+    if(!publication_failure && events_.observed()) events_.model_changed(observed_model());
     if(publication.settled) publication.settled(publication_failure);
     if(catalogue_join_) {
       auto joined = std::exchange(catalogue_join_, {});
@@ -955,7 +983,9 @@ class DialogueTextEffects::Impl {
                                : sink_->take_opening_context(active_->binding, active_->message);
     active_->opening_route = opening.route;
     turn_event_ = route_event(lease.turn_id, opening.route.value_or(channel::UserRoute{}));
-    events_.fire("turn.start", turn_event_);
+    turn_event_["round"] = 0;
+    turn_event_["tool_count"] = 0;
+    events_.fire("turn.start", turn_event_, events_.observed() ? observed_model() : nullptr);
     if(tool_port_ && !tool_port_->begin_turn(lease.turn_id, std::move(opening.route), std::move(opening.destinations)))
       return opening_result(Fault{FaultKind::unavailable, Extent::not_applied, "native tool turn admission failed"});
     active_->tools_admitted = bool(tool_port_);
@@ -1004,7 +1034,10 @@ class DialogueTextEffects::Impl {
                      {"tool_name", call.name},
                      {"subsystem", "execution"},
                      {"component", std::move(component)}};
-      events_.fire("turn.tool_call_before", tool_event_);
+      turn_event_["tool_count"] = ++active_->observed_calls;
+      tool_event_["tool_count"] = active_->observed_calls;
+      tool_event_["round"] = active_->round_index + 1;
+      events_.fire("turn.tool_call_before", tool_event_, events_.observed() && position.index == 0 ? observed_model() : nullptr);
     }
     auto admitted =
         tool_port_->submit_call({active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, position, true, std::move(resumed)},
@@ -1155,7 +1188,10 @@ public:
   }
   prompt::ToolGuidance tool_guidance() const { return tool_port_ ? tool_port_->guidance() : prompt::ToolGuidance{}; }
   void fire_core_event(std::string topic, ir::Json event) { events_.fire(std::move(topic), std::move(event)); }
-  std::uint64_t subscribe_core_events(ObservationPort sink) { return events_.subscribe(std::move(sink)); }
+  std::uint64_t subscribe_core_events(ObservationPort sink) {
+    events_.seed_model(observed_model());
+    return events_.subscribe(std::move(sink));
+  }
   void unsubscribe_core_events(std::uint64_t id) { events_.unsubscribe(id); }
   bool bind_failure_observer(TurnFailureObserver observer) {
     if(!on_owner() || failure_observer_ || !observer || active_ || pending_) return false;
@@ -1533,8 +1569,10 @@ public:
       }
     } else if(std::holds_alternative<Request<Generate>>(*pending_)) {
       auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary);
-      if(prepared) consume(owner_->submit(prepared->ticket));
-      else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native preparation"});
+      if(prepared) {
+        turn_event_["round"] = active_->round_index + 1;
+        consume(owner_->submit(prepared->ticket));
+      } else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native preparation"});
     } else if(auto* accept = std::get_if<Request<Accept>>(&*pending_)) {
       auto* draft = std::get_if<DialogueDraft>(&active_->boundary);
       const bool finalizing = accept->input.mode == RoundMode::finalization;

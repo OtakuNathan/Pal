@@ -22,7 +22,13 @@ public:
     return next_;
   }
   void unsubscribe(std::uint64_t id) { ports_.erase(id); }
-  void fire(std::string topic, Json event) {
+  bool observed() const { return !ports_.empty(); }
+  void seed_model(Json model) { state_["model"] = std::move(model); }
+  void model_changed(Json model) {
+    if(state_.contains("model") && state_.at("model") == model) return;
+    fire("model.changed", Json::object(), std::move(model));
+  }
+  void fire(std::string topic, Json event, Json model = nullptr) {
     const auto has_id = [&](const char* key) { return event.contains(key) && event[key].is_string() && event[key] != ""; };
     if(topic.empty() || !ir::valid_utf8(topic) || topic == "runtime.snapshot" || !event.is_object() || ir::validate_wire_json(event) ||
        ((topic == "turn.start" || topic == "turn.end") && !has_id("turn_id")) ||
@@ -48,7 +54,26 @@ public:
       changed = state_["sleeping"] != event.at("sleeping");
       state_["sleeping"] = event.at("sleeping");
     }
+    if((topic == "turn.tool_call_before" || topic == "turn.tool_call_after") && has_id("turn_id") && has_id("call_id")) {
+      for(auto& turn : state_["turns"]) {
+        if(turn.at("turn_id") != event.at("turn_id")) continue;
+        if(topic == "turn.tool_call_before") {
+          turn["tool"] = event;
+          for(auto key : {"round", "tool_count"})
+            if(event.contains(key)) turn[key] = event.at(key);
+        } else if(turn.contains("tool") && turn.at("tool").at("call_id") == event.at("call_id")) turn.erase("tool");
+        changed = true;
+      }
+    }
+    if(!model.is_null()) {
+      seed_model(std::move(model));
+      changed = true;
+    }
     if(ports_.empty()) return;
+    if((topic == "turn.start" || topic == "turn.end" || topic == "turn.tool_call_before" || topic == "turn.tool_call_after" ||
+        topic == "turn.tool_call_failed" || topic == "model.changed") &&
+       state_.contains("model") && state_.at("model").is_object())
+      event["model"] = state_.at("model");
     Json frame{{"topic", std::move(topic)}, {"event", std::move(event)}};
     if(changed) frame["state"] = state_;
     auto wire = frame.dump();

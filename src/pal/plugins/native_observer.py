@@ -95,12 +95,17 @@ class ObservationScope(EventSubscriptions):
 
     def publish(self, loop: asyncio.AbstractEventLoop) -> None:
         if self._link is None:
-            self._link = subscribe_core_events(self.runtime_root, self._receive, loop=loop)
+            self._link = subscribe_core_events(
+                self.runtime_root, self._receive, loop=loop,
+                state_handler=self.core_event_bus.restore_snapshot,
+            )
 
     def _receive(self, topic: str, event: dict[str, Any]) -> None:
-        if topic == RUNTIME_SNAPSHOT:
-            self.core_event_bus.restore_snapshot(event)
         if not self._ready:
+            if topic == RUNTIME_SNAPSHOT:
+                # Direct listeners are already installed. Mailboxes get their
+                # initial snapshot separately during activation below.
+                self.core_event_bus.emit(topic, event)
             self._ready = True
             self.publish_core_subscriptions()
             if topic == RUNTIME_SNAPSHOT:
