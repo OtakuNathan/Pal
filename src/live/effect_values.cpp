@@ -1,5 +1,6 @@
 #include "effect_values.hpp"
-#if defined(PAL_NATIVE_REQUIRE_EFFECT_NOEXCEPT) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
+#if defined(PAL_NATIVE_REQUIRE_EFFECT_NOEXCEPT) &&                                                 \
+    (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error Resident typed receipt relation must compile without exceptions
 #endif
 namespace pal::native_v1::live {
@@ -16,7 +17,9 @@ template Terminal<PresentUpdate> terminal_value(PresentUpdate const&, EffectRece
 template Terminal<Reply> terminal_value(Reply const&, EffectReceiptValue);
 template Terminal<CloseTurn> terminal_value(CloseTurn const&, EffectReceiptValue);
 template OwnerTerminal<ScanSources> terminal_owner_value(ScanSources const&, OwnerReceiptValue);
-template OwnerTerminal<DispatchOwnerEvent> terminal_owner_value(DispatchOwnerEvent const&, OwnerReceiptValue);
-template OwnerTerminal<RunTimerCallback> terminal_owner_value(RunTimerCallback const&, OwnerReceiptValue);
+template OwnerTerminal<DispatchOwnerEvent> terminal_owner_value(DispatchOwnerEvent const&,
+                                                                OwnerReceiptValue);
+template OwnerTerminal<RunTimerCallback> terminal_owner_value(RunTimerCallback const&,
+                                                              OwnerReceiptValue);
 
 }

@@ -7,20 +7,27 @@ namespace pal::native_v1::ir {
 // or replacement characters. Validate the exact wire value before serialization.
 using ::pal::native_v1::utf8::valid_utf8;
 inline Status validate_wire_json(Json const& value, std::size_t depth = 0) {
-  if(depth >= 128) return Error{ErrorKind::limit, "wire JSON depth limit"};
-  if(value.is_string()) {
-    if(!valid_utf8(value.get_ref<std::string const&>())) return Error{ErrorKind::schema, "invalid wire UTF-8"};
-  } else if(value.is_number_float()) {
-    if(!std::isfinite(value.get<double>())) return Error{ErrorKind::schema, "nonfinite wire number"};
-  } else if(value.is_object()) {
-    for(auto it = value.begin(); it != value.end(); ++it) {
-      if(!valid_utf8(it.key())) return Error{ErrorKind::schema, "invalid wire UTF-8 key"};
-      if(auto error = validate_wire_json(*it, depth + 1)) return error;
-    }
-  } else if(value.is_array()) {
-    for(auto const& child : value)
-      if(auto error = validate_wire_json(child, depth + 1)) return error;
-  } else if(value.is_binary() || value.is_discarded()) return Error{ErrorKind::schema, "unsupported wire JSON value"};
-  return {};
+    if (depth >= 128)
+        return Error{ErrorKind::limit, "wire JSON depth limit"};
+    if (value.is_string()) {
+        if (!valid_utf8(value.get_ref<std::string const&>()))
+            return Error{ErrorKind::schema, "invalid wire UTF-8"};
+    } else if (value.is_number_float()) {
+        if (!std::isfinite(value.get<double>()))
+            return Error{ErrorKind::schema, "nonfinite wire number"};
+    } else if (value.is_object()) {
+        for (auto it = value.begin(); it != value.end(); ++it) {
+            if (!valid_utf8(it.key()))
+                return Error{ErrorKind::schema, "invalid wire UTF-8 key"};
+            if (auto error = validate_wire_json(*it, depth + 1))
+                return error;
+        }
+    } else if (value.is_array()) {
+        for (auto const& child : value)
+            if (auto error = validate_wire_json(child, depth + 1))
+                return error;
+    } else if (value.is_binary() || value.is_discarded())
+        return Error{ErrorKind::schema, "unsupported wire JSON value"};
+    return {};
 }
 }
