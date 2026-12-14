@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ('file_read', 'file_edit', 'file_write', 'file_state',
+MODULES = ('file_read', 'file_edit', 'file_edit_contracts', 'file_write', 'file_state',
            'file_tool_contracts', 'session_state', 'file_registry', 'native_logical_state', 'native_file_registry',
            'native_file_commit', 'file_reference_locks', 'native_file_io', 'native_file_operations', 'native_file_read', 'native_file_text', 'native_file_mutation', 'native_file_async')
 NATIVE = (
