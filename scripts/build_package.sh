@@ -5,30 +5,52 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 python_bin="${PYTHON:-python3}"
-dist_dir="$repo_root/dist"
+usage() {
+  echo "Usage: scripts/build_package.sh [--wheel-only]"
+  echo "Default: build NativeBootstrap from PAL_NATIVE_RELEASE_BUILD (default build/native-release)."
+  echo "Use --wheel-only to build just the Python and provider wheels in dist/wheel-only/."
+}
+wheel_only=0
+case "$#:${1:-}" in
+  0:) ;;
+  1:--wheel-only) wheel_only=1 ;;
+  1:--help|1:-h) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+output_dir="$repo_root/dist"
+if [[ "${PAL_BUILD_NATIVE:-}" == 1 ]]; then
+  if [[ -n "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
+    echo "The transitional extension wheel is incompatible with a standalone release." >&2
+    exit 1
+  fi
+  wheel_only=1
+fi
+if (( wheel_only )); then
+  if [[ -n "${PAL_NATIVE_RELEASE_WHEELS:-}" || -n "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
+    echo "--wheel-only cannot include native release inputs." >&2
+    exit 1
+  fi
+  output_dir="$output_dir/wheel-only"
+else
+  PAL_NATIVE_RELEASE_BUILD="${PAL_NATIVE_RELEASE_BUILD:-$repo_root/build/native-release}"
+  if [[ ! -f "$PAL_NATIVE_RELEASE_BUILD/CMakeCache.txt" ]]; then
+    echo "Configure a Release NativeBootstrap build first (see src/bootstrap/README.md)." >&2
+    echo "Set PAL_NATIVE_RELEASE_BUILD to the configured directory or pass --wheel-only." >&2
+    exit 1
+  fi
+fi
+mkdir -p "$output_dir"
+dist_dir="$(mktemp -d "$output_dir/.pal-package.XXXXXXXX")"
+wheel_source="$dist_dir/source"
+trap 'rm -rf -- "$dist_dir"' EXIT
+mkdir "$wheel_source"
 provider_dist_dir="$dist_dir/providers"
 installer_source="$repo_root/scripts/install_package.sh"
 installer_path="$dist_dir/install-pal.sh"
 install_bundle_dir="$dist_dir/install_bundle"
 install_bundle_path="$dist_dir/pal_v2-install-bundle.tar.gz"
 
-if [[ -n "${PAL_NATIVE_RELEASE_BUILD:-}" && "${PAL_BUILD_NATIVE:-}" == "1" ]]; then
-  echo "The transitional extension wheel is incompatible with a standalone release." >&2
-  exit 1
-fi
-native_args=(--build "${PAL_NATIVE_RELEASE_BUILD:-}")
-if [[ -n "${PAL_NATIVE_RELEASE_WHEELS:-}" ]]; then
-  if [[ -z "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
-    echo "PAL_NATIVE_RELEASE_WHEELS requires PAL_NATIVE_RELEASE_BUILD." >&2
-    exit 1
-  fi
-  native_args+=(--dependency-wheels "$PAL_NATIVE_RELEASE_WHEELS")
-fi
-mkdir -p "$dist_dir"
-# CMake artifacts, dependency pins and detached oracle checkouts share build/.
-# Give setuptools a private source tree so a failed wheel build leaves them intact.
-wheel_source="$(mktemp -d "${TMPDIR:-/tmp}/pal-wheel.XXXXXXXX")"
-trap 'rm -rf -- "$wheel_source"' EXIT
+# Keep setuptools away from the CMake tree and publish only after validation.
 "$python_bin" - "$wheel_source" <<'PYTHON'
 import os
 from pathlib import Path
@@ -49,14 +71,6 @@ if os.environ.get("PAL_BUILD_NATIVE") == "1":
         (root / path.parent).mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, root / path)
 PYTHON
-rm -f "$dist_dir"/pal_v2-*.whl
-rm -rf "$provider_dist_dir"
-rm -rf "$dist_dir/runtime_root"
-rm -f "$dist_dir/pal_v2-runtime-root-overlay.tar.gz"
-rm -f "$installer_path"
-rm -rf "$install_bundle_dir"
-rm -f "$install_bundle_path"
-
 "$python_bin" -m pip wheel "$wheel_source" --no-deps --no-build-isolation -w "$dist_dir"
 PYTHON="$python_bin" "$repo_root/scripts/build_provider_packages.sh" "$provider_dist_dir"
 
@@ -487,26 +501,35 @@ print(
 )
 PY
 
-install -m 0755 "$installer_source" "$installer_path"
-bash -n "$installer_path"
-
-mkdir -p "$install_bundle_dir"
-install -m 0644 "$wheel_path" "$install_bundle_dir/$(basename "$wheel_path")"
-install -m 0755 "$installer_path" "$install_bundle_dir/$(basename "$installer_path")"
-mkdir -p "$install_bundle_dir/providers"
-for provider_wheel in "$provider_dist_dir"/pal_channel_provider_*.whl; do
-  install -m 0644 "$provider_wheel" "$install_bundle_dir/providers/$(basename "$provider_wheel")"
-done
-if [[ -n "${PAL_NATIVE_RELEASE_BUILD:-}" ]]; then
+if (( ! wheel_only )); then
+  mkdir -p "$install_bundle_dir/providers"
+  install -m 0644 "$wheel_path" "$install_bundle_dir/$(basename "$wheel_path")"
+  install -m 0755 "$installer_source" "$install_bundle_dir/install-pal.sh"
+  for provider_wheel in "$provider_dist_dir"/pal_channel_provider_*.whl; do
+    install -m 0644 "$provider_wheel" "$install_bundle_dir/providers/$(basename "$provider_wheel")"
+  done
+  native_args=(--build "$PAL_NATIVE_RELEASE_BUILD")
+  if [[ -n "${PAL_NATIVE_RELEASE_WHEELS:-}" ]]; then
+    native_args+=(--dependency-wheels "$PAL_NATIVE_RELEASE_WHEELS")
+  fi
   "$python_bin" -I "$repo_root/scripts/native_bundle.py" "$install_bundle_dir" "$wheel_path" "${native_args[@]}"
+  bash -n "$install_bundle_dir/install-pal.sh"
+  tar -czf "$install_bundle_path" -C "$install_bundle_dir" .
+  # The convenience launcher must use the same verified payload as the archive.
+  cat > "$installer_path" <<'LAUNCHER'
+#!/usr/bin/env bash
+set -eu
+exec "$(dirname "${BASH_SOURCE[0]}")/install_bundle/install-pal.sh" "$@"
+LAUNCHER
+  chmod 0755 "$installer_path"
+  rm -rf -- "$output_dir/install_bundle"
+  mv "$install_bundle_dir" "$installer_path" "$install_bundle_path" "$output_dir/"
+  echo "Built $output_dir/pal_v2-install-bundle.tar.gz"
 fi
-tar -czf "$install_bundle_path" -C "$install_bundle_dir" .
-rm -rf "$install_bundle_dir"
 
-echo "Built $wheel_path"
-echo "Built $telegram_provider_wheel_path"
-echo "Built $websocket_provider_wheel_path"
-echo "Built $installer_path"
-echo "Built $install_bundle_path"
+rm -f "$output_dir"/pal_v2-*.whl
+rm -rf -- "$output_dir/providers"
+mv "$wheel_path" "$provider_dist_dir" "$output_dir/"
+echo "Built $output_dir/$(basename "$wheel_path")"
 echo "Verified ${#required_wheel_paths[@]} semantic wheel contract files plus all package source/data files"
-echo "Verified provider wheels under providers/"
+echo "Verified provider wheels under $output_dir/providers/"

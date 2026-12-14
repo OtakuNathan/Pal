@@ -130,6 +130,8 @@ def _native_fixture(tmp_path):
     libraries = prefix / "lib/pal-native"
     libraries.mkdir(parents=True)
     for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "_pal_execution_process", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
+                 "pal_model_default_assembly", "pal_model_chatgpt_assembly",
+                 "pal_model_deepseek_assembly", "pal_model_gemini_assembly",
                  "pal_model_openai_completion", "pal_model_openai_response",
                  "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         (libraries / (name + ".so")).write_bytes(b"image")
@@ -225,7 +227,7 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
         "Path('stage-path').write_text(str(stage))\n"
         "raise SystemExit(42)\n"
     )
-    result = subprocess.run(["bash", str(scripts / "build_package.sh")], cwd=tmp_path,
+    result = subprocess.run(["bash", str(scripts / "build_package.sh"), "--wheel-only"], cwd=tmp_path,
                             env={"PYTHON": sys.executable, "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path)},
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 42, result.stderr
@@ -269,7 +271,35 @@ def test_optional_native_dependencies_are_exact_and_checked_before_copy(tmp_path
 
 
 def test_optional_wheels_cannot_be_lost_in_a_wheel_only_build(tmp_path):
-    result = subprocess.run(["bash", str(ROOT / "scripts/build_package.sh")], text=True,
+    result = subprocess.run(["bash", str(ROOT / "scripts/build_package.sh"), "--wheel-only"], text=True,
                             env={**os.environ, "PAL_NATIVE_RELEASE_BUILD": "",
                                  "PAL_NATIVE_RELEASE_WHEELS": str(tmp_path)}, capture_output=True)
-    assert result.returncode == 1 and "requires PAL_NATIVE_RELEASE_BUILD" in result.stderr
+    assert result.returncode == 1 and "cannot include native release inputs" in result.stderr
+
+
+def test_default_packaging_requires_configured_native_build(tmp_path):
+    import shutil
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = scripts / "build_package.sh"
+    shutil.copy2(ROOT / "scripts/build_package.sh", script)
+    previous = tmp_path / "dist/pal_v2-install-bundle.tar.gz"
+    previous.parent.mkdir()
+    previous.write_bytes(b"previous release")
+    result = subprocess.run(["bash", script], env={"PATH": os.environ["PATH"]},
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1
+    assert "PAL_NATIVE_RELEASE_BUILD" in result.stderr and "--wheel-only" in result.stderr
+    assert previous.read_bytes() == b"previous release"
+
+
+@pytest.mark.parametrize("assembly", ("default", "chatgpt", "deepseek", "gemini"))
+def test_release_requires_every_builtin_assembly(tmp_path, assembly):
+    from scripts import native_bundle
+
+    prefix, _, libraries, _, wheel = _native_fixture(tmp_path)
+    image = f"pal_model_{assembly}_assembly"
+    (libraries / f"{image}.so").unlink()
+    with pytest.raises(ValueError, match=f"missing native image: {image}"):
+        native_bundle.inventory(prefix, wheel)

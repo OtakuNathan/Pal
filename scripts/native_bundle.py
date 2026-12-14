@@ -66,6 +66,8 @@ def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) ->
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
     for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "_pal_execution_process", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
+                  "pal_model_default_assembly", "pal_model_chatgpt_assembly",
+                  "pal_model_deepseek_assembly", "pal_model_gemini_assembly",
                   "pal_model_openai_completion", "pal_model_openai_response",
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():
@@ -122,7 +124,7 @@ if process.EXECUTION_PROCESS_VERSION != 1 or not process.LocalProcess("/").start
 spec = importlib.util.spec_from_file_location("_pal_execution_logical", sys.argv[5])
 logical = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(logical)
-if logical.EXECUTION_LOGICAL_VERSION != 3:
+if logical.EXECUTION_LOGICAL_VERSION != 4:
     raise SystemExit("incompatible execution logical contract")
 store = logical.FileAuthority("scope")
 evidence = ("result", "file", "digest", 1, ((1, 1, 0, 2, 2),), False, True, "read", "", (), ())
@@ -131,6 +133,10 @@ if store.begin("turn", 5) != (0, ("scope", "turn", 1, 5)) or store.grant("file",
 invalid_read = (1, b"/unused", "/unused", "another-scope", "1", None, None, (("1", "1"),), False, True)
 if store.start_read(invalid_read) != (1, 0, -1) or store.poll_read(0, False) != (3, None):
     raise SystemExit("invalid file read scope or ticket isolation")
+if (store.start_sources("batch", 0, (invalid_read, invalid_read)) != (1, 0, -1, False)
+        or store.poll_sources(0, False) != 3
+        or store.claim_read("batch", 0, invalid_read) != (3, 0, -1)):
+    raise SystemExit("invalid ordered read window contract")
 invalid_change = ("other", "/unused", b"/unused", 0, None, False, b"", (), False)
 if (store.start_change(invalid_change) != (1, 0, -1) or store.poll_change(0, False) != (3, None, None)
         or store.claim_change(0, 0) != (3, None) or store.finish_change(0, 0, 0, False) != (3, None) or store.take_change_effect(0) != (3, None)):
