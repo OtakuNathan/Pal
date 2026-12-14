@@ -4,7 +4,28 @@
 #include <set>
 
 namespace pal::native_v1::persistence {
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
+inline bool semantic_equal(Json const& a, Json const& b) noexcept {
+    if (a.is_object() && b.is_object()) {
+        if (a.size() != b.size())
+            return false;
+        for (auto it = a.begin(); it != a.end(); ++it) {
+            auto found = b.find(it.key());
+            if (found == b.end() || !semantic_equal(it.value(), *found))
+                return false;
+        }
+        return true;
+    }
+    if (a.is_array() && b.is_array()) {
+        if (a.size() != b.size())
+            return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (!semantic_equal(a[i], b[i]))
+                return false;
+        return true;
+    }
+    return a == b;
+}
 inline bool valid_utf8(std::string_view text) noexcept {
     for (std::size_t i = 0; i < text.size();) {
         auto lead = static_cast<unsigned char>(text[i++]);
@@ -387,6 +408,33 @@ using Path = std::vector<std::string>;
 inline void changes(Json const& old, Json const& current, Path& path, Json& result) {
     // Avoid a whole-tree equality scan before recursively discovering changes.
     if (old.is_object() && current.is_object()) {
+        bool order_compatible = path.empty();
+        if (!order_compatible) {
+            order_compatible = true;
+            auto prior = old.begin();
+            bool seen_new = false;
+            for (auto it = current.begin(); it != current.end(); ++it) {
+                if (!old.contains(it.key())) {
+                    seen_new = true;
+                    continue;
+                }
+                if (seen_new) {
+                    order_compatible = false;
+                    break;
+                }
+                while (prior != old.end() && !current.contains(prior.key()))
+                    ++prior;
+                if (prior == old.end() || prior.key() != it.key()) {
+                    order_compatible = false;
+                    break;
+                }
+                ++prior;
+            }
+        }
+        if (!order_compatible) {
+            result.push_back(Json::array({static_cast<unsigned>(DeltaKind::set), path, current}));
+            return;
+        }
         for (auto it = old.begin(); it != old.end(); ++it)
             if (!current.contains(it.key())) {
                 path.push_back(it.key());

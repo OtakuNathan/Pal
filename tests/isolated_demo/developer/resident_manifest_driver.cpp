@@ -81,6 +81,31 @@ int main() {
             metadata != Json{{"text", "value"}} ||
             shell["runtime_spec_hash"] != plan(current).digest)
             return 86;
+        auto ordered_records = nlohmann::ordered_json::array({nlohmann::ordered_json{
+            {"turn_id", "saved"},
+            {"messages",
+             nlohmann::ordered_json::array({nlohmann::ordered_json{
+                 {"role", "assistant"},
+                 {"replay", nlohmann::ordered_json{
+                                {"content", nlohmann::ordered_json::array({nlohmann::ordered_json{
+                                                {"type", "tool_use"},
+                                                {"id", "call_1"},
+                                                {"name", "edit_file"},
+                                                {"input", nlohmann::ordered_json{
+                                                              {"path", "a.py"},
+                                                              {"target", "foo"},
+                                                              {"replacement", "bar"}}}}})}}}}})}}});
+        auto ordered_snapshot =
+            nlohmann::ordered_json::from_msgpack(Json::to_msgpack(snapshot), true, false);
+        ordered_snapshot["modules"]["memory"]["payload"]["l1_turns"] = ordered_records;
+        auto detached_ordered = owner.admit_recovery(
+            {current, 2, digest, nlohmann::ordered_json::to_msgpack(ordered_snapshot), true});
+        if (detached_ordered.code != RecoveryCode::ok || detached_ordered.history_count != 1)
+            return 89;
+        auto detached_parsed =
+            nlohmann::ordered_json::from_msgpack(detached_ordered.history, true, false);
+        if (detached_parsed.is_discarded() || detached_parsed.dump() != ordered_records.dump())
+            return 90;
         auto bad = owner.admit_recovery({current, 3, digest, Json::to_msgpack(snapshot)});
         if (bad.code != RecoveryCode::identity_mismatch || !bad.snapshot.empty())
             return 82;
