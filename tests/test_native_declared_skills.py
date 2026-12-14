@@ -283,6 +283,10 @@ def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
         ):
             reply = _invoke(root, 1, "inject_skill", {"name": name})
             assert reply[1] and marker in reply[12][0][0]
+            if name == "pal.self.maintenance":
+                for term in ("native_model.common_strategy", "native_model.replay_contract",
+                             "/refresh_llm_endpoint", "bind_local_file_tools", "PAL_TEST_SHELL_NATIVE"):
+                    assert term in reply[12][0][0]
         reply = _invoke(root, 1, "demo_status", {})
         assert reply[1] and reply[3] == "Demo is ready."
     finally:
