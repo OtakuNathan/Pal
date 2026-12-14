@@ -78,8 +78,8 @@ async def main(args):
     # Both variants get the new task-description prompt, isolating the matcher.
     prompt = prompt_messages('candidate', '')[:-1]
     values = endpoint_snapshot(args.runtime_root, args.endpoint)
-    paths = [Path(__file__), Path('src/pal/execution/domain_search.py'), Path('src/pal/execution/runtime.py'),
-             Path('src/pal/execution/discovery_terms.py'), Path('src/pal/shared/tool_routing.py'),
+    paths = [Path(__file__), Path('python/pal/execution/domain_search.py'), Path('python/pal/execution/runtime.py'),
+             Path('python/pal/execution/discovery_terms.py'), Path('python/pal/shared/tool_routing.py'),
              Path('scripts/benchmark_full_discovery_flow.py')]
     manifest = {'scope': __doc__, 'endpoint': values['endpoint_id'], 'model': values['model_id'],
                 'cases': cases, 'schema': schema, 'prompt': manifest_prompt(prompt),

@@ -1,9 +1,9 @@
 # Pal Execution Contract
 
 This document describes the current Execution boundary. Concrete descriptors, handlers and result types
-are defined by [execution/contracts.py](../src/pal/execution/contracts.py), the
-[tool facade](../src/pal/execution/tool_facade.py) and the
-[shared Tool Protocol](../src/pal/shared/tool_protocol.py).
+are defined by [execution/contracts.py](../python/pal/execution/contracts.py), the
+[tool facade](../python/pal/execution/tool_facade.py) and the
+[shared Tool Protocol](../python/pal/shared/tool_protocol.py).
 For the tool inventory and discovery rules, see [Tool Surface](pal_tool_surface.md); no fixed count is maintained here.
 
 ## Ownership
@@ -161,7 +161,7 @@ The old `/plugins refresh` is not part of the current contract; do not derive un
 New plugins implement `build_plugin(context)` and `start(scope)`; side-effect resources are only acquired during the start
 phase, and become externally visible only after publication succeeds. A failed reload does not guarantee rollback to the old version;
 check load/cleanup errors and representative behavior; copied files must not be equated with loaded code.
-See the [Plugin README](../src/pal/plugins/README.md),
+See the [Plugin README](../python/pal/plugins/README.md),
 [Package Installation](pal_package_installation.md).
 
 ## Providers And Delegation

@@ -209,9 +209,9 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
     for name in ("pyproject.toml", "setup.py", "LICENSE", "README.md", "MANIFEST.in"):
         (tmp_path / name).touch()
     (tmp_path / "licenses").mkdir()
-    (tmp_path / "src/pal").mkdir(parents=True)
-    (tmp_path / "src/pal/__init__.py").touch()
-    for marker in ("build/pins/keep", "src/pal_v2.egg-info/keep"):
+    (tmp_path / "python/pal").mkdir(parents=True)
+    (tmp_path / "python/pal/__init__.py").touch()
+    for marker in ("build/pins/keep", "python/pal_v2.egg-info/keep"):
         path = tmp_path / marker
         path.parent.mkdir(parents=True)
         path.write_text("untouched")
@@ -220,8 +220,8 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
         "from pathlib import Path\nimport sys\n"
         "stage = Path(sys.argv[2])\n"
         "assert stage.resolve() != Path.cwd()\n"
-        "assert (stage / 'src/pal/__init__.py').is_file()\n"
-        "assert not (stage / 'src/pal_v2.egg-info').exists()\n"
+        "assert (stage / 'python/pal/__init__.py').is_file()\n"
+        "assert not (stage / 'python/pal_v2.egg-info').exists()\n"
         "Path('stage-path').write_text(str(stage))\n"
         "raise SystemExit(42)\n"
     )
@@ -230,7 +230,7 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 42, result.stderr
     assert not Path((tmp_path / "stage-path").read_text()).exists()
-    for marker in ("build/pins/keep", "src/pal_v2.egg-info/keep"):
+    for marker in ("build/pins/keep", "python/pal_v2.egg-info/keep"):
         assert (tmp_path / marker).read_text() == "untouched"
 
 

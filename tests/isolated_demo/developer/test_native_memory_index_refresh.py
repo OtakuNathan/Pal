@@ -162,7 +162,7 @@ def test_actual_native_index_refresh_matches_legacy(tmp_path, provider, mode):
             manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
             manifest.parent.mkdir(parents=True, exist_ok=True)
             checkout = Path(__file__).resolve().parents[3]
-            copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+            copyfile(checkout / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
             args = _installed_language_args(_build(), root)
         else:
             args = _native_image_args(_build(), root, registry)

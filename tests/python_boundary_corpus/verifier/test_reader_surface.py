@@ -1,6 +1,6 @@
 """Public reader behaviour: verified opens, cursors, lifecycle and streaming.
 
-The module under test is ``experiments/native_core/corpus/pal_native_corpus.py``,
+The module under test is ``tests/native_support/corpus/pal_native_corpus.py``,
 consumed through the frozen ``open_fixture`` / ``FixtureView`` surface.
 """
 

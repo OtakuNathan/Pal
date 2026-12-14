@@ -28,7 +28,7 @@ def probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
         compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
         f"-I{support.NATIVE_INCLUDE}",
         str(Path(__file__).resolve().parent / "corpus_probe.cpp"),
-        str(support.CORPUS_DIR / "fixture_corpus.cpp"),
+        str(support.REPO_ROOT / "src/corpus/fixture_corpus.cpp"),
         "-o", str(binary),
     ]
     result = subprocess.run(command, capture_output=True, text=True)

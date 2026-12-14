@@ -153,7 +153,7 @@ The Manifest declares `lifecycle_protocol = "raii.v1",
 `requires_ports = ["channel:provider_manager"]` and `[channel] endpoint_types`.
 `build_plugin(context)` returns the instance; `start(scope)` returns a
 `ModuleHandle` containing `channel_extension=ChannelExtension(provider=...)`.
-See [channel plugin contract](../src/pal/channel/README.md) for details.
+See [channel plugin contract](../python/pal/channel/README.md) for details.
 
 The following legacy provider layout remains compatible in place; existing files are not required to migrate:
 
@@ -219,7 +219,7 @@ cross-process restart is an explicit hard boundary, without introducing a persis
 ### `EndpointConfig`
 
 The current immutable config DTO is defined in
-[shared/agent_io.py](../src/pal/shared/agent_io.py), with fields:
+[shared/agent_io.py](../python/pal/shared/agent_io.py), with fields:
 
 - `endpoint_id`
 - `channel_kind`

@@ -50,7 +50,7 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     registry = tmp_path / "language.json"
     registry.write_text(json.dumps({
         "schema": 1, "python_executable": os.path.abspath(sys.executable),
-        "search_paths": [str(sdk.parent), str(checkout / "src"), str(checkout)],
+        "search_paths": [str(sdk.parent), str(checkout / "python"), str(checkout)],
         "providers": [{"provider": "telegram", "version": VERSION, "module": MODULE, "kinds": ["telegram"]}],
     }))
     env = _edge_environment()
@@ -287,7 +287,7 @@ def test_actual_installed_telegram_native_control_panel(tmp_path, provider, cach
     if cache:
         manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
         manifest.parent.mkdir(parents=True)
-        manifest.write_text((Path(__file__).resolve().parents[3] / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+        manifest.write_text((Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
     result = _installed_run(tmp_path, root, "cache-panel-card" if cache else "control-panel-card", derived=True)
     records = [json.loads(line) for line in result.stdout.splitlines()]
     assert result.returncode == 0, (records, result.stderr)
@@ -541,7 +541,7 @@ def test_actual_installed_telegram_memory_review(tmp_path, provider, mode, deriv
         manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
         manifest.parent.mkdir(parents=True, exist_ok=True)
         checkout = Path(__file__).resolve().parents[3]
-        shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+        shutil.copyfile(checkout / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
         ORACLE_STEP = ORACLE_STEP.replace("fixture-memory", "sqlite_vec_l3")
     seeded = _legacy(root, seed, "normal")
     batch = seeded["own"]["batch_id"]
@@ -772,7 +772,7 @@ def test_actual_installed_cache_reminder_owner(tmp_path, provider, mode):
     checkout = Path(__file__).resolve().parents[3]
     manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
     manifest.parent.mkdir(parents=True)
-    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    manifest.write_text((checkout / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE llm_endpoints SET context_window=16000")
         connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
@@ -818,7 +818,7 @@ def test_actual_installed_paid_cache_deadline(tmp_path, provider, request):
     checkout = Path(__file__).resolve().parents[3]
     manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
     manifest.parent.mkdir(parents=True)
-    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    manifest.write_text((checkout / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE llm_endpoints SET wire_shape='openai_response',context_window=100000")
         connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
@@ -924,7 +924,7 @@ def test_actual_installed_paid_hot_compact(tmp_path, provider, request):
     checkout = Path(__file__).resolve().parents[3]
     manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
     manifest.parent.mkdir(parents=True)
-    manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    manifest.write_text((checkout / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
     proposal = request.node.callspec.params["provider"] == "cache_hot_compact_proposal"
     if proposal:
         from tests.isolated_demo.developer.test_native_compact_proposals import INITIALIZE
@@ -932,7 +932,7 @@ def test_actual_installed_paid_hot_compact(tmp_path, provider, request):
         assert _legacy(root, INITIALIZE, None) == "initial"
         manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
         manifest.parent.mkdir(parents=True)
-        shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+        shutil.copyfile(checkout / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE llm_endpoints SET wire_shape='openai_response',context_window=100000")
         connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",

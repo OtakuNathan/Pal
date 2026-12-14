@@ -146,7 +146,7 @@ assert 'offline quota' in _llm_failure_reason(error)
 assert 'openai' not in sys.modules and 'anthropic' not in sys.modules
 """
     result = subprocess.run([sys.executable, "-c", code], cwd=root,
-                            env={**os.environ, "PYTHONPATH": str(root / "src")},
+                            env={**os.environ, "PYTHONPATH": str(root / "python")},
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 _WORKSPACE = Path(__file__).resolve().parents[2]
-_SRC = _WORKSPACE / "src"
+_SRC = _WORKSPACE / "python"
 _PROVIDERS = _WORKSPACE / "providers"
 
 if str(_SRC) not in sys.path:

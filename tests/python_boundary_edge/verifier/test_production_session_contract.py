@@ -32,9 +32,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-EDGE_DIR = ROOT / "experiments" / "native_core" / "edge"
-CORPUS_DIR = ROOT / "experiments" / "native_core" / "corpus"
-EVIDENCE_DIR = ROOT / "experiments" / "native_core" / "evidence"
+EDGE_DIR = ROOT / "tests/native_support" / "edge"
+CORPUS_DIR = ROOT / "tests/native_support" / "corpus"
+EVIDENCE_DIR = ROOT / "tests/native_support" / "evidence"
 PACKAGES = CORPUS_DIR / "packages"
 for _path in (EDGE_DIR, CORPUS_DIR, EVIDENCE_DIR):
     if str(_path) not in sys.path:

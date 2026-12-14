@@ -82,7 +82,7 @@ assert exported is EffectOutcome is tool_protocol.EffectOutcome
 assert RetryDirective is tool_protocol.RetryDirective
 assert actual is CapabilityCall
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src")],
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "python")],
                    check=True, timeout=30)
 
 
@@ -108,7 +108,7 @@ try:
 finally:
     assert close_tool_facet(sys.argv[2]) == 0
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src"),
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "python"),
                     str(tmp_path)], check=True, timeout=30)
 
 

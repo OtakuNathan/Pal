@@ -1117,7 +1117,7 @@ assert not list(root.iterdir())
 assert "pal.bunshin.service" not in sys.modules
 assert "pal.bunshin.workflow_catalog" not in sys.modules
 assert "pal.llm.repository" not in sys.modules
-""", str(tmp_path)], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "src")
+""", str(tmp_path)], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "python")
 
 
 def test_manager_query_contract_preserves_actor_and_selector_results(tmp_path):

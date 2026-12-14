@@ -490,7 +490,7 @@ try:
 finally:
     assert facet.close_tool_facet(root) == 0
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src"),
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "python"),
                     str(tmp_path)], check=True, timeout=30)
 
 

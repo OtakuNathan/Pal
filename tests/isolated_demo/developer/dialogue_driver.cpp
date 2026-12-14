@@ -3,17 +3,17 @@
 #include "python_human_queue.hpp"
 #include "text_exchange.hpp"
 #endif
-#include "../../../experiments/native_core/bootstrap/dialogue.hpp"
+#include "../../../src/bootstrap/dialogue.hpp"
 #ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
-#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
+#include "../../../src/bootstrap/dialogue_effects.hpp"
 #endif
-#include "../../../experiments/native_core/checklist/owner.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_session.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_host.hpp"
-#include "../../../experiments/native_core/bootstrap/semantic_compact.hpp"
+#include "../../../src/checklist/owner.hpp"
+#include "../../../src/bootstrap/dialogue_session.hpp"
+#include "../../../src/bootstrap/dialogue_host.hpp"
+#include "../../../src/bootstrap/semantic_compact.hpp"
 #include "pal_native/model_host_port.hpp"
-#include "../../../experiments/native_core/persistence/runtime_key.hpp"
-#include "../../../experiments/native_core/persistence/snapshot_cleanup_journal.hpp"
+#include "../../../src/persistence/runtime_key.hpp"
+#include "../../../src/persistence/snapshot_cleanup_journal.hpp"
 #include <cstdlib>
 #include <charconv>
 #include <filesystem>

@@ -12,7 +12,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 def test_production_native_business_sources_have_no_mutex_or_cv():
-    root = Path(__file__).resolve().parents[1] / "experiments/native_core"
+    root = Path(__file__).resolve().parents[1] / "src"
     roots = ("kernel", "transport", "live", "execution", "history", "model",
              "persistence", "prompt", "ir", "include", "detail")
     forbidden = re.compile(

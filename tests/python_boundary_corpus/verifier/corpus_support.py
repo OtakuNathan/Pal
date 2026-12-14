@@ -2,8 +2,8 @@
 
 Nothing here imports the module under test or its authoring tool: the committed
 bytes are parsed, re-encoded and checked against the frozen contract
-(``experiments/native_core/contracts/pal_native_corpus.pyi`` and the corpus
-declarations in ``experiments/native_core/include/pal_native/python_edge.hpp``).
+(``tests/native_support/contracts/pal_native_corpus.pyi`` and the corpus
+declarations in ``src/include/pal_native/python_edge.hpp``).
 ``static_problems`` therefore reports a producer defect rather than a
 disagreement with the producer's own helpers.
 """
@@ -20,10 +20,10 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CORPUS_DIR = REPO_ROOT / "experiments" / "native_core" / "corpus"
+CORPUS_DIR = REPO_ROOT / "tests/native_support" / "corpus"
 PACKAGES = CORPUS_DIR / "packages"
-NATIVE_INCLUDE = REPO_ROOT / "experiments" / "native_core" / "include"
-CONTRACT_STUB = REPO_ROOT / "experiments" / "native_core" / "contracts" / "pal_native_corpus.pyi"
+NATIVE_INCLUDE = REPO_ROOT / "src" / "include"
+CONTRACT_STUB = REPO_ROOT / "tests/native_support" / "contracts" / "pal_native_corpus.pyi"
 PUBLIC_HEADER = NATIVE_INCLUDE / "pal_native" / "python_edge.hpp"
 
 MAGIC = "#pal-native-corpus/1"

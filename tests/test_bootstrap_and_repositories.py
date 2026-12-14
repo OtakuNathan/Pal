@@ -973,7 +973,7 @@ class PalV2BootstrapTests(unittest.TestCase):
                 sys.path.remove(str(builtin_root))
 
     def test_builtin_plugin_manifests_declare_owned_reload_modules(self) -> None:
-        builtin_root = Path(__file__).resolve().parents[1] / "src" / "pal" / "plugins_builtin"
+        builtin_root = Path(__file__).resolve().parents[1] / "python" / "pal" / "plugins_builtin"
         expected = {
             "lsp": "pal.lsp",
             "mcp": "pal.mcp",

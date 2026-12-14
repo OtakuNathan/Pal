@@ -28,6 +28,6 @@ for module in (runtime, capabilities, provider_manager, source):
     for name in channel.__all__:
         if name in vars(module):
             assert getattr(channel, name) is vars(module)[name], name
-""", str(Path(__file__).resolve().parents[1] / "src")],
+""", str(Path(__file__).resolve().parents[1] / "python")],
         check=True,
     )

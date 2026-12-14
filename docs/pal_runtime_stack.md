@@ -29,17 +29,17 @@ The resident modules are `core`, `execution`, `llm`, `channel`, `identity`, `mem
 
 Artifact, emotion, checklist, proactive, skill, Bunshin, LSP, MCP, SQLite-vec
 L3, web integrations, and `null_channel` are first-party plugins. Optional channel providers
-are likewise managed by the PluginHost. The list of built-in plugins comes from `src/pal/plugins_builtin/`;
+are likewise managed by the PluginHost. The list of built-in plugins comes from `python/pal/plugins_builtin/`;
 enabled status and actual mount status must be checked at runtime.
 
 ## Infrastructure and Shared Contracts
 
 | Owner | Current Responsibilities | Entry Point |
 | --- | --- | --- |
-| `foundation` | Low-level facilities such as event envelopes, database connections/transactions, IPC, process and fd leases | [README](../src/pal/foundation/README.md) |
-| `shared` | Cross-domain stable contracts, including the sole Tool Protocol IR, agent I/O, and introspection | [README](../src/pal/shared/README.md) |
+| `foundation` | Low-level facilities such as event envelopes, database connections/transactions, IPC, process and fd leases | [README](../python/pal/foundation/README.md) |
+| `shared` | Cross-domain stable contracts, including the sole Tool Protocol IR, agent I/O, and introspection | [README](../python/pal/shared/README.md) |
 | `wizard` / `supervisor` | First-time configuration, database preparation, migrations, and service registration | [Bootstrap contract](pal_bootstrap_and_process.md) |
-| `bootstrap` | Builds an in-process runtime from an already-prepared database; not responsible for ongoing domain behavior or first-time configuration | [README](../src/pal/bootstrap/README.md) |
+| `bootstrap` | Builds an in-process runtime from an already-prepared database; not responsible for ongoing domain behavior or first-time configuration | [README](../python/pal/bootstrap/README.md) |
 
 `PortKey[T]` declares the assembly key, and `PortRegistry` checks methods and signatures; consumers subscribe once with `PortRegistry.observe(key)` and read the cached
 `ServiceRef.current`. Publication updates that reference; admitted operations retain their captured owner. Do not guess another module's capabilities via reflection, private fields, or catching `TypeError`.
@@ -51,7 +51,7 @@ prompt assembly, and the `AgentTurnRuntime` shared by Pal and Bunshin. It coordi
 snapshot/restore/reset, but does not directly own other domains' databases or platform SDKs.
 
 Resident chat and background completion messages share
-the admission state machine in [`scheduling.py`](../src/pal/core/scheduling.py). Proactive schedules dispatch independent Bunshin workflows.
+the admission state machine in [`scheduling.py`](../python/pal/core/scheduling.py). Proactive schedules dispatch independent Bunshin workflows.
 All normal channel inputs belong to the same resident conversation and execution lifetime;
 channels do not create independent personas or session scopes. Recognized control commands bypass the normal reasoning path;
 `/btw` uses an isolated temporary branch and does not occupy the resident writer.
@@ -60,7 +60,7 @@ Core owns the compaction budget, selection of the frozen LEFT snapshot, retries,
 The shared continuity policy owns the schema, prompts, and full rendering; the host adapter
 only retains differences such as task-source, clock, and memory-candidate. Memory is responsible for atomic installation and rollback.
 
-Entry points: [core README](../src/pal/core/README.md),
+Entry points: [core README](../python/pal/core/README.md),
 [turn runtime](turn_runtime_structure.md), [scheduling contract](core_turn_scheduling.md).
 
 ## channel
@@ -85,7 +85,7 @@ declare `[channel] endpoint_types` in `plugin.toml` and contribute providers via
 Turn completion only confirms that the reply was accepted by the channel outbox; remote delivery success or failure is a matter of later diagnostics.
 The `null` endpoint is the silent drop target; sockets have backpressure, ACK, and replay semantics and cannot substitute for it.
 
-Entrypoints: [channel README](../src/pal/channel/README.md),
+Entrypoints: [channel README](../python/pal/channel/README.md),
 [channel contract](pal_channel_contract.md).
 
 ## llm
@@ -102,7 +102,7 @@ Only the common decoder produces executable ToolCallIR, and effects still go thr
 L1 accepted messages and their replay envelopes are the source of truth for reply replay.
 The projection send receipt only proves request admission and does not store a second response authority.
 
-Entrypoints: [llm README](../src/pal/llm/README.md), [LLM contract](pal_llm_contract.md).
+Entrypoints: [llm README](../python/pal/llm/README.md), [LLM contract](pal_llm_contract.md).
 
 ## memory
 
@@ -119,7 +119,7 @@ Only compact/reset writes conversations moved out of the working set to
 This desensitized text is not encrypted recovery and does not contain reasoning/native replay.
 Embedding space changes go through an explicit plan/migrate, never an ad-hoc fallback within a request.
 
-Entrypoints: [memory README](../src/pal/memory/README.md),
+Entrypoints: [memory README](../python/pal/memory/README.md),
 [memory contract](pal_memory_contract.md), [memory CLI](pal_memory_cli.md).
 
 ## execution
@@ -133,7 +133,7 @@ Schemas that are `DIRECT` or explicitly `native_function` opt-in enter the tool 
 `INDIRECT` capabilities are used via `search_tools` / `man_tool` / `call_tool`.
 The number of capabilities depends on the published registry, not on a fixed singleton count.
 
-Entrypoints: [execution README](../src/pal/execution/README.md),
+Entrypoints: [execution README](../python/pal/execution/README.md),
 [execution contract](pal_execution_contract.md), [tool surface](pal_tool_surface.md).
 
 ## control, identity, and failure
@@ -155,7 +155,7 @@ Entrypoints: [execution README](../src/pal/execution/README.md),
 | Web / emotion / checklist | Domain-specific services, presentation, or task guidance; not a replacement for resident governance |
 
 Entry points: [Bunshin](bunshin_contract_orchestration.md),
-[proactive](pal_proactive_contract.md), [plugins README](../src/pal/plugins/README.md).
+[proactive](pal_proactive_contract.md), [plugins README](../python/pal/plugins/README.md).
 
 ## Activation and Verification
 
@@ -166,4 +166,4 @@ Only after checking the lifecycle results, load/cleanup errors, and representati
 
 Changes to resident/shared Python implementations require the operator or an external supervisor to restart the host.
 Do not stop, kill, or schedule a delayed restart of the host from the Pal's own active turn.
-For details, see the [builtin manual](../src/pal/skill/builtin_skills.py) in `pal.self.maintenance`.
+For details, see the [builtin manual](../python/pal/skill/builtin_skills.py) in `pal.self.maintenance`.

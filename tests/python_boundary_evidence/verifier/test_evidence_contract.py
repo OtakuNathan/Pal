@@ -1,7 +1,7 @@
 """Verifier corpus for comparable evidence v1.
 
 Independent boundary checks for this module's accepted contract: the shared
-writer declarations in ``experiments/native_core/contracts/pal_native_evidence.pyi``
+writer declarations in ``tests/native_support/contracts/pal_native_evidence.pyi``
 and the ``read_evidence``/``project_resident`` declarations in the frozen
 ``pal_native/python_edge.hpp`` edge.
 
@@ -36,8 +36,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-EVIDENCE_DIR = ROOT / "experiments" / "native_core" / "evidence"
-INCLUDE_DIR = ROOT / "experiments" / "native_core" / "include"
+EVIDENCE_DIR = ROOT / "tests/native_support" / "evidence"
+INCLUDE_DIR = ROOT / "src" / "include"
 PROBE_SOURCE = Path(__file__).resolve().parent / "evidence_probe.cpp"
 
 sys.path.insert(0, str(EVIDENCE_DIR))
@@ -114,14 +114,14 @@ def probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     binary = tmp_path_factory.mktemp("evidence-probe") / "evidence_probe"
     sources = [
         PROBE_SOURCE,
-        EVIDENCE_DIR / "evidence_format.cpp",
-        EVIDENCE_DIR / "evidence_reader.cpp",
-        EVIDENCE_DIR / "resident_projection.cpp",
+        ROOT / "src/evidence/evidence_format.cpp",
+        ROOT / "src/evidence/evidence_reader.cpp",
+        ROOT / "src/evidence/resident_projection.cpp",
     ]
     completed = subprocess.run(
         [
             "g++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
-            "-I", str(INCLUDE_DIR), "-I", str(EVIDENCE_DIR),
+            "-I", str(INCLUDE_DIR), "-I", str(ROOT / "src/evidence"),
             "-o", str(binary), *[str(source) for source in sources],
         ],
         capture_output=True,

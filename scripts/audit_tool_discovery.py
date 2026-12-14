@@ -43,7 +43,7 @@ def declared_tools() -> list[DeclaredTool]:
     runtime. Keep duplicate provider aliases as separate catalog entries.
     """
     rows = []
-    for path in sorted((ROOT / "src" / "pal").rglob("*.py")):
+    for path in sorted((ROOT / "python" / "pal").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         declarations = []
         for node in ast.walk(tree):
@@ -66,7 +66,7 @@ def declared_tools() -> list[DeclaredTool]:
                     declarations.append((node, (ast.literal_eval(fields["alias"]),), fields))
         if not declarations:
             continue
-        module_name = ".".join(path.relative_to(ROOT / "src").with_suffix("").parts)
+        module_name = ".".join(path.relative_to(ROOT / "python").with_suffix("").parts)
         module = importlib.import_module(module_name)
 
         def value(node):
@@ -92,7 +92,7 @@ def declared_tools() -> list[DeclaredTool]:
                 rows.append(DeclaredTool(alias, str(path.relative_to(ROOT)), node.lineno,
                                          guidance, vocabulary, isinstance(node, ast.Dict),
                                          ("l3." + path.stem if path.parent.name == "l3"
-                                          else path.relative_to(ROOT / "src" / "pal").parts[0]),
+                                          else path.relative_to(ROOT / "python" / "pal").parts[0]),
                                          value(fields["namespace"]) if "namespace" in fields else "operation",
                                          value(fields["family"]) if "family" in fields else ""))
     # Emotion's schema is generated from renderer declarations. Its base
@@ -100,14 +100,14 @@ def declared_tools() -> list[DeclaredTool]:
     # by the registry lifecycle tests rather than an installed-plugin snapshot.
     from pal.emotion.runtime import EMOTION_ALIASES, emotion_contract
     model, guidance = emotion_contract()
-    dynamic_path = ROOT / "src/pal/emotion/runtime.py"
+    dynamic_path = ROOT / "python/pal/emotion/runtime.py"
     dynamic_line = next(node.lineno for node in ast.walk(ast.parse(dynamic_path.read_text()))
                         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                         and node.func.id == "capability_action")
     for alias in EMOTION_ALIASES:
         vocabulary = discovery_vocabulary(guidance, model.model_json_schema())
         validate_search_rules(alias, guidance, vocabulary)
-        rows.append(DeclaredTool(alias, "src/pal/emotion/runtime.py", dynamic_line,
+        rows.append(DeclaredTool(alias, "python/pal/emotion/runtime.py", dynamic_line,
                                  guidance, vocabulary, False, "emotion", "operation"))
     # Literal AST dictionaries miss aliases expanded by comprehensions. The
     # assembled worker catalog is the authority for those role-only entries.
@@ -119,7 +119,7 @@ def declared_tools() -> list[DeclaredTool]:
         raise ValueError("Duplicate alias in assembled workspace tool catalog")
     if known_roles - role_aliases:
         raise ValueError(f"Unregistered role declarations: {sorted(known_roles - role_aliases)}")
-    source = ROOT / "src/pal/bunshin/scoped_execution.py"
+    source = ROOT / "python/pal/bunshin/scoped_execution.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     catalog_line = next(node.lineno for node in tree.body
                         if isinstance(node, ast.AnnAssign)

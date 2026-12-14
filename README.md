@@ -13,10 +13,11 @@ what matters, and acts through governed tools. Everyday requests stay in the
 conversation; larger jobs can become durable Bunshin workflows with independent
 verification and explicit delivery.
 
-**`main` runs the C++20 core.** The [native source](experiments/native_core/)
-lives under `experiments/` for historical reasons. The
-[`legacy` branch](https://github.com/OtakuNathan/Pal/tree/legacy) preserves
-the previous Python runtime. If you already run Pal, read the
+**`main` runs the [C++20 resident](src/).** The
+[`legacy` branch](https://github.com/OtakuNathan/Pal/tree/legacy) is frozen at
+[`27874658`](https://github.com/OtakuNathan/Pal/commit/27874658) with the original
+Python resident. Building and running `main` requires only this checkout and
+its build dependencies. If you already run Pal, read the
 [upgrade notes](#upgrading-from-the-python-runtime) before switching.
 
 ## Capabilities
@@ -88,15 +89,29 @@ and communicate through RPC.
 
 | Start here | What it owns |
 | --- | --- |
-| [Bootstrap](experiments/native_core/bootstrap/) and [kernel](experiments/native_core/kernel/) | Startup, mailbox, turn scheduling and cancellation at safe boundaries |
-| [History](experiments/native_core/history/) | Frozen conversation prefixes, active messages and incremental updates |
-| [Model service](experiments/native_core/model/) | Loadable protocol codecs, endpoint strategies and model hooks |
-| [Extension boundary](experiments/native_core/edge/) | Python plugin adapters and their contracts with the resident |
+| [Bootstrap](src/bootstrap/) and [kernel](src/kernel/) | Startup, mailbox, turn scheduling and cancellation at safe boundaries |
+| [History](src/history/) | Frozen conversation prefixes, active messages and incremental updates |
+| [Model service](src/model/) | Loadable protocol codecs, endpoint strategies and model hooks |
+| [Execution](src/execution/) | Tool dispatch and authorization |
+| [Channels](src/channel/) | Resident channel endpoints and the language boundary |
+| [Python package](python/pal/) | CLI, provisioning, plugin adapters and Python services |
 
 Flux Foundry schedules asynchronous work. Portal defines typed service
 boundaries. Lease expresses access rights, and Jacquard generates state
 machines checked with TLA+ and TLC. See the [model development guide](docs/native_model_development.md)
 and [migration and verification record](docs/native_resident_cutover_progress.md).
+
+### Source layout
+
+Use `cmake -S src` for native builds. Install the Python package from the
+repository root with `python -m pip install -e '.[test]'`. Source-only Python
+commands use `PYTHONPATH=python:.`. Reconfigure existing native builds in a
+fresh build directory after moving to this layout.
+
+[Development tools](scripts/native/) contain generators, benchmarks and formal
+checks. [Comparison adapters](tests/native_support/) and
+[historical host fixtures](tests/legacy_host/) are test inputs. Only explicit
+differential runs need a separate pinned oracle checkout.
 
 ## Get Started
 
@@ -136,7 +151,7 @@ There is no automatic fallback. Run the Python version from a separate
 
 ### Building a native bundle
 
-Follow the [bootstrap guide](experiments/native_core/bootstrap/README.md)
+Follow the [bootstrap guide](src/bootstrap/README.md)
 to configure a full Release build with the resident and plugin adapters.
 From the repository root, point the packager at that build directory and
 use the same Python ABI as the build.
@@ -150,7 +165,7 @@ bash scripts/build_package.sh
 The resulting archive is `dist/pal_v2-install-bundle.tar.gz`. Its installer
 checks the component hashes, platform and ABI before replacing a virtual
 environment. For a separate CMake installation, use the
-[`NativeBootstrap` component](experiments/native_core/bootstrap/README.md#explicit-native-installation-component)
+[`NativeBootstrap` component](src/bootstrap/README.md#explicit-native-installation-component)
 in the CLI prefix.
 
 For a private native bundle, optionally set `PAL_NATIVE_RELEASE_WHEELS`

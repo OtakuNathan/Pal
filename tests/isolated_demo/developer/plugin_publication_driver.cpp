@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_publication.hpp"
+#include "../../../src/config/plugin_publication.hpp"
 #include <cassert>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native publication fixture requires no exceptions

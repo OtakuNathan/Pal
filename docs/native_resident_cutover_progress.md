@@ -2513,7 +2513,7 @@ the internal capsule type is versioned. No new lifecycle machine.
   ABI 2 vs final ABI 3 medians: 19.22 vs 4.40 ms capture;
   additional current RSS 49.21 vs 1.18 MiB; additional VmHWM
   56.46 vs 1.18 MiB. Reproduction script
-  `experiments/native_core/history/benchmark_reset_recovery.py`;
+  `scripts/native/history/benchmark_reset_recovery.py`;
   raw samples at build/native-cutover-channel-record/
   reset-recovery-deferred-final-benchmark.jsonl. This is only reset
   capture, not an end-to-end resident/model throughput claim.
@@ -2590,7 +2590,7 @@ Full capture median additional current RSS 49.38 -> 25.34 MiB,
 additional VmHWM 57.09 -> 32.82 MiB. The earlier row-stream-only
 version regressed warm capture slightly; the fixed typed envelope
 removed that regression. Reproduction
-`experiments/native_core/history/benchmark_checkpoint_capture.py`,
+`scripts/native/history/benchmark_checkpoint_capture.py`,
 raw data `build/native-cutover-channel-record/checkpoint-stream-typed-benchmark.jsonl`.
 Old binary copy removed. These are synthetic native capture measurements,
 not end-to-end resident or model throughput claims.
@@ -2785,13 +2785,13 @@ The following required gates remain open in current source:
 
 | Plan gate | Current evidence |
 | --- | --- |
-| 0 / 6: independent resident bootstrap | CMake declares the static `pal_native_resident_owner`, demo executable, and CPython extension. `src/pal/main.py` still selects the resident through `asyncio.run`; `runtime_app.py` calls Python composition. The built extension has unresolved CPython ABI symbols (e.g. `PyModule_Create2`). A shared object without a libpython DT_NEEDED entry is not proof of independence. The native configuration driver does link without libpython. |
-| 1 / 4: native history restore | `src/pal/memory/runtime_state.py:337–365` still constructs Python L1TurnIR records from checkpoint payload before preparing the native table. The metadata, root, durable storage and coordinator acceptance do not prove elimination of this conversion. |
-| 2: sole model service | `src/pal/bootstrap/service.py:280` creates LLMRuntime; `NativeRouteAdmission` and its selection call sites still exist in the model adapter. |
-| 3: sole turn/prompt owner | `src/pal/core/native_host.py:98–112` builds AgentTurnRuntime and NativeRoundEffects; Python AgentTurnRuntime imports TurnExecutor. |
-| 4: complete native memory composition | `src/pal/bootstrap/service.py:297` creates MemoryService. Identity, startup configuration and checkpoint coordination are separately accepted modules only. |
+| 0 / 6: independent resident bootstrap | CMake declares the static `pal_native_resident_owner`, demo executable, and CPython extension. `python/pal/main.py` still selects the resident through `asyncio.run`; `runtime_app.py` calls Python composition. The built extension has unresolved CPython ABI symbols (e.g. `PyModule_Create2`). A shared object without a libpython DT_NEEDED entry is not proof of independence. The native configuration driver does link without libpython. |
+| 1 / 4: native history restore | `python/pal/memory/runtime_state.py:337–365` still constructs Python L1TurnIR records from checkpoint payload before preparing the native table. The metadata, root, durable storage and coordinator acceptance do not prove elimination of this conversion. |
+| 2: sole model service | `python/pal/bootstrap/service.py:280` creates LLMRuntime; `NativeRouteAdmission` and its selection call sites still exist in the model adapter. |
+| 3: sole turn/prompt owner | `python/pal/core/native_host.py:98–112` builds AgentTurnRuntime and NativeRoundEffects; Python AgentTurnRuntime imports TurnExecutor. |
+| 4: complete native memory composition | `python/pal/bootstrap/service.py:297` creates MemoryService. Identity, startup configuration and checkpoint coordination are separately accepted modules only. |
 | 5: architecture boundary | Actual `tests/test_import_boundaries.py` remains 1 failed, 3 passed. The cycle includes `pal.execution.file_edit → pal.execution.native_file_text → pal.execution.file_edit`, independently reproduced before the recent storage/config changes. |
-| 6: shared resident composition | `src/pal/bunshin/runner_components/agent_runtime.py` imports AgentTurnRuntime; `runtime_build.py` still creates LLMRuntime. |
+| 6: shared resident composition | `python/pal/bunshin/runner_components/agent_runtime.py` imports AgentTurnRuntime; `runtime_build.py` still creates LLMRuntime. |
 
 No new optimization or performance claim. No tests in the preceding
 selection establish full four-shape, independently running legacy,
@@ -3515,7 +3515,7 @@ The old checkpoint schema and failure/publication contract remain.
 175 focused tests, independent legacy ledger comparison, exception-
 disabled CTest and zero-loss standalone Memcheck passed for the
 metadata restoration slice (606c8c00). See
-`experiments/native_core/MIGRATION_VERIFICATION.md` for the actual
+`src/MIGRATION_VERIFICATION.md` for the actual
 build and earlier parity records. The Python outer checkpoint
 coordinator and other full Resident completion gates remain open.
 
@@ -3548,7 +3548,7 @@ Architecture gate rechecked: 13 passed and one original File cycle
 failure. Complete SCC inventory is exactly unchanged (one 13-module
 File subsystem SCC). Native registry acceptance is not a full native
 Resident/architecture acceptance. Detailed evidence is in
-`experiments/native_core/MIGRATION_VERIFICATION.md`.
+`src/MIGRATION_VERIFICATION.md`.
 
 ## 2026-12-07 — Passive File contract boundary cleanup
 
@@ -5440,7 +5440,7 @@ built artifacts and independent clean legacy source):
 
 ```sh
 b="$PWD/build/native-cutover-bootstrap-recovery"
-export PYTHONPATH="$PWD/src:$PWD"
+export PYTHONPATH="$PWD/python:$PWD"
 export PAL_NATIVE_MODEL_BUILD="$b"
 export PAL_NATIVE_IR_DRIVER="$b/native_ir_noexcept_driver"
 export PAL_NATIVE_CATALOGUE_LEGACY_ROOT="$PWD/build/native-cutover-legacy-27874658"
@@ -5458,8 +5458,8 @@ independent legacy/control comparisons also passed (63.10 s). Raw reports
 are in the specified ignored build directory. The measurement is an
 ordinary human-path contribution to the original performance gate,
 not full completion. The current production bootstrap still constructs
-`LLMRuntime` and `MemoryService` in `src/pal/bootstrap/service.py`,
-`NativeRoundEffects` in `src/pal/core/native_host.py`, and keeps
+`LLMRuntime` and `MemoryService` in `python/pal/bootstrap/service.py`,
+`NativeRoundEffects` in `python/pal/core/native_host.py`, and keeps
 `NativeRouteAdmission` in its mixed LLM path. No production code,
 runtime configuration, credentials, or installed process changed.
 
@@ -9649,7 +9649,7 @@ build and the pinned independent checkout:
 
 ```sh
 b="$PWD/build/native-resident-cutover-direct"
-export PYTHONPATH="$PWD/src:$PWD"
+export PYTHONPATH="$PWD/python:$PWD"
 export PAL_NATIVE_MODEL_BUILD="$b"
 export PAL_NATIVE_DIALOGUE_CLI="$b/pal-native"
 export PAL_NATIVE_CATALOGUE_LEGACY_ROOT="$PWD/build/native-cutover-legacy-27874658"
@@ -14956,7 +14956,7 @@ definite/indirect/possible loss, zero errors, three standard descriptors
 only. Generated relation conformance and actual TLC: 2 positive models,
 4 expected mutant counterexamples (late delivery reopening, claim
 reopening, premature join and retaining a joined delivery).
-Reproduction: experiments/native_core/spec/check_cache_notice.py;
+Reproduction: scripts/native/spec/check_cache_notice.py;
 reports build/native-resident-cutover-direct/cache-notice-tlc.
 Strict mypy (132), formal inventory and diff checks pass. The
 remaining concrete step is to connect this owner to the actual
@@ -18661,19 +18661,19 @@ Direct native build `build/native-resident-cutover-direct/pal-native`
 `2e974658353b58b9deff5c46956aa038b50dfa9b53ca5cd0b8c658aebaea9843`)
 matches the handover audit: `source_gate: refused`, `release_ready: false`,
 `resident_run_advertised: false`, with **17** remaining production owner
-sites (`src/pal/main.py` [1], `src/pal/bootstrap/service.py` [10],
-`src/pal/core/native_host.py` [3],
-`src/pal/bunshin/runner_components/runtime_build.py` [3]).
+sites (`python/pal/main.py` [1], `python/pal/bootstrap/service.py` [10],
+`python/pal/core/native_host.py` [3],
+`python/pal/bunshin/runner_components/runtime_build.py` [3]).
 
 Formal inventory (`scripts/run_tlc.py --inventory-only`) passed:
 81 positive, 82 negative, 10 witness, 7 retired, 7 generated
 reducers/topologies checked. Pre-existing unrelated working-tree items
-(`scripts/export_file_core.py`, `experiments/native_core/rust_transport/`,
+(`scripts/export_file_core.py`, `src/rust_transport/`,
 `tests/isolated_demo/developer/test_rust_http_pilot.py`) remain untouched.
 Next work targets closing the remaining 17 production owner sites
 (active tool/turn execution effects, installed plugin/control/channel
 composition, Bunshin role composition, and final cutover acceptance)
-under `experiments/native_core/AGENTS.md` rules. No production activation,
+under `src/AGENTS.md` rules. No production activation,
 external provider traffic or push.
 
 ### Native multi-round Active Tool loop in DialogueOwner and DialogueTextEffects
@@ -18741,7 +18741,7 @@ mounted active tools into `pal-native` without linking `libpython`:
   `bootstrap/human_queue_import.def`, and `bootstrap/python_human_queue.cpp`
   with typed Portal tool facets (`open_tool_facet`, `describe_tool_facet`,
   `invoke_tool_facet`, `lifecycle_tool_facet`, `settle_tool_delivery_facet`,
-  `close_tool_facet`) backed by `src/pal/execution/native_tool_facet.py`
+  `close_tool_facet`) backed by `python/pal/execution/native_tool_facet.py`
   (preserving approval boundaries and delivery commit/abort/acknowledge custody).
 - Mounted `NativeToolExecutionHost` in `CommonTextService`
   (`bootstrap/installed_language_plan.hpp`, `bootstrap/resident_bootstrap.{hpp,cpp}`,
@@ -18773,7 +18773,7 @@ tool calling across all four compiled native model shape SOs:
   snapshot ID validation (rejecting path traversal such as `../etc/passwd`).
 - Wired `data/result-snapshots` in `CommonTextService` (`bootstrap/resident_bootstrap.cpp`)
   when active tools are enabled with configured providers, and added
-  `mount_callable_tools` helper in `src/pal/execution/native_tool_facet.py`.
+  `mount_callable_tools` helper in `python/pal/execution/native_tool_facet.py`.
 - Expanded `tests/isolated_demo/developer/native_tool_execution_driver.cpp`
   (`native_tool_execution_test`) to 4 scenarios covering:
   1. Pure-native C++ discovery (`search_tools`, `man_tool`, `call_tool`) +
@@ -18793,7 +18793,7 @@ tool calling across all four compiled native model shape SOs:
     **0 errors**, **0 definitely/indirectly/possibly lost**.
   - End-to-end `pal-native` active tools pytest (`test_native_active_tools.py`):
     **3/3 passed** in 1.48s.
-  - `mypy --config-file mypy-contracts.ini src/pal/execution/native_tool_facet.py`:
+  - `mypy --config-file mypy-contracts.ini python/pal/execution/native_tool_facet.py`:
     **0 issues**.
 
 
@@ -19064,10 +19064,10 @@ cleanups:
 
 | Root | Sites | Constructed there | Files naming it (tests) |
 | --- | --- | --- | --- |
-| `src/pal/main.py::_run_resident` | 1 | `build_runtime_app(native_core=False)` | 5 (3) |
-| `src/pal/bootstrap/service.py::compose_runtime` | 11 | MainContext, LLMRuntime, MemoryService, `build_execution_runtime` x3, ChannelRuntime, PluginHost, ControlPlane x2 | 32 (27) |
-| `src/pal/core/native_host.py::NativeCoreHost.__init__` | 3 | `AgentTurnRuntime.build`, NativeRoundEffects, NativeEventOwner | 11 (4) |
-| `src/pal/bunshin/runner_components/runtime_build.py` | 3 | `MemoryService` in `_build_role_runtime`; `LLMRuntime` in `build_role_llm` for manager_proxy without captured native role data and for host authority | 2 (1) and 7 (6) |
+| `python/pal/main.py::_run_resident` | 1 | `build_runtime_app(native_core=False)` | 5 (3) |
+| `python/pal/bootstrap/service.py::compose_runtime` | 11 | MainContext, LLMRuntime, MemoryService, `build_execution_runtime` x3, ChannelRuntime, PluginHost, ControlPlane x2 | 32 (27) |
+| `python/pal/core/native_host.py::NativeCoreHost.__init__` | 3 | `AgentTurnRuntime.build`, NativeRoundEffects, NativeEventOwner | 11 (4) |
+| `python/pal/bunshin/runner_components/runtime_build.py` | 3 | `MemoryService` in `_build_role_runtime`; `LLMRuntime` in `build_role_llm` for manager_proxy without captured native role data and for host authority | 2 (1) and 7 (6) |
 
 Two facts shape the order. First, these roots are the in-tree Python
 resident graph that the test suite still uses as its oracle; 27 test files
@@ -19079,7 +19079,7 @@ with captured native role data `build_role_llm` still returns
 is further from done than two sites suggest.
 
 The public `run` switch is already wired on both ends and refused in the
-middle, by design. `src/pal/native_launch.py::launch` execs
+middle, by design. `python/pal/native_launch.py::launch` execs
 `pal-native run --runtime-root ... --installed-language-python ...
 --installed-language-path ...` (2dcfc4df); `bootstrap/main.cpp` answers
 `run` with exit 2, "the complete resident graph is not linked", and
@@ -19431,8 +19431,8 @@ first" order in the inventory above does not hold. Recorded before anyone
 starts it.
 
 - What the worker hands its role loop is the Python `LLMService` contract
-  (`src/pal/llm/contracts.py:207`), consumed by the Python `AgentTurnRuntime`
-  through `_BunshinLLMRuntimeAdapter`. Under `src/pal` the only
+  (`python/pal/llm/contracts.py:207`), consumed by the Python `AgentTurnRuntime`
+  through `_BunshinLLMRuntimeAdapter`. Under `python/pal` the only
   implementation of that contract is `LLMRuntime` (`llm/runtime.py`);
   `plan_compaction` is defined nowhere else, and `_NativeRoleLLMRuntime` is
   that class plus one `close()`. So "consume the native Model contract
@@ -19444,7 +19444,7 @@ starts it.
   `DialogueOwner` is compiled into `pal_native_dialogue` and, through
   `pal_native_human_session` and `pal_native_dialogue_presentation`, into
   `pal_native_resident_bootstrap` and `pal-native` only
-  (`experiments/native_core/CMakeLists.txt:1726-1865`).
+  (`src/CMakeLists.txt:1726-1865`).
   `_pal_native_resident` does not link it and `live_export.def` has no
   dialogue surface. A worker can load the extension, as
   `NativeRoleMemoryOwners` does, but cannot run a native turn with it.
@@ -19540,7 +19540,7 @@ and project as the legacy surface, but they read `behavior_skills` through
 peewee, and the native process opens no Python database. A reader needs the
 artifact pattern.
 
-Built: `experiments/native_core/skill/read_repository.hpp`, a read-only
+Built: `src/skill/read_repository.hpp`, a read-only
 owner of `behavior_skills` in the shape of the artifact reader. It opens with
 `SQLITE_OPEN_READONLY` and `PRAGMA query_only=ON`, inventories the schema at
 construction, and returns typed receipts: a missing table is `schema`, a
@@ -19867,7 +19867,7 @@ cache path are reused as they are (`role_model_front.py`).
 What was read before writing it:
 
 - The resident's model transport is the curl pool
-  (`experiments/native_core/transport/http.cpp`), addressed by the endpoint's
+  (`src/transport/http.cpp`), addressed by the endpoint's
   `base_url`. The four shapes (`openai_completion`, `openai_response`,
   `anthropic_messages`, `gemini_interactions`) build the request and parse
   the response with their own event parsers (`model/shapes/`), so the SSE
@@ -19881,7 +19881,7 @@ What was read before writing it:
   by the semantic LLM broker"). A front for either would decode the role's
   wire, shape by shape, or re-encode decoded frames with event lines the
   shapes expect.
-- The Bunshin sandbox is `--unshare-net` (`src/pal/bunshin/sandbox.py`): the
+- The Bunshin sandbox is `--unshare-net` (`python/pal/bunshin/sandbox.py`): the
   role has no loopback in common with its host.
 
 So the entry is a relay, not a decoder. It reads nothing of the wire: no
@@ -20868,7 +20868,7 @@ pass10/`.
 
 ### `pal-native run`: public native resident entry wired and advertised
 
-`experiments/native_core/bootstrap/main.cpp` now wires and advertises
+`src/bootstrap/main.cpp` now wires and advertises
 `pal-native run` whenever both `PAL_NATIVE_COMMON_TEXT` and
 `PAL_NATIVE_PHYSICAL_LANGUAGE` are linked (builds without the complete resident
 graph still keep the explicit exit-2 refusal):
@@ -20907,7 +20907,7 @@ Verified:
 Bunshin role execution now runs exclusively on `pal-native` child processes;
 the Python worker entrypoint and its runtime composition have been deleted:
 
-- `src/pal/bunshin/harnesses.py`: `native_role_harness_spec(*, executable=None)`
+- `python/pal/bunshin/harnesses.py`: `native_role_harness_spec(*, executable=None)`
   honors `PAL_NATIVE_EXECUTABLE` when explicitly supplied for private
   development builds and defaults to `installed_executable()`.
   `builtin_harness_generation()` returns `single_harness_generation(native_role_harness_spec())`
@@ -20918,9 +20918,9 @@ the Python worker entrypoint and its runtime composition have been deleted:
   require and default to `NATIVE_ROLE_HARNESS_ID` (`pal_checkpoint_capable=False`);
   the Python `worker_main` launch and stdout-JSONL event branches are removed.
 - Shared non-runner utilities (`numeric_values.py`, `host_web_runtime.py`) were
-  moved out of `runner_components/` into `src/pal/bunshin/`.
-- Deleted `src/pal/bunshin/worker_main.py`, `src/pal/bunshin/runner.py`, and
-  the entire `src/pal/bunshin/runner_components/` package (38 files, including
+  moved out of `runner_components/` into `python/pal/bunshin/`.
+- Deleted `python/pal/bunshin/worker_main.py`, `python/pal/bunshin/runner.py`, and
+  the entire `python/pal/bunshin/runner_components/` package (38 files, including
   `runtime_build.py`, removing all 3 Stage 6 `LLMRuntime`/`MemoryService`
   worker composition blockers).
 - Retired 18 Python-worker-exclusive test modules and trimmed retired-runner
@@ -21012,7 +21012,7 @@ Full CI, TLC, resident Memcheck and complete dogfood remain outstanding.
 
 ### Standalone resident Memcheck follow-up
 
-`experiments/native_core/live/benchmark_runtime.py --memcheck --workload sse
+`scripts/native/live/benchmark_runtime.py --memcheck --workload sse
 --messages 25` ran the direct binary above with Valgrind 3.24.0, origin
 tracking, full leak checks and default suppressions disabled. Loopback
 socket warmup plus 25 requests settled 26 L1 turns before graceful exit.
@@ -22122,7 +22122,7 @@ retirement.
   Artifact tests (16 passed, six warnings). This focused run leaves
   the original batch record unchanged. Direct schema check and mypy
   on four adapter files passed. Extending strict mypy to
-  src/pal/artifact/capabilities.py reports four untyped decorators.
+  python/pal/artifact/capabilities.py reports four untyped decorators.
 - Pending release gates include the complete installed dogfood and
   independent comparison, local four batches and skip review, native
   and formal suites, type checks, decorated-path Memcheck and comparable
@@ -24673,7 +24673,7 @@ the previous locale before returning. Directory replacement was exercised
 on Linux. The macOS branch still needs platform coverage. The snapshot
 implementation has a higher transient memory cost than a streaming
 installer. Native bounds and cache trust limits are documented in
-experiments/native_core/bootstrap/README.md.
+src/bootstrap/README.md.
 
 The fresh iso305 installed executable matches the bundle and shares ELF
 build ID ca91592ccdeac5a9bad9356fb9b240074cdf2d6a with the build tree.

@@ -1,6 +1,6 @@
 """Measure prompt structure offline; never calls an LLM or executes a shell tool.
 
-Run with PYTHONPATH=src. Use a baseline checkout's src for a paired comparison.
+Run with PYTHONPATH=python. Use a baseline checkout's src for a paired comparison.
 """
 from __future__ import annotations
 from tests.core_factory import build_core

@@ -1,10 +1,10 @@
 #include <fcntl.h>
-#include "../../../experiments/native_core/bootstrap/tool_failure.hpp"
+#include "../../../src/bootstrap/tool_failure.hpp"
 #include <sqlite3.h>
-#include "../../../experiments/native_core/bootstrap/dialogue.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
-#include "../../../experiments/native_core/bootstrap/native_tool_execution.hpp"
-#include "../../../experiments/native_core/persistence/runtime_key.hpp"
+#include "../../../src/bootstrap/dialogue.hpp"
+#include "../../../src/bootstrap/dialogue_effects.hpp"
+#include "../../../src/bootstrap/native_tool_execution.hpp"
+#include "../../../src/persistence/runtime_key.hpp"
 #include "pal_native/resident.hpp"
 #include <arpa/inet.h>
 #include <atomic>

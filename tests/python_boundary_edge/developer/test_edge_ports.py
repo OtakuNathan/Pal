@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-EDGE = Path(__file__).resolve().parents[3] / "experiments" / "native_core" / "edge"
+EDGE = Path(__file__).resolve().parents[3] / "tests/native_support" / "edge"
 sys.path.insert(0, str(EDGE))
 
 try:  # the production owners live in the pinned Pal tree

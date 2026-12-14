@@ -215,7 +215,7 @@ def test_installed_memory_registration_observed_on_actual_attach(tmp_path, provi
     primary_manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
     primary_manifest.parent.mkdir(parents=True)
     checkout = Path(__file__).resolve().parents[3]
-    shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", primary_manifest)
+    shutil.copyfile(checkout / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", primary_manifest)
     primary_source = primary_manifest.read_text()
     alternate_manifest = root / "plugins/community/fixture-alternate/plugin.toml"
     alternate_manifest.parent.mkdir(parents=True)

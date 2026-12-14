@@ -75,7 +75,7 @@ def installed_services(root, url, *plugins, restart=False, management=False,
     if package_fixture:
         cmd[-1:] = [package_site, "--installed-language-path", site]
     if memcheck_dir is not None:
-        from experiments.native_core.live.benchmark_runtime import (
+        from scripts.native.live.benchmark_runtime import (
             compare_pydantic, mapped_images, memcheck_command, memcheck_summary, verify_images,
         )
         assert not public_cli and not package_fixture

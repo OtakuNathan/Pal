@@ -82,7 +82,7 @@ def baseline_matcher(revision):
     from pal.execution import runtime
 
     source = subprocess.check_output(
-        ["git", "show", f"{revision}:src/pal/execution/runtime.py"], text=True)
+        ["git", "show", f"{revision}:python/pal/execution/runtime.py"], text=True)
     tree = ast.parse(source)
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef)
                and n.name == "ExecutionRuntime")

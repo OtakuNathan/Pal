@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PROJECT_DIR = REPO_ROOT / "experiments" / "native_core"
+PROJECT_DIR = REPO_ROOT / "src"
 
 
 def test_stale_receipt_identity_and_stimulus_boundary() -> None:

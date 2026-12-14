@@ -115,7 +115,7 @@ async def main(args):
         prior_fragments=prior_fragments, candidate_fragments=candidate_fragments,
         source_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in
             [args.baseline/'prior-runtime.py', args.baseline/'prior-models.py',
-             Path('src/pal/execution/runtime.py'), Path('src/pal/execution/generated_tool_models.py')]})
+             Path('python/pal/execution/runtime.py'), Path('python/pal/execution/generated_tool_models.py')]})
     if args.resume:
         if json.loads((args.output/'manifest.json').read_text()) != json.loads(json.dumps(manifest)):
             raise ValueError('Changed experiment cannot resume')

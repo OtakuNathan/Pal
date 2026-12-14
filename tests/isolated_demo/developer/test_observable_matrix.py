@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from experiments.native_core.demo import check_observable as matrix
+from tests.native_support.demo import check_observable as matrix
 
 
 @pytest.mark.parametrize(("code", "output", "expected"), [

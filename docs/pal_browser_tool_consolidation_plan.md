@@ -16,7 +16,7 @@ The goal is to reduce duplicate entry points and the parameter relationships the
 
 ## Current Capability Baseline
 
-According to the public capability declarations in `src/pal/web_fetch/capabilities.py`, Browser currently has 28 tools in total, of which only `navigate_browser` is a persistent direct tool and the remaining 27 are indirect tools. This is the source-code declaration count and does not represent a snapshot of the tools loaded in a running instance.
+According to the public capability declarations in `python/pal/web_fetch/capabilities.py`, Browser currently has 28 tools in total, of which only `navigate_browser` is a persistent direct tool and the remaining 27 are indirect tools. This is the source-code declaration count and does not represent a snapshot of the tools loaded in a running instance.
 
 | Capability group | Existing tools | Count |
 | --- | --- | ---: |

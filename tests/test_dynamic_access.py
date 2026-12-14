@@ -34,7 +34,7 @@ def inventory():
                 found[key] += 1
             self.generic_visit(node)
 
-    for path in sorted((ROOT / "src" / "pal").rglob("*.py")):
+    for path in sorted((ROOT / "python" / "pal").rglob("*.py")):
         Visitor(path.relative_to(ROOT).as_posix()).visit(ast.parse(path.read_text()))
     return found
 

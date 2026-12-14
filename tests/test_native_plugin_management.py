@@ -668,7 +668,7 @@ for provider in sys.argv[1:]:
                                 "pal.core.native_resident_manifest", "pal.memory.persistence.checkpoint",
                                 "pal.memory.persistence.journal_fence", "pal.memory.persistence.journal_wire"})
     assert not loaded, (provider, loaded)
-""", *DEFAULT_RESIDENT_TOOL_PROVIDERS], cwd=Path(__file__).resolve().parents[1] / "src",
+""", *DEFAULT_RESIDENT_TOOL_PROVIDERS], cwd=Path(__file__).resolve().parents[1] / "python",
                    check=True, timeout=30)
 
 

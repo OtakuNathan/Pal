@@ -73,27 +73,27 @@ class Probe:
 # an admission failure. If a path is deliberately retired, the absence is
 # recorded, not treated as proof of the replacement graph.
 PROBES = (
-    Probe("0/6", "src/pal/main.py", "main", ("select_native_module",),
+    Probe("0/6", "python/pal/main.py", "main", ("select_native_module",),
           "Public native run must enter the independent native executable, not a Python host with a native extension."),
-    Probe("0/6", "src/pal/main.py", "_launch_run", ("select_native_module",),
+    Probe("0/6", "python/pal/main.py", "_launch_run", ("select_native_module",),
           "Public Native startup must not construct or drive the mixed Python resident."),
-    Probe("0/6", "src/pal/native_launch.py", "launch", ("select_native_module", "run_foreground", "build_runtime_app"),
+    Probe("0/6", "python/pal/native_launch.py", "launch", ("select_native_module", "run_foreground", "build_runtime_app"),
           "The independent executable handoff must not construct a Python resident on launch failure."),
-    Probe("0/6", "src/pal/main.py", "*", ("build_runtime_app", "compose_runtime", "open_runtime", "run_foreground"),
+    Probe("0/6", "python/pal/main.py", "*", ("build_runtime_app", "compose_runtime", "open_runtime", "run_foreground"),
           "No public CLI helper may reconstruct a Python resident."),
-    Probe("0/6", "src/pal/bootstrap/__init__.py", "*", ("compose_runtime", "open_runtime", "NativeCoreHost"),
+    Probe("0/6", "python/pal/bootstrap/__init__.py", "*", ("compose_runtime", "open_runtime", "NativeCoreHost"),
           "The bootstrap package must not open a mixed Python host."),
-    Probe("6", "src/pal/bunshin/native_role.py", "role_command", ("MemoryService", "LLMRuntime", "build_runtime_app"),
+    Probe("6", "python/pal/bunshin/native_role.py", "role_command", ("MemoryService", "LLMRuntime", "build_runtime_app"),
           "The role command launches the common resident with one private root."),
-    Probe("6", "src/pal/bunshin/role_root.py", "build_role_root", ("MemoryService", "LLMRuntime", "build_runtime_app"),
+    Probe("6", "python/pal/bunshin/role_root.py", "build_role_root", ("MemoryService", "LLMRuntime", "build_runtime_app"),
           "Root preparation must not instantiate a second resident."),
-    Probe("6", "src/pal/bunshin/manager.py", "BunshinManager.__post_init__", ("NativeSemanticBroker.from_runtime_root", "LLMProxy"),
+    Probe("6", "python/pal/bunshin/manager.py", "BunshinManager.__post_init__", ("NativeSemanticBroker.from_runtime_root", "LLMProxy"),
           "The Manager must not construct a second semantic or wire model service."),
-    Probe("6", "src/pal/bunshin/manager.py", "*", ("LLMRuntime", "MemoryService", "DirectEndpointTransport"),
+    Probe("6", "python/pal/bunshin/manager.py", "*", ("LLMRuntime", "MemoryService", "DirectEndpointTransport"),
           "Manager-side model requests must share the native Model contract."),
-    Probe("6", "src/pal/bunshin/host_web_runtime.py", "*", ("MainContext", "build_execution_runtime", "ModuleLifecycle"),
+    Probe("6", "python/pal/bunshin/host_web_runtime.py", "*", ("MainContext", "build_execution_runtime", "ModuleLifecycle"),
           "The Manager web broker needs only the admitted web plugin handlers, not a second execution graph."),
-    Probe("6", "src/pal/eval_tools.py", "*", ("open_runtime", "build_runtime_app", "compose_runtime"),
+    Probe("6", "python/pal/eval_tools.py", "*", ("open_runtime", "build_runtime_app", "compose_runtime"),
           "The tools evaluation command must not reconstruct the whole Python resident."),
 )
 
@@ -200,13 +200,13 @@ def audit_sources(root: Path) -> SourceAudit:
         unreadable.append("pyproject.toml: project.scripts.pal")
 
     for retired in RETIRED_HOST:
-        path = "src/pal/" + retired
+        path = "python/pal/" + retired
         if (root / path).exists():
             blockers.append(Finding("0/6", path, "<module>", Path(retired).stem, 1,
                                     "Retired mixed-host implementation reappeared in the production package."))
 
     for retired in RETIRED_ROLE:
-        path = "src/pal/bunshin/" + retired
+        path = "python/pal/bunshin/" + retired
         if (root / path).exists():
             blockers.append(Finding("6", path, "<module>", Path(retired).stem, 1,
                                     "Retired Python role composition reappeared. Review its callers."))

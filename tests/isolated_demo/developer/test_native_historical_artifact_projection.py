@@ -38,7 +38,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from pathlib import Path
 from pal.core.turn_executor import TurnExecutor
-assert Path(sys.modules[TurnExecutor.__module__].__file__).resolve() == Path.cwd() / "src/pal/core/turn_executor.py"
+assert Path(sys.modules[TurnExecutor.__module__].__file__).resolve() == Path.cwd() / "python/pal/core/turn_executor.py"
 from pal.llm.ir import ArtifactRefPartIR, TextPartIR, LLMRequestIR, GenerationPolicyIR, WireShape
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.shapes.openai_completion import OpenAICompletionCodec

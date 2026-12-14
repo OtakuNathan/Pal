@@ -98,7 +98,7 @@ def test_object_contract_rejects_non_words_or_duplicates(objects):
 
 
 def test_all_owned_guidance_declarations_explicitly_review_object_vocabulary():
-    root = Path(__file__).resolve().parents[1] / 'src' / 'pal'
+    root = Path(__file__).resolve().parents[1] / 'python' / 'pal'
     found = 0
     for path in root.rglob('*.py'):
         tree = ast.parse(path.read_text())
@@ -147,7 +147,7 @@ def test_workflow_specs_keep_object_forms_in_the_worker_registry():
 
 
 def test_dictionary_workflow_contracts_explicitly_declare_objects():
-    root = Path(__file__).resolve().parents[1] / 'src' / 'pal' / 'bunshin'
+    root = Path(__file__).resolve().parents[1] / 'python' / 'pal' / 'bunshin'
     found = 0
     for path in root.glob('*.py'):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -193,7 +193,7 @@ def test_object_variants_rank_like_alias_words_over_incidental_purpose_words(que
     ('artifact/capabilities.py', 'inspect_artifact_info', 'artifact inspect file paths', ['inspect_artifact_info']),
 ])
 def test_keyword_objects_are_searchable_but_negative_purpose_clauses_are_not(path, alias, query, expected):
-    source = Path(__file__).resolve().parents[1] / 'src' / 'pal' / path
+    source = Path(__file__).resolve().parents[1] / 'python' / 'pal' / path
     for node in ast.walk(ast.parse(source.read_text())):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id == 'capability_action'):

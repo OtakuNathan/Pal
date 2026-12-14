@@ -265,7 +265,7 @@ def native_checkout(request, legacy_root):
     cache = (artifact / "CMakeCache.txt").read_text()
     declared = next(line.split("=", 1)[1] for line in cache.splitlines()
                     if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="))
-    assert Path(declared).resolve() == source / "experiments/native_core"
+    assert Path(declared).resolve() == source / "src"
     assert not subprocess.check_output(
         ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"], text=True
     ).strip(), "native oracle source has tracked edits"

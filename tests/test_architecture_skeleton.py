@@ -449,7 +449,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_core_does_not_import_models_or_repositories(self) -> None:
         for relative_path in (
-            "src/pal/core/contracts.py",
+            "python/pal/core/contracts.py",
             "tests/legacy_host/runtime.py",
         ):
             self._assert_no_forbidden_imports(
@@ -459,8 +459,8 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_control_does_not_depend_on_execution_runtime_impl(self) -> None:
         for relative_path in (
-            "src/pal/control/contracts.py",
-            "src/pal/control/service.py",
+            "python/pal/control/contracts.py",
+            "python/pal/control/service.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -469,7 +469,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_operation_capabilities_declare_execution_semantics(self) -> None:
         missing: list[str] = []
-        for path in (ROOT / "src" / "pal").rglob("*.py"):
+        for path in (ROOT / "python" / "pal").rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             # Include shared action declarations applied to multiple handlers.
             for node in ast.walk(tree):
@@ -486,8 +486,8 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_bunshin_does_not_depend_on_user_facing_channel_modules(self) -> None:
         for relative_path in (
-            "src/pal/bunshin/contracts.py",
-            "src/pal/bunshin/service.py",
+            "python/pal/bunshin/contracts.py",
+            "python/pal/bunshin/service.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -496,13 +496,13 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_agent_turn_layers_use_shared_agent_io_not_concrete_channel_contracts(self) -> None:
         for relative_path in (
-            "src/pal/core/turns.py",
+            "python/pal/core/turns.py",
             "tests/legacy_host/turn_programs.py",
             "tests/legacy_host/turn_executor.py",
             "tests/legacy_host/turn_handler.py",
-            "src/pal/control/routing.py",
-            "src/pal/control/handler.py",
-            "src/pal/proactive/background_dispatch.py",
+            "python/pal/control/routing.py",
+            "python/pal/control/handler.py",
+            "python/pal/proactive/background_dispatch.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -511,9 +511,9 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_memory_does_not_import_plugin_implementations_directly(self) -> None:
         for relative_path in (
-            "src/pal/memory/contracts.py",
-            "src/pal/memory/repository.py",
-            "src/pal/memory/service.py",
+            "python/pal/memory/contracts.py",
+            "python/pal/memory/repository.py",
+            "python/pal/memory/service.py",
         ):
             self._assert_no_forbidden_imports(
                 ROOT / relative_path,
@@ -528,11 +528,11 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
     def test_domain_interaction_specs_stay_out_of_core_and_control_sources(self) -> None:
         core_runtime = (ROOT / "tests/legacy_host/runtime.py").read_text(encoding="utf-8")
         core_prompt = (ROOT / "tests/legacy_host/prompt.py").read_text(encoding="utf-8")
-        llm_model_hooks = (ROOT / "src/pal/llm/model_hooks.py").read_text(encoding="utf-8")
-        bunshin_source = (ROOT / "src/pal/bunshin/source.py").read_text(encoding="utf-8")
-        control_interactions = (ROOT / "src/pal/control/interactions.py").read_text(encoding="utf-8")
-        bunshin_interactions = (ROOT / "src/pal/bunshin/interactions.py").read_text(encoding="utf-8")
-        memory_review = (ROOT / "src/pal/memory/review_presentation.py").read_text(encoding="utf-8")
+        llm_model_hooks = (ROOT / "python/pal/llm/model_hooks.py").read_text(encoding="utf-8")
+        bunshin_source = (ROOT / "python/pal/bunshin/source.py").read_text(encoding="utf-8")
+        control_interactions = (ROOT / "python/pal/control/interactions.py").read_text(encoding="utf-8")
+        bunshin_interactions = (ROOT / "python/pal/bunshin/interactions.py").read_text(encoding="utf-8")
+        memory_review = (ROOT / "python/pal/memory/review_presentation.py").read_text(encoding="utf-8")
 
         self.assertNotIn("InteractionMessageSpec(", core_runtime)
         self.assertNotIn("InteractionButtonSpec(", core_runtime)
@@ -546,7 +546,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertNotIn("bunshin_behavior_routing", llm_model_hooks)
         # Provider wire controls may live here; the retired host behavior
         # routing hooks must not return through that module name.
-        request_hooks_path = ROOT / "src/pal/llm/request_hooks.py"
+        request_hooks_path = ROOT / "python/pal/llm/request_hooks.py"
         self._assert_no_forbidden_imports(
             request_hooks_path,
             forbidden_fragments=("pal.bunshin", "pal.core", "pal.control", "pal.memory"),
@@ -582,26 +582,26 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         )
         for relative_path in (
             "tests/" + "telegram_endpoint.py",
-            "src/pal/proactive/" + "schema.py",
-            f"src/pal/llm/{old_bridge_alias}.py",
-            f"src/pal/llm/{old_app_alias}.py",
-            "src/pal/execution/" + "git_capabilities.py",
+            "python/pal/proactive/" + "schema.py",
+            f"python/pal/llm/{old_bridge_alias}.py",
+            f"python/pal/llm/{old_app_alias}.py",
+            "python/pal/execution/" + "git_capabilities.py",
         ):
             self.assertFalse((ROOT / relative_path).exists(), relative_path)
-        self.assertFalse((ROOT / "src/pal/llm/adapters.py").exists())
+        self.assertFalse((ROOT / "python/pal/llm/adapters.py").exists())
         for relative_path in (
-            "src/pal/llm/runtime.py",
-            "src/pal/wizard/runtime.py",
+            "python/pal/llm/runtime.py",
+            "python/pal/wizard/runtime.py",
         ):
             content = (ROOT / relative_path).read_text(encoding="utf-8")
             self.assertNotIn(old_bridge_alias, content)
             self.assertNotIn(old_app_alias, content)
             self.assertNotIn(old_migration_hook, content)
         for relative_path in (
-            "src/pal/execution/generated_tool_models.py",
-            "src/pal/execution/io_tool_models.py",
-            "src/pal/execution/memory_tool_models.py",
-            "src/pal/bunshin/profiles.py",
+            "python/pal/execution/generated_tool_models.py",
+            "python/pal/execution/io_tool_models.py",
+            "python/pal/execution/memory_tool_models.py",
+            "python/pal/bunshin/profiles.py",
         ):
             content = (ROOT / relative_path).read_text(encoding="utf-8")
             self.assertNotIn(retired_git_canonical, content)
@@ -610,7 +610,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
 
     def test_identity_contracts_do_not_import_models(self) -> None:
         self._assert_no_forbidden_imports(
-            ROOT / "src/pal/identity/contracts.py",
+            ROOT / "python/pal/identity/contracts.py",
             forbidden_fragments=(".models",),
         )
 
@@ -1063,7 +1063,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertFalse(hasattr(core.turn_manager, "_truncate_tool_result_for_l1"))
 
     def test_every_capability_action_declares_explicit_guidance(self) -> None:
-        source_root = Path(__file__).resolve().parents[1] / "src" / "pal"
+        source_root = Path(__file__).resolve().parents[1] / "python" / "pal"
         missing: list[str] = []
         for source_path in source_root.rglob("*.py"):
             tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -1077,7 +1077,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_tool_guidance_does_not_restore_known_stale_routes(self) -> None:
-        source_root = Path(__file__).resolve().parents[1] / "src" / "pal"
+        source_root = Path(__file__).resolve().parents[1] / "python" / "pal"
         source = "\n".join(
             path.read_text(encoding="utf-8")
             for path in source_root.rglob("*.py")
@@ -1126,7 +1126,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertEqual(failures, [])
 
     def test_tool_input_ids_explain_where_the_exact_value_comes_from(self) -> None:
-        source_root = Path(__file__).resolve().parents[1] / "src" / "pal"
+        source_root = Path(__file__).resolve().parents[1] / "python" / "pal"
         input_models: set[str] = set()
         for source_path in source_root.rglob("*.py"):
             tree = ast.parse(source_path.read_text(encoding="utf-8"))

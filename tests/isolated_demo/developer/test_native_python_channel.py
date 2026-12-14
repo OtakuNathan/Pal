@@ -42,7 +42,7 @@ def _external_row(connection, root: Path, socket=False):
 
 def _edge_environment(mode="normal"):
     checkout = Path(__file__).resolve().parents[3]
-    env = {**os.environ, "PYTHONPATH": f"{checkout / 'src'}:{checkout}", "PAL_NATIVE_CHANNEL_FIXTURE_MODE": mode,
+    env = {**os.environ, "PYTHONPATH": f"{checkout / 'python'}:{checkout}", "PAL_NATIVE_CHANNEL_FIXTURE_MODE": mode,
            "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
     env.pop("PYTHONHOME", None)
     return env
@@ -52,7 +52,7 @@ def _language_registry(path: Path, *, module="tests.isolated_demo.developer.pyth
     checkout = Path(__file__).resolve().parents[3]
     value = {
         "schema": 1, "python_executable": os.path.abspath(sys.executable),
-        "search_paths": [str(checkout / "src"), str(checkout)],
+        "search_paths": [str(checkout / "python"), str(checkout)],
         "providers": [{"provider": "fixture-provider", "version": "1.0.0",
                        "module": module, "kinds": ["fixture_provider"]}],
     }
@@ -71,7 +71,7 @@ def _installed_language_args(build, root, extra_paths=()):
     if not list(build.glob("libpal_native_python_channel_image.*")):
         pytest.skip("optional physical language image build not supplied")
     checkout = Path(__file__).resolve().parents[3]
-    paths = [*extra_paths, checkout / "src", checkout]
+    paths = [*extra_paths, checkout / "python", checkout]
     command = [str(build / "pal-native"), "dialogue-configured-socket", "--runtime-root", str(root),
                "--installed-language-python", os.path.abspath(sys.executable)]
     for path in paths:

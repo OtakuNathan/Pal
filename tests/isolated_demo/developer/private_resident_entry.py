@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 def main() -> int:
     source, artifact, runtime, mode, *args = sys.argv[1:]
-    source_path = (Path(source).resolve() / "src").resolve()
+    source_path = (Path(source).resolve() / ("python" if (Path(source).resolve() / "python/pal").is_dir() else "src")).resolve()
     sys.path.insert(0, str(source_path))
     if artifact != "-":
         sys.path.insert(1, str(Path(artifact).resolve()))

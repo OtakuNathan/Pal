@@ -38,7 +38,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 
 def _language_paths() -> tuple[Path, ...]:
     checkout = Path(__file__).resolve().parents[1]
-    return (checkout / "src", checkout)
+    return (checkout / "python", checkout)
 
 
 def _role_root(path: Path, url: str, *, endpoint: LLMEndpointSpec | None = None) -> tuple[Path, Path]:

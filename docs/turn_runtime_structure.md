@@ -8,25 +8,25 @@ admission remains a separate Core scheduler responsibility.
 
 Recommended entry points:
 
-1. [core/agent_turn_runtime.py](../src/pal/core/agent_turn_runtime.py)
+1. [core/agent_turn_runtime.py](../python/pal/core/agent_turn_runtime.py)
    - shared prompt assembly, history/projection and effect execution seams
-2. [core/runtime.py](../src/pal/core/runtime.py)
+2. [core/runtime.py](../python/pal/core/runtime.py)
    - `PalCore`
    - `TurnManager`
    - `MainLoop`
-3. [core/turns.py](../src/pal/core/turns.py)
+3. [core/turns.py](../python/pal/core/turns.py)
    - turn programs
    - effect requests/results
    - channel turn program
-4. [channel/runtime.py](../src/pal/channel/runtime.py)
+4. [channel/runtime.py](../python/pal/channel/runtime.py)
    - mailbox
    - outbox
    - reply delivery boundary
-5. [core/tool_stagnation.py](../src/pal/core/tool_stagnation.py)
+5. [core/tool_stagnation.py](../python/pal/core/tool_stagnation.py)
    - repeated-tool-loop detection
    - finalization-only transition
-6. [llm/contracts.py](../src/pal/llm/contracts.py) and
-   [memory/contracts.py](../src/pal/memory/contracts.py)
+6. [llm/contracts.py](../python/pal/llm/contracts.py) and
+   [memory/contracts.py](../python/pal/memory/contracts.py)
    - turn-time preflight, compact, and commit contracts
 
 ## Main Data Flow
@@ -65,14 +65,14 @@ Important consequences:
 
 ## Key Responsibilities
 
-### `src/pal/core/agent_turn_runtime.py`
+### `python/pal/core/agent_turn_runtime.py`
 
 Owns the shared agent kernel used by resident and Bunshin hosts. Host policy
 provides task-source semantics and ports, rather than a second prompt compiler
 or turn executor. Compaction uses frozen LEFT, shared continuity policy and
 transactional installation; pending RIGHT remains outside the replacement.
 
-### `src/pal/core/runtime.py`
+### `python/pal/core/runtime.py`
 
 Owns runtime orchestration:
 
@@ -84,7 +84,7 @@ Owns runtime orchestration:
 - queueing final replies
 - committing L1 after the turn
 
-### `src/pal/core/turns.py`
+### `python/pal/core/turns.py`
 
 Defines the turn computation contract:
 
@@ -97,7 +97,7 @@ Defines the turn computation contract:
 The turn program expresses the ordered effect chain without owning concrete
 runtime services.
 
-### `src/pal/channel/runtime.py`
+### `python/pal/channel/runtime.py`
 
 Defines the channel ingress/egress boundary:
 
@@ -106,7 +106,7 @@ Defines the channel ingress/egress boundary:
 - `queue_reply(...)` writes completed replies
 - `flush_outbox(...)` attempts real platform delivery
 
-### `src/pal/core/tool_stagnation.py`
+### `python/pal/core/tool_stagnation.py`
 
 Detects tool-loop stagnation:
 

@@ -137,7 +137,7 @@ runtime configuration and cache settings when activating or rolling back.
 Reproduce the structural comparison with:
 
 ```bash
-PYTHONPATH=src python scripts/check_prompt_context_stability.py --rounds 50
+PYTHONPATH=python python scripts/check_prompt_context_stability.py --rounds 50
 ```
 
 For the baseline, run that same script with `PYTHONPATH` pointing to a clean

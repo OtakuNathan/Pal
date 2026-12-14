@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1] / "src"
+ROOT = Path(__file__).resolve().parents[1] / "python"
 
 
 class RuntimeImports(ast.NodeVisitor):

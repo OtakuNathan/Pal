@@ -18,8 +18,8 @@ set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(CDPATH= cd -- "$here/../../.." && pwd)
 cxx=${CXX:-g++}
-include="$workspace/experiments/native_core/include"
-kernel="$workspace/experiments/native_core/kernel/resident.cpp"
+include="$workspace/src/include"
+kernel="$workspace/src/kernel/resident.cpp"
 corpus="$here/resident_verifier_test.cpp"
 ff=${PAL_NATIVE_FF_INCLUDE_DIR:-}
 if [ -z "$ff" ]; then

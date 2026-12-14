@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 WORKSPACE = Path(__file__).resolve().parents[3]
-CORPUS = WORKSPACE / "experiments" / "native_core" / "corpus"
+CORPUS = WORKSPACE / "tests/native_support" / "corpus"
 if str(CORPUS) not in sys.path:
     sys.path.insert(0, str(CORPUS))
 

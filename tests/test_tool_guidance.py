@@ -174,7 +174,7 @@ class ToolGuidanceCompilationTests(unittest.TestCase):
             self.assertIn("guidance", field_names)
 
     def test_every_literal_first_party_next_tool_name_is_a_declared_alias(self) -> None:
-        source_root = Path(__file__).parents[1] / "src" / "pal"
+        source_root = Path(__file__).parents[1] / "python" / "pal"
         aliases: set[str] = set()
         hints: list[tuple[Path, int, str]] = []
         for path in source_root.rglob("*.py"):

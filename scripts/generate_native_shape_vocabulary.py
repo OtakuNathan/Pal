@@ -20,7 +20,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "spec/llm/protocols/official_shape_snapshot.json"
 REPORT = ROOT / "spec/llm/protocols/official_response_vocabulary.json"
-HEADER = ROOT / "experiments/native_core/model/shapes/official_wire_vocabulary.inc"
+HEADER = ROOT / "src/model/shapes/official_wire_vocabulary.inc"
 PREFIX = "#/components/schemas/"
 
 

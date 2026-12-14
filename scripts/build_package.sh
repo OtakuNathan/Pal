@@ -40,9 +40,14 @@ for name in ("pyproject.toml", "setup.py", "LICENSE", "README.md", "MANIFEST.in"
     shutil.copy2(name, root / name)
 ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info", "build", "dist")
 shutil.copytree("licenses", root / "licenses")
-shutil.copytree("src", root / "src", ignore=ignore)
+shutil.copytree("python", root / "python", ignore=ignore)
 if os.environ.get("PAL_BUILD_NATIVE") == "1":
-    shutil.copytree("experiments/native_core", root / "experiments/native_core", ignore=ignore)
+    shutil.copytree("src", root / "src", ignore=ignore)
+    for generator in ("security/generate_archive_unicode.py", "identity/generate_printable.py",
+                      "plugins/generate_search_case.py"):
+        path = Path("scripts/native") / generator
+        (root / path.parent).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, root / path)
 PYTHON
 rm -f "$dist_dir"/pal_v2-*.whl
 rm -rf "$provider_dist_dir"
@@ -221,7 +226,10 @@ with zipfile.ZipFile(wheel_path) as wheel:
     # Python sources and package data types declared by pyproject.toml must be
     # present in the wheel, while developer docs and generated egg-info remain
     # source-only.
-    package_source_root = repo_root / "src"
+    leaked = sorted(name for name in names if name.startswith(("src/", "native_core/", "tests/", "scripts/native/")))
+    if leaked:
+        fail(f"non-runtime source files in Python wheel: {leaked}")
+    package_source_root = repo_root / "python"
     package_source_paths = sorted(
         path.relative_to(package_source_root).as_posix()
         for path in package_source_root.rglob("*")

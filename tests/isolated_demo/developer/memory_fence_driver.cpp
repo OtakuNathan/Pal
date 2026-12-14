@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/history/memory_fence.hpp"
+#include "../../../src/history/memory_fence.hpp"
 #include <cstdio>
 
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)

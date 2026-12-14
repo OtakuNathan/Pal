@@ -1,5 +1,5 @@
 #include "snapshot_file_io.hpp"
-#include "../../../experiments/native_core/persistence/snapshot_retirement_io.hpp"
+#include "../../../src/persistence/snapshot_retirement_io.hpp"
 #include <array>
 #include <cstdlib>
 #include <filesystem>

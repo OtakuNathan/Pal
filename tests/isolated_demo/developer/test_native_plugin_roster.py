@@ -145,7 +145,7 @@ def test_repository_builtin_manifest_inventory(tmp_path):
     seed(tmp_path)
     import tomllib
 
-    source = Path(__file__).resolve().parents[3] / "src/pal/plugins_builtin"
+    source = Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin"
     expected = {}
     for path in sorted(source.glob("*/plugin.toml")):
         facts = tomllib.loads(path.read_text())

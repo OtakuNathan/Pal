@@ -20,13 +20,13 @@ status=0
 
 echo "== python_boundary_edge: port contract checks (C++) =="
 ${CXX:-g++} -std=c++20 -Wall -Wextra -Wpedantic -pthread \
-    -I experiments/native_core/include \
-    -I experiments/native_core \
+    -I src/include \
+    -I src \
     -I tests/python_boundary_edge/verifier \
     -o "$build/edge_port_contract_test" \
-    experiments/native_core/edge/edge_session.cpp \
-    experiments/native_core/edge/sha256.cpp \
-    experiments/native_core/edge/portal_owner.cpp \
+    src/edge/edge_session.cpp \
+    src/edge/sha256.cpp \
+    src/edge/portal_owner.cpp \
     tests/python_boundary_edge/verifier/edge_port_contract_test.cpp || status=1
 if [ -x "$build/edge_port_contract_test" ]; then
     "$build/edge_port_contract_test" || status=1
@@ -38,7 +38,7 @@ if [ ! -x "$python_bin" ] && [ -z "${PAL_NATIVE_PYTHON_EXECUTABLE:-}" ]; then
     python_bin=python3
 fi
 # A separately editable-installed Pal must not replace this worktree's code.
-PYTHONPATH="$root/src:$root${PYTHONPATH:+:$PYTHONPATH}" "$python_bin" -B -m pytest -p no:cacheprovider --maxfail=0 --tb=short -q \
+PYTHONPATH="$root/python:$root${PYTHONPATH:+:$PYTHONPATH}" "$python_bin" -B -m pytest -p no:cacheprovider --maxfail=0 --tb=short -q \
     -- tests/python_boundary_edge/verifier || status=1
 
 if [ -n "$cleanup" ]; then

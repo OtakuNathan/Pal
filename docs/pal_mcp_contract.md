@@ -58,7 +58,7 @@ Supported shapes:
 Template:
 
 ```text
-src/pal/mcp/templates/stdio_server.toml
+python/pal/mcp/templates/stdio_server.toml
 ```
 
 Current defaults:
@@ -277,7 +277,7 @@ Protocol reference: https://modelcontextprotocol.io/specification/2025-06-18/sch
 
 The protocol schema is vendored from the `2025-06-18` tag of
 `modelcontextprotocol/modelcontextprotocol` (`schema/2025-06-18/schema.json`), with its
-MIT license in `src/pal/mcp/SCHEMA_LICENSE.txt`. Runtime validation requires no network.
+MIT license in `python/pal/mcp/SCHEMA_LICENSE.txt`. Runtime validation requires no network.
 
 ## Installed native resident
 

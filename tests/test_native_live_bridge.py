@@ -447,7 +447,7 @@ def test_live_bridge_runs_real_production_generation_execution_and_history(nativ
     from pal.shared.agent_io import ChannelEnvelope
     background = mode == "background"
 
-    experiment = Path(__file__).resolve().parents[1] / "experiments" / "native_core"
+    experiment = Path(__file__).resolve().parents[1] / "tests/native_support"
     for subdir in ("edge", "corpus", "evidence"):
         monkeypatch.syspath_prepend(str(experiment / subdir))
     import pal_native_edge as edge

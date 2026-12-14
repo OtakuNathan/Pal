@@ -1,6 +1,6 @@
 // Detached historical record conversion, no resident, model client or execution.
 #include "cold_record.hpp"
-#include "../../../experiments/native_core/persistence/values.hpp"
+#include "../../../src/persistence/values.hpp"
 #include <iostream>
 #include <iterator>
 

@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 
-from experiments.native_core.demo.check_observable import CASES
+from tests.native_support.demo.check_observable import CASES
 
 LEGACY = "278746586f47da59a16db6e36b60e8378a3792bf"
 GUIDANCE_HASH = "320dcd45c33d3ce4c1a366c5175c6a8325721324141ce03a9ca88bf987f93b3c"
@@ -56,7 +56,7 @@ def audit(directory: Path) -> int:
         HEADER_NAME, WORKSPACE, committed, parse_pairs, read_lane,
     )
 
-    rule = (WORKSPACE / "src/pal/shared/repository_guidance.txt").read_bytes()
+    rule = (WORKSPACE / "python/pal/shared/repository_guidance.txt").read_bytes()
     assert sha256(rule).hexdigest() == GUIDANCE_HASH
     rows = json.loads((directory / "observable-summary.json").read_text())
     assert [(r["script"], r["wire"]) for r in rows] == list(CASES)

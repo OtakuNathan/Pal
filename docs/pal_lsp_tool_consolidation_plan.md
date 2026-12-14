@@ -13,7 +13,7 @@ The target is public tools **15 → 10**; after `prepare_lsp_workspace` is demot
 
 ## Current Baseline
 
-Per the capability declarations in `src/pal/lsp/plugin.py`, there are currently 15 tools, with only `prepare_lsp_workspace` as resident direct-call. This is the source-code view, not a snapshot of a running instance's tools.
+Per the capability declarations in `python/pal/lsp/plugin.py`, there are currently 15 tools, with only `prepare_lsp_workspace` as resident direct-call. This is the source-code view, not a snapshot of a running instance's tools.
 
 | Capability group | Existing tools | Count |
 | --- | --- | ---: |

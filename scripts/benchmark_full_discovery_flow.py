@@ -91,7 +91,7 @@ def build_flow_catalog():
                            or (isinstance(n, ast.Dict) and any(isinstance(k, ast.Constant)
                                and k.value == 'alias' for k in n.keys))]
         node = next(n for n in trees[path] if n.lineno == declaration.line)
-        module = importlib.import_module('.'.join(path.relative_to(ROOT/'src').with_suffix('').parts))
+        module = importlib.import_module('.'.join(path.relative_to(ROOT/'python').with_suffix('').parts))
         if isinstance(node, ast.Call):
             fields = {k.arg:k.value for k in node.keywords}
         else:
@@ -310,7 +310,7 @@ async def main(args):
     manifest=dict(scope=__doc__,model=values['model_id'],endpoint=values['endpoint_id'],cases=cases,
         variants=variants,max_output_tokens=args.max_output_tokens,catalog_sha256=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest(),
         schemas=schemas,prompts={v:manifest_prompt(p) for v,p in prompts.items()},
-        source_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in [Path(__file__),ROOT/'src/pal/execution/runtime.py',args.baseline/'prior-runtime.py']})
+        source_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in [Path(__file__),ROOT/'python/pal/execution/runtime.py',args.baseline/'prior-runtime.py']})
     if args.resume:
         if json.loads((args.output/'manifest.json').read_text())!=json.loads(json.dumps(manifest)):
             raise ValueError('Cannot resume with changed cases/catalog/prompt/model/source')

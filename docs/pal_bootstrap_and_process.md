@@ -164,9 +164,9 @@ flowchart TD
 
 Current code entry points:
 
-- setup wizard CLI: [wizard/cli.py](../src/pal/wizard/cli.py)
-- setup wizard runtime: [wizard/runtime.py](../src/pal/wizard/runtime.py)
-- CLI entrypoint: [main.py](../src/pal/main.py)
+- setup wizard CLI: [wizard/cli.py](../python/pal/wizard/cli.py)
+- setup wizard runtime: [wizard/runtime.py](../python/pal/wizard/runtime.py)
+- CLI entrypoint: [main.py](../python/pal/main.py)
 
 The current wizard line covers:
 

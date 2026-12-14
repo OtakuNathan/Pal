@@ -33,7 +33,7 @@ from pal.bunshin.schema import ensure_bunshin_schema
 from pal.shared import BunshinInvocationPack
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SRC_ROOT = _REPO_ROOT / "src"
+_SRC_ROOT = _REPO_ROOT / "python"
 
 _INVOCATION_SQL = (
     "INSERT INTO bunshin_role_invocations"

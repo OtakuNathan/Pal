@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/history/generation_reindex.hpp"
+#include "../../../src/history/generation_reindex.hpp"
 #include <cstdio>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native reindex publication must compile without exceptions

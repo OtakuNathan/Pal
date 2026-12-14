@@ -370,7 +370,7 @@ def test_builtin_tool_navigation_references_declared_public_aliases():
                 stale.extend((str(path.relative_to(root)), value.lineno, alias)
                              for alias in retired_pattern.findall(value.value))
 
-    source_paths = [path for source_root in (root / 'src' / 'pal', root / 'plugins')
+    source_paths = [path for source_root in (root / 'python' / 'pal', root / 'plugins')
                     for path in source_root.rglob('*.py')]
     for path in source_paths:
         tree = ast.parse(path.read_text())
@@ -453,7 +453,7 @@ def test_current_tool_navigation_guides_do_not_contain_retired_aliases():
     pattern = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(retired))) + r')\b')
     # Operational navigation guides must use current names. Detailed contracts
     # can retain explicit retirement notes; historical plans remain evidence.
-    paths = ['README.md', 'src/pal/execution/README.md', *(
+    paths = ['README.md', 'python/pal/execution/README.md', *(
         f'docs/{name}.md' for name in (
             'capability_forest_structure', 'current_implementation_notes', 'pal_channel_contract',
             'pal_execution_contract', 'pal_package_installation', 'pal_runtime_stack',

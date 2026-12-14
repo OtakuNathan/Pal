@@ -36,7 +36,7 @@ print(json.dumps(cases))
 """
     cases = _legacy(root, setup, {})
     binary = tmp_path / "reader"
-    core = Path(__file__).resolve().parents[3] / "experiments/native_core"
+    core = Path(__file__).resolve().parents[3] / "src"
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-fno-exceptions", "-I", core / "bootstrap",
                     Path(__file__).with_name("sqlite_review_image_driver.cpp"), "-ldl", "-o", binary], check=True)
     for args, hits, metadata in cases:
@@ -94,7 +94,7 @@ print(json.dumps(cases))
 """
     cases = _legacy(root, setup, {})
     binary = tmp_path / "reader"
-    core = Path(__file__).resolve().parents[3] / "experiments/native_core"
+    core = Path(__file__).resolve().parents[3] / "src"
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-fno-exceptions", "-I", core / "bootstrap",
                     Path(__file__).with_name("sqlite_review_image_driver.cpp"), "-ldl", "-o", binary], check=True)
     for args, hits, metadata in cases:
@@ -112,7 +112,7 @@ def test_native_mutation_legacy_round_trip(tmp_path):
     root.mkdir()
     image = _build() / "sqlite_vec_l3.so"
     binary = tmp_path / "writer"
-    core = Path(__file__).resolve().parents[3] / "experiments/native_core"
+    core = Path(__file__).resolve().parents[3] / "src"
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-fno-exceptions", "-I", core / "bootstrap",
                     Path(__file__).with_name("sqlite_review_image_driver.cpp"), "-ldl", "-o", binary], check=True)
     dto = dict(kind="fact", mutation_id="id1", title="Title", summary="body", topics=["Foo  bar", "foo bar"],

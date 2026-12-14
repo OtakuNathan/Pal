@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-NATIVE_CORE = REPO_ROOT / "experiments" / "native_core"
-CORPUS_DIR = NATIVE_CORE / "corpus"
+NATIVE_CORE = REPO_ROOT / "src"
+CORPUS_DIR = REPO_ROOT / "tests/native_support/corpus"
 PACKAGES = CORPUS_DIR / "packages"
 if str(CORPUS_DIR) not in sys.path:
     sys.path.insert(0, str(CORPUS_DIR))
@@ -36,7 +36,7 @@ def probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     binary = tmp_path_factory.mktemp("corpus-probe") / "fixture_input_probe"
     command = [
         compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror",
-        f"-I{NATIVE_CORE / 'include'}", str(PROBE), str(CORPUS_DIR / "fixture_corpus.cpp"),
+        f"-I{NATIVE_CORE / 'include'}", str(PROBE), str(NATIVE_CORE / "corpus/fixture_corpus.cpp"),
         "-o", str(binary),
     ]
     result = subprocess.run(command, capture_output=True, text=True)

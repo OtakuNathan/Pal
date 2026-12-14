@@ -21,7 +21,7 @@ from pal.foundation.sidecar import read_sidecar_message_sync
 def test_cold_manager_never_imports_a_second_model_runtime(tmp_path, request, native):
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX") if native else None
     executable = Path(prefix).absolute() / "bin/python" if prefix else sys.executable
-    source = "" if prefix else str(Path(__file__).resolve().parents[1] / "src")
+    source = "" if prefix else str(Path(__file__).resolve().parents[1] / "python")
     extension = Path(request.getfixturevalue("native_module").__file__).parent if native and not prefix else None
     code = """
 import asyncio, sys
@@ -102,7 +102,7 @@ try:
 finally:
     asyncio.run(bundle.close())
 """
-    subprocess.run([sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parents[1] / "src"),
+    subprocess.run([sys.executable, "-I", "-c", code, str(Path(__file__).resolve().parents[1] / "python"),
                     str(tmp_path)], timeout=30, check=True)
 
 

@@ -14,8 +14,9 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE = ROOT / "experiments/native_core"
+NATIVE = ROOT / "src"
 SPEC = NATIVE / "spec"
+CHECKS = ROOT / "scripts/native/spec"
 DEVELOPER = ROOT / "tests/isolated_demo/developer"
 DRIVERS = {
     "embedding_migration": "native_embedding_journal_driver",
@@ -82,7 +83,7 @@ def extra_checks(jacquard: Path, cxx: str, jar: Path, output: Path) -> dict[str,
         ("package_job", "removal", "--removal"),
     ):
         name = f"{script}-{mode}"
-        commands[name] = [sys.executable, SPEC / f"check_{script}.py", "--jacquard", jacquard,
+        commands[name] = [sys.executable, CHECKS / f"check_{script}.py", "--jacquard", jacquard,
                           "--cxx", cxx, "--jar", jar, "--output", output / name, flag]
     return commands
 
@@ -106,7 +107,7 @@ def main() -> int:
             parser.error(f"Missing {path}")
     # A previous partial run must never supply evidence for this one.
     out.mkdir(parents=True, exist_ok=False)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(ROOT / "src"), str(ROOT))))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(ROOT / "python"), str(ROOT))))
     commands = {}
 
     def run(name, command):
@@ -132,7 +133,7 @@ def main() -> int:
         params = [emitters / phase for phase in phases]
         params.insert(1 if suite == "registry" else 0, SPEC)
         commands["file-" + suite] = [sys.executable, DEVELOPER / f"file_{suite}_models.py", jar, *params]
-    for script in sorted(SPEC.glob("check_*.py")):
+    for script in sorted(CHECKS.glob("check_*.py")):
         name = script.stem.removeprefix("check_")
         command = [sys.executable, script, "--jacquard", jac]
         if name != "configuration_directory":

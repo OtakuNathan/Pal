@@ -34,7 +34,7 @@ import pal.plugins_builtin.skill.native_tools
 loaded = sorted(name for name in sys.modules
                 if name == "pal.llm.contracts" or name.startswith("pal.llm.shapes"))
 assert not loaded, loaded
-"""], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "src")
+"""], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "python")
 
 
 SKILL_ALIASES = ["inject_skill", "inspect_skill_state", "read_skill", "search_skills"]

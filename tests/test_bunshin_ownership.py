@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / 'src/pal/bunshin'
+PACKAGE = ROOT / 'python/pal/bunshin'
 BASELINE = Path(__file__).with_name('fixtures') / 'bunshin_ownership.json'
 
 

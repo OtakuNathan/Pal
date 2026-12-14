@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_retirement.hpp"
+#include "../../../src/config/plugin_retirement.hpp"
 #include <cassert>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native plugin retirement fixture requires no exceptions

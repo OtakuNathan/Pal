@@ -3,7 +3,7 @@
 > Historical demo script and evidence, prepared for the 2026-08-14 run.
 > Its cancelled workflow is not a statement about current Bunshin readiness.
 > For current working paths use [Task/workflow orchestration](bunshin_contract_orchestration.md),
-> [direct mode](bunshin_direct_mode.md) and the [Bunshin package map](../src/pal/bunshin/README.md).
+> [direct mode](bunshin_direct_mode.md) and the [Bunshin package map](../python/pal/bunshin/README.md).
 
 This is a 3–5 minute recorded demo of Pal as a persistent personal agent
 runtime. Bunshin appears only when the job outgrows a direct turn. The demo is

@@ -5,7 +5,7 @@ drift was repaired without weakening any assertion (M03 drives the real
 recovery path; M07/M08 bind a live lineage first; M11 is a full-prepare
 test).  M16/M18 were added, then M04 (pos/neg through the REAL acceptance
 boundary), M05's accept-exception variant, and M06 (late cleanup) joined
-as real-path rounds.  Run with PYTHONPATH="$PWD/src:$PWD"; no live
+as real-path rounds.  Run with PYTHONPATH="$PWD/python:$PWD"; no live
 provider calls.
 """
 from __future__ import annotations

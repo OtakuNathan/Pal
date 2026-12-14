@@ -97,7 +97,7 @@ async def main(args):
                 'directory': ExecutionRuntime._search_generation}
     values = endpoint_snapshot(args.runtime_root, args.endpoint)
     source_files = [Path(__file__), Path('scripts/benchmark_full_discovery_flow.py'),
-                    Path('src/pal/execution/runtime.py'), Path('src/pal/shared/tool_routing.py'),
+                    Path('python/pal/execution/runtime.py'), Path('python/pal/shared/tool_routing.py'),
                     args.before_source / 'src/pal/execution/runtime.py']
     if args.directory_policy is not None:
         source_files.append(args.directory_policy)

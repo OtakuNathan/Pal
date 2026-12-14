@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_registration.hpp"
+#include "../../../src/config/plugin_registration.hpp"
 #include <cassert>
 #include <cstdio>
 #include <string_view>

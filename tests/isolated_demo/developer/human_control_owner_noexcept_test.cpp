@@ -3,7 +3,7 @@
 #include "owner_event_refs.hpp"
 #include "panel_projection.hpp"
 #include "pending_control.hpp"
-#include "../../../experiments/native_core/bootstrap/plugin_confirmation.hpp"
+#include "../../../src/bootstrap/plugin_confirmation.hpp"
 #include <type_traits>
 #include "route_registry.hpp"
 #include <cstdlib>

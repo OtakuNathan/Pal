@@ -35,6 +35,6 @@ asyncio.run(main())
 '''
     # A stale pre-plugin switch must not implicitly activate optional code.
     env = dict(os.environ, PAL_SHELL_BACKEND='native')
-    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1] / 'src')
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[1] / 'python')
     completed = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, timeout=30)
     assert completed.returncode == 0, completed.stderr

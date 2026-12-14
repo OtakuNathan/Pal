@@ -42,8 +42,8 @@ def repository_files(root: Path) -> list[Path]:
 
 def module_name(path: str) -> str:
     parts = list(Path(path).with_suffix("").parts)
-    if "src" in parts:
-        parts = parts[parts.index("src") + 1:]
+    if "python" in parts:
+        parts = parts[parts.index("python") + 1:]
     if parts[-1] == "__init__":
         parts.pop()
     return ".".join(parts)

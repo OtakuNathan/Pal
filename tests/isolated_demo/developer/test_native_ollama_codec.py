@@ -10,7 +10,7 @@ import pytest
 
 def test_ollama_codec(tmp_path):
     checkout = Path(__file__).resolve().parents[3]
-    core = checkout / "experiments/native_core"
+    core = checkout / "src"
     binary = tmp_path / "codec"
     subprocess.run([
         os.environ.get("CXX", "c++"), "-std=c++20", "-fno-exceptions", "-I", core, "-I", core / "include",
@@ -27,7 +27,7 @@ def test_ollama_codec(tmp_path):
     if not legacy:
         return
     source = Path(legacy) / "src/pal/memory/embedding.py"
-    assert not source.resolve().is_relative_to(checkout / "src")
+    assert not source.resolve().is_relative_to(checkout / "python")
     client = runpy.run_path(str(source))["OllamaEmbeddingProvider"]()
     calls = []
 

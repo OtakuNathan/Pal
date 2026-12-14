@@ -45,7 +45,7 @@ or a per-module `observe/modify/debug/extend` quartet.
 ## Self-maintenance entry points
 
 Configuration, code files, loaded generations, and validation behavior are four distinct states. Before maintaining, read the
-[built-in manual](../src/pal/skill/builtin_skills.py) at `pal.self.maintenance`,
+[built-in manual](../python/pal/skill/builtin_skills.py) at `pal.self.maintenance`,
 and cross-check the checkout, installed interpreter/packages, runtime root, and actual services.
 
 | Change | Current owner and activation boundary |

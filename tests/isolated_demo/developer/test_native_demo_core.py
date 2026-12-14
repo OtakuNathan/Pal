@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PROJECT_DIR = REPO_ROOT / "experiments" / "native_core"
+PROJECT_DIR = REPO_ROOT / "src"
 
 
 @pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake is not installed")

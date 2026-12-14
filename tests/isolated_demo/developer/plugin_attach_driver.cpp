@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_attach.hpp"
+#include "../../../src/config/plugin_attach.hpp"
 #include <cassert>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native plugin attach fixture requires no exceptions

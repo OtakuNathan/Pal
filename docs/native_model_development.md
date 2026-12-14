@@ -39,7 +39,7 @@ Registry ── bound generation ──┬── Model assembly image (.so)
 
 ## 2. 从哪里读源码
 
-源根为 [`experiments/native_core`](../experiments/native_core/README.md)；以下路径相对于该目录。
+源根为 [`src`](../src/README.md)；以下路径相对于该目录。
 
 | 路径 | 用途 |
 |---|---|
@@ -62,7 +62,7 @@ Registry ── bound generation ──┬── Model assembly image (.so)
 | `transport/` | libcurl/libuv 等实际 HTTP/WS 实现 |
 | `model/*_phase.inc`、`spec/` | Jacquard transition source、生成的 TLA+ topology 与 guarded safety 模型 |
 
-Python 的冷绑定入口为 [`src/pal/llm/endpoint_spec.py`](../src/pal/llm/endpoint_spec.py) 和 [`native_model_invocation.py`](../src/pal/llm/native_model_invocation.py)。保留配置、类型编排、外部接口适配等必要部分；不能因 native 拒绝就回到 Python SDK/compatibility worker。第三方插件 sidecar 仍走已有 Portal RPC，不能为了优化 model 调用把 sidecar 拉进 resident。
+Python 的冷绑定入口为 [`python/pal/llm/endpoint_spec.py`](../python/pal/llm/endpoint_spec.py) 和 [`native_model_invocation.py`](../python/pal/llm/native_model_invocation.py)。保留配置、类型编排、外部接口适配等必要部分；不能因 native 拒绝就回到 Python SDK/compatibility worker。第三方插件 sidecar 仍走已有 Portal RPC，不能为了优化 model 调用把 sidecar 拉进 resident。
 
 ## 3. 为什么需要类型擦除，而不是模板实例化整个系统
 
@@ -216,7 +216,7 @@ ON(BetweenItems, Settle, Settled)
 
 ```sh
 python scripts/run_tlc.py --inventory-only
-python experiments/native_core/spec/check_model_registry.py \
+python scripts/native/spec/check_model_registry.py \
   --jacquard /path/to/pinned/jacquard \
   --jar /path/to/approved/tla2tools.jar \
   --output /path/to/private/verification-output
@@ -367,7 +367,7 @@ module/consumer 一起构建，image ABI 和 IR 不变。
 
 ### 当前可操作的热加载路径
 
-Python 冷 facade 的 `src/pal/llm/native_model_service.py::NativeModelHost._image` 将可信 identity 限定为 `[a-z0-9_]{1,64}`，解析同一 image root 里的 `pal_model_<identity>.so`，不允许越出 root。 `_encode_mount_config` 传入三个明确路径， `prepare_endpoint_plan` 构建 native binding pin。实际 endpoint 更新通过已有 endpoint repository/refresh owner，`LLMRuntime.refresh_llm_endpoints()` 处理相容性；不是直接修改 resident registry 内存。
+Python 冷 facade 的 `python/pal/llm/native_model_service.py::NativeModelHost._image` 将可信 identity 限定为 `[a-z0-9_]{1,64}`，解析同一 image root 里的 `pal_model_<identity>.so`，不允许越出 root。 `_encode_mount_config` 传入三个明确路径， `prepare_endpoint_plan` 构建 native binding pin。实际 endpoint 更新通过已有 endpoint repository/refresh owner，`LLMRuntime.refresh_llm_endpoints()` 处理相容性；不是直接修改 resident registry 内存。
 
 - 发布新版 assembly/strategy 时给它新的 artifact identity，配置中改 `native_model.assembly/common_strategy`，保留相容 `replay_contract`，通过现有 refresh 机制使新 generation 生效。
 - 核验已有回归：`tests/test_native_strict_model.py::test_native_declared_strategy_image_hot_refresh_without_core_restart` 在同一 host 将 common_strategies 换为 fixture_strategy，观察精确 request marker 差异，并拒绝不相容 replay contract。
@@ -395,10 +395,10 @@ image-only 相容的 assembly/strategy 新能力无需重启 resident；修改 r
 
 ### 独立 shape
 
-参见 [shapes/README](../experiments/native_core/model/shapes/README.md) 和 [dependency pins](../experiments/native_core/dependencies/README.md)。完整本地 C++20 Release/noexception 独立构建示例：
+参见 [shapes/README](../src/model/shapes/README.md) 和 [dependency pins](../src/dependencies/README.md)。完整本地 C++20 Release/noexception 独立构建示例：
 
 ```sh
-cmake -S experiments/native_core -B build/native-shapes \
+cmake -S src -B build/native-shapes \
   -DCMAKE_BUILD_TYPE=Release -DPAL_NATIVE_SHAPES_ONLY=ON \
   -DPAL_NATIVE_LEASE_INCLUDE_DIR=/path/to/lease \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=/path/to/jacquard/include \
@@ -455,7 +455,7 @@ python -m tests.isolated_demo.developer.installed_catalogue --prefix <prefix> --
 
 每个端点用真实 socket 发一轮，修改 `/think`（存在其他档位时），再发一轮。第二次请求须带原历史或精确的上一轮响应 ID。第三轮注入损坏的流，第四轮检查恢复与未提交预览隔离。退出并用原临时目录重启后，第五轮检查历史和思考档位。每轮只允许一次模型生成提交。该项覆盖本地安装和合成服务的交互，无法证明线上密钥、供应商可用性或操作员旧 checkpoint 的兼容性。
 
-Python regression 必须用测试环境的 `PYTHONPATH=<native-build>:<checkout>/src:<checkout>` 并按 suite 设置 `PAL_NATIVE_MODEL_BUILD`、`PAL_NATIVE_LIVE_DIR` 及相应 `PAL_NATIVE_*_DRIVER`（参考 `tests/isolated_demo/developer/` fixtures），否则会出现 skip，或误测 installed/runtime 另一份代码。记录实跑的 case 与 skip，不以默认 skip 为通过。重要专项入口：
+Python regression 必须用测试环境的 `PYTHONPATH=<native-build>:<checkout>/python:<checkout>` 并按 suite 设置 `PAL_NATIVE_MODEL_BUILD`、`PAL_NATIVE_LIVE_DIR` 及相应 `PAL_NATIVE_*_DRIVER`（参考 `tests/isolated_demo/developer/` fixtures），否则会出现 skip，或误测 installed/runtime 另一份代码。记录实跑的 case 与 skip，不以默认 skip 为通过。重要专项入口：
 
 - `tests/isolated_demo/developer/test_native_sdk_protocol.py`、`test_native_independent_shape_protocol.py`、`test_native_shape_image_corpus.py`
 - `test_native_model_host.py`、`test_native_model_service.py`、`test_native_model_auxiliary.py`、`test_native_model_socket_owner.py`（同目录）
@@ -468,7 +468,7 @@ Valgrind 运行独立 native driver（从 `ctest --show-only=json-v1` 获取准�
 
 ### 发布与持续验证
 
-在 compact development branch 保持唯一 business logic source，human review/release 分支从一个精确 development commit 仅格式化派生；release 需要验证全部匹配 image、IR/host SO、extension、hash 和 dependency pin。不把 human 格式化分支合回 development。按照仓库 AGENTS 的 Native Core Contract 与 `pal.self.maintenance`（`src/pal/skill/builtin_skills.py`）做实际激活，只有 idle/0 turns/0 queued 才外部 restart resident；image-only 兼容发布走 owner receipt/retirement。
+在 compact development branch 保持唯一 business logic source，human review/release 分支从一个精确 development commit 仅格式化派生；release 需要验证全部匹配 image、IR/host SO、extension、hash 和 dependency pin。不把 human 格式化分支合回 development。按照仓库 AGENTS 的 Native Core Contract 与 `pal.self.maintenance`（`python/pal/skill/builtin_skills.py`）做实际激活，只有 idle/0 turns/0 queued 才外部 restart resident；image-only 兼容发布走 owner receipt/retirement。
 
 当前 ABI79/IR21 基线验收：Release/checked CTest 各 55/55，独立 Shape 6/6，checked 相关回归 479/479，架构契约 22/22，全量 pytest 11,140 passed / 100 skipped，offline endpoint matrix 22/22，13 项 native Valgrind 全绿，Python offline 工具轮通过。TLC topology 未因此次 Lease 改造改变，使用前一版本已验证的模型与此次 inventory；这不是声称本轮重新运行了完整 TLC。该经验是验收参考，不是永久认证。
 

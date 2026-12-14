@@ -26,7 +26,7 @@ def helper_server(paths, monkeypatch):
     from pal.foundation.bwrap_companion import CHANNEL_ENV
     channel, peer = socket.socketpair()
     environment = dict(os.environ)
-    environment['PYTHONPATH'] = str(Path(__file__).resolve().parents[1]/'src')
+    environment['PYTHONPATH'] = str(Path(__file__).resolve().parents[1]/'python')
     process = subprocess.Popen([sys.executable, '-B', '-m', 'pal.execution.mounted_file_editor',
         json.dumps({str(i): str(path) for i, path in enumerate(paths)})], stdin=peer,
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=environment)

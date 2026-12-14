@@ -102,7 +102,7 @@ def _valid_bunshin_payload() -> str:
             "continuity": {
                 "constraints": [],
                 "state": [
-                    "goal: finish compaction; target: src/pal/core/compaction.py; action: run tests; status: active",
+                    "goal: finish compaction; target: python/pal/core/compaction.py; action: run tests; status: active",
                     "symptom: one schema test fails; latest_evidence: missing next_actions; current_hypothesis: invalid fixture",
                     "issue: checkpoint restore; known_facts: ['the L1 checkpoint is complete']; status: open; excluded_paths: ['do not rebuild from truncated prompt']",
                     "action: rerun focused tests; target: tests/test_runtime_compaction.py; expected_result: pass"

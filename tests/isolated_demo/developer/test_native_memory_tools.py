@@ -141,7 +141,7 @@ provider.close()
         ref = before[0][0]
         manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
         manifest.parent.mkdir(parents=True, exist_ok=True)
-        copyfile(Path(__file__).resolve().parents[3] / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+        copyfile(Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
         (root / "config").mkdir(exist_ok=True)
         modules = ["pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.checklist.native_tools"]
         if writes:

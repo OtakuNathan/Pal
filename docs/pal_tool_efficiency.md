@@ -40,7 +40,7 @@ runtime, run shell commands, or change the online database/configuration.
 Run from a checkout containing the runner:
 
 ```sh
-PYTHONPATH=src python -m scripts.tool_efficiency_benchmark \
+PYTHONPATH=python python -m scripts.tool_efficiency_benchmark \
   --runtime-root /path/to/runtime \
   --base /path/to/base-worktree --search /path/to/search-worktree \
   --output /path/to/new-private-report-directory

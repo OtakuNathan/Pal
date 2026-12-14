@@ -199,7 +199,7 @@ def stage(build: Path, bundle: Path, wheel: Path, *, wheels: Path | None = None)
         if line.startswith(("PAL_NATIVE_", "CMAKE_BUILD_TYPE:", "CMAKE_HOME_DIRECTORY:")):
             key, _, value = line.partition("=")
             config[key.partition(":")[0]] = value
-    source = Path(__file__).resolve().parents[1] / "experiments/native_core"
+    source = Path(__file__).resolve().parents[1] / "src"
     if Path(config["CMAKE_HOME_DIRECTORY"]).resolve() != source:
         raise ValueError("native build belongs to another source checkout")
     if config["CMAKE_BUILD_TYPE"] != "Release" or any(

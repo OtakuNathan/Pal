@@ -10,7 +10,7 @@ machine-readable evidence; label translated historical reports with their
 original date and scope.
 
 For current behavior, start with the usage guide and the owning subsystem contract; implementation interfaces can be read in code via links.
-`src/pal/*/README.md` describes module ownership, and `spec/` describes the finite model and verification scope.
+`python/pal/*/README.md` describes module ownership, and `spec/` describes the finite model and verification scope.
 Historical reports retain their original conclusions and revisions; they cannot be used to judge current capabilities or deployment health.
 
 ## Getting Started
@@ -30,12 +30,12 @@ Historical reports retain their original conclusions and revisions; they cannot 
 | Local connection, control, and side questions | [TTY](pal_tty.md), [Control](pal_control_plane.md), [/btw](btw_side_questions.md) |
 | Tool discovery, schema, and invocation | [Tool surface](pal_tool_surface.md), [Capability Forest](capability_forest_structure.md) |
 | Inspecting current state and self-maintenance | [Introspection](pal_introspection_contract.md), [maintenance regressions](pal_self_maintenance_regression.md); operating procedures come from the `pal.self.maintenance` manual in source |
-| Plugin installation, prepare, and activation | [Package installation](pal_package_installation.md), [Plugin owner map](../src/pal/plugins/README.md) |
-| Channels, providers, and silent output | [Channel contract](pal_channel_contract.md), [Channel owner map](../src/pal/channel/README.md); silent task selection uses the string `"null"` |
+| Plugin installation, prepare, and activation | [Package installation](pal_package_installation.md), [Plugin owner map](../python/pal/plugins/README.md) |
+| Channels, providers, and silent output | [Channel contract](pal_channel_contract.md), [Channel owner map](../python/pal/channel/README.md); silent task selection uses the string `"null"` |
 | Models, hooks, thinking, and cache | [LLM](pal_llm_contract.md), [cache modes](prompt_cache_modes.md), [cache reminders](pal_cache_reminder.md) |
-| Long-running tasks and delivery | [Bunshin orchestration](bunshin_contract_orchestration.md), [direct mode](bunshin_direct_mode.md), [package map](../src/pal/bunshin/README.md), [dependency verification](bunshin_dependency_verification.md) |
+| Long-running tasks and delivery | [Bunshin orchestration](bunshin_contract_orchestration.md), [direct mode](bunshin_direct_mode.md), [package map](../python/pal/bunshin/README.md), [dependency verification](bunshin_dependency_verification.md) |
 | Memory and recovery | [Memory](pal_memory_contract.md), [Memory CLI](pal_memory_cli.md), [dreaming](pal_memory_dreaming.md) |
-| Scheduled tasks | [Proactive](pal_proactive_contract.md), [context/destination rules](../src/pal/proactive/README.md) |
+| Scheduled tasks | [Proactive](pal_proactive_contract.md), [context/destination rules](../python/pal/proactive/README.md) |
 | Files, remote, and output recovery | [Remote files](remote_file_tools.md), [batch edits](batch_file_edit.md), [output snapshots](tool_output_snapshots.md), [native observations](native_observation_contract.md) |
 
 Runtime-specific CLIs should always pass `--runtime-root` explicitly. The default selection rule is: existing `~/.pal`

@@ -140,7 +140,7 @@ from marker selection.
 
 ## Native model suite
 
-The independent native models live under `experiments/native_core/spec`.
+The independent native models live under `src/spec`.
 Run these in addition to the repository inventory above. Use a new output
 directory, a local Jacquard checkout matching the CMake pin, the pinned
 TLC jar and a Native build with the conformance drivers enabled.

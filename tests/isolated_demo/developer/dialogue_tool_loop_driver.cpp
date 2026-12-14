@@ -1,7 +1,7 @@
-#include "../../../experiments/native_core/bootstrap/dialogue.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
-#include "../../../experiments/native_core/bootstrap/tool_execution_port.hpp"
-#include "../../../experiments/native_core/persistence/runtime_key.hpp"
+#include "../../../src/bootstrap/dialogue.hpp"
+#include "../../../src/bootstrap/dialogue_effects.hpp"
+#include "../../../src/bootstrap/tool_execution_port.hpp"
+#include "../../../src/persistence/runtime_key.hpp"
 #include "pal_native/resident.hpp"
 #include <arpa/inet.h>
 #include <atomic>
@@ -806,15 +806,15 @@ int main(int argc, char** argv) {
   {
     b::DialogueTextEffects source;
     std::vector<std::string> topics;
-    auto sink=source.subscribe_core_events([&topics](std::string wire){
-      auto frame=ir::Json::parse(wire,nullptr,false);
+    auto sink = source.subscribe_core_events([&topics](std::string wire) {
+      auto frame = ir::Json::parse(wire, nullptr, false);
       topics.push_back(frame.at("topic").get<std::string>());
       return true;
     });
-    source.fire_core_event("fixture.pulse",{{"n",1}});
+    source.fire_core_event("fixture.pulse", {{"n", 1}});
     source.unsubscribe_core_events(sink);
-    source.fire_core_event("fixture.pulse",{{"n",2}});
-    check(topics==std::vector<std::string>{"runtime.snapshot","fixture.pulse"});
+    source.fire_core_event("fixture.pulse", {{"n", 2}});
+    check(topics == std::vector<std::string>{"runtime.snapshot", "fixture.pulse"});
   }
   test_background(lib_dir);
   test_multi_round_and_restore(lib_dir);

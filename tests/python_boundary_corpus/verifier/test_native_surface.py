@@ -34,7 +34,7 @@ def test_owned_source_compiles_warning_free(tmp_path) -> None:
         [
             compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
             f"-I{support.NATIVE_INCLUDE}", "-c",
-            str(support.CORPUS_DIR / "fixture_corpus.cpp"), "-o", str(object_file),
+            str(support.REPO_ROOT / "src/corpus/fixture_corpus.cpp"), "-o", str(object_file),
         ],
         capture_output=True, text=True,
     )
@@ -82,7 +82,7 @@ def test_index_past_the_end_is_nullopt_and_not_an_error(run_probe) -> None:
 
 
 def test_resolution_needs_no_configuration_and_env_wins(tmp_path, run_probe) -> None:
-    """The sibling packages/ default resolves the shared slice; the env root overrides it."""
+    """The fixture packages/ default resolves the shared slice; the env root overrides it."""
     unset = run_probe("select", "ordinary", "openai_completion", root=None)
     assert unset.returncode == 0, unset.stderr
     assert unset.stdout.split("\t")[0] == str(support.package_path("ordinary", "openai_completion"))

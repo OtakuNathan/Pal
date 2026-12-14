@@ -69,8 +69,8 @@ async def main(args):
                 'current': ExecutionRuntime._search_generation}
     values = endpoint_snapshot(args.runtime_root, args.endpoint)
     source_paths = [Path(__file__), Path('scripts/benchmark_full_discovery_flow.py'),
-                    Path('src/pal/execution/runtime.py'), Path('src/pal/execution/discovery_terms.py'),
-                    Path('src/pal/shared/tool_routing.py')]
+                    Path('python/pal/execution/runtime.py'), Path('python/pal/execution/discovery_terms.py'),
+                    Path('python/pal/shared/tool_routing.py')]
     manifest = dict(scope=__doc__, model=values['model_id'], endpoint=values['endpoint_id'], cases=cases,
                     variants=list(searches), schemas=schemas,
                     prompts={k: manifest_prompt(v) for k, v in prompts.items()},

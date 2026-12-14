@@ -17,7 +17,7 @@ Workflow no longer suggests archiving again. Task archival is a separate operati
 
 The implementation has one canonical package, `pal.bunshin`, with `storage`,
 `semantic_orchestration`, and `runner_components` as its ownership boundaries.
-See the [package layout](../src/pal/bunshin/README.md) for module responsibilities.
+See the [package layout](../python/pal/bunshin/README.md) for module responsibilities.
 Formal models live in `spec/bunshin` and retain their established invariant names.
 Historical version labels in durable SQL, profile, metadata, and wire-protocol
 identities remain unchanged; package integration does not migrate existing data.

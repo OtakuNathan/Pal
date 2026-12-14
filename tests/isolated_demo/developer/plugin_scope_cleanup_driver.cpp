@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_scope_cleanup.hpp"
+#include "../../../src/config/plugin_scope_cleanup.hpp"
 #include <cassert>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native plugin scope cleanup fixture requires no exceptions
