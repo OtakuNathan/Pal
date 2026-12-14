@@ -701,3 +701,42 @@ jar for generated phase conformance, safety and negative controls. The
 `native_local_process_driver` target exercises launch refusal, normal exit,
 timeout, cancellation and abandoned owners under Valgrind. The model checks
 ordering. OS behavior and output bytes require the driver and process tests.
+
+## Parallel read experiment
+
+`read_window.hpp` is exercised by the native test drivers only. The resident
+still submits one tool at a time. Use the existing NativeBootstrap test build
+to reproduce the experiment on a private temporary directory.
+
+```sh
+cmake --build "$build" --target native_read_window_driver native_read_window_benchmark
+ctest --test-dir "$build" -R native_read_window --output-on-failure
+UV_THREADPOOL_SIZE=4 "$build/native_read_window_benchmark"
+```
+
+Only an explicitly detached operation with a resolved read or no-effect
+classification can enter the next window. Treat unknown targets, control
+operations and writes as barriers. Resolve indirect targets again after a
+barrier. An effect label alone cannot establish independence.
+
+The coroutine overlaps FF source jobs on libuv workers. Their owner joins
+all receipts before claiming slots in call order. It authorizes, renders
+and publishes each read before claiming the next. Deferred reads can
+invalidate old snapshots and advance the shared store revision. Concurrent
+publication under a previously captured revision can fail even for different
+paths. Failed slots cannot grant read evidence. Shutdown during collection
+drains outstanding jobs. A rejected delivery stops the remaining claims.
+The benchmark uses local result acceptance in place of transcript delivery.
+
+CSV times are microseconds per warm batch. Window 1 runs sequentially.
+Each request asks for the first 2000 lines. Size -1 adds 2 ms per worker
+read, and -2 runs four reads, a fixture rewrite and four more reads. The
+test checks ordered bytes and digests against sequential reads. Timings
+exclude setup, final comparisons, model calls and plugin bridges.
+
+The native TLC runner compares Jacquard emission with `ReadWindowPhase`
+and checks `ReadWindowGuards` with eight slots plus five negative controls.
+The finite model covers join, ordering, receipt eligibility, drain and barrier
+safety. Runtime tests separately check classification, duplicate receipts,
+all eight-slot permutations and invalidation of stale snapshots. Neither
+check establishes independence of arbitrary plugin code.

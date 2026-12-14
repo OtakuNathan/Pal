@@ -30,6 +30,7 @@ FILE_EMITTERS = {
     "io": ("file_io",),
     "mutation": ("file_mutation",),
     "read": ("file_read",),
+    "window": ("read_window",),
     "registry": ("file_registry",),
     "scope": ("lifecycle_gate", "lifecycle_ticket", "mount"),
 }
