@@ -226,7 +226,7 @@ public:
     history_ = {};
     if(cursor_ && cursor_->sequence == std::numeric_limits<std::uint64_t>::max()) return reply({Code::overflow});
     if(cursor_ && !rebase && spec(indexed_) != spec(candidate.value)) return reply({Code::invalid});
-    bool base = rebase || !cursor_;
+    bool base = rebase || !cursor_ || !same_object_keys(indexed_, candidate.value);
     Json payload;
     if(!base) {
       payload = delta(indexed_, candidate.value);
@@ -260,20 +260,21 @@ public:
     if(!dir.failure.ok()) return reply(dir.failure);
     if(cursor_ && cursor_->sequence == std::numeric_limits<std::uint64_t>::max()) return reply({Code::overflow});
     if(cursor_ && !rebase && spec(indexed_) != spec(candidate.value)) return reply({Code::invalid});
-    bool base = rebase || !cursor_;
+    bool base = rebase || !cursor_ || !same_object_keys(indexed_, candidate.value);
     auto prepared = prepare_history(std::move(candidate.value), std::move(exported.value), indexed_, history_, base);
     if(!prepared.failure.ok()) return reply(prepared.failure);
     auto patch = std::move(prepared.value);
-    if(!base && patch.operations.empty()) {
+    bool write_base = base || patch.force_base;
+    if(!write_base && patch.operations.empty()) {
       // Tokens can change without observable bytes changing. The exact
       // acknowledged export cursor still advances on a validated no-op.
       history_ = std::move(patch.cursor);
       return reply();
     }
-    auto encoded = encode_value(base ? patch.shell : patch.operations);
+    auto encoded = encode_value(write_base ? patch.shell : patch.operations);
     if(!encoded.failure.ok()) return reply(encoded.failure);
     reserve_history(indexed_, patch);
-    return commit_record(dir.value.get(), std::move(encoded.value), base, [&] {
+    return commit_record(dir.value.get(), std::move(encoded.value), write_base, [&] {
       history_ = std::move(patch.cursor);
       install_history(indexed_, std::move(patch));
     });

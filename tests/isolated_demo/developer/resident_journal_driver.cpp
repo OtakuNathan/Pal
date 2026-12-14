@@ -98,9 +98,93 @@ void recovery_view_contract() {
   turn["metadata"]["interrupt_reason"] = "resident process restart";
   check(semantic_equal(recovery.value, value));
 }
+void shell_ancestor_and_root_order_contract() {
+  std::array<char, 48> scratch{};
+  std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-shell-order-XXXXXX");
+  auto root = ::mkdtemp(scratch.data());
+  check(root != nullptr);
+  Hash key{};
+  key.fill(0x47);
+  auto replay_block =
+      Json{{"type", "tool_use"}, {"id", "call_1"}, {"name", "edit_file"}, {"input", Json{{"path", "a.py"}, {"target", "foo"}, {"replacement", "bar"}}}};
+  auto expected_dump = replay_block.dump();
+  Json turn1 = {{"turn_id", "t1"}, {"messages", Json::array({Json{{"message_id", "m1"}, {"text", "unchanged"}}})}};
+  Json turn2 = {{"turn_id", "t2"}, {"messages", Json::array({Json{{"message_id", "m2"}, {"replay", Json{{"content", Json::array({replay_block})}}}}})}};
+  Json shell = {{"schema_version", "1"},
+                {"logical_coroutine_id", "pal:resident"},
+                {"workflow_id", "pal:resident"},
+                {"stage_key", "round"},
+                {"sequence", 1},
+                {"producer_fencing_token", 1},
+                {"runtime_spec_hash", "spec"},
+                {"modules", {{"memory", {{"schema_version", "6"}, {"payload", {{"l1_turns", Json::array()}}}}}}}};
+  auto keys1 = Json::array({Json::array({"t1", 1}), Json::array({"t2", 1})});
+  auto keys2 = Json::array({Json::array({"t1", 1}), Json::array({"t2", 2})});
+  JournalOwner<FailOnceSync> owner(root, Key(key), false);
+  check(owner.read().failure.ok());
+  auto base = owner.save_history(
+      typed_shell(shell), packed(Json{{"table", 1}, {"prior_table", 0}, {"prior", Json::array()}, {"keys", keys1}, {"changed", Json::array({turn1, turn2})}}),
+      false);
+  check(base.failure.ok() && base.sequence == 1);
+  // P1: Adding a new field to memory.payload before turn_order/turn_records on a partial
+  // save must never overwrite turn_records with an empty shell; both same-process read and
+  // cold read must succeed and retain unchanged turn1 alongside updated turn2.
+  Json shell2 = shell;
+  shell2["modules"]["memory"]["payload"] = {{"shell_meta", "added"}, {"l1_turns", Json::array()}};
+  Json turn2_updated = turn2;
+  turn2_updated["messages"][0]["text"] = "updated";
+  auto partial = owner.save_history(
+      typed_shell(shell2), packed(Json{{"table", 1}, {"prior_table", 1}, {"prior", keys1}, {"keys", keys2}, {"changed", Json::array({turn2_updated})}}), false);
+  check(partial.failure.ok() && partial.sequence == 2);
+  auto verify_both = [&](JournalOwner<FailOnceSync>& reader) {
+    auto reply = reader.read();
+    check(reply.failure.ok() && reply.sequence == 2);
+    auto decoded = decode_value(std::move(reply.snapshot));
+    check(decoded.failure.ok());
+    auto const& payload = decoded.value["modules"]["memory"]["payload"];
+    check(payload["shell_meta"] == "added");
+    auto const& turns = payload["l1_turns"];
+    check(turns.size() == 2 && turns[0]["turn_id"] == "t1" && turns[0]["messages"][0]["text"] == "unchanged");
+    check(turns[1]["turn_id"] == "t2" && turns[1]["messages"][0]["text"] == "updated" &&
+          turns[1]["messages"][0]["replay"]["content"][0].dump() == expected_dump);
+  };
+  verify_both(owner);
+  {
+    JournalOwner<FailOnceSync> cold(root, Key(key), true);
+    verify_both(cold);
+  }
+  // P2: Permuting root envelope keys with a value update must keep memory and disk identical
+  // across subsequent authenticated verification and cold replay.
+  Json permuted = {
+      {"modules", {{"memory", {{"schema_version", "6"}, {"payload", {{"shell_meta", "added"}, {"l1_turns", Json::array({turn1, turn2_updated})}}}}}}},
+      {"runtime_spec_hash", "spec"},
+      {"stage_key", "permuted-root"},
+      {"producer_fencing_token", 1},
+      {"sequence", 3},
+      {"workflow_id", "pal:resident"},
+      {"logical_coroutine_id", "pal:resident"},
+      {"schema_version", "1"}};
+  auto saved_perm = owner.save(packed(permuted), false);
+  check(saved_perm.failure.ok() && saved_perm.sequence == 3);
+  permuted["stage_key"] = "verified-after-permuted";
+  auto rebased = owner.save(packed(permuted), true);
+  check(rebased.failure.ok() && rebased.sequence == 4);
+  {
+    JournalOwner<FailOnceSync> cold(root, Key(key), true);
+    auto reply = cold.read();
+    check(reply.failure.ok() && reply.sequence == 4);
+    auto decoded = decode_value(std::move(reply.snapshot));
+    check(decoded.failure.ok() && decoded.value["stage_key"] == "verified-after-permuted" &&
+          decoded.value["modules"]["memory"]["payload"]["l1_turns"][1]["messages"][0]["replay"]["content"][0].dump() == expected_dump);
+  }
+  std::error_code error;
+  std::filesystem::remove_all(root, error);
+  check(!error);
+}
 int main() {
   typed_shell_contract();
   recovery_view_contract();
+  shell_ancestor_and_root_order_contract();
   std::array<char, 48> scratch{};
   std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-mapped-journal-XXXXXX");
   auto root = ::mkdtemp(scratch.data());

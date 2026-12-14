@@ -19,7 +19,25 @@ struct HistoryPatch {
   std::vector<std::string> removed;
   HistoryCursor cursor;
   bool partial = false;
+  bool force_base = false;
 };
+inline bool shell_touches_records_ancestor(Json const& operations) noexcept {
+  static constexpr std::string_view prefix[] = {"modules", "memory", "payload", "turn_records"};
+  if(!operations.is_array()) return true;
+  for(auto const& op : operations) {
+    if(!op.is_array() || op.size() < 2 || !op[1].is_array()) return true;
+    auto const& path = op[1];
+    if(path.empty() || path.size() > 4) continue;
+    bool matches = true;
+    for(std::size_t i = 0; i < path.size(); ++i)
+      if(!path[i].is_string() || path[i].get_ref<std::string const&>() != prefix[i]) {
+        matches = false;
+        break;
+      }
+    if(matches) return true;
+  }
+  return false;
+}
 inline Json history_shell(Json const& indexed) {
   Json shell = Json::object();
   for(auto it = indexed.begin(); it != indexed.end(); ++it) {
@@ -120,23 +138,36 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
   auto const& old_records = old_payload->at("turn_records");
   for(auto const& [id, stats] : previous.stats)
     if(!patch.cursor.stats.contains(id)) patch.removed.push_back(id);
-  if(base) {
-    // An explicit rebase is a cold operation. Materialize only here.
+  auto materialize = [&]() -> Failure {
     auto& records = (*payload)["turn_records"];
     for(auto const& [id, stats] : patch.cursor.stats) {
       auto update = std::find_if(patch.updates.begin(), patch.updates.end(), [&](auto const& entry) { return entry.first == id; });
       if(update != patch.updates.end()) records.emplace(std::move(update->first), std::move(update->second));
       else {
         auto old = old_records.find(id);
-        if(old == old_records.end()) return {{Code::invalid}};
+        if(old == old_records.end()) return {Code::invalid};
         records.emplace(id, Json(*old));
       }
     }
     patch.updates.clear();
+    patch.operations = Json::array();
     patch.partial = false;
+    return {};
+  };
+  if(base) {
+    // An explicit rebase is a cold operation. Materialize only here.
+    if(auto fault = materialize(); !fault.ok()) return {fault};
     return {{}, std::move(patch)};
   }
   patch.operations = delta(history_shell(indexed), patch.shell);
+  // A shell diff that replaces turn_records or any ancestor would overwrite
+  // unchanged turns with the shell's empty turn_records map. Promote to a
+  // full materialized base record instead.
+  if(shell_touches_records_ancestor(patch.operations)) {
+    if(auto fault = materialize(); !fault.ok()) return {fault};
+    patch.force_base = true;
+    return {{}, std::move(patch)};
+  }
   Path prefix{"modules", "memory", "payload", "turn_records"};
   for(auto const& id : patch.removed) {
     auto path = prefix;
