@@ -540,7 +540,11 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     assert reply[-1]["finish_reason"] == "stop" and "fixture reply 2" in str(reply), reply
                     for item in followups:
                         ack = await receive(other, item)
-                        assert ack[-1]["type"] == "done" and "active conversation" in str(ack), ack
+                        assert ack[-1]["type"] == "done", ack
+                        if mode == "same_socket":
+                            assert len(ack) == 1 and not ack[0].get("text"), ack
+                        else:
+                            assert "active conversation" in str(ack), ack
                         assert "fixture reply" not in str(ack)
                     if mode == "same_socket":
                         status = await receive(other, barrier)

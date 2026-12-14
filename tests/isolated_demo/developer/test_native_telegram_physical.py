@@ -1061,6 +1061,7 @@ def register_native_tools(register, root, set_approval_policy):
         messages = [json.loads(line) for line in result.stdout.splitlines()]
         assert result.returncode == 0 and len(requests) == 2, (messages, result.stderr)
         assert all(bool(req.get("stream")) == allow for req in requests)
+        assert _message_texts(requests[1]).count("Include this clarification.") == 1
         assert [m["text"].replace("\\", "") for m in messages if m["event"] == "telegram_send"] == [
             "Checking consent", "Consent checked.", "Closing native dialogue.",
         ]

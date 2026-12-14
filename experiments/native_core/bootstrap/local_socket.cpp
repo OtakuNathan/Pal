@@ -839,7 +839,10 @@ public:
            value->text.find('\0') != std::string::npos || !utf8::valid_utf8(value->text) || control::slash_candidate(value->text, false) ||
            (original && value->id == external_id_))
           return false;
-        auto ack = encode_batch(profile_, value->id, {{{"type", "text_delta"}, {"text", interjection_ack}}, {{"type", "done"}, {"finish_reason", "stop"}}});
+        std::vector<Json> frames;
+        if(!original) frames.push_back({{"type", "text_delta"}, {"text", interjection_ack}});
+        frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
+        auto ack = encode_batch(profile_, value->id, std::move(frames));
         auto* bytes = std::get_if<WireBatch>(&ack);
         if(!bytes || (original ? joined_ack_.size() : 0) + prefix.ack.size() + bytes->size() > max_preview) return false;
         prefix.ack.insert(prefix.ack.end(), bytes->begin(), bytes->end());

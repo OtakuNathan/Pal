@@ -354,8 +354,10 @@ public:
         continue;
       }
       port->admitted(message->request_id);
+      // Only this endpoint's active actor can join. Retire the extra
+      // reply handle without sending a cross-conversation notice.
       results.push_back(deliver(message->envelope.route, std::move(message->request_id),
-                                {channel::TextDelta{interjection_ack}, channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}));
+                                {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}));
       if(!results.back().accepted() && !failure_) fault();
     }
     return results;

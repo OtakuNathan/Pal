@@ -181,6 +181,7 @@ class App:
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
         if mode.startswith("execution-consent-"):
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Check consent.", 11)), None)
+            await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Include this clarification.", 12)), None)
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("/quit", 13)), None)
             kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)
             assert kind == "keyboard"

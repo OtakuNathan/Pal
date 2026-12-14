@@ -1064,7 +1064,7 @@ def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
             replies = {item["request"]: item["text"] for item in events if item["event"] == "python_reply"}
             assert len(requests) == 3, replies
             assert replies["python-private-0"] == "Answer 2."
-            assert all("active conversation" in replies[f"python-private-{i}"] for i in (1, 2))
+            assert all(replies[f"python-private-{i}"] == "" for i in (1, 2))
             assert replies["python-private-3"] == "Answer 3."
             assert "Closing native dialogue" in replies["python-private-4"]
             assert events[-1]["delivered"] == 5 and events[-1]["delivery_failed"] == 0
