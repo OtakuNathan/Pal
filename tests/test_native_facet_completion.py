@@ -229,3 +229,48 @@ def test_unpublished_registration_rolls_back_on_its_own_loop(provider, tmp_path,
     assert facet.close_tool_facet(root) == 0
     assert seen[-2:] == [("register", 1, 1), ("cleanup", 1, 1)]
     assert other not in facet._SESSIONS
+
+
+def test_ordinary_close_keeps_root_claimed_until_loop_exits(provider, monkeypatch):
+    plugin, root = provider
+    plugin.PAL_TOOL_FACET_API = 2
+    entering_close = threading.Event()
+    release_close = threading.Event()
+
+    def register(reg, _root, _policy):
+        async def noop(_args, _ctx):
+            return facet.FacetToolOutcome(True, "ok")
+
+        reg(facet.FacetToolDescriptor("ping", "fixture.ping", "ping", {}), noop)
+
+    plugin.register_native_tools = register
+    assert facet.open_tool_facet(root) == 0
+    reply = fixture_calls.invoke_tool_facet(root, ("turn", "call", "ping", "fixture.ping", "{}", "direct", 0, 0, 1))
+    assert reply[0] is True
+
+    session = facet._SESSIONS[facet._canonical_root(root)]
+    loop = session.loop
+    thread = session.loop_thread
+    assert loop is not None and thread is not None
+    original_close = loop.close
+
+    def blocked_close():
+        entering_close.set()
+        release_close.wait(5)
+        original_close()
+
+    monkeypatch.setattr(loop, "close", blocked_close)
+    monkeypatch.setattr(facet, "_JOIN_TIMEOUT_SECONDS", 0.05)
+    try:
+        # Close times out while loop.close() is still blocked on the old owner thread.
+        assert facet.close_tool_facet(root) == 1
+        assert entering_close.wait(3)
+        assert thread.is_alive()
+        # The root must stay claimed and refuse reopen while the old physical owner is alive.
+        assert facet.open_tool_facet(root) == 1
+    finally:
+        release_close.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert facet.open_tool_facet(root) == 0
+    assert facet.close_tool_facet(root) == 0
