@@ -259,6 +259,18 @@ finally:
                 expected["manual_text"] = native_manuals.get(
                     name, expected["manual_text"].replace("`read_tool`", "`man_tool`"),
                 )
+                if name == "pal.channel.provider.development":
+                    # The native layout moved the channel guide with the Python package.
+                    assert expected["source_refs"] == ["pal.skill.builtin_skills", "src/pal/channel/README.md"]
+                    guide = "python/pal/channel/README.md"
+                    assert (Path(__file__).resolve().parents[1] / guide).is_file()
+                    expected["source_refs"] = ["pal.skill.builtin_skills", guide]
+                if name == "pal.lsp.template.development":
+                    assert expected["source_refs"][1] == "src/pal/lsp/config.py"
+                    expected["source_refs"][1] = "python/pal/lsp/config.py"
+                    expected["manual_text"] = expected["manual_text"].replace(
+                        "`src/pal/lsp/server_templates/`", "`python/pal/lsp/server_templates/`",
+                    )
                 assert actual == expected, name
         finally:
             assert facet.close_tool_facet(d) == 0
