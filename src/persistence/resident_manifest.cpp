@@ -17,7 +17,7 @@ HeaderCode validate_header(HeaderQuery query) noexcept {
   if(query.expected.empty()) return HeaderCode::ok;
   auto expected = decode_value(std::move(query.expected));
   if(!expected.failure.ok() || !identity(expected.value, false) || !expected.value["modules"].empty()) return HeaderCode::invalid;
-  return actual.value == expected.value ? HeaderCode::ok : HeaderCode::identity_mismatch;
+  return semantic_equal(actual.value, expected.value) ? HeaderCode::ok : HeaderCode::identity_mismatch;
 }
 namespace {
 using SchemaPair = std::pair<std::string, std::string>;

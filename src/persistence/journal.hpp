@@ -272,6 +272,7 @@ public:
     }
     auto encoded = encode_value(base ? patch.shell : patch.operations);
     if(!encoded.failure.ok()) return reply(encoded.failure);
+    reserve_history(indexed_, patch);
     return commit_record(dir.value.get(), std::move(encoded.value), base, [&] {
       history_ = std::move(patch.cursor);
       install_history(indexed_, std::move(patch));

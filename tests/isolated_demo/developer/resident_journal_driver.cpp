@@ -58,7 +58,7 @@ void typed_shell_contract() {
   value["modules"]["custom"] = {{"schema_version", "opaque"}, {"payload", {{"large", 9223372036854775808ULL}, {"text", "中"}, {"null", nullptr}}}};
   auto query = typed_shell(value);
   auto decoded = decode_history_shell(query);
-  check(decoded.failure.ok() && decoded.value == value);
+  check(decoded.failure.ok() && semantic_equal(decoded.value, value));
   auto duplicate = query;
   duplicate.modules.push_back(duplicate.modules.front());
   check(decode_history_shell(std::move(duplicate)).failure.code == Code::invalid);
@@ -92,10 +92,11 @@ void recovery_view_contract() {
   auto before = indexed.value;
   auto recovery = restore_snapshot(indexed.value, 1, SnapshotReadView::resident_recovery);
   auto normal = restore_snapshot(indexed.value, 1);
-  check(recovery.failure.ok() && normal.failure.ok() && indexed.value == before && normal.value == value);
+  check(recovery.failure.ok() && normal.failure.ok() && indexed.value == before && semantic_equal(normal.value, value) &&
+        normal.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] == value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"]);
   turn["state"] = "interrupted";
   turn["metadata"]["interrupt_reason"] = "resident process restart";
-  check(recovery.value == value);
+  check(semantic_equal(recovery.value, value));
 }
 int main() {
   typed_shell_contract();
@@ -118,7 +119,9 @@ int main() {
   auto recovery_value = decode_value(std::move(recovery.snapshot));
   check(recovery.failure.ok() && recovery.sequence == 1 && recovery_value.failure.ok() &&
         recovery_value.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted");
-  check(decode_value(b.read().snapshot).value == value);
+  auto b_read = decode_value(b.read().snapshot);
+  check(b_read.failure.ok() && semantic_equal(b_read.value, value) &&
+        b_read.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] == value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"]);
   auto changed = value;
   changed["stage_key"] = "changed";
   auto delta = a.save(packed(changed), false);
@@ -202,7 +205,39 @@ int main() {
     auto resumed = owner.save_history(typed_shell(shell), full(key2, turn), false);
     check(resumed.failure.ok() && resumed.sequence == 9);
     auto restored = decode_value(owner.read().snapshot);
-    check(restored.failure.ok() && restored.value["modules"]["memory"]["payload"]["l1_turns"][0] == turn);
+    check(restored.failure.ok() && semantic_equal(restored.value["modules"]["memory"]["payload"]["l1_turns"][0], turn) &&
+          restored.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] == turn["messages"]);
+    // Non-alphabetical wire JSON key order (e.g. replay blocks and tool_use inputs)
+    // must survive base writes, partial deltas, key-reordering deltas, and cold reads byte-for-byte.
+    auto replay_block =
+        Json{{"type", "tool_use"}, {"id", "call_1"}, {"name", "edit_file"}, {"input", Json{{"path", "a.py"}, {"target", "foo"}, {"replacement", "bar"}}}};
+    auto expected_dump = replay_block.dump();
+    check(expected_dump ==
+          "{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"edit_file\",\"input\":{\"path\":\"a.py\",\"target\":\"foo\",\"replacement\":\"bar\"}}");
+    turn["messages"][0]["replay"] = Json{{"content", Json::array({replay_block})}};
+    auto key3 = Json::array({Json::array({"t", 3})});
+    auto saved_order = owner.save_history(typed_shell(shell), full(key3, turn), false);
+    check(saved_order.failure.ok() && saved_order.sequence == 10);
+    {
+      JournalOwner<FailOnceSync> cold(root, Key(key), true);
+      auto cold_read = decode_value(cold.read().snapshot);
+      check(cold_read.failure.ok() &&
+            cold_read.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][0]["replay"]["content"][0].dump() == expected_dump);
+    }
+    auto reordered_block =
+        Json{{"type", "tool_use"}, {"id", "call_1"}, {"name", "edit_file"}, {"input", Json{{"replacement", "bar"}, {"path", "a.py"}, {"target", "foo"}}}};
+    auto reordered_dump = reordered_block.dump();
+    turn["messages"][0]["replay"] = Json{{"content", Json::array({reordered_block})}};
+    auto key4 = Json::array({Json::array({"t", 4})});
+    auto reorder_partial = packed(Json{{"table", 7}, {"prior_table", 7}, {"prior", key3}, {"keys", key4}, {"changed", Json::array({turn})}});
+    auto saved_reorder = owner.save_history(typed_shell(shell), std::move(reorder_partial), false);
+    check(saved_reorder.failure.ok() && saved_reorder.sequence == 11);
+    {
+      JournalOwner<FailOnceSync> cold(root, Key(key), true);
+      auto cold_read = decode_value(cold.read().snapshot);
+      check(cold_read.failure.ok() &&
+            cold_read.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][0]["replay"]["content"][0].dump() == reordered_dump);
+    }
   }
   {
     Lane lane(root, Key(key), false, true);
@@ -223,7 +258,7 @@ int main() {
       check(result.transport.ok() && result.ready && result.reply.failure.ok());
       return std::move(result.reply);
     };
-    check(join(submitted.ticket).sequence == 9);
+    check(join(submitted.ticket).sequence == 11);
     check(lane.take(submitted.ticket).transport.code == Code::stale);
     auto recovery = lane.submit_read(SnapshotReadView::resident_recovery);
     check(recovery.failure.ok());
@@ -231,7 +266,7 @@ int main() {
     check(view.failure.ok() && view.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted");
     auto write = lane.submit_save(packed(value), false);
     check(write.failure.ok() && write.ticket.value != submitted.ticket.value);
-    check(join(write.ticket).sequence == 10);
+    check(join(write.ticket).sequence == 12);
     // Archive jobs join the same FF producer and independently typed
     // receipt. A pending archive excludes journal admission and close.
     auto archive = lane.submit_archive({{"inc", {}, {}}, true});
@@ -252,7 +287,7 @@ int main() {
     check(std::get<archive_outbox::Inventory>(listed.reply).names.empty());
     check(lane.take_archive(archive.ticket).transport.code == Code::stale);
     auto again = lane.submit_read();
-    check(again.failure.ok() && join(again.ticket).sequence == 10);
+    check(again.failure.ok() && join(again.ticket).sequence == 12);
 
     check(lane.close_async().ok() && lane.close_async().ok());
     check(lane.submit_read().failure.code == Code::unavailable);
