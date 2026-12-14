@@ -360,6 +360,7 @@ class _RootToolSession:
     # An event loop of the session's own, on a thread of its own, started when a tool first needs one.
     loop: asyncio.AbstractEventLoop | None = None
     loop_thread: threading.Thread | None = None
+    retiring_key: str | None = None
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
     close_callbacks: dict[str, FacetCloser] = field(default_factory=dict)
     aliases: dict[str, frozenset[str]] = field(default_factory=dict)
@@ -376,6 +377,7 @@ _LOCK = threading.Lock()
 _SESSIONS: dict[str, _RootToolSession] = {}
 # A root has one physical owner even before publication and during teardown.
 _ROOT_CLAIMS: set[str] = set()
+_RETIRING_LOOPS: dict[str, threading.Thread] = {}
 
 
 def _release_root(key: str) -> None:
@@ -1678,7 +1680,14 @@ def _facet_loop(session: _RootToolSession) -> asyncio.AbstractEventLoop:
             try:
                 loop.run_forever()
             finally:
-                loop.close()
+                try:
+                    loop.close()
+                finally:
+                    with _LOCK:
+                        retired = session.retiring_key
+                        if retired is not None:
+                            _RETIRING_LOOPS.pop(retired, None)
+                            _ROOT_CLAIMS.discard(retired)
 
         thread = threading.Thread(target=run, name=f"facet-loop-{session.scope}", daemon=True)
         try:
@@ -1766,32 +1775,42 @@ def start_tool_delivery(root: str, token: str, action: int, complete: Callable[[
 
 def close_tool_facet(root: str) -> int:
     key = _canonical_root(root)
+    retiring: threading.Thread | None = None
     with _LOCK:
-        if key in _ROOT_CLAIMS:
-            return 1
-        session = _SESSIONS.get(key)
-        if session is None:
-            return 0
-        if session.loop_thread is threading.current_thread():
-            # A provider may retire itself before returning a result. Never join
-            # its own loop or stop it before unpublished delivery cleanup runs.
-            task = asyncio.current_task()
-            loop = session.loop
-            if (task is None or loop is None or session.deliveries or session.close_callbacks
-                    or session.pending_cleanup or session.approvals or session.tasks.difference({task})):
+        retiring = _RETIRING_LOOPS.get(key)
+        if retiring is not None:
+            if retiring is threading.current_thread():
                 return 1
+        elif key in _ROOT_CLAIMS:
+            return 1
+        else:
+            session = _SESSIONS.get(key)
+            if session is None:
+                return 0
+            if session.loop_thread is threading.current_thread():
+                # A provider may retire itself before returning a result. Never join
+                # its own loop or stop it before unpublished delivery cleanup runs.
+                task = asyncio.current_task()
+                loop = session.loop
+                if (task is None or loop is None or session.deliveries or session.close_callbacks
+                        or session.pending_cleanup or session.approvals or session.tasks.difference({task})):
+                    return 1
 
-            def stopped(_: asyncio.Task[Any]) -> None:
-                loop.stop()
-                _release_root(key)
+                def stopped(_: asyncio.Task[Any]) -> None:
+                    loop.stop()
 
+                session.retiring_key = key
+                _ROOT_CLAIMS.add(key)
+                _RETIRING_LOOPS[key] = session.loop_thread
+                del _SESSIONS[key]
+                task.add_done_callback(stopped)
+                return 0
             _ROOT_CLAIMS.add(key)
             del _SESSIONS[key]
-            task.add_done_callback(stopped)
-            return 0
-        _ROOT_CLAIMS.add(key)
-        del _SESSIONS[key]
-        approvals = tuple(session.approvals.values())
+            approvals = tuple(session.approvals.values())
+    if retiring is not None:
+        retiring.join(timeout=30)
+        return 0 if not retiring.is_alive() else 1
     failed = False
     for pending in approvals:
         try:

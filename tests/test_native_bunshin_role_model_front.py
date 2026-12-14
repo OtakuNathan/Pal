@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -201,28 +202,30 @@ def test_a_streamed_response_arrives_as_it_comes():
     assert len(arrived) >= 2 and front.exchanges[-1].failure == ""
 
 
-def test_the_entry_can_be_a_socket_file_a_sandbox_can_bind(tmp_path):
+def test_the_entry_can_be_a_socket_file_a_sandbox_can_bind():
     upstream, url = _provider()
     answer = json.dumps(_text_reply("c-3", "by the socket")).encode()
     upstream.replies.append((200, JSON_HEADERS, [answer], 0.0))
-    path = tmp_path / "role-root" / "model.sock"
-    path.parent.mkdir(mode=0o700)
-    front = ModelFront(Upstream(url), socket_path=path)
-    front.start()
-    try:
-        assert front.url == "http://pal-model-entry" and front.socket_path == path
-        assert path.stat().st_mode & 0o777 == 0o600
-        connection = _entry_connection(front)
-        connection.request("POST", "/chat/completions", body=b"{}", headers={"Authorization": f"Bearer {front.token}", "Content-Type": "application/json"})
-        response = connection.getresponse()
-        assert (response.status, response.read()) == (200, answer)
-        connection.close()
-    finally:
-        front.close()
-        upstream.shutdown()
-        upstream.server_close()
-    assert not path.exists() and upstream.seen[0]["path"] == "/v1/chat/completions"
-    assert front.exchanges[-1].peer == "socket"
+    # macOS limits AF_UNIX addresses to 104 bytes; keep the temporary root short.
+    with tempfile.TemporaryDirectory(prefix="pal-mf-", dir="/tmp") as temp_dir:
+        path = Path(temp_dir) / "role-root" / "model.sock"
+        path.parent.mkdir(mode=0o700)
+        front = ModelFront(Upstream(url), socket_path=path)
+        front.start()
+        try:
+            assert front.url == "http://pal-model-entry" and front.socket_path == path
+            assert path.stat().st_mode & 0o777 == 0o600
+            connection = _entry_connection(front)
+            connection.request("POST", "/chat/completions", body=b"{}", headers={"Authorization": f"Bearer {front.token}", "Content-Type": "application/json"})
+            response = connection.getresponse()
+            assert (response.status, response.read()) == (200, answer)
+            connection.close()
+        finally:
+            front.close()
+            upstream.shutdown()
+            upstream.server_close()
+        assert not path.exists() and upstream.seen[0]["path"] == "/v1/chat/completions"
+        assert front.exchanges[-1].peer == "socket"
 
 
 def test_an_unreachable_upstream_is_a_502_and_is_recorded():

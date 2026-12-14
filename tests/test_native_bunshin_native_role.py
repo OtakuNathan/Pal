@@ -364,6 +364,7 @@ def test_a_sandboxed_role_runs_on_a_root_the_manager_built(monkeypatch):
     assert "look up the deploy checks skill and use it" in later and "Role turn succeeded." in later and '"name":"deploy-checks"' in later
 
 
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="requires bubblewrap")
 def test_an_attempt_the_manager_owns_is_started_driven_cancelled_and_closed_from_outside(monkeypatch, tmp_path):
     """One attempt, made by `NativeRoleAttempt` and run under the process owner the Manager gives every worker."""
     import asyncio
@@ -510,6 +511,7 @@ _STAGE_ADMISSION = SimpleNamespace(
 )
 
 
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="requires bubblewrap")
 @pytest.mark.parametrize("tool_round", [False, True])
 def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers_cancel_to_the_channel(
     monkeypatch, tmp_path, tool_round,

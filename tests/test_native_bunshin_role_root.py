@@ -389,17 +389,20 @@ def test_the_turn_config_is_the_managers_for_the_tables_a_turn_reads(manager_roo
         assert not _root_for(manager_root, _issued(manager_root, monkeypatch)).path.joinpath("config.toml").exists()
 
 
-def test_the_roles_environment_names_the_entrys_token_and_its_socket(tmp_path):
-    root = RoleRoot(tmp_path)
-    assert root.environment("the entry's token") == {ROLE_MODEL_TOKEN: "the entry's token", MODEL_ENTRY_SOCKET_ENV: str(tmp_path / "model-entry.sock")}
-    with pytest.raises(ValueError, match="needs the entry's token"):
-        root.environment("")
-    # The origin the entry reports on that socket is the one the role's endpoint names.
-    front = ModelFront(Upstream("http://127.0.0.1:1/v1"), socket_path=root.entry_socket)
-    try:
-        assert front.url == root.entry_url == "http://pal-model-entry"
-    finally:
-        front.close()
+def test_the_roles_environment_names_the_entrys_token_and_its_socket():
+    # macOS limits AF_UNIX addresses to 104 bytes; keep the temporary root short.
+    with tempfile.TemporaryDirectory(prefix="pal-rr-", dir="/tmp") as temp_dir:
+        root_dir = Path(temp_dir)
+        root = RoleRoot(root_dir)
+        assert root.environment("the entry's token") == {ROLE_MODEL_TOKEN: "the entry's token", MODEL_ENTRY_SOCKET_ENV: str(root_dir / "model-entry.sock")}
+        with pytest.raises(ValueError, match="needs the entry's token"):
+            root.environment("")
+        # The origin the entry reports on that socket is the one the role's endpoint names.
+        front = ModelFront(Upstream("http://127.0.0.1:1/v1"), socket_path=root.entry_socket)
+        try:
+            assert front.url == root.entry_url == "http://pal-model-entry"
+        finally:
+            front.close()
 
 
 def test_a_manager_storage_that_cannot_be_read_refuses_the_root(manager_root, monkeypatch):
