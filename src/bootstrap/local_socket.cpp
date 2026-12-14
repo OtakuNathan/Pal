@@ -1,4 +1,5 @@
 #include <set>
+#include <deque>
 #include "local_socket.hpp"
 #include "../history/l3_provider_id.hpp"
 #include "dialogue_ingress.hpp"
@@ -77,6 +78,13 @@ class SocketReplyOutbox {
   LocalDeliveryKind kind_ = LocalDeliveryKind::terminal;
   std::size_t preview_bytes_ = 0;
   std::optional<LocalDeliveryReceipt> receipt_;
+  // Only one physical writer. Once it is busy no new controls are taken,
+  // but already admitted main, side and control replies may all finish.
+  struct Terminal {
+    HumanReplyRoute route;
+    WireBatch bytes;
+  };
+  std::deque<Terminal> terminals_;
 
   template <E event> void move() noexcept {
     if(!phase_.dispatch<event>()) std::terminate();
@@ -163,8 +171,8 @@ public:
     move<E::Start>();
     return true;
   }
-  [[nodiscard]] bool available() const noexcept { return phase_.state() == S::Idle; }
-  [[nodiscard]] bool pending() const noexcept { return phase_.state() == S::Writing || receipt_.has_value(); }
+  [[nodiscard]] bool available() const noexcept { return phase_.state() == S::Idle && !receipt_.has_value() && terminals_.empty(); }
+  [[nodiscard]] bool pending() const noexcept { return phase_.state() == S::Writing || receipt_.has_value() || !terminals_.empty(); }
   LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes, LocalDeliveryKind kind = LocalDeliveryKind::terminal) {
     if(!available()) return {LocalDeliveryCode::busy, route, 0, kind};
     if(!route.scope || !route.request || bytes.empty()) return {LocalDeliveryCode::invalid_frame, route, 0, kind};
@@ -189,7 +197,15 @@ public:
   LocalDeliveryAdmission append_terminal(HumanReplyRoute route, WireBatch bytes) {
     // The current preview is part of the same physical byte sequence.
     // It may be sealed with one terminal batch, never a new request.
-    if(phase_.state() != S::Writing || kind_ != LocalDeliveryKind::preview || route_ != route) return {LocalDeliveryCode::busy, route};
+    if(phase_.state() != S::Writing || kind_ != LocalDeliveryKind::preview || route_ != route || !terminals_.empty()) {
+      if(!pending() || terminals_.size() >= 3 || (route_ == route && kind_ == LocalDeliveryKind::terminal) ||
+         std::ranges::any_of(terminals_, [route](auto const& queued) { return queued.route == route; }))
+        return {LocalDeliveryCode::busy, route};
+      auto size = bytes.size();
+      if(!size || size > max_wire + 64 * 1024) return {LocalDeliveryCode::frame_limit, route};
+      terminals_.push_back({route, std::move(bytes)});
+      return {LocalDeliveryCode::ok, route, size};
+    }
     if(bytes.empty() || bytes_.size() > max_preview || bytes.size() > max_wire + 64 * 1024) return {LocalDeliveryCode::frame_limit, route};
     auto size = bytes.size();
     preview_bytes_ = bytes_.size();
@@ -205,6 +221,17 @@ public:
     receipt_.reset();
     if(phase_.state() == S::Delivered) move<E::Take>();
     bytes_.clear();
+    if(!terminals_.empty()) {
+      auto queued = std::move(terminals_.front());
+      terminals_.pop_front();
+      if(receipt.code != LocalDeliveryCode::ok) {
+        receipt_.emplace(LocalDeliveryReceipt{receipt.code, queued.route, 0, queued.bytes.size(), receipt.system, receipt.cleanup});
+      } else {
+        auto size = queued.bytes.size();
+        auto admitted = begin(queued.route, std::move(queued.bytes));
+        if(!admitted.accepted()) receipt_.emplace(LocalDeliveryReceipt{admitted.code, queued.route, 0, size});
+      }
+    }
     return receipt;
   }
   void begin_close(std::function<void()> wake = {}) noexcept {
@@ -645,7 +672,8 @@ public:
       if(!peer) continue;
       auto receipt = peer->outbox.take();
       if(!receipt) continue;
-      if(receipt->code != LocalDeliveryCode::ok || peer->retire_after_output) retire(index);
+      if(receipt->code != LocalDeliveryCode::ok) peer->retire_after_output = true;
+      if(peer->retire_after_output && !peer->outbox.pending()) retire(index);
       return receipt;
     }
     return {};
@@ -766,11 +794,9 @@ public:
     for(std::size_t i = 0; i < max_peers; ++i) {
       auto index = (cursor_ + i) % max_peers;
       auto& peer = peers_[index];
-      // Each active reply has an exclusive peer outbox. A deferred peer
-      // head may become eligible at the next lifecycle boundary, but no
-      // subsequent frame can overtake it.
-      if(!peer || (outstanding_ && peer->scope == outstanding_->scope) || (side_route_ && peer->scope == side_route_->scope) || !peer->outbox.available())
-        continue;
+      if(!peer || !peer->outbox.available() || peer->retire_after_output) continue;
+      const bool main_peer = outstanding_ && peer->scope == outstanding_->scope;
+      const bool side_peer = side_route_ && peer->scope == side_route_->scope;
       // This is an eligibility hint only for the fixed immediate command
       // classes. Re-resolve the actual committed route before admission.
       if(peer->deferred && (!peer->deferred_control || !eligible(*peer->deferred_control))) continue;
@@ -781,6 +807,8 @@ public:
           auto frame = peer->ingress.take_frame();
           if(std::holds_alternative<InputPending>(frame)) break;
           if(auto* end = std::get_if<InputEnd>(&frame)) {
+            // A client may half-close its write side and still expect the reply.
+            if(main_peer || side_peer) break;
             if(*end == InputEnd::invalid) std::fputs("native socket malformed frame\n", stderr);
             retire(index);
             break;
@@ -791,7 +819,7 @@ public:
         if(std::holds_alternative<SessionReady>(parsed)) continue;
         auto* request = std::get_if<Request>(&parsed);
         auto command = request ? (resolver ? resolver(request->text) : human_immediate_candidate(request->text)) : std::nullopt;
-        if(!request || !command || !eligible(*command)) {
+        if(!request || !command || !eligible(*command) || (main_peer && request->id == external_id_) || (side_peer && request->id == side_id_)) {
           peer->deferred.emplace(std::move(parsed));
           peer->deferred_control = command;
           break;

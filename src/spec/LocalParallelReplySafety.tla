@@ -15,7 +15,7 @@ vars == <<route,watch,ready,live,batches,seq,delivered,expected,
           stopTarget,expectedStop,last,priorSide>>
 Active == {route[r]:r \in Roles} \ {NoRoute}
 HasBatch(p) == \E r \in batches: r[1]=p
-Free(p) == p \in live /\ ~HasBatch(p) /\ \A r \in Active: r[1]#p
+Free(p) == p \in live /\ ~HasBatch(p)
 Init ==
   /\ route=[r \in Roles |-> NoRoute] /\ watch=[r \in Models |-> NoRoute]
   /\ ready={} /\ live=Peers /\ batches={} /\ seq=0
@@ -96,12 +96,12 @@ Spec == Init /\ [][Next]_vars
 TypeOK == /\ route \in [Roles -> Routes \cup {NoRoute}]
           /\ watch \in [Models -> Routes \cup {NoRoute}]
           /\ ready \subseteq Models /\ live \subseteq Peers /\ batches \subseteq Routes
-ExactCredits == \A r,s \in Roles: (r#s /\ route[r]#NoRoute /\ route[s]#NoRoute) => route[r][1]#route[s][1]
+ExactCredits == \A r,s \in Roles: (r#s /\ route[r]#NoRoute /\ route[s]#NoRoute) => route[r]#route[s]
 ExactOutput == delivered=expected
 IndependentWatch == \A r \in Models: watch[r]#NoRoute => watch[r]=route[r]
 DetachPreservesCredit == last="detach" => route["side"]=priorSide
 NoOrdinaryOvertake == last="main-admit" => priorSide=NoRoute
 ExactInterrupt == stopTarget=NoRoute \/ stopTarget=expectedStop
-PerPeerOutbox == /\ \A r \in Active: ~HasBatch(r[1])
-                /\ \A p \in Peers: Cardinality({r \in batches:r[1]=p})<=1
+PerPeerOutbox == /\ Active \cap batches = {}
+                /\ \A p \in Peers: Cardinality({r \in batches:r[1]=p})<=3
 ====

@@ -35,6 +35,7 @@ Admit ==
       /\ request'=request+1 /\ pending'=[scope |-> p, request |-> request']
   /\ UNCHANGED <<state,event,listener,peers,retired,scope,preview,outbox,expected,delivered,interrupt,stopTarget>>
 Preview ==
+  /\ ~HasBatch(pending.scope) /\ pending.scope#interrupt.scope
   /\ pending#NoRoute /\ pending.scope \in peers /\ preview=NoRoute /\ stopTarget=NoRoute
   /\ preview'=pending
   /\ UNCHANGED <<state,event,listener,peers,retired,scope,request,pending,outbox,expected,delivered,interrupt,stopTarget>>
@@ -49,7 +50,7 @@ PreviewFail ==
 InterruptAdmit ==
   /\ pending#NoRoute /\ interrupt=NoRoute /\ request<RequestLimit
   /\ \E p \in peers:
-      /\ p#pending.scope /\ ~HasBatch(p)
+      /\ p#preview.scope /\ ~HasBatch(p)
       /\ request'=request+1 /\ interrupt'=[scope |-> p, request |-> request']
   /\ UNCHANGED <<state,event,listener,peers,retired,scope,pending,preview,outbox,expected,delivered,stopTarget>>
 InterruptAck ==
@@ -64,7 +65,7 @@ InterruptDrop ==
   /\ interrupt'=NoRoute
   /\ UNCHANGED <<state,event,listener,scope,request,pending,preview,outbox,expected,delivered>>
 Enqueue ==
-  /\ pending#NoRoute /\ pending.scope \in peers /\ interrupt=NoRoute
+  /\ pending#NoRoute /\ pending.scope \in peers /\ interrupt=NoRoute /\ ~HasBatch(pending.scope)
   /\ outbox'=outbox \cup {pending} /\ pending'=NoRoute /\ preview'=NoRoute /\ stopTarget'=NoRoute
   /\ UNCHANGED <<state,event,listener,peers,retired,scope,request,expected,delivered,interrupt>>
 Deliver ==
@@ -77,6 +78,7 @@ Drop ==
       /\ outbox'=outbox \ {r}
   /\ UNCHANGED <<state,event,listener,scope,request,pending,preview,expected,delivered,interrupt,stopTarget>>
 RefuseAdmission ==
+  /\ ~HasBatch(pending.scope)
   /\ pending#NoRoute /\ pending.scope \in (peers \cup retired) /\ preview=NoRoute /\ interrupt=NoRoute
   /\ peers'=peers \ {pending.scope} /\ retired'=retired \cup {pending.scope}
   /\ pending'=NoRoute /\ stopTarget'=NoRoute
@@ -110,11 +112,11 @@ PinnedRoute == /\ (pending=NoRoute \/ (pending.scope \in (peers \cup retired) /\
                /\ \A r \in outbox: r.scope \in peers /\ r.request<=request
 PreviewBound == preview=NoRoute \/ (preview=pending /\ preview.scope \in peers /\ ~HasBatch(preview.scope))
 InterruptBound == interrupt=NoRoute \/
-  (pending#NoRoute /\ interrupt.scope \in peers /\ interrupt.scope#pending.scope
+  (pending#NoRoute /\ interrupt.scope \in peers /\ interrupt#pending
    /\ interrupt.request=request /\ interrupt.request>pending.request /\ ~HasBatch(interrupt.scope))
 StopPinned == stopTarget=NoRoute \/ stopTarget=pending
 NoOverlappingPeerOutput ==
-  /\ (pending=NoRoute \/ ~HasBatch(pending.scope))
+  /\ (\A r \in outbox: r.scope=pending.scope => r.request>pending.request)
   /\ \A p \in peers: Cardinality({r \in outbox:r.scope=p})<=1
 ClosedPhysically == state="Closed" => ~listener /\ peers={} /\ pending=NoRoute /\ preview=NoRoute /\ interrupt=NoRoute /\ outbox={}
 ====

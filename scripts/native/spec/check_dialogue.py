@@ -899,7 +899,7 @@ def main() -> int:
             ("socket_retired_preview_retarget", "Enqueue ==" + "\n  " + r"/\ pending#NoRoute /\ pending.scope \in peers",
              "Enqueue ==" + "\n  " + r"/\ pending#NoRoute", "PinnedRoute"),
             ("socket_foreign_preview", "preview'=pending", "preview'=[scope |-> 0, request |-> pending.request]", "PreviewBound"),
-            ("socket_interrupt_own_scope", r"/\ p#pending.scope /\ ~HasBatch(p)", r"/\ ~HasBatch(p)", "InterruptBound"),
+            ("socket_interrupt_reused_request", "interrupt'=[scope |-> p, request |-> request']", "interrupt'=pending", "InterruptBound"),
             ("socket_interrupt_wrong_target", "InterruptAck ==" + "\n  " + r"/\ interrupt#NoRoute" + "\n  " + r"/\ stopTarget' \in {stopTarget,pending}",
              "InterruptAck ==" + "\n  " + r"/\ interrupt#NoRoute" + "\n  " + r"/\ stopTarget'=interrupt", "StopPinned"),
 
@@ -916,10 +916,8 @@ def main() -> int:
         check(local_parallel, "local_parallel_reply")
         source = local_parallel.read_text()
         for name, before, after, invariant in (
-            ("local_parallel_same_scope",
-             r"/\ Free(p) /\ seq'=seq+1" + "\n      " + r"""/\ route'=[route EXCEPT !["side"] = <<p,seq'>>]""",
-             r"/\ p \in live /\ seq'=seq+1" + "\n      " + r"""/\ route'=[route EXCEPT !["side"] = <<p,seq'>>]""",
-             "ExactCredits"),
+            ("local_parallel_same_request", 'route EXCEPT !["side"] = <<p,seq\'>>',
+             'route EXCEPT !["side"] = route["main"]', "ExactCredits"),
             ("local_parallel_wrong_terminal", r"/\ expected'=route[r] /\ delivered'=route[r]",
              r"/\ expected'=route[r] /\ delivered'=NoRoute", "ExactOutput"),
             ("local_parallel_lost_credit", r"""/\ last'="detach" """ .rstrip() + "\n  " +

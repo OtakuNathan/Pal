@@ -220,11 +220,6 @@ class QueuedTransport final : public HumanPhysicalTransport {
       notify();
     }
   }
-  bool actor_busy(std::string_view actor) const noexcept {
-    for(auto const& [_, route] : active_)
-      if(route.actor == actor) return true;
-    return false;
-  }
   std::optional<LocalSocketMessage> accept(QueuedHumanInput input) noexcept {
     auto found = actors_.find(input.actor);
     if(found == actors_.end()) {
@@ -375,10 +370,12 @@ public:
     return std::move(*accepted);
   }
   std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept override {
-    if(failure_ || !opened_ || closing_) return {};
+    if(failure_ || !opened_ || closing_ || active_.size() >= limit || pending_.size() >= limit) return {};
     for(auto it = input_.begin(); it != input_.end(); ++it) {
       auto* plain = std::get_if<std::string>(&it->body);
-      if(it->interaction || !plain || actor_busy(it->actor)) continue;
+      // Actor identifies a conversation. The request and physical token
+      // independently pin each reply, including controls from that actor.
+      if(it->interaction || !plain) continue;
       auto kind = resolver ? resolver(*plain) : human_immediate_candidate(*plain);
       if(!kind || (*kind == HumanImmediateControl::interrupt && !interrupt) || (*kind == HumanImmediateControl::side_question && !side)) continue;
       auto message = std::move(*it);

@@ -91,21 +91,53 @@ class TtyRepl:
                 return input_fn(prompt)
             return await prompt_session.prompt_async(prompt)
 
+        # Only the prompt owner reads the terminal. Model replies have
+        # separate request queues, including a single /btw alongside main.
+        replies: dict[str, asyncio.Task[bool]] = {}
+        prompt: asyncio.Task[str | None] | None = None
+
+        async def next_line() -> str | None:
+            try:
+                return (await read_input("pal> ")).strip()
+            except EOFError:
+                return None
+            except KeyboardInterrupt:
+                await renderer.newline()
+                return ""
+
         try:
             while True:
-                try:
-                    text = await read_input("pal> ")
-                except EOFError:
+                if replies:
+                    if prompt is None:
+                        prompt = asyncio.create_task(next_line())
+                    await asyncio.wait(
+                        [prompt, *replies.values()], return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for slot, task in tuple(replies.items()):
+                        if task.done():
+                            del replies[slot]
+                            if task.result():
+                                return True
+                    if not prompt.done():
+                        continue
+                text = await prompt if prompt is not None else await next_line()
+                prompt = None
+                if text is None or text in {"/exit", "/quit"}:
                     break
-                except KeyboardInterrupt:
-                    await renderer.newline()
-                    continue
-
-                text = text.strip()
                 if not text:
                     continue
-                if text in {"/exit", "/quit"}:
-                    break
+                command = text.split(maxsplit=1)[0]
+                slot = "main" if not text.startswith("/") else "side" if command == "/btw" else ""
+                if input_fn is None and slot and slot not in replies and not self._pending_interactions:
+                    replies[slot] = asyncio.create_task(self._handle_turn(
+                        session, renderer, text, read_input=read_input,
+                        interaction_selector=interaction_selector, background=True,
+                    ))
+                    continue
+                if replies and command not in {"/interrupt", "/status"} and not self._pending_interactions:
+                    if any(await asyncio.gather(*replies.values())):
+                        return True
+                    replies.clear()
                 pending_result = await self._handle_pending_interaction(
                     session,
                     renderer,
@@ -125,7 +157,16 @@ class TtyRepl:
                     interaction_selector=interaction_selector,
                 ):
                     break
+            if replies:
+                await asyncio.gather(*replies.values())
         finally:
+            tasks = list(replies.values())
+            if prompt is not None:
+                prompt.cancel()
+                await asyncio.gather(prompt, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             notification_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await notification_task
@@ -246,6 +287,7 @@ class TtyRepl:
         interaction_selector: (
             Callable[[TtyInteraction], Awaitable[str | None]] | None
         ),
+        background: bool = False,
     ) -> bool:
         try:
             request_id = await session.send(text)
@@ -254,6 +296,7 @@ class TtyRepl:
                 renderer,
                 request_id,
                 render_as_markdown=not text.startswith("/"),
+                background=background,
                 read_input=read_input,
                 interaction_selector=interaction_selector,
             )
@@ -275,6 +318,7 @@ class TtyRepl:
         interaction_selector: (
             Callable[[TtyInteraction], Awaitable[str | None]] | None
         ),
+        background: bool = False,
     ) -> bool:
         try:
             while True:
@@ -292,6 +336,10 @@ class TtyRepl:
                     await renderer.thinking_close()
                     body.finalize()
                 if interaction is None:
+                    return False
+                if background and interaction.options:
+                    self._remember_pending_interaction(interaction)
+                    await renderer.interaction(interaction)
                     return False
                 if not interaction.options:
                     await renderer.interaction(interaction)

@@ -55,6 +55,8 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     }))
     env = _edge_environment()
     env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = mode
+    if mode == "same-actor-controls":
+        env["PAL_FIXTURE_CONTROL_DIR"] = str(tmp_path)
     if mode in {"cache-owner-paid-cancel", "cache-owner-hot-cancel"}:
         env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
     args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
@@ -128,12 +130,15 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
                 assert private not in wire
         sends = [item for item in messages if item["event"] == "telegram_send"]
         assert len(sends) == 3, sends
+        assert "Closing native dialogue" in sends[-1]["text"]
+        assert sum("Pal status" in item["text"] for item in sends[:2]) == 1
+        response = next(item["text"] for item in sends[:2] if "Pal status" not in item["text"])
         if mode == "image-no-vision":
-            assert "does not support image input" in sends[0]["text"]
+            assert "does not support image input" in response
         elif mode == "attachment-refused":
-            assert "could not confirm acceptance" in sends[0]["text"]
+            assert "could not confirm acceptance" in response
         else:
-            assert "answer 1" in sends[0]["text"]
+            assert "answer 1" in response
         assert all(item["chat_id"] == 100 and item["message_thread_id"] == 7 for item in sends)
         assert [item["message"] for item in messages if item["event"] == "telegram_reaction"] == ([12, 13] if mode == "attachment-refused" else [11, 12, 13])
         assert len([item for item in messages if item["event"] == "telegram_callback_refused"]) == 1
@@ -1216,3 +1221,34 @@ def test_consumed_panel_resolves_only_on_exact_terminal_route(outcome):
     assert bot.edit_message_text.await_args.kwargs["reply_markup"] is None
     assert endpoint._send_reply_async.await_count == int(outcome == "deleted")
     assert not asyncio.run(cards.resolve_panel(endpoint, handle, "repeat"))
+
+
+def test_same_actor_controls_during_telegram_generation(tmp_path):
+    import time
+    from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _text_reply
+
+    requests = []
+    release = tmp_path / "controls-complete"
+
+    def respond(payload):
+        requests.append(payload)
+        if "SIDE_QUERY" in json.dumps(payload["messages"][-1]):
+            return _text_reply("side", "SIDE_REPLY")
+        (tmp_path / "main-started").touch()
+        deadline = time.monotonic() + 6
+        while not release.exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        return _text_reply("main", "MAIN_REPLY")
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "runtime"
+        _endpoint_row(_seed(root, url))
+        result = _installed_run(tmp_path, root, "same-actor-controls", derived=True)
+        assert result.returncode == 0 and release.exists(), (result.stdout, result.stderr)
+        assert len(requests) == 2
+        records = [json.loads(line) for line in result.stdout.splitlines()]
+        assert records[-1]["delivery_failed"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()

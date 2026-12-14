@@ -1183,11 +1183,10 @@ class LocalResidentTextChannel::Impl {
       // side question until the ordinary settlement has retired.
       if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_,
                                                 [this](std::string text) { return immediate_control(classify_(std::move(text)).route); })) {
-        auto scope = request->message.envelope.route.scope;
-        if((pending_ && pending_->route.scope == scope) || (side_route_ && side_route_->presentation.route.scope == scope) ||
-           (control_route_ && control_route_->route.scope == scope)) {
-          // A provider may not manufacture a second active reply for the
-          // same actor, even if its transport-specific queue is incorrect.
+        // A control may share the conversation but never an active request.
+        auto route = request->message.envelope.route;
+        if((pending_ && pending_->route == route) || (side_route_ && side_route_->presentation.route == route) ||
+           (control_route_ && control_route_->route == route)) {
           report_.system = UV_EPROTO;
           stop_admission();
           ingress_->stop();
