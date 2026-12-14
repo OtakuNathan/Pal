@@ -194,8 +194,38 @@ class StagedMainContext:
     def capability_registry(self):
         return self._real.capability_registry
 
+
+class EventSubscriptions:
+    """Subscription lifetime shared by the resident adapter and the legacy scope."""
+
+    if TYPE_CHECKING:
+        core_context: Any
+        _core_subscriptions: list[Any]
+
+        @property
+        def published(self) -> bool: ...
+
+        def defer(self, cleanup: Cleanup) -> Cleanup: ...
+
+    def subscribe_core_events(self, topics=None, *, max_pending=128):
+        """Read system observations in a plugin-owned worker, never inline I/O."""
+        from pal.core.core_events import ALL_CORE_TOPICS
+
+        subscription = self.core_context.core_event_bus.open_subscription(
+            ALL_CORE_TOPICS if topics is None else topics,
+            max_pending=max_pending, active=self.published,
+        )
+        self._core_subscriptions.append(subscription)
+        self.defer(subscription.close)
+        return subscription
+
+    def publish_core_subscriptions(self):
+        for subscription in self._core_subscriptions:
+            subscription.activate()
+
+
 @dataclass
-class PluginScope:
+class PluginScope(EventSubscriptions):
     core_context: Any
     plugin_id: str
     cleanups: Sequence[Cleanup] = field(default_factory=list)
@@ -224,22 +254,6 @@ class PluginScope:
         # A closed scope no longer needs to consult a retired module roster.
         if self.registration.phase is not RegistrationPhase.CLOSED:
             self.registration.begin_retirement(owns_registration=self.owns_registration)
-
-    def subscribe_core_events(self, topics=None, *, max_pending=128):
-        """Read system observations in a plugin-owned worker, never inline I/O."""
-        from pal.core.core_events import ALL_CORE_TOPICS
-
-        subscription = self.core_context.core_event_bus.open_subscription(
-            ALL_CORE_TOPICS if topics is None else topics,
-            max_pending=max_pending, active=self.published,
-        )
-        self._core_subscriptions.append(subscription)
-        self.defer(subscription.close)
-        return subscription
-
-    def publish_core_subscriptions(self):
-        for subscription in self._core_subscriptions:
-            subscription.activate()
 
     def defer(self, cleanup: Cleanup) -> Cleanup:
         if self.cleanup_stack is not None:

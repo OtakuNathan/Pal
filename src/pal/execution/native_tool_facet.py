@@ -32,6 +32,7 @@ from pal.execution import native_approval
 from pal.execution.discovery_terms import DOMAIN_ALIASES, search_domain_catalog
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.plugins.native_imports import registration_imports
+from pal.shared.facet_publication import FacetPublication as FacetPublication
 from pal.shared.ports import PortKey
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
@@ -228,13 +229,6 @@ class FacetProjection:
     refresh: Callable[[Callable[[FacetToolDescriptor, FacetToolHandler], None]], FacetToolSession]
 
 
-@dataclass(frozen=True, eq=False)
-class FacetPublication:
-    """A reload-independent value owned by one service registration."""
-    topic: str
-    payload: str
-
-
 FacetCallScope = Callable[[], AbstractContextManager[None]]
 
 
@@ -341,6 +335,9 @@ class _RootToolSession:
     service_providers: dict[str, _InstalledService] = field(default_factory=dict)
     installed_candidates: tuple[tuple[str, str, tuple[str, ...], bool], ...] = ()
     control_providers: set[str] = field(default_factory=set)
+    community_candidates: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    observation_entries: dict[str, tuple[str, str, tuple[str, ...]]] = field(default_factory=dict)
+    observation_commits: dict[int, tuple[int, str]] = field(default_factory=dict)
     disabled_modules: frozenset[str] = frozenset()
     dormant: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     reload_scopes: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -481,6 +478,23 @@ class NativeFacetVersionError(ValueError):
     """Incompatible callbacks must never reach registration."""
 
 
+def _mount_observer(session: _RootToolSession, entry: str) -> None:
+    from pal.plugins.native_observer import ObservationScope
+    from pal.plugins_builtin.emotion_contract import publish_renderer
+
+    source, version, dependencies = session.observation_entries[entry]
+    if any(not any(mount in session.aliases for mount in
+                   (f"pal.plugins_builtin.{dep}.native_tools", f"pal.community.{dep}.native_tools"))
+           for dep in dependencies):
+        raise ValueError("observer dependency not active")
+    scope = ObservationScope(session.root, entry.split(".")[2], source, version, dependencies)
+    session.close_callbacks[entry] = scope
+    scope.prepare()
+    session.aliases[entry] = frozenset()
+    if scope.receivers is not None:
+        session.publications[entry] = publish_renderer(scope.receivers)
+
+
 def _load_declared_providers(session: _RootToolSession) -> None:
     """Load optional per-root declarative Python tool provider modules.
 
@@ -548,6 +562,28 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} has an invalid registration function")
         _mount_provider(session, entry, fn)
+    # A manifest alone cannot authorize an import. Only an explicit local
+    # binding matching the resident roster grants this event-only scope.
+    requested = raw.get("observation_plugins", {})
+    if not isinstance(requested, dict) or any(
+            type(name) is not str or not name.isascii() or not name.isidentifier()
+            or type(source) is not str or not source.isascii() or not source.isidentifier()
+            for name, source in requested.items()):
+        raise ValueError("invalid observer bindings")
+    for name, version, deps in session.community_candidates:
+        if name not in requested:
+            continue
+        entry = f"pal.community.{name}.native_tools"
+        if entry in modules or entry in session.observation_entries:
+            raise ValueError("duplicate observer binding")
+        session.observation_entries[entry] = (requested[name], version, deps)
+        session.reload_scopes[entry] = ()
+        if entry in session.disabled_modules:
+            session.dormant[entry] = []
+        else:
+            _mount_observer(session, entry)
+    if len(session.observation_entries) != len(requested):
+        raise ValueError("observer outside resident roster")
     _bind_artifact_consumers(session)
 
 
@@ -805,7 +841,7 @@ def _bind_artifact_consumers(session: _RootToolSession) -> None:
 
 def _has_contribution(session: _RootToolSession, entry: str) -> bool:
     # A service may only publish to another plugin, without any model aliases.
-    return bool(session.aliases[entry]) or entry in session.controls or entry in session.publications
+    return bool(session.aliases[entry]) or entry in session.controls or entry in session.publications or entry in session.observation_entries
 
 
 def open_tool_facet(root: str, owned_provider: str = "") -> int:
@@ -814,29 +850,34 @@ def open_tool_facet(root: str, owned_provider: str = "") -> int:
 
 def open_installed_tool_facet(
     root: str, owned_provider: str, candidates: tuple[tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, tuple[str, ...]]
-                                                | tuple[str, str, bool, tuple[str, ...], bool], ...],
+                                                | tuple[str, str, bool, tuple[str, ...], bool]
+                                                | tuple[str, str, bool, tuple[str, ...], bool, bool], ...],
 ) -> int:
     if (type(candidates) is not tuple or any(
-            type(row) is not tuple or len(row) not in (2, 3, 4, 5) or type(row[0]) is not str or type(row[1]) is not str
+            type(row) is not tuple or len(row) not in (2, 3, 4, 5, 6) or type(row[0]) is not str or type(row[1]) is not str
             or (len(row) >= 3 and type(row[2]) is not bool)
-            or (len(row) == 5 and type(row[4]) is not bool)
+            or (len(row) >= 5 and type(row[4]) is not bool)
+            or (len(row) == 6 and (type(row[5]) is not bool or (row[5] and row[4])))
             or (len(row) >= 4 and (type(row[3]) is not tuple or any(type(dep) is not str or not dep for dep in row[3])))
             for row in candidates)):
         return 1
+    community = tuple((row[0], row[1], row[3]) for row in candidates if len(row) == 6 and row[5])
+    disabled_observers = {f"pal.community.{row[0]}.native_tools" for row in candidates if len(row) == 6 and row[5] and not row[2]}
+    candidates = tuple(row[:5] for row in candidates if len(row) < 6 or not row[5])
     declarations = tuple((row[0], row[1], row[3] if len(row) >= 4 else (),
                           row[4] if len(row) == 5 else (row[0] == "bunshin" and owned_provider == "pal.plugins_builtin.bunshin.native_tools"))
                          for row in candidates)
-    disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) >= 3 and not row[2])
+    disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) >= 3 and not row[2]) | disabled_observers
     key = _canonical_root(root)
     with _LOCK:
         if key in _ROOT_CLAIMS:
             return 1
         if key in _SESSIONS:
             current = _SESSIONS[key]
-            if (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, declarations, disabled):
+            if (current.community_candidates != community or (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, declarations, disabled)):
                 return 1
             return 0
-        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=declarations, disabled_modules=disabled)
+        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=declarations, community_candidates=community, disabled_modules=disabled)
         _ROOT_CLAIMS.add(key)
     # Imports, registration and rollback can call other facets. Never hold
     # the directory lock over provider code or expose a partial generation.
@@ -866,6 +907,9 @@ def open_installed_tool_facet(
         session.deadline_ports = {}
         session.deadlines = {}
         session.reader = ""
+        for entry in session.observation_entries:
+            if entry in session.aliases:
+                session.close_callbacks[entry].publish(_facet_loop(session))
     except BaseException as exc:
         logging.getLogger(__name__).error("Native tool registration failed (%s)",
                                           str(exc) if isinstance(exc, NativeFacetVersionError) else type(exc).__name__)
@@ -1086,7 +1130,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         aliases=dict(previous.aliases), projections=dict(previous.projections), controls=dict(previous.controls), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
-        control_providers=owner.control_providers,
+        control_providers=owner.control_providers, observation_entries=owner.observation_entries,
     )
     try:
         if attach:
@@ -1101,6 +1145,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                     staged.search_records.pop(alias, None)
                 _mount_provider(staged, entry, projection.refresh, refreshing=True)
                 staged.aliases[entry] |= retained
+            elif entry in staged.observation_entries:
+                _mount_observer(staged, entry)
             else:
                 with registration_imports(entry, staged.reload_scopes.get(entry, ())):
                     mod = _load_provider(entry)
@@ -1152,6 +1198,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 raise ValueError("registration owner changed")
             owner.close_callbacks.update(staged.close_callbacks)
             owner.bindings[generation] = table
+            if attach and entry in staged.observation_entries:
+                owner.observation_commits[generation] = (base, entry)
         return description
     except Exception as error:
         logging.getLogger(__name__).error("Native registration staging failed (%s)",
@@ -1196,8 +1244,23 @@ def start_release_tool_generation(root: str, generation: int, complete: Callable
                 owner.aliases = {}
                 owner.search_records = {}
 
+        # Retirement of the base confirms publication. Retirement of the
+        # candidate itself is rollback and must never wake its subscribers.
+        owner.observation_commits.pop(generation, None)
+        publish = []
+        for candidate, (base, entry) in tuple(owner.observation_commits.items()):
+            if base == generation:
+                publish.append(owner.close_callbacks[entry])
+                del owner.observation_commits[candidate]
+
     async def release() -> None:
         code = 0
+        for observer in publish:
+            try:
+                observer.publish(asyncio.get_running_loop())
+            except Exception as error:
+                logging.getLogger(__name__).error("Observer publication failed (%s)", type(error).__name__)
+                code = 1
         for entry, closer in closing:
             try:
                 await _resolved(closer())

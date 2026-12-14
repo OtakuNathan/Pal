@@ -19,6 +19,7 @@ struct ToolServiceProviders {
     bool enabled = true;
     std::vector<std::string> dependencies{};
     bool controls = false;
+    bool community_observer = false;
   };
   std::vector<Candidate> candidates;
 };
@@ -45,7 +46,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 74;
+inline constexpr std::uint32_t physical_language_abi = 75;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   std::unique_ptr<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

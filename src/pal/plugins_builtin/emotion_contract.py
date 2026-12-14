@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pal.execution.native_tool_facet import FacetPublication
+from pal.shared.facet_publication import FacetPublication
 
 if TYPE_CHECKING:
     from pal.emotion import EmotionReceiver

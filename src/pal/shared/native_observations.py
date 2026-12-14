@@ -23,11 +23,12 @@ _states: dict[str, Event] = {}
 class Subscription:
     """One coalesced wakeup per bounded mailbox. Close on the subscribing loop."""
 
-    def __init__(self, root: str, handler: Handler, topics: Iterable[str] | None, limit: int, state_handler: Callable[[Event], None] | None):
+    def __init__(self, root: str, handler: Handler, topics: Iterable[str] | None, limit: int, state_handler: Callable[[Event], None] | None,
+                 loop: asyncio.AbstractEventLoop | None = None):
         if limit < 2:
             raise ValueError("core event mailbox must hold a snapshot and an event")
         self.root = root
-        self.loop = asyncio.get_running_loop()
+        self.loop = loop or asyncio.get_running_loop()
         self.handler = handler
         self.state_handler = state_handler
         self.topics = None if topics is None else frozenset(topics)
@@ -84,9 +85,10 @@ class Subscription:
 
 def subscribe_core_events(runtime_root: Path, handler: Handler, topics: Iterable[str] | None = None,
                           *, max_pending: int = 128,
-                          state_handler: Callable[[Event], None] | None = None) -> Subscription:
+                          state_handler: Callable[[Event], None] | None = None,
+                          loop: asyncio.AbstractEventLoop | None = None) -> Subscription:
     root = str(runtime_root)
-    sub = Subscription(root, handler, topics, max_pending, state_handler)
+    sub = Subscription(root, handler, topics, max_pending, state_handler, loop)
     with _gate:
         if root in _states:
             sub._offer("runtime.snapshot", _states[root])

@@ -225,7 +225,8 @@ public:
     if(auto* error = std::get_if<Status>(&second)) return *error;
     return {};
   }
-  Status set_channel_preference(std::string id, std::string version, bool enabled, std::string timestamp) {
+  enum class BundleKind { channel, observer };
+  Status set_bundle_preference(BundleKind kind, std::string id, std::string version, bool enabled, std::string timestamp) {
     if(!text(id) || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != id.npos || id == "." || id == ".." ||
        !text(version) || !text(timestamp))
       return {Code::invalid};
@@ -241,9 +242,12 @@ public:
                  if(!std::get<plugins::Snapshot>(snapshot).bundle_table_present) {
                    if(auto status = execute(raw, plugins::bundle_schema, {}); !status.ok()) return {status};
                  }
-                 auto path = (std::filesystem::path(path_).parent_path() / "channel/providers" / id).string();
-                 auto config = R"({"module_id":"channel_provider.)" + id +
-                               R"(","lifecycle_protocol":"raii.v1","requires_ports":["channel:provider_manager"],"legacy_channel":true})";
+                 auto folder = kind == BundleKind::channel ? "channel/providers" : "plugins/community";
+                 auto path = (std::filesystem::path(path_).parent_path() / folder / id).string();
+                 auto config = kind == BundleKind::observer
+                                   ? std::string("{}")
+                                   : R"({"module_id":"channel_provider.)" + id +
+                                         R"(","lifecycle_protocol":"raii.v1","requires_ports":["channel:provider_manager"],"legacy_channel":true})";
                  auto written = execute(
                      raw,
                      "INSERT INTO plugin_bundles(plugin_id,entrypoint,version,filesystem_path,enabled,attached,config_blob,last_load_status,last_error,created_at,updated_at)"

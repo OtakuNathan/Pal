@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from importlib import invalidate_caches, util
+from importlib import import_module, invalidate_caches, util
 from importlib.machinery import ModuleSpec, PathFinder, SourceFileLoader
 import sys
+from pathlib import Path
 from threading import get_ident
 from types import CodeType, ModuleType
 
@@ -93,3 +94,33 @@ class ChannelPackageImports(_RegistrationImports):
     def release(self) -> None:
         sys.meta_path.remove(self)
         self.evict()
+
+
+@contextmanager
+def observer_imports(directory: Path, entrypoint: str) -> Iterator[ModuleType]:
+    """Confine legacy bare sibling imports to the registration thread."""
+    siblings = tuple(path.stem for path in directory.glob("*.py")
+                     if path.stem.isidentifier() and not path.stem.startswith("__"))
+    if entrypoint not in siblings or any(name in sys.modules for name in siblings):
+        raise ImportError("missing or conflicting observer entrypoint or sibling")
+
+    class LocalSources(_RegistrationImports):
+        def find_spec(self, fullname, path=None, target=None):
+            if path is None:
+                path = [str(directory)]
+            return super().find_spec(fullname, path, target)
+
+    scope = LocalSources(siblings)
+    invalidate_caches()
+    sys.meta_path.insert(sys.meta_path.index(PathFinder), scope)
+    try:
+        module = import_module(entrypoint)
+        if module.__file__ != str(directory / (entrypoint + ".py")):
+            raise ImportError("observer entrypoint outside its bundle")
+        yield module
+    finally:
+        sys.meta_path.remove(scope)
+        for name in siblings:
+            loaded = sys.modules.get(name)
+            if loaded is not None and vars(loaded).get("__file__") == str(directory / (name + ".py")):
+                sys.modules.pop(name, None)

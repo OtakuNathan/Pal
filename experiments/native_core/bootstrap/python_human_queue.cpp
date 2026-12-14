@@ -900,9 +900,10 @@ template <> struct CheckedPython::converter<b::ToolServiceProviders> {
     if(!items) return nullptr;
     Py_ssize_t index = 0;
     for(auto& candidate : services.candidates) {
-      auto* item = Py_BuildValue("(NNONO)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
+      auto* item = Py_BuildValue("(NNONOO)", Backend::converter<std::string>::to(ctx, std::move(candidate.id)),
                                  Backend::converter<std::string>::to(ctx, std::move(candidate.version)), candidate.enabled ? Py_True : Py_False,
-                                 string_tuple(ctx, std::move(candidate.dependencies)), candidate.controls ? Py_True : Py_False);
+                                 string_tuple(ctx, std::move(candidate.dependencies)), candidate.controls ? Py_True : Py_False,
+                                 candidate.community_observer ? Py_True : Py_False);
       if(!item) return nullptr;
       PyTuple_SET_ITEM(items.get(), index++, item);
     }

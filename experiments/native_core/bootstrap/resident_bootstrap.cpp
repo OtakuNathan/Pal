@@ -1595,7 +1595,15 @@ public:
       // a live Manager. The read-only RPC independently proves its ABI.
       for(auto const& row : owners->declarations.rows) {
         auto const& m = row.manifest;
-        if(!m.enabled_default && m.source == config::plugins::Source::first_party) default_disabled_tool_plugins_.push_back(m.id);
+        if(!m.enabled_default) default_disabled_tool_plugins_.push_back(m.id);
+        // Declaration eligibility only. The language host independently requires
+        // an explicit local binding before importing a community observer.
+        if(m.source == config::plugins::Source::third_party && !row.removal_pending && m.id == m.module && !m.native_memory && m.channel_types.empty() &&
+           (m.requires_ports.empty() || (m.requires_ports == std::vector<std::string>{"emotion:emotion"} &&
+                                         std::ranges::find(m.requires_plugins, "emotion") != m.requires_plugins.end()))) {
+          tool_services_.candidates.push_back({m.id, m.version, row.enabled, m.requires_plugins, false, true});
+          continue;
+        }
         if(!row.removal_pending && m.source == config::plugins::Source::first_party && m.id == "bunshin" && m.module == "bunshin" && m.version == "0.1.0" &&
            m.requires_plugins.empty() && m.requires_ports == std::vector<std::string>{"core:control"} && m.channel_types.empty() && !m.native_memory) {
           bunshin_installed_ = true;
@@ -1890,6 +1898,7 @@ public:
         std::set<std::string> available;
         for(auto& candidate : tool_services_.candidates) {
           tool_options.installed_tool_plugins.push_back(candidate.id);
+          if(candidate.community_observer) tool_options.community_observers.emplace(candidate.id, candidate.version);
           if(!candidate.enabled) tool_options.disabled_tool_plugins.push_back(candidate.id);
           tool_options.tool_dependencies.emplace(candidate.id, candidate.dependencies);
           // The adapter gets mount permission only. Keep the actual setting

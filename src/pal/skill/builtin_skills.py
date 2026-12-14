@@ -464,6 +464,21 @@ the public contracts needed to develop one without access to the host source. If
 the work requires changing a shared runtime contract, host configuration, or
 host-wide policy, consult `pal.self.maintenance` for that part.
 
+## Native event-only plugins
+
+For a trusted local raii.v1 bundle with matching plugin and module IDs,
+an operator can bind its entrypoint in the observation_plugins mapping
+in config/native_tool_providers.json. Preserve other keys. A new binding
+requires a coordinated external restart. Respect disabled preferences.
+Do not import _pal_native_resident. The manifest's subscribed_events
+documents topics. Subscribe in start(scope) with scope.subscribe_core_events
+and stop the worker through scope.defer. The mailbox starts with a
+runtime.snapshot on publication. Short callbacks may use
+scope.context.turn_event_bus with deferred unsubscribe. This scope
+supports an optional emotion:emotion renderer and no other service ports.
+Verify a real turn before and after manage_plugin reload. Check for
+duplicate callbacks and cleanup errors. See docs/pal_core_events.md.
+
 ## Native tool provider
 
 For pal-native, identify the installed extension contract before using

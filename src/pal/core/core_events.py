@@ -47,6 +47,11 @@ class CoreEventBus:
         with self._lock:
             return deepcopy(self._state)
 
+    def restore_snapshot(self, state: CoreEvent) -> None:
+        """Seed a plugin-local projection from the resident before mailbox activation."""
+        with self._lock:
+            self._state = deepcopy(state)
+
     def open_subscription(
         self, topics: Iterable[str] = ALL_CORE_TOPICS, *, max_pending: int = 128,
         active: bool = True,
@@ -138,6 +143,11 @@ class CoreEventSubscription:
                 self.bus.subscribe(topic, self._receive)
             self.queue.put_nowait((RUNTIME_SNAPSHOT, self.bus.snapshot()))
 
+    def resync(self) -> None:
+        """Refresh an implicit snapshot subscription after an upstream gap."""
+        if RUNTIME_SNAPSHOT not in self.topics:
+            self._receive(RUNTIME_SNAPSHOT, self.bus.snapshot())
+
     def _receive(self, topic: str, event: CoreEvent) -> None:
         with self.bus._lock:
             if self.closed:
@@ -154,7 +164,8 @@ class CoreEventSubscription:
                     except Empty:
                         break
                 self.queue.put_nowait((RUNTIME_SNAPSHOT, self.bus.snapshot()))
-                self.queue.put_nowait((topic, event))
+                if topic != RUNTIME_SNAPSHOT:
+                    self.queue.put_nowait((topic, event))
 
     def get(self, timeout: float | None = None) -> tuple[str, CoreEvent]:
         return self.queue.get(timeout=timeout)

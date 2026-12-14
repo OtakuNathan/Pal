@@ -1491,6 +1491,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   auto text = std::move(options.control_text);
   auto reviews = std::move(options.control_reviews);
   auto installed = std::move(options.installed_tool_plugins);
+  auto community_observers = std::move(options.community_observers);
   auto task_events = std::move(options.task_events);
   auto channels = std::move(options.channel_plugins);
   auto facet = std::move(options.facet);
@@ -1558,9 +1559,13 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
       bool active = std::ranges::find(disabled, id) == disabled.end();
       bool default_enabled = std::ranges::find(defaults, id) == defaults.end();
       auto required = std::move(dependencies[id]);
+      Management::Registration registration{active, active, {}, default_enabled, std::move(required)};
+      if(auto observer = community_observers.find(id); observer != community_observers.end()) {
+        registration.source = pm::Source::third_party;
+        registration.observer_version = observer->second;
+      }
       if(id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != id.npos ||
-         !host->management_->state->entries.try_emplace(std::move(id), Management::Registration{active, active, {}, default_enabled, std::move(required)})
-              .second)
+         !host->management_->state->entries.try_emplace(std::move(id), std::move(registration)).second)
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
     }
     if(!host->management_->configure_dependencies()) return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool dependency graph"};
@@ -1817,11 +1822,11 @@ auto NativeToolExecutionHost::Management::Preference::apply() const -> Preferenc
     if(!now) return {status};
     pd::Owner storage;
     if(auto configured = storage.configure_preferences(database); !configured.ok()) return {configured};
-    if(!channel_version.empty()) status = storage.set_channel_preference(id, channel_version, *desired, *now);
+    if(!bundle_version.empty()) status = storage.set_bundle_preference(kind, id, bundle_version, *desired, *now);
     else status = storage.apply(pd::PreferenceSet{"plugin.enabled:" + id, std::move(*now), *desired ? "true" : "false"}).status;
     if(status.extent != pd::Extent::unknown && (!status.ok() || status.extent == pd::Extent::committed)) return {status};
   }
-  if(!channel_version.empty()) {
+  if(!bundle_version.empty()) {
     auto read = config::plugins::read(database);
     if(auto* fault = std::get_if<config::plugins::Fault>(&read)) return {status, {}, fault->sqlite_code};
     for(auto const& bundle : std::get<config::plugins::Snapshot>(read).bundles)

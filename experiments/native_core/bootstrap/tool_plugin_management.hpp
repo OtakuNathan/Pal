@@ -39,6 +39,7 @@ struct NativeToolExecutionHost::Management {
     // Registry revisions can change while the plugin remains attached.
     std::uint64_t mount_generation{};
     std::optional<DiscoveredService> discovered{};
+    std::string observer_version{};
   };
   struct Transaction {
     std::string id, target;
@@ -456,7 +457,8 @@ struct NativeToolExecutionHost::Management {
     std::string database, id;
     std::optional<bool> desired;
     bool default_enabled;
-    std::string channel_version;
+    std::string bundle_version;
+    pd::Owner::BundleKind kind;
     PreferenceReply apply() const;
   };
   void preference_result(PreferenceReply reply) const {
@@ -505,7 +507,9 @@ struct NativeToolExecutionHost::Management {
     auto& tx = *state->current;
     auto const& entry = state->entries.find(tx.id)->second;
     auto code = state->host->submit_lane<Preference, PreferenceReply>(
-        {state->database, tx.id, desired, entry.default_enabled, entry.source == pm::Source::third_party ? entry.channel_version : std::string{}},
+        {state->database, tx.id, desired, entry.default_enabled,
+         entry.source == pm::Source::third_party ? (entry.observer_version.empty() ? entry.channel_version : entry.observer_version) : std::string{},
+         entry.observer_version.empty() ? pd::Owner::BundleKind::channel : pd::Owner::BundleKind::observer},
         [port = continuation](PreferenceReply reply) { port->preference_result(std::move(reply)); });
     if(code != Enqueue::queued) preference_result({{pd::Code::unavailable}, {}, SQLITE_ABORT});
   }
@@ -714,9 +718,10 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     tx.candidate = ++state->issued;
+    auto prefix = state->entries.find(tx.target)->second.observer_version.empty() ? "pal.plugins_builtin." : "pal.community.";
     auto code = state->host->submit_binding(
-        ToolBindingChange{base, tx.candidate, "pal.plugins_builtin." + tx.target + ".native_tools", attach, attach && tx.enabling && tx.id == tx.target,
-                          tx.refresh, state->entries.find(tx.target)->second.discovered},
+        ToolBindingChange{base, tx.candidate, prefix + tx.target + ".native_tools", attach, attach && tx.enabling && tx.id == tx.target, tx.refresh,
+                          state->entries.find(tx.target)->second.discovered},
         [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
     if(code != Enqueue::queued) on_stage(attach, base, std::string("plugin staging not submitted"));
   }
@@ -857,13 +862,14 @@ struct NativeToolExecutionHost::Management {
     else if(channel && entry.enabled && action == ToolPluginAction::reload) channel_action(action);
     else if(action == ToolPluginAction::detach) withdraw();
     else
-      manage(tx.management.begin({1,
-                                  action == ToolPluginAction::attach    ? pm::Mode::attach
-                                  : action == ToolPluginAction::enable  ? pm::Mode::enable
-                                  : action == ToolPluginAction::disable ? pm::Mode::disable
-                                                                        : pm::Mode::reload,
-                                  tx.id,
-                                  {entry.source, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled, channel}}));
+      manage(tx.management.begin(
+          {1,
+           action == ToolPluginAction::attach    ? pm::Mode::attach
+           : action == ToolPluginAction::enable  ? pm::Mode::enable
+           : action == ToolPluginAction::disable ? pm::Mode::disable
+                                                 : pm::Mode::reload,
+           tx.id,
+           {entry.source, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled, channel || !entry.observer_version.empty()}}));
     return Enqueue::queued;
   }
 };

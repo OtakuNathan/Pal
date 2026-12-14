@@ -129,3 +129,42 @@ channel associate a voice interjection with an existing reply without changing
 reply authority. It is an observation, not a delivery receipt; consumers must
 not infer missing mappings or use it to trigger resubmission. Initial requests
 already obtain their mapping from `turn.start`.
+
+## Community observers on the native resident
+
+An operator can opt a trusted, installed Python bundle into the resident's
+observation scope. Preserve the other keys in
+`<runtime_root>/config/native_tool_providers.json` and add a mapping such as
+
+```json
+{"observation_plugins": {"panel": "panel_runtime"}}
+```
+
+The resident must have a matching `plugins/community/panel/plugin.toml`
+with `lifecycle_protocol = "raii.v1"`, matching plugin and module IDs,
+version and entrypoint. This is in-process Python code. Only bind trusted
+local sources. Discovery and `subscribed_events` alone do not authorize
+imports or create subscriptions. The latter documents potential topics.
+New bindings require a resident restart. Disabled bundles stay dormant.
+
+The host loads `panel_runtime.py` and its sibling Python sources during
+registration, calls `build_plugin(context=...)` and invokes synchronous
+`start(scope)`. Import siblings at registration time. The scope supplies
+a local event bus, deferred cleanup and optional detachable ModuleHandle.
+It does not supply the full legacy MainContext. A renderer can depend on
+`emotion` and declare `emotion:emotion` as its only port. This binding
+does not add a tool, a channel or a model-visible message.
+
+* Use `scope.subscribe_core_events(topics, max_pending=128)` with a worker
+  for blocking I/O. After publication the mailbox starts with a
+  `runtime.snapshot`. Resynchronize from subsequent snapshots after gaps.
+* For short callbacks, use `scope.context.turn_event_bus.subscribe(topic, handler)`
+  and register the corresponding unsubscribe with `scope.defer`. Callbacks
+  run on the language host loop. Keep them short.
+* With the plugin management service mounted, reload a changed observer
+  through `manage_plugin`. Check the lifecycle receipt. A failed replacement
+  can leave it detached. Unpublished candidates receive no events.
+  Retirement disconnects the feed and closes mailboxes before deferred
+  cleanups and module shutdown. A failed cleanup remains visible for retry.
+* Verify a real turn, reload, and another turn. Check one callback per
+  subscribed event, no retired listeners, and no change to the tool surface.

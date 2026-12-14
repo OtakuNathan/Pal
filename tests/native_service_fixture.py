@@ -17,7 +17,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
-                       passive_plugins=(), ready_event=None, closed_event=None, memcheck_dir=None):
+                       passive_plugins=(), observation_plugins=None, ready_event=None, closed_event=None, memcheck_dir=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -61,8 +61,8 @@ def installed_services(root, url, *plugins, restart=False, management=False,
             modules.append("pal.plugins_builtin.memory.native_tools")
         if management:
             modules.append("pal.plugins.native_tools")
-        if modules:
-            (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
+        if modules or observation_plugins:
+            (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules, "observation_plugins": observation_plugins or {}}))
         for name in plugins + passive_plugins + (("sqlite_vec_l3",) if memory else ()):
             manifest = root / f"plugins/_builtin/{name}/plugin.toml"
             manifest.parent.mkdir(parents=True)
