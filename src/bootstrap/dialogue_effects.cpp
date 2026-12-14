@@ -375,6 +375,11 @@ class DialogueTextEffects::Impl {
     DialogueSideDone done;
     std::optional<Fault> stop_failure;
     bool private_output = false;
+    std::string tool_scope{};
+    std::optional<DialogueTurn> batch{};
+    std::vector<ir::AuthoredToolResult> results{};
+    std::uint64_t round = 0, sequence = 0;
+    bool cancelled = false;
   };
   std::optional<Side> side_;
   std::optional<DialogueWait> side_wait_;
@@ -504,6 +509,7 @@ class DialogueTextEffects::Impl {
     auto side = std::exchange(side_, {});
     if(!side) return;
     side_wait_.reset();
+    if(!side->tool_scope.empty()) tool_port_->end_turn(side->tool_scope);
     if(side->stop_failure) result = std::move(*side->stop_failure);
     if(!side->private_output && !side_event_.is_null()) {
       auto* step = std::get_if<DialogueStep>(&result);
@@ -557,7 +563,66 @@ class DialogueTextEffects::Impl {
     }
     io_fault(status);
   }
+  void close_side_batch(std::optional<Fault> failure = {}) {
+    auto turn = std::exchange(side_->batch, {});
+    auto ticket = *turn->side_batch;
+    if(!side_->tool_scope.empty()) tool_port_->seal_batch(side_->tool_scope);
+    ++side_->round;
+    auto step = owner_->resume_side(ticket, std::exchange(side_->results, {}), bool(failure) || side_->cancelled);
+    if(failure) return finish_side(std::move(*failure));
+    consume_side(std::move(step));
+  }
+  void submit_side_read() {
+    if(side_->cancelled) return close_side_batch();
+    auto& turn = *side_->batch;
+    const auto index = side_->results.size();
+    if(index == turn.side_calls.size()) return close_side_batch();
+    const auto& call = std::get<ir::ToolCall>(turn.response->message.parts[turn.side_calls[index].part_index]);
+    ToolCallRequest request{side_->tool_scope, call.call_id, call.name, call.arguments, side_->round, {index, turn.side_calls.size(), side_->sequence++}};
+    request.read_only = true;
+    auto admitted = tool_port_->submit_call(std::move(request), [this](ToolCallOutcome outcome) {
+      if(auto* error = std::get_if<Fault>(&outcome)) return close_side_batch(std::move(*error));
+      auto* result = std::get_if<ToolCallResult>(&outcome);
+      if(!result) return close_side_batch(Fault{FaultKind::schema, Extent::not_applied, "side read cannot delegate a transform"});
+      // Only the text belongs to the ephemeral projection. Discard delivery
+      // custody so this read never gives the main turn permission to edit.
+      auto value = std::move(result->result);
+      value.context_delivery_json.reset();
+      value.value.context_delivery.reset();
+      if(!value.value.snapshot_refs.empty()) {
+        value.value.snapshot_refs.clear();
+        auto marker = value.value.content.rfind("\n[spilled snapshot_id=");
+        if(marker != std::string::npos) value.value.content.resize(marker);
+        value.value.content += "\n[Side preview only. Request a smaller range.]";
+      }
+      result->settle(ToolFacetDeliveryAction::abort, [this, value = std::move(value)](bool ok) mutable {
+        if(!ok) return close_side_batch(Fault{FaultKind::transport, Extent::uncertain, "side read cleanup failed"});
+        side_->results.push_back(std::move(value));
+        submit_side_read();
+      });
+    });
+    if(admitted != Enqueue::queued) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side read admission refused"});
+  }
   void consume_side(DialogueStep step) {
+    if(auto* turn = std::get_if<DialogueTurn>(&step); turn && turn->side_batch) {
+      if(turn->failure || !turn->response || !side_ || side_->private_output || !tool_port_) {
+        (void)owner_->resume_side(*turn->side_batch, {}, true);
+        if(turn->failure) return finish_side(std::move(step));
+        return finish_side(Fault{FaultKind::unavailable, Extent::not_applied, "missing side read port"});
+      }
+      side_->batch.emplace(std::move(*turn));
+      std::string body;
+      for(auto const& part : side_->batch->response->message.parts)
+        if(auto* text = std::get_if<ir::Text>(&part)) body += text->text;
+      if(!body.empty() && !sink_->finish_tool_message({side_->binding, side_->message, std::move(body)}))
+        return close_side_batch(Fault{FaultKind::outbox_rejected, Extent::not_applied, "side tool message presentation rejected"});
+      if(side_->tool_scope.empty()) {
+        auto scope = "btw:" + side_->message;
+        if(!tool_port_->begin_turn(scope)) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side read scope refused"});
+        side_->tool_scope = std::move(scope);
+      }
+      return submit_side_read();
+    }
     if(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(!side_) return;
       if(wait->delta) {
@@ -1460,14 +1525,43 @@ public:
     side_.emplace(Side{std::move(input.binding), input.message, std::move(done)});
     auto turn = input.message;
     auto response = turn + "-assistant";
-    consume_side(owner_->begin({std::move(turn), std::move(input.message), std::move(input.text), std::move(*now), std::move(response), "resident-human-side",
-                                std::move(observed), std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), recipe_->surface,
-                                recipe_->limits, recipe_->timeout_ms, recipe_->stream, true}));
+    auto surface = recipe_->surface;
+    auto tools = recipe_->frozen_tools;
+    if(tool_port_ && tool_port_->tools_enabled()) {
+      tools = tool_port_->frozen_tools();
+      surface.policy.tool_choice = tool_port_->tool_choice();
+    }
+    bool enabled = bool(tools);
+    if(observed.cold() && recipe_->persisted_identity && enabled) contributions = prompt::with_tool_authors(std::move(contributions), tool_guidance());
+    consume_side(owner_->begin({std::move(turn),
+                                std::move(input.message),
+                                std::move(input.text),
+                                std::move(*now),
+                                std::move(response),
+                                "resident-human-side",
+                                std::move(observed),
+                                std::move(contributions),
+                                prompt::RuntimePlacement::history,
+                                std::move(policy),
+                                std::move(surface),
+                                recipe_->limits,
+                                recipe_->timeout_ms,
+                                recipe_->stream,
+                                true,
+                                false,
+                                {},
+                                std::move(tools),
+                                enabled}));
     return Enqueue::queued;
   }
   bool stop_side(std::string binding, std::string message) noexcept {
-    return on_owner() && side_ && !side_->private_output && side_wait_ && side_->binding == binding && side_->message == message &&
-           !owner_->stop(side_wait_->ticket);
+    if(!on_owner() || !side_ || side_->private_output || side_->binding != binding || side_->message != message) return false;
+    if(side_->batch) {
+      side_->cancelled = true;
+      tool_port_->interrupt_turn(side_->tool_scope);
+      return true;
+    }
+    return side_wait_ && !owner_->stop(side_wait_->ticket);
   }
   bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
     return on_owner() && sink_ && !active_ && !pending_ && !side_ && !catalogue_done_ && sink_->maintenance_notice(std::move(route), std::move(done));
@@ -1490,7 +1584,10 @@ public:
       if(tool_port_) tool_port_->quiesce(std::move(done));
       else done();
     };
-    if(side_ && side_wait_) {
+    if(side_ && side_->batch) {
+      catalogue_join_ = std::move(joined);
+      (void)stop_side(side_->binding, side_->message);
+    } else if(side_ && side_wait_) {
       catalogue_join_ = std::move(joined);
       if(auto error = owner_->stop(side_wait_->ticket)) side_->stop_failure = failure(*error, Extent::uncertain);
     } else if(catalogue_done_) catalogue_join_ = std::move(joined);

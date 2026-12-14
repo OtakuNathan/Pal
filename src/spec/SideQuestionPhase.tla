@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Idle", "Preparing", "Opening", "Observing", "Joining", "Faulted"}
-Events == {"Begin", "Measure", "Open", "Observe", "Join", "Finish", "Fault"}
+States == {"Idle", "Preparing", "Opening", "Observing", "Joining", "Tools", "Faulted"}
+Events == {"Begin", "Measure", "Open", "Observe", "Join", "ReadBatch", "Resume", "Finish", "Fault"}
 AllowedTerminals == {"Faulted"}
 
 Init == state = "Idle" /\ event = "NONE"
@@ -20,6 +20,9 @@ Next ==
   \/ /\ state = "Observing" /\ state' = "Joining" /\ event' = "Join"
   \/ /\ state = "Preparing" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Opening" /\ state' = "Idle" /\ event' = "Finish"
+  \/ /\ state = "Joining" /\ state' = "Tools" /\ event' = "ReadBatch"
+  \/ /\ state = "Tools" /\ state' = "Preparing" /\ event' = "Resume"
+  \/ /\ state = "Tools" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Joining" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Preparing" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Opening" /\ state' = "Faulted" /\ event' = "Fault"

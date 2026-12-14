@@ -13,8 +13,7 @@
 #include <variant>
 
 namespace pal::native_v1::bootstrap {
-// Single authorized tool invocation emitted only after L1 has accepted
-// the assistant tool-call batch. Never constructed from streaming deltas.
+// Only sealed batches from L1 or the private side projection may invoke tools.
 struct ToolCallRequest {
   std::string turn_id, call_id, tool_name;
   ir::Json arguments = ir::Json::object();
@@ -23,6 +22,7 @@ struct ToolCallRequest {
   bool allow_tools = true;
   std::optional<ToolTransformResult> transform{};
   std::vector<ir::Json> following{};
+  bool read_only = false;
 };
 // Execution facts travel beside the rendered result. Unspecified by an
 // extension is distinct from an explicit no-effect completion.

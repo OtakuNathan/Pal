@@ -489,7 +489,10 @@ class LocalResidentTextChannel::Impl {
       bool joined = receipt.kind == LocalDeliveryKind::preview ? receipt.code == LocalDeliveryCode::ok : receipt.written >= receipt.preview_bytes;
       if(joined) ++report_.preview_delivered;
       else ++report_.preview_failed;
-      if(receipt.kind == LocalDeliveryKind::preview && pending_ && receipt.route == pending_->route) flush_tool_messages();
+      if(receipt.kind == LocalDeliveryKind::preview) {
+        if(pending_ && receipt.route == pending_->route) flush_tool_messages(*pending_);
+        else if(side_route_ && receipt.route == side_route_->presentation.route) flush_tool_messages(side_route_->presentation);
+      }
     }
     if(receipt.kind == LocalDeliveryKind::terminal) {
       if(receipt.code == LocalDeliveryCode::ok) ++report_.delivered;
@@ -615,7 +618,7 @@ class LocalResidentTextChannel::Impl {
     auto exact = std::exchange(side_route_, {});
     auto& value = exact->presentation;
     collect_deliveries();
-    auto frames = render(std::move(value.preview_prefix));
+    auto frames = value.with_deferred(render(std::move(value.preview_prefix)));
     if(exact->immediate) admission(socket_->deliver_immediate(route, std::move(value.external), std::move(frames)));
     else admission(socket_->deliver(route, std::move(value.external), std::move(frames)));
     wake();
@@ -1429,19 +1432,27 @@ public:
     collect_deliveries();
     for(auto receipt : socket_->interject(pending_->route, std::move(port))) admission(receipt);
   }
-  void flush_tool_messages() {
-    if(!pending_ || pending_->terminal || pending_->deferred.empty()) return;
-    auto admitted = socket_->present_preview(pending_->route, pending_->deferred);
+  Pending* presentation_target(DialogueTextDelivery const& value) {
+    return pending_ && pending_->message == value.message && pending_->binding == value.binding ? &*pending_
+           : side_route_ && side_route_->presentation.message == value.message && side_route_->presentation.binding == value.binding
+               ? &side_route_->presentation
+               : nullptr;
+  }
+  void flush_tool_messages(Pending& turn) {
+    if(turn.terminal || turn.deferred.empty()) return;
+    auto admitted = socket_->present_preview(turn.route, turn.deferred);
     admission(admitted);
     if(admitted.accepted()) {
-      pending_->deferred.clear();
-      pending_->deferred_bytes = 0;
+      turn.deferred.clear();
+      turn.deferred_bytes = 0;
     }
   }
   bool finish_tool_message(DialogueTextDelivery value) noexcept {
-    if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->message != value.message || pending_->binding != value.binding) return false;
+    if(!on_owner() || !socket_) return false;
     collect_deliveries();
-    auto& turn = *pending_;
+    auto* target = presentation_target(value);
+    if(!target || target->terminal) return false;
+    auto& turn = *target;
     // A confirmed tool round ends one public message. Its streamed prefix
     // belongs to this round alone, even if the next response is identical.
     if(!value.text.starts_with(turn.preview_prefix)) return false;
@@ -1453,15 +1464,12 @@ public:
     turn.deferred.emplace_back(channel::MessageEnd{});
     turn.preview_prefix.clear();
     turn.preview_paused = false;
-    flush_tool_messages();
+    flush_tool_messages(turn);
     return true;
   }
   void preview(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || value.text.empty()) return;
-    auto* target = pending_ && pending_->message == value.message && pending_->binding == value.binding ? &*pending_
-                   : side_route_ && side_route_->presentation.message == value.message && side_route_->presentation.binding == value.binding
-                       ? &side_route_->presentation
-                       : nullptr;
+    auto* target = presentation_target(value);
     if(!target || target->terminal || target->preview_paused || !target->deferred.empty()) return;
     constexpr std::size_t limit = 16 * 1024 * 1024;
     if(value.text.size() > limit - target->preview_prefix.size()) {

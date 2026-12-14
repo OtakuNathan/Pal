@@ -46,23 +46,35 @@ Join ==
 TakeJoin ==
   /\ state="Joining" /\ Take /\ stream'=FALSE /\ joined'=TRUE /\ last'="take"
   /\ UNCHANGED <<state,event,measured,stopped,terminal,accepted>>
+ReadBatch ==
+  /\ state="Joining" /\ joined /\ terminal /\ ~stopped /\ ~measureOnly /\ ~stream
+  /\ Next /\ event'="ReadBatch" /\ Arm /\ last'="read"
+  /\ UNCHANGED <<measured,stopped,stream,terminal,joined,accepted>>
+TakeBatch ==
+  /\ state="Tools" /\ Take /\ last'="take"
+  /\ UNCHANGED <<state,event,measured,stopped,stream,terminal,joined,accepted>>
+Resume ==
+  /\ state="Tools" /\ credit=0 /\ ~stopped /\ Next /\ event'="Resume"
+  /\ measured'=FALSE /\ terminal'=FALSE /\ joined'=FALSE /\ last'="resume"
+  /\ UNCHANGED <<credit,next,ready,stopped,stream,accepted>>
 Stop ==
-  /\ state\in {"Preparing","Opening","Observing","Joining"} /\ credit#0
+  /\ state\in {"Preparing","Opening","Observing","Joining","Tools"} /\ credit#0
   /\ stopped'=TRUE /\ last'="stop"
   /\ UNCHANGED <<state,event,credit,next,ready,measured,stream,terminal,joined,accepted>>
 Finish ==
-  /\ state\in {"Preparing","Opening","Joining"} /\ credit=0 /\ ~stream
+  /\ state\in {"Preparing","Opening","Joining","Tools"} /\ (state#"Tools" \/ stopped) /\ credit=0 /\ ~stream
   /\ Next /\ event'="Finish"
   /\ accepted'= (joined /\ terminal /\ ~stopped)
   /\ last'="finish" /\ UNCHANGED <<credit,next,ready,measured,stopped,stream,terminal,joined>>
 ContinueSide ==
   /\ UNCHANGED measureOnly
   /\ (Measure \/ Physical \/ TakeMeasure \/ Open \/ TakeOpen \/ Observe
-      \/ TakeObserve \/ Join \/ TakeJoin \/ Stop \/ Finish)
+      \/ TakeObserve \/ Join \/ TakeJoin \/ ReadBatch \/ TakeBatch \/ Resume \/ Stop \/ Finish)
 SideNext ==
   /\ (Begin \/ ContinueSide)
   /\ UNCHANGED <<historyWrites,checkpointWrites>>
 SideSpec == SideInit /\ [][SideNext]_vars
+ReadAfterJoin == state="Tools" => joined /\ terminal /\ ~stream /\ ~measureOnly /\ ~accepted
 NoPublication == historyWrites=0 /\ checkpointWrites=0 /\ state#"Saving"
 ExactPhysicalFinish == accepted => joined /\ terminal /\ ~stopped /\ ~stream /\ state="Idle"
 NoOpenAfterStop == last="open" => ~stopped
