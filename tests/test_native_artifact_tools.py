@@ -1,6 +1,7 @@
 """The artifact module's tools on the native tool facet: a loop for their coroutines, a scope, and custody for an import."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
 import json
 from pathlib import Path
 
@@ -35,7 +36,7 @@ def _sample(root: Path, name: str, text: str) -> Path:
 
 def _invoke(root: Path, tool: dict, arguments: dict):
     mode = "indirect" if tool["mode"] == "indirect" else "direct"
-    return facet.invoke_tool_facet(
+    return fixture_calls.invoke_tool_facet(
         str(root), ("turn-1", f"call-{tool['alias']}", tool["alias"], tool["canonical"], json.dumps(arguments), mode, 0, 0, 1),
     )
 
@@ -85,15 +86,15 @@ def test_artifact_tools_run_through_the_facet_session_with_a_loop_a_scope_and_cu
         assert state[1] is True and json.loads(state[4])["inventory"]["record_count"] == 1
 
         # Commit keeps the delivery until the kernel acknowledges it; nothing of the artifact moves. Then it is settled once.
-        assert facet.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 0
-        assert facet.settle_tool_delivery_facet(str(root), imported[11], ACKNOWLEDGE) == 0
-        assert facet.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 1
+        assert fixture_calls.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), imported[11], ACKNOWLEDGE) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), imported[11], COMMIT) == 1
 
         again = _invoke(root, tools["import_artifact"], {"path": str(second)})
         assert again[1] is True and again[11] and again[11] != imported[11]
         second_id = json.loads(again[4])["artifact_id"]
         # Abort: the result never entered the conversation, and the artifact leaves with it.
-        assert facet.settle_tool_delivery_facet(str(root), again[11], ABORT) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), again[11], ABORT) == 0
         left = _invoke(root, tools["search_artifacts"], {})
         assert [item["artifact_id"] for item in json.loads(left[4])["results"]] == [first_id]
         gone = _invoke(root, tools["inspect_artifact_info"], {"artifact_id": second_id})
@@ -145,20 +146,21 @@ def test_a_tool_handler_refuses_a_delivery_that_cannot_be_undone(tmp_path):
         records = {**generation.direct_aliases, **generation.indirect_aliases}
         source = root / "held.txt"
         source.write_text("held\n", encoding="utf-8")
-        context = {"turn_id": "turn-1", "call_id": "c-1", "run_async": lambda coroutine: asyncio.run(coroutine)}
+        context = {"turn_id": "turn-1", "call_id": "c-1"}
 
         half = native_tool_support._facet_handler(records["import_artifact"], generation, lambda result: FacetDeliveryHandle(commit=lambda: True))  # noqa: SLF001
-        refused = half({"path": str(source)}, context)
+        refused = asyncio.run(half({"path": str(source)}, context))
         assert isinstance(refused, FacetToolOutcome) and refused.ok is False and refused.delivery is None
         assert refused.content == "tool declared a delivery without commit and abort: import_artifact"
 
         whole = native_tool_support._facet_handler(records["import_artifact"], generation, lambda result: FacetDeliveryHandle(commit=lambda: True, abort=lambda: None))  # noqa: SLF001
-        held = whole({"path": str(source)}, context)
+        held = asyncio.run(whole({"path": str(source)}, context))
         assert isinstance(held, FacetToolOutcome) and held.ok is True and held.delivery is not None
-        # Without a loop to run on, a coroutine action is refused by name and its coroutine is closed.
-        late = native_tool_support._facet_handler(records["import_artifact"], generation, None)  # noqa: SLF001
-        stranded = late({"path": str(source)}, {"turn_id": "turn-1", "call_id": "c-2"})
-        assert isinstance(stranded, FacetToolOutcome) and stranded.content == "tool requires asynchronous execution: import_artifact"
+        # The adapter returns a coroutine directly, with no synchronous loop bridge.
+        import inspect
+        pending = whole({"path": str(source)}, context)
+        assert inspect.iscoroutine(pending)
+        assert asyncio.run(pending).ok
     finally:
         database.close()
 
@@ -222,7 +224,7 @@ def test_import_and_abort_are_scoped_to_the_original_database(native_module, tmp
 
         assert records(other) == []
         assert records(first)[0][0] == artifact_id
-        assert facet.settle_tool_delivery_facet(str(first), imported[11], ABORT) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(first), imported[11], ABORT) == 0
         assert records(first) == [(artifact_id, "retired")]
         assert records(other) == []
     finally:

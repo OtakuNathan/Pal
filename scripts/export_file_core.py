@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ('file_read', 'file_edit', 'file_write', 'file_state',
+MODULES = ('file_read', 'file_edit', 'file_edit_contracts', 'file_write', 'file_state',
            'file_tool_contracts', 'session_state', 'file_registry', 'native_logical_state', 'native_file_registry',
            'native_file_commit', 'file_reference_locks', 'native_file_io', 'native_file_operations', 'native_file_read', 'native_file_text', 'native_file_mutation', 'native_file_async')
 NATIVE = (
@@ -71,9 +71,9 @@ NATIVE = (
 
 
 def export(destination: Path, *, check: bool = False) -> None:
-    sources = {f'{name}.py': ROOT / f'src/pal/execution/{name}.py' for name in MODULES}
-    sources.update({'contracts.py': ROOT / 'src/pal/execution/file_core_contracts.py',
-                    'diagnostics.py': ROOT / 'src/pal/foundation/diagnostics.py'})
+    sources = {f'{name}.py': ROOT / f'python/pal/execution/{name}.py' for name in MODULES}
+    sources.update({'contracts.py': ROOT / 'python/pal/execution/file_core_contracts.py',
+                    'diagnostics.py': ROOT / 'python/pal/foundation/diagnostics.py'})
     files = {'__init__.py': '"""Generated Pal file engine; see SOURCE.json. Do not edit."""\n'}
     files['LICENSE'] = (ROOT / 'LICENSE').read_text()
     hashes = {}
@@ -91,7 +91,7 @@ def export(destination: Path, *, check: bool = False) -> None:
         files[name] = source
     # Compile the exact same authorization reducer, Lease cell, Portal seam
     # and models as the resident. No worker-owned copy of file grant policy.
-    native_sources = {name: ROOT / 'experiments/native_core' / name for name in NATIVE}
+    native_sources = {name: ROOT / 'src' / name for name in NATIVE}
     native_sources['tests/logical_state_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/logical_state_driver.cpp'
     native_sources['tests/file_registry_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_registry_driver.cpp'
     native_sources['tests/file_commit_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_commit_driver.cpp'

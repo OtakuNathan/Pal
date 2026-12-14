@@ -10,6 +10,7 @@ import subprocess
 
 import pytest
 
+from tests.native_dreaming_fixture import attempt_image, dreaming_image  # noqa: F401
 from pal.memory.storage import MemoryStorage
 from pal.memory.swap_state import SwapPhase
 from pal.memory.swap_store import SwapStore
@@ -344,7 +345,7 @@ def test_reviewed_generation_worker(reviewed_root, mode):
 
 
 @pytest.mark.parametrize("mode", ["merge", "unchanged", "late", "withdrawn"])
-def test_plugin_candidate_native_publication(reviewed_root, mode):
+def test_plugin_candidate_native_publication(reviewed_root, mode, attempt_image, monkeypatch):
     import asyncio
     from dataclasses import asdict, fields
     from datetime import datetime, timedelta, timezone
@@ -359,7 +360,7 @@ def test_plugin_candidate_native_publication(reviewed_root, mode):
     root = reviewed_root
     _legacy(root, REVIEWED.split("receipt = {}")[0] + "provider.close()\nprint('{}')", {})
     storage = MemoryStorage(root)
-    catalog = DreamingCatalog(root)
+    catalog = DreamingCatalog(root, attempts=attempt_image)
     catalog.configure({"enabled": True, "cron": "* * * * *"})
     run = catalog.claim_due(datetime.now(timezone.utc) + timedelta(minutes=2)).run_id
     assert run
@@ -375,10 +376,22 @@ def test_plugin_candidate_native_publication(reviewed_root, mode):
                     catalog.configure({"enabled": False})
             return await super().respond(request)
 
+    from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+
+    def forbidden_refresh(*args, **kwargs):
+        pytest.fail("Dreaming used the legacy Python index worker")
+
+    from pal.memory.dreaming import pipeline
+
+    monkeypatch.setattr(SQLiteVecL3Plugin, "__post_init__", forbidden_refresh)
+    monkeypatch.setattr(SQLiteVecL3Plugin, "refresh_indexes", forbidden_refresh)
+    monkeypatch.setattr(MemoryStorage, "candidate", forbidden_refresh)
+    monkeypatch.setattr(pipeline, "_insert", forbidden_refresh)
+    monkeypatch.setattr(pipeline, "retire_document", forbidden_refresh)
     model = PortableTextModel(DuringReview(merge=mode != "unchanged"))
     if mode in ("late", "withdrawn"):
         with pytest.raises(RuntimeError, match="changed before handoff"):
-            asyncio.run(prepare(root, run, model, "fixture", values))
+            asyncio.run(prepare(root, run, model, "fixture", values, image=attempt_image))
         failed = catalog.inspect("status", run)
         assert failed["status"] == "failed" and storage.current() == "initial"
         if mode == "late":
@@ -386,10 +399,10 @@ def test_plugin_candidate_native_publication(reviewed_root, mode):
         else:
             assert failed["report"]["reason"] == "automatic_schedule_disabled"
         return
-    candidate = asyncio.run(prepare(root, run, model, "fixture", values))
+    candidate = asyncio.run(prepare(root, run, model, "fixture", values, image=attempt_image))
     assert storage.current() == "initial" and not storage.is_frozen("initial")
     with pytest.raises(RuntimeError, match="no longer admitted"):
-        asyncio.run(prepare(root, run, model, "fixture", values))
+        asyncio.run(prepare(root, run, model, "fixture", values, image=attempt_image))
     if mode == "unchanged":
         assert candidate is None
         assert catalog.inspect("status", run)["status"] == "completed"
@@ -424,3 +437,42 @@ def test_plugin_candidate_native_publication(reviewed_root, mode):
     assert storage.current() == candidate.candidate and storage.is_retired("initial")
     assert catalog.inspect("status", run)["status"] == "completed"
     assert _published_snapshot(storage) == _published_snapshot(MemoryStorage(oracle))
+
+
+def test_private_generation_evidence_and_embedding_fence(reviewed_root, attempt_image):
+    import asyncio
+    from contextlib import closing
+    from dataclasses import fields
+
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.memory import change_capture
+    from pal.plugins.l3.native_review_facade import _EmbeddingConfiguration
+
+    root = reviewed_root
+    _legacy(root, REVIEWED.split("receipt = {}")[0] + "provider.close()\nprint('{}')", {})
+    storage = MemoryStorage(root)
+    runtime = RuntimeConfig.load(root)
+    values = tuple(getattr(runtime, field.name) for field in fields(_EmbeddingConfiguration))
+    source = storage.current()
+
+    def capture(generation):
+        with closing(sqlite3.connect(storage.path(generation))) as db:
+            return ((change_capture.content_digest(db), change_capture.cursor(db)),
+                    [db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+                     for table in ("memory_embedding_space", "memory_embedding_configuration", "memory_embeddings")])
+
+    async def check():
+        original = capture(source)
+        candidate, cursor = await attempt_image.reserve(root, source)
+        assert original == capture(candidate)
+        assert cursor == original[0][1]
+        assert original[0] == await attempt_image.evidence(root, candidate)
+        assert original[0] == await attempt_image.evidence(root, source)
+        with pytest.raises(RuntimeError, match="private embedding identity"):
+            await attempt_image.refresh(root, candidate, ("other-model", *values[1:]), bind=True)
+        with pytest.raises(RuntimeError, match="private embedding identity"):
+            await attempt_image.refresh(root, source, values, bind=True)
+        assert original == capture(candidate) == capture(source)
+        assert storage.current() == source and not storage.is_published(candidate)
+
+    asyncio.run(check())

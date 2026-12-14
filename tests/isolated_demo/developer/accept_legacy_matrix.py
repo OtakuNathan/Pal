@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from experiments.native_core.demo import check_observable
+from tests.native_support.demo import check_observable
 from tests.isolated_demo.developer.audit_legacy_receipts import audit
 
 

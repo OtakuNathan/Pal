@@ -65,7 +65,7 @@ def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) ->
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
-    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "libpal_native_python_channel_image", "pal_model_common_strategies",
+    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "_pal_execution_process", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
                   "pal_model_openai_completion", "pal_model_openai_response",
                   "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         if not (libraries / (image + ".so")).is_file():
@@ -85,7 +85,7 @@ def check_commands(prefix: Path) -> None:
         raise ValueError("native executable lacks resident or evaluation command")
 
     probe = """
-import importlib.util, sys
+import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("_pal_bunshin_guards", sys.argv[1])
 guards = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guards)
@@ -100,9 +100,96 @@ if (metadata.ARTIFACT_READ_REPOSITORY_ENABLED, metadata.ARTIFACT_WRITE_REPOSITOR
     raise SystemExit("incompatible artifact metadata contracts")
 if not callable(metadata.ArtifactReadRepository) or not callable(metadata.ArtifactWriteRepository):
     raise SystemExit("missing artifact metadata export")
+spec = importlib.util.spec_from_file_location("_pal_execution_approval", sys.argv[3])
+approval = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(approval)
+if approval.EXECUTION_APPROVAL_VERSION != 3 or not callable(approval.ExecutionApproval):
+    raise SystemExit("incompatible execution approval contract")
+import time
+permit = approval.ExecutionApproval("bundle")
+if permit.issue("probe", time.time() + 30) != 0 or permit.issue("duplicate", time.time() + 30) != 1:
+    raise SystemExit("execution approval issuance failed")
+nonce = permit.identity()
+if not nonce or permit.remaining() <= 0 or permit.settle(nonce, "bundle", "probe", 2) != 2:
+    raise SystemExit("execution approval settlement failed")
+if not permit.retired() or permit.settle(nonce, "bundle", "probe", 1) != 0:
+    raise SystemExit("execution approval replay accepted")
+spec = importlib.util.spec_from_file_location("_pal_execution_process", sys.argv[6])
+process = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(process)
+if process.EXECUTION_PROCESS_VERSION != 1 or not process.LocalProcess("/").start(((), "", 1, None)):
+    raise SystemExit("invalid local process contract")
+spec = importlib.util.spec_from_file_location("_pal_execution_logical", sys.argv[5])
+logical = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(logical)
+if logical.EXECUTION_LOGICAL_VERSION != 3:
+    raise SystemExit("incompatible execution logical contract")
+store = logical.FileAuthority("scope")
+evidence = ("result", "file", "digest", 1, ((1, 1, 0, 2, 2),), False, True, "read", "", (), ())
+if store.begin("turn", 5) != (0, ("scope", "turn", 1, 5)) or store.grant("file", "digest", None) != (0, None):
+    raise SystemExit("invalid initial file authority")
+invalid_read = (1, b"/unused", "/unused", "another-scope", "1", None, None, (("1", "1"),), False, True)
+if store.start_read(invalid_read) != (1, 0, -1) or store.poll_read(0, False) != (3, None):
+    raise SystemExit("invalid file read scope or ticket isolation")
+invalid_change = ("other", "/unused", b"/unused", 0, None, False, b"", (), False)
+if (store.start_change(invalid_change) != (1, 0, -1) or store.poll_change(0, False) != (3, None, None)
+        or store.claim_change(0, 0) != (3, None) or store.finish_change(0, 0, 0, False) != (3, None) or store.take_change_effect(0) != (3, None)):
+    raise SystemExit("invalid mutation scope or receipt isolation")
+if store.record(evidence)[0] or store.grant("file", "digest", None)[1][-1] != ("result",):
+    raise SystemExit("invalid file delivery")
+if store.grant("file", "digest", ()) != (0, None) or store.close() or store.record(evidence) != (6, None):
+    raise SystemExit("invalid file authority visibility or retirement")
+spec = importlib.util.spec_from_file_location("_pal_dreaming", sys.argv[4])
+dreaming = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dreaming)
+for _ in range(2):
+    invoke = dreaming.open_image()
+    try:
+        invoke(30, "{}")
+    except ValueError:
+        pass
+    else:
+        raise SystemExit("Dreaming accepted an unbound candidate pin")
+    try:
+        invoke(31, "{}")
+    except ValueError:
+        pass
+    else:
+        raise SystemExit("Dreaming accepted an unbound catalogue request")
+    frame = json.loads(invoke(32, json.dumps(dict(frame=None, roots=[], results=[], writes=[], after=[], preview=True))))
+    if frame["nodes"] or frame["outcome"] != "no_changes" or frame["input_records"] != 0:
+        raise SystemExit("invalid Dreaming review frontier")
+    route = dict(id="local", levels=["low"], limit=100)
+    profile = dict(session="", config=json.dumps(dict(request_timeout_seconds=10, output_tokens=200)),
+                   models="{}", routes=dict(merge=route, review=route), prompts=["a", "b", "c", "d"], schemas=["{}", "{}"])
+    heads = json.loads(invoke(33, json.dumps(profile)))["heads"]
+    if len(heads) != 3 or heads[0]["policy"]["output"] != 100:
+        raise SystemExit("invalid Dreaming request profile")
+    usage = dict(calls=0, input_tokens=0, output_tokens=0, cost=0.0)
+    result = json.loads(invoke(34, json.dumps(dict(usage=usage, delta=usage, finish="length"))))
+    if result["outcome"] != "capacity" or result["usage"]["calls"] != 1:
+        raise SystemExit("invalid Dreaming completion contract")
+    if json.loads(invoke(35, json.dumps(dict(path="probe", rows=[])))) != []:
+        raise SystemExit("invalid Dreaming cache disposition")
+    plan = invoke(22, "")
+    order = json.loads(plan(json.dumps(dict(ticket=0, event="start", limit=1, groups=[dict(kind="fact", cluster_id="c", refs=["a"])]))))
+    if order["request"] != dict(kind="fact", review=False, submit=False, correction=""):
+        raise SystemExit("invalid Dreaming measure order")
+    submit = json.loads(plan(json.dumps(dict(ticket=order["ticket"], event="fits"))))
+    cluster = dict(kind="fact", cluster_id="c", members=[dict(document_id="a", document_kind="fact", scope="global")])
+    raw = json.dumps(dict(clusters=[dict(cluster_id="c", keep_refs=["a"], merges=[])]))
+    ready = json.loads(plan(json.dumps(dict(ticket=submit["ticket"], event="generated", text=raw, clusters=[cluster]))))
+    if ready["op"] != "commit" or ready["results"][0]["keep_refs"] != ["a"] or ready["record"] != {"no_changes": True}:
+        raise SystemExit("invalid Dreaming native response disposition")
+    plan(None)
+    invoke(0, "")
 """
     subprocess.run([sys.executable, "-I", "-c", probe, prefix / "lib/pal-native/_pal_bunshin_guards.so",
-                    prefix / "lib/pal-native/_pal_artifact_metadata.so"],
+                    prefix / "lib/pal-native/_pal_artifact_metadata.so",
+                    prefix / "lib/pal-native/_pal_execution_approval.so",
+                    prefix / "lib/pal-native/_pal_dreaming.so",
+                    prefix / "lib/pal-native/_pal_execution_logical.so",
+                    prefix / "lib/pal-native/_pal_execution_process.so"],
                    check=True, timeout=30)
 
 
@@ -112,7 +199,7 @@ def stage(build: Path, bundle: Path, wheel: Path, *, wheels: Path | None = None)
         if line.startswith(("PAL_NATIVE_", "CMAKE_BUILD_TYPE:", "CMAKE_HOME_DIRECTORY:")):
             key, _, value = line.partition("=")
             config[key.partition(":")[0]] = value
-    source = Path(__file__).resolve().parents[1] / "experiments/native_core"
+    source = Path(__file__).resolve().parents[1] / "src"
     if Path(config["CMAKE_HOME_DIRECTORY"]).resolve() != source:
         raise ValueError("native build belongs to another source checkout")
     if config["CMAKE_BUILD_TYPE"] != "Release" or any(

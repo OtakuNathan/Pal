@@ -377,7 +377,7 @@ def test_backend_and_schedule_queries_recall_the_specific_owner_operation(catalo
                "search_domain_description": tool.guidance.search_domain_description,
                "search_term_rules": [rule.model_dump() for rule in tool.guidance.search_term_rules],
                "search_scope_terms": tool.guidance.search_scope_terms}
-               for tool in catalog if not tool.role_scoped and tool.source != "src/pal/plugins/l3/stubs.py"}
+               for tool in catalog if not tool.role_scoped and tool.source != "python/pal/plugins/l3/stubs.py"}
     generation = SimpleNamespace(search_records=records)
     for domain, query, expected in (
         ("proactive", "update schedule cron task", "update_proactive_schedule"),

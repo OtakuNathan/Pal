@@ -108,7 +108,7 @@ def test_inherited_supervisor_group_retains_capacity_after_leader_exit(tmp_path)
 
     from pal.bunshin.workspace_resources import process_group_birth
 
-    supervisor = Path(__file__).resolve().parents[1] / "src/pal/bunshin/process_group_supervisor.py"
+    supervisor = Path(__file__).resolve().parents[1] / "python/pal/bunshin/process_group_supervisor.py"
     manager, lifeline = socket.socketpair()
     with manager, lifeline, subprocess.Popen(
         [sys.executable, str(supervisor), str(lifeline.fileno()),

@@ -1,8 +1,10 @@
-recursive-include experiments/native_core *.cpp *.hpp *.inc *.def *.cmake CMakeLists.txt
-recursive-include experiments/native_core/dependencies *.patch *.md
-include experiments/native_core/security/generate_archive_unicode.py
-include experiments/native_core/prompt/repository_guidance.hpp.in
-include experiments/native_core/history/catalogue_schema.hpp.in
-include src/pal/memory/catalogue_schema.sql
-include src/pal/memory/catalogue_binding_backfill.sql
-include src/pal/shared/repository_guidance.txt
+recursive-include src *.cpp *.hpp *.inc *.def *.cmake CMakeLists.txt
+recursive-include src/dependencies *.patch *.md
+include scripts/native/security/generate_archive_unicode.py
+include scripts/native/identity/generate_printable.py
+include scripts/native/plugins/generate_search_case.py
+include src/prompt/repository_guidance.hpp.in
+include src/history/catalogue_schema.hpp.in
+include python/pal/memory/catalogue_schema.sql
+include python/pal/memory/catalogue_binding_backfill.sql
+include python/pal/shared/repository_guidance.txt

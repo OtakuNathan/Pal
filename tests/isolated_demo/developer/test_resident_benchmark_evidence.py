@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from experiments.native_core.live.benchmark_runtime import check_requests, mapped_images, verify_images
+from scripts.native.live.benchmark_runtime import check_requests, mapped_images, verify_images
 
 
 def test_mapping_hash_requires_the_same_file(tmp_path, monkeypatch):
@@ -57,7 +57,7 @@ def test_request_evidence_requires_tool_mounts_and_a_stable_surface():
 
 
 def test_memcheck_evidence_requires_complete_unsuppressed_totals():
-    from experiments.native_core.live.benchmark_runtime import memcheck_summary
+    from scripts.native.live.benchmark_runtime import memcheck_summary
 
     raw = """==15== LEAK SUMMARY:
 ==15==    definitely lost: 240 bytes in 3 blocks
@@ -81,7 +81,7 @@ def test_memcheck_evidence_requires_complete_unsuppressed_totals():
 
 
 def test_extension_loss_comparison_preserves_stack_identity_and_multiplicity():
-    from experiments.native_core.live.benchmark_runtime import extension_losses
+    from scripts.native.live.benchmark_runtime import extension_losses
 
     image = "/installed package/_pydantic_core.so"
     raw = f"""==10== 80 bytes in 1 blocks are definitely lost in loss record 1 of 3

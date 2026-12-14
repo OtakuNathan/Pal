@@ -20,7 +20,7 @@ from tests.isolated_demo.developer.test_native_bundle_deployment import _build, 
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _language_registry, _native_image_args
 
 
-@pytest.mark.parametrize("mode", ["normal", "refused", "false-ready", "changed-attach", "changed-detach", "missing", "shutdown"])
+@pytest.mark.parametrize("mode", ["normal", "refused", "false-ready", "changed-attach", "changed-detach", "missing", "shutdown", "missing-image", "wrong-image"])
 def test_actual_live_memory_provider_lifecycle(tmp_path, provider, mode):
     url, calls = provider
     root = tmp_path / "runtime"
@@ -56,12 +56,34 @@ def test_actual_live_memory_provider_lifecycle(tmp_path, provider, mode):
 
     async def run():
         build = _build()
+        env = _edge_environment()
+        if mode in ("missing-image", "wrong-image"):
+            import shutil
+
+            private = tmp_path / "private"
+            private.mkdir()
+            for item in build.iterdir():
+                if item.is_file() and item.name != "sqlite_vec_l3.so" and (item.name == "pal-native" or ".so" in item.name or ".dylib" in item.name):
+                    shutil.copy2(item, private / item.name, follow_symlinks=False)
+            if mode == "wrong-image":
+                shutil.copyfile(next(build.glob("libpal_native_python_channel_image.*")), private / "sqlite_vec_l3.so")
+            # A build-tree executable may have an absolute RUNPATH. Resolve
+            # its model host from the private bundle under test as well.
+            env["DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"] = str(private)
+            build = private
         proc = await asyncio.create_subprocess_exec(*_native_image_args(build, root, registry),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_edge_environment())
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
         stderr = asyncio.create_task(proc.stderr.read())
         try:
+            if mode in ("missing-image", "wrong-image"):
+                assert await asyncio.wait_for(proc.wait(), 15) != 0
+                assert b"Memory provider image unavailable or incompatible: sqlite_vec_l3.so" in await stderr
+                assert storage.committed_binding() == ("initial", primary)
+                return
             first = json.loads(await asyncio.wait_for(proc.stdout.readline(), 60))
             assert first["event"] == "ready" and first["review_provider_bound"], first
+            if sys.platform == "linux":
+                assert str((build / "sqlite_vec_l3.so").resolve()) in Path(f"/proc/{proc.pid}/maps").read_text()
             client = SidecarRpcClient(configuration_endpoint(root), request_timeout_seconds=15)
             async def roster(mounted, active=primary):
                 state = (await client.request("memory.providers", {}))["state"]
@@ -193,7 +215,7 @@ def test_installed_memory_registration_observed_on_actual_attach(tmp_path, provi
     primary_manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
     primary_manifest.parent.mkdir(parents=True)
     checkout = Path(__file__).resolve().parents[3]
-    shutil.copyfile(checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", primary_manifest)
+    shutil.copyfile(checkout / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", primary_manifest)
     primary_source = primary_manifest.read_text()
     alternate_manifest = root / "plugins/community/fixture-alternate/plugin.toml"
     alternate_manifest.parent.mkdir(parents=True)

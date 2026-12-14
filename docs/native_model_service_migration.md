@@ -1389,5 +1389,5 @@ No actual activation of the optimized build was performed.
 Reproduce from the matching checkout with build directory and source on
 `PYTHONPATH`: `scripts/benchmark_native_model_service.py python|native
 --history 400 --rounds 60` and
-`experiments/native_core/live/benchmark_runtime.py --workload sse
+`scripts/native/live/benchmark_runtime.py --workload sse
 --messages 40`. Run each engine independently and without parallel builds.

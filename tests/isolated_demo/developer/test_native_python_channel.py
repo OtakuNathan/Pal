@@ -42,7 +42,7 @@ def _external_row(connection, root: Path, socket=False):
 
 def _edge_environment(mode="normal"):
     checkout = Path(__file__).resolve().parents[3]
-    env = {**os.environ, "PYTHONPATH": f"{checkout / 'src'}:{checkout}", "PAL_NATIVE_CHANNEL_FIXTURE_MODE": mode,
+    env = {**os.environ, "PYTHONPATH": f"{checkout / 'python'}:{checkout}", "PAL_NATIVE_CHANNEL_FIXTURE_MODE": mode,
            "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
     env.pop("PYTHONHOME", None)
     return env
@@ -52,7 +52,7 @@ def _language_registry(path: Path, *, module="tests.isolated_demo.developer.pyth
     checkout = Path(__file__).resolve().parents[3]
     value = {
         "schema": 1, "python_executable": os.path.abspath(sys.executable),
-        "search_paths": [str(checkout / "src"), str(checkout)],
+        "search_paths": [str(checkout / "python"), str(checkout)],
         "providers": [{"provider": "fixture-provider", "version": "1.0.0",
                        "module": module, "kinds": ["fixture_provider"]}],
     }
@@ -71,7 +71,7 @@ def _installed_language_args(build, root, extra_paths=()):
     if not list(build.glob("libpal_native_python_channel_image.*")):
         pytest.skip("optional physical language image build not supplied")
     checkout = Path(__file__).resolve().parents[3]
-    paths = [*extra_paths, checkout / "src", checkout]
+    paths = [*extra_paths, checkout / "python", checkout]
     command = [str(build / "pal-native"), "dialogue-configured-socket", "--runtime-root", str(root),
                "--installed-language-python", os.path.abspath(sys.executable)]
     for path in paths:
@@ -116,9 +116,9 @@ def test_native_model_choice_requires_exact_scope_and_token(tmp_path, provider):
     assert result.returncode == 0, (records, result.stderr)
     replies = [item["text"] for item in records if item["event"] == "python_reply"]
     assert len(replies) == 7, replies
-    assert "Target model: mirror-offline" in replies[0]
-    assert all("no_confirmation" in replies[index] for index in (1, 2, 4)), replies
-    assert "Active model: mirror-offline" in replies[3]
+    assert r"Target model: mirror\-offline" in replies[0]
+    assert all("This choice is no longer available" in replies[index] for index in (1, 2, 4)), replies
+    assert r"Active model: mirror\-offline" in replies[3]
     assert "answer 1" in replies[5] and len(seen) == 1
     assert "ordinary after native choice" in json.dumps(seen[0])
     assert "model_switch_" not in json.dumps(seen[0])
@@ -142,8 +142,8 @@ def test_native_model_menu_rejects_wrong_scope_revision_and_replay(tmp_path, pro
     assert result.returncode == 0, (records, result.stderr)
     replies = {item["request"]: item["text"] for item in records if item["event"] == "python_reply"}
     assert len(replies) == 16, replies
-    assert all("no_confirmation" in replies[f"python-private-{i}"] for i in (2, 3, 4, 6, 8, 10, 13)), replies
-    assert "Active model: mirror-offline" in replies["python-private-9"]
+    assert all("This choice is no longer available" in replies[f"python-private-{i}"] for i in (2, 3, 4, 6, 8, 10, 13)), replies
+    assert r"Active model: mirror\-offline" in replies["python-private-9"]
     assert "Thinking level: high" in replies["python-private-12"]
     assert len(seen) == 1 and seen[0]["reasoning_effort"] == "high"
     assert "ordinary after model menu choices" in json.dumps(seen[0])
@@ -164,9 +164,9 @@ def test_native_control_panel_exact_scope_revision_family_and_replay(tmp_path, p
     assert result.returncode == 0, (records, result.stderr)
     replies = {item["request"]: item["text"] for item in records if item["event"] == "python_reply"}
     assert len(replies) == 14, replies
-    assert all("no_confirmation" in replies[f"python-private-{i}"] for i in (2, 3, 4, 5, 7)), replies
+    assert all("This choice is no longer available" in replies[f"python-private-{i}"] for i in (2, 3, 4, 5, 7)), replies
     assert "Pal status" in replies["python-private-6"]
-    assert "Prompt debug logging" in replies["python-private-9"]
+    assert "Debug log" in replies["python-private-9"]
     assert "Confirm reset" in replies["python-private-11"] or "Reset" in replies["python-private-11"], replies
     assert "Pal status" in replies["python-private-12"]
     assert not seen
@@ -186,7 +186,7 @@ def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, pr
     assert result.returncode == 0, (records, result.stderr)
     replies = {item["request"]: item["text"] for item in records if item["event"] == "python_reply"}
     assert len(replies) == 14, replies
-    assert all("no_confirmation" in replies[f"python-private-{index}"] for index in (3, 4, 5, 7, 11)), replies
+    assert all("This choice is no longer available" in replies[f"python-private-{index}"] for index in (3, 4, 5, 7, 11)), replies
     assert "Reset cancelled." in replies["python-private-6"]
     assert "Working dialogue reset." in replies["python-private-10"]
     assert len(seen) == 3
@@ -198,7 +198,7 @@ def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, pr
 
 
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image", "installed-image"])
-@pytest.mark.parametrize("mode", ["normal", "bad-input", "input-exception", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure",
+@pytest.mark.parametrize("mode", ["normal", "bad-input", "input-exception", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure", "render-timeout",
                                   "start-failure", "quiesce-failure", "stop-failure"])
 def test_optional_python_physical_edge(tmp_path, provider, mode, host):
     if host == "installed-image":
@@ -277,6 +277,14 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
             assert messages[-1]["language_retired"] is False
             assert "Physical provider cleanup failed: OSError" in result.stderr
             return
+        if mode == "render-timeout":
+            assert result.returncode == 0, (messages, result.stderr)
+            assert len(seen) == 1
+            assert "Physical presentation failed: TimeoutError" in result.stderr
+            assert "receipt deadline expired" not in result.stderr
+            assert messages[-1]["event"] == "closed" and messages[-1]["delivery_failed"] >= 1
+            assert messages[-1]["delivered"] + messages[-1]["delivery_failed"] == 3
+            return
         if mode == "render-failure":
             assert result.returncode == 0, (messages, result.stderr)
             assert len(seen) == 1
@@ -291,7 +299,7 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
             assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)]
             assert "Native human route identity refused" in replies[0]["text"]
             assert "private-fixture-peer" not in replies[0]["text"]
-            assert "Pal status" in replies[1]["text"] and "Activity:" in replies[1]["text"]
+            assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
             assert replies[2]["text"] == "Closing native dialogue."
             from pal.channel.user_route import load_user_route
             route = load_user_route(root / "channel" / "last_user_route.json")
@@ -323,7 +331,7 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         assert ready["event"] == "ready" and ready["restored"] == bool(iteration)
         assert ready["channel_endpoints"] == ["fixture-external"]
         assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)], json.dumps(messages)
-        assert "Pal status" in replies[1]["text"] and "Activity:" in replies[1]["text"]
+        assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
         wire = json.dumps(seen[-1])
@@ -636,7 +644,7 @@ def test_actual_physical_channel_owns_normalized_image_body(tmp_path, provider, 
         ready, *replies, closed = records
         assert ready["event"] == "ready" and ready["restored"] == restored
         assert [item["request"] for item in replies] == [f"python-private-{i}" for i in range(3)]
-        assert "Pal status" in replies[1]["text"] and "Activity:" in replies[1]["text"]
+        assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
         return replies[0]["text"]
@@ -1056,7 +1064,7 @@ def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
             replies = {item["request"]: item["text"] for item in events if item["event"] == "python_reply"}
             assert len(requests) == 3, replies
             assert replies["python-private-0"] == "Answer 2."
-            assert all("active conversation" in replies[f"python-private-{i}"] for i in (1, 2))
+            assert all(replies[f"python-private-{i}"] == "" for i in (1, 2))
             assert replies["python-private-3"] == "Answer 3."
             assert "Closing native dialogue" in replies["python-private-4"]
             assert events[-1]["delivered"] == 5 and events[-1]["delivery_failed"] == 0

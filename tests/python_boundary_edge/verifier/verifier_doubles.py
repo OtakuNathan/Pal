@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 import sys
 
-EDGE_DIR = Path(__file__).resolve().parents[3] / "experiments" / "native_core" / "edge"
+EDGE_DIR = Path(__file__).resolve().parents[3] / "tests/native_support" / "edge"
 if str(EDGE_DIR) not in sys.path:
     sys.path.insert(0, str(EDGE_DIR))
 

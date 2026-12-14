@@ -38,7 +38,7 @@ from tests.isolated_demo.developer.test_native_python_channel import _edge_envir
 
 def _language_paths() -> tuple[Path, ...]:
     checkout = Path(__file__).resolve().parents[1]
-    return (checkout / "src", checkout)
+    return (checkout / "python", checkout)
 
 
 def _role_root(path: Path, url: str, *, endpoint: LLMEndpointSpec | None = None) -> tuple[Path, Path]:
@@ -101,7 +101,7 @@ def test_a_role_is_the_resident_graph_with_another_channel(tmp_path, request):
         if state["round"] == 1:
             names = [tool["function"]["name"] for tool in req.get("tools", [])]
             assert names == ["call_tool", "man_tool", "read_result_snapshot", "search_tools"], names
-            return _tool_calls_reply("r1", [("r-search", "call_tool", {"alias": "search_skills", "arguments": {"query": "deploy"}})])
+            return _tool_calls_reply("r1", [("r-search", "call_tool", {"alias": "search_skills", "arguments": {"query": "deploy"}})], content="Checking.")
         state["searched"] = "Skill search:" in text and '"name":"deploy-checks"' in text
         return _text_reply("r2", "Role turn succeeded.")
 
@@ -119,7 +119,11 @@ def test_a_role_is_the_resident_graph_with_another_channel(tmp_path, request):
         assert state == {"round": 2, "searched": True}
         assert frames[-1]["type"] in TERMINAL_FRAMES and frames[-1]["type"] != "error"
         text = "".join(frame.get("text", "") for frame in frames if isinstance(frame.get("text"), str))
-        assert "Role turn succeeded." in text, frames
+        assert text == "Checking.Role turn succeeded.", frames
+        assert [f["finish_reason"] for f in frames if f["type"] == "llm_done"] == ["tool_calls", "stop"]
+        events = role_events(frames, IDENTITY)
+        assert [e["event_kind"] for e in events] == ["progress", "progress", "terminal"]
+        assert events[-1]["payload"]["summary"] == "Role turn succeeded."
     finally:
         server.shutdown()
         server.server_close()
@@ -434,7 +438,7 @@ def test_an_attempt_the_manager_owns_is_started_driven_cancelled_and_closed_from
                     second.append(event)
                 await cancelling
                 third = [event async for event in attempt.driver.events("still there?", request_id="role-3")]
-                await attempt.driver.close()
+                assert await attempt.driver.close() == ""
                 code = await owner.wait()
             return ready, first, second, third, code, owner.stderr
 
@@ -506,7 +510,10 @@ _STAGE_ADMISSION = SimpleNamespace(
 )
 
 
-def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers_cancel_to_the_channel(monkeypatch, tmp_path):
+@pytest.mark.parametrize("tool_round", [False, True])
+def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers_cancel_to_the_channel(
+    monkeypatch, tmp_path, tool_round,
+):
     """The pipeline's own stage: the events it collects and publishes, the control route it registers, the entry it puts away."""
     import asyncio
     import threading
@@ -525,6 +532,12 @@ def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers
     def handle_model(req: dict):
         # The attempt's one turn, its model request held when the cancel arrives.
         requests.append(req)
+        if tool_round:
+            if len(requests) == 1:
+                return _tool_calls_reply("r1", [("search", "call_tool", {
+                    "alias": "search_skills", "arguments": {"query": "deploy"},
+                })], content="Checking.")
+            return _text_reply("r2", "Finished.")
         held.set()
         release.wait(30)
         return _text_reply("r1", "Too late.")
@@ -549,6 +562,7 @@ def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers
         attempt = NativeRoleAttempt.start(
             runtime_root=manager, invocation_id="inv-1", run_id="run-1", pack=pack, model=issue_role_model(manager, pack.metadata),
             native_binary=_build() / "pal-native", manager_database=manager / "pal.sqlite3", python=Path(sys.executable), language_paths=_language_paths(),
+            tool_providers=("pal.plugins_builtin.skill.native_tools",) if tool_round else (),
         )
         published: list[dict] = []
         processes = WorkerProcesses()
@@ -559,6 +573,8 @@ def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers
             running = asyncio.create_task(
                 execution.execute(_STAGE_COMMAND, _STAGE_ADMISSION, publication, SimpleNamespace(role="implementation", run_id="run-1")),
             )
+            if tool_round:
+                return await asyncio.wait_for(running, timeout=15)
             while not held.is_set() and not running.done():
                 await asyncio.sleep(0.05)
             # The stage ending before its model was asked for is the stage's own answer: surface it.
@@ -577,8 +593,14 @@ def test_the_worker_execution_stage_runs_a_native_attempt_and_takes_the_managers
         server.server_close()
         shutil.rmtree(manager)
 
-    # One run of the stage, one turn, stopped by the Manager's cancel: the worker's own cancel shape, bound to the attempt.
     assert exited.worker_error == "" and exited.owner.returncode == 0
+    if tool_round:
+        assert len(requests) == 2
+        assert [e["event_kind"] for e in published] == ["progress", "progress", "terminal"]
+        assert published == exited.events
+        assert published[-1]["payload"]["summary"] == "Finished."
+        assert processes.materialized_count == 0 and attempt.entry.closing
+        return
     assert [(event["event_kind"], event["payload"].get("status")) for event in exited.events] == [("terminal", "killed")], exited.events
     assert {event["_attempt_id"] for event in exited.events} == {"attempt-a"}
     stopped = exited.events[-1]["payload"]
@@ -642,3 +664,64 @@ def test_the_native_role_harness_is_the_sole_builtin_harness_for_every_role(monk
     assert native_role_harness_spec().worker_argv[0] == str(override)
     assert builtin_harness_generation().select("implementation").worker_argv[0] == str(override)
     assert native_role_harness_spec(executable=Path("/tmp/arg-pal-native")).worker_argv[0] == "/tmp/arg-pal-native"
+
+
+@pytest.mark.parametrize("receipt", ["missing", "error", "wrong_id", "ack"])
+def test_role_close_requires_its_own_receipt(receipt):
+    import asyncio
+    from pal.bunshin.native_role import NativeRoleDriver
+
+    def turn(text, *, request_id, timeout_seconds):
+        assert text == "/quit"
+        if receipt == "missing":
+            raise EOFError()
+        return [{"type": "error" if receipt == "error" else "done",
+                 "request_id": "wrong" if receipt == "wrong_id" else request_id,
+                 "finish_reason": "stop"}]
+
+    driver = NativeRoleDriver(SimpleNamespace(turn=turn), IDENTITY)
+    error = asyncio.run(driver.close())
+    assert (error == "") == (receipt == "ack")
+    if error:
+        assert "/quit" in error
+
+
+def test_acknowledged_quit_cannot_hold_the_attempt_forever(monkeypatch):
+    import asyncio
+    from pal.bunshin.semantic_orchestration import attempt_worker_execution as stage
+
+    published = []
+    processes = SimpleNamespace(register=lambda owner: None, unregister=lambda owner, **_: None)
+    execution = _stage_execution(published, processes)
+    original = stage.WorkerProcessOwner
+
+    def short_wait(**kwargs):
+        return original(**{**kwargs, "reap_timeout_seconds": 1.0})
+
+    monkeypatch.setattr(stage, "WorkerProcessOwner", short_wait)
+    monkeypatch.setattr(stage, "invocation_text", lambda pack: "test")
+
+    async def events(*args, **kwargs):
+        yield {"event_kind": "terminal", "payload": {"status": "completed"}}
+
+    async def close():
+        return ""
+
+    native = SimpleNamespace(driver=SimpleNamespace(cancel=None, events=events, close=close),
+                             request_id="test", close=lambda: None)
+    publication = SimpleNamespace(
+        argv=[sys.executable, "-c", """import time
+print('{"event":"ready"}', flush=True)
+time.sleep(30)"""],
+        env={**os.environ}, pack=BunshinInvocationPack(invocation_id="inv-1", goal="g"), native=native,
+    )
+
+    async def run():
+        async with asyncio.timeout(8):
+            return await execution.execute(_STAGE_COMMAND, _STAGE_ADMISSION, publication,
+                                           SimpleNamespace(role="implementation", run_id="run-1"))
+
+    exited = asyncio.run(run())
+    assert "did not exit" in exited.worker_error
+    assert exited.owner.process_group_reaped and exited.owner.resources_released
+    assert len(published) == 1

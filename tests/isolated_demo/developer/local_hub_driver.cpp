@@ -1,8 +1,8 @@
-#include "../../../experiments/native_core/bootstrap/local_socket.hpp"
-#include "../../../experiments/native_core/channel/hub_lifecycle.hpp"
-#include "../../../experiments/native_core/bootstrap/task_event_watch.hpp"
+#include "../../../src/bootstrap/local_socket.hpp"
+#include "../../../src/channel/hub_lifecycle.hpp"
+#include "../../../src/bootstrap/task_event_watch.hpp"
 #ifdef PAL_TEST_RESIDENT_CHANNEL
-#include "../../../experiments/native_core/bootstrap/local_resident_text.hpp"
+#include "../../../src/bootstrap/local_resident_text.hpp"
 #endif
 #include <cassert>
 #include <cstdlib>

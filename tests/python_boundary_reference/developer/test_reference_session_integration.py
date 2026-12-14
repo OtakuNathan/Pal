@@ -11,7 +11,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-REFERENCE_DIR = Path(__file__).resolve().parents[3] / "experiments" / "native_core" / "reference"
+REFERENCE_DIR = Path(__file__).resolve().parents[3] / "tests/native_support" / "reference"
 if str(REFERENCE_DIR) not in sys.path:
     sys.path.insert(0, str(REFERENCE_DIR))
 
@@ -184,7 +184,7 @@ assert LEGACY_REVISION is None
 assert PalCore.__module__ == "tests.legacy_host.runtime"
 """
     env = dict(os.environ, PAL_NATIVE_SINK_REFERENCE_ROOT=str(tmp_path / "not-a-checkout"),
-               PYTHONPATH=os.pathsep.join((str(REFERENCE_DIR), str(REFERENCE_DIR.parents[2] / "src"))))
+               PYTHONPATH=os.pathsep.join((str(REFERENCE_DIR), str(REFERENCE_DIR.parents[2] / "python"))))
     subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, check=True, timeout=30)
 
 

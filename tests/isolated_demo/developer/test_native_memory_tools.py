@@ -24,8 +24,13 @@ from tests.isolated_demo.developer.test_native_memory_review_control import _leg
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _installed_language_args
 
 
-@pytest.mark.parametrize("writes,window", [(False, 32768), (True, 32768), pytest.param(True, 4096, id="small")])
-def test_resident_memory_tools(tmp_path, writes, window):
+@pytest.mark.parametrize("writes,window,search", [
+    (False, 32768, False), (True, 32768, False), pytest.param(True, 4096, False, id="small"),
+    pytest.param(False, 32768, "lexical", id="lexical"),
+    pytest.param(False, 32768, "vector", id="vector"),
+    pytest.param(False, 32768, "failed-vector", id="failed-vector"),
+])
+def test_resident_memory_tools(tmp_path, writes, window, search):
     root = tmp_path / "runtime"
     requests = []
 
@@ -68,9 +73,39 @@ def test_resident_memory_tools(tmp_path, writes, window):
                 ("bad", "recall_memory", {"limit": True}),
                 ("foreign", "recall_memory", {"provider_id": "unmounted", "mem_ref": ref}),
                 ("exact", "recall_memory", {"mem_ref": ref, "kind": "fact"}),
+                *([("search", "recall_memory", {"queries": ["first", "清单"], "kind": "fact"})] if search else []),
             ])
         return _text_reply("mem2", "Recall finished.")
 
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    embedding_calls = []
+
+    class Ollama(BaseHTTPRequestHandler):
+        def respond(self, code, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            embedding_calls.append(self.path)
+            self.respond(200, {"models": [{"name": "bge-m3:latest", "digest": "fixture"}]})
+
+        def do_POST(self):
+            embedding_calls.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            if search == "failed-vector":
+                self.respond(503, {"error": "temporary refusal"})
+            else:
+                self.respond(200, {"embeddings": [[1.0, 0.0]]})
+
+    embedding = None
+    if search:
+        embedding = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+        worker = Thread(target=embedding.serve_forever, daemon=True)
+        worker.start()
     server, url = _start_model_server(handle)
     try:
         db = _seed(root, url)
@@ -81,12 +116,32 @@ def test_resident_memory_tools(tmp_path, writes, window):
                 "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
-        _legacy(root, SEED, {})
+        if embedding is not None:
+            with (root / "config.toml").open("a") as config:
+                config.write(f'\n[memory]\nembedding_ollama_local_base_url="http://127.0.0.1:{embedding.server_port}"\n')
+        seed = SEED
+        if search in ("vector", "failed-vector"):
+            seed = seed.replace("provider.close()", """
+from pal.memory.repository import serialize_vector
+items = list(provider.repository.database.execute_sql("SELECT embedding_id FROM memory_embeddings"))
+assert len(items) == 2
+for (key,), vector in zip(items, [[1.,0.],[0.,1.]]):
+    provider.repository.upsert_vector_blob(embedding_id=key,vector_blob=serialize_vector(vector),dimension=2,
+                                            profile=provider.migration_identity)
+    provider.repository.mark_embedding_ready(embedding_id=key, norm=1.0)
+provider.close()
+""")
+        _legacy(root, seed, {})
+        if search == "lexical":
+            # Unbound vector space exercises lexical-only retrieval without
+            # sending a request to any embedding server.
+            with closing(sqlite3.connect(root / "memory/generations/initial/memory.sqlite3")) as db, db:
+                db.execute("DELETE FROM memory_embedding_space")
         before = _index_rows(root)
         ref = before[0][0]
         manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
         manifest.parent.mkdir(parents=True, exist_ok=True)
-        copyfile(Path(__file__).resolve().parents[3] / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+        copyfile(Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
         (root / "config").mkdir(exist_ok=True)
         modules = ["pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.checklist.native_tools"]
         if writes:
@@ -140,7 +195,20 @@ def test_resident_memory_tools(tmp_path, writes, window):
         assert "invalid_arguments" in results["bad"]
         assert "unavailable" in results["foreign"] and ref not in results["foreign"]
         assert ref in results["exact"] and "lookup_status: found" in results["exact"]
+        if search:
+            assert "first" in results["search"], results
+            assert ("second" in results["search"]) == (search == "vector"), results
+            if search == "lexical":
+                assert not embedding_calls
+            else:
+                assert embedding_calls == ["/api/tags", ("/api/embed", {
+                    "input": ["first\n清单"], "keep_alive": "5m", "model": "bge-m3",
+                })]
         assert _index_rows(root) == before
     finally:
+        if embedding is not None:
+            embedding.shutdown()
+            worker.join()
+            embedding.server_close()
         server.shutdown()
         server.server_close()

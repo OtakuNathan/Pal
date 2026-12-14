@@ -81,7 +81,7 @@ def test_failure_guidance_is_redacted_in_final_metadata(runtime, direct, asynchr
 @pytest.mark.parametrize("direct", [False, True])
 def test_unvalidated_output_diagnostics_redact_nested_credentials(runtime, direct):
     candidate = {"nested": [{"token": CANARY, "password": CANARY,
-        "api_key": CANARY, "source": "src/pal/execution/runtime.py",
+        "api_key": CANARY, "source": "python/pal/execution/runtime.py",
         "endpoint": "https://example.invalid/v1", "stage": "decode response"}]}
     mount(runtime, "output_redaction", lambda _: CapabilityResult(
         status=RuntimeStatus.OK, text="provider summary", llm_text="provider summary",
@@ -95,7 +95,7 @@ def test_unvalidated_output_diagnostics_redact_nested_credentials(runtime, direc
     assert metadata(result)["operation_result"] == "provider summary"
     saved = "\n".join(Path(ref.path).read_text() for ref in result.snapshot_refs)
     assert CANARY not in saved
-    assert "src/pal/execution/runtime.py" in saved
+    assert "python/pal/execution/runtime.py" in saved
     assert "https://example.invalid/v1" in saved
     assert "decode response" in saved
     # Host evidence is distinct from its redacted model-facing projection.

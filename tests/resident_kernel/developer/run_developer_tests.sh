@@ -35,18 +35,18 @@ if [ -z "$jj" ]; then
 fi
 
 "$cxx" -std=c++20 -Wall -Wextra -Wpedantic -pthread \
-    -I "$workspace/experiments/native_core/include" \
-    -I "$workspace/experiments/native_core/kernel" \
+    -I "$workspace/src/include" \
+    -I "$workspace/src/kernel" \
     -I "$ff" \
     -I "$jj" \
-    "$workspace/experiments/native_core/kernel/resident.cpp" \
+    "$workspace/src/kernel/resident.cpp" \
     "$workspace/tests/resident_kernel/developer/resident_developer_test.cpp" \
     -luv \
     -o "$out"
 
 # The phase relation corpus reads the generated table only; it needs no executor.
 "$cxx" -std=c++20 -Wall -Wextra -Wpedantic \
-    -I "$workspace/experiments/native_core/kernel" \
+    -I "$workspace/src/kernel" \
     -I "$jj" \
     "$workspace/tests/resident_kernel/developer/resident_phase_table_test.cpp" \
     -o "$out.phase"

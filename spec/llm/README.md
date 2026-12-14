@@ -100,7 +100,7 @@ bash scripts/check_llm_tla.sh /path/to/tla2tools.jar
 java -jar /path/to/tla2tools.jar -cleanup \
   -config spec/llm/EndpointInvocationLifecycleFallback.cfg \
   spec/llm/EndpointInvocationLifecycle.tla
-PYTHONPATH=src python -m pytest -q tests/test_llm_fallback_switch.py \
+PYTHONPATH=python python -m pytest -q tests/test_llm_fallback_switch.py \
   tests/test_llm_sticky_fallback.py tests/test_model_switch.py tests/test_llm_ir_shapes.py
 ```
 

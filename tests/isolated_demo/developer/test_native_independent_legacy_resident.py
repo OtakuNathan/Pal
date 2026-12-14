@@ -28,7 +28,7 @@ from tests.test_native_plugin_management import plugin_inspector  # noqa: F401
 from tests.test_native_operator_dogfood import OperatorProvider
 
 
-async def run_matrix_session(root, actions, *, native, installed=False, observe=None):
+async def run_matrix_session(root, actions, *, native, installed=False, observe=None, expected_usage=(120, 15)):
     from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
 
     reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
@@ -87,11 +87,11 @@ async def run_matrix_session(root, actions, *, native, installed=False, observe=
                         if check_usage:
                             total = status["usage"]["total"]
                             assert total["latest_usage_reported"] is True
-                            assert (total["latest_input_tokens"], total["latest_output_tokens"]) == (120, 15)
+                            assert (total["latest_input_tokens"], total["latest_output_tokens"]) == expected_usage
                         return
                 elif "**State**: idle" in body and "**Active turns**: 0" in body and "**Queued messages**: 0" in body:
                     if check_usage:
-                        assert "**Input**: 120 · **Output**: 15" in body, body
+                        assert f"**Input**: {expected_usage[0]} · **Output**: {expected_usage[1]}" in body, body
                     return
                 await asyncio.sleep(0.05)
 
@@ -265,7 +265,7 @@ def native_checkout(request, legacy_root):
     cache = (artifact / "CMakeCache.txt").read_text()
     declared = next(line.split("=", 1)[1] for line in cache.splitlines()
                     if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="))
-    assert Path(declared).resolve() == source / "experiments/native_core"
+    assert Path(declared).resolve() == source / "src"
     assert not subprocess.check_output(
         ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"], text=True
     ).strip(), "native oracle source has tracked edits"
@@ -540,7 +540,11 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     assert reply[-1]["finish_reason"] == "stop" and "fixture reply 2" in str(reply), reply
                     for item in followups:
                         ack = await receive(other, item)
-                        assert ack[-1]["type"] == "done" and "active conversation" in str(ack), ack
+                        assert ack[-1]["type"] == "done", ack
+                        if mode == "same_socket":
+                            assert len(ack) == 1 and not ack[0].get("text"), ack
+                        else:
+                            assert "active conversation" in str(ack), ack
                         assert "fixture reply" not in str(ack)
                     if mode == "same_socket":
                         status = await receive(other, barrier)

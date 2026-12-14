@@ -1,6 +1,8 @@
 """Native execution file and shell tools on the Portal tool facet and inside a sandboxed native role."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
+from tests.test_native_facet_logical import logical_image  # noqa: F401
 import asyncio
 import contextlib
 import json
@@ -27,10 +29,8 @@ from pal.bunshin.worker_processes import WorkerProcesses
 from pal.execution.native_tool_facet import (
     close_tool_facet,
     describe_tool_facet,
-    invoke_tool_facet,
     lifecycle_tool_facet,
     open_tool_facet,
-    settle_tool_delivery_facet,
 )
 from pal.shared import BunshinInvocationPack
 from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _text_reply, _tool_calls_reply
@@ -52,7 +52,7 @@ def _write_provider_manifest(root: Path, modules: list[str]) -> None:
 
 
 def _invoke(root: Path, turn_id: str, call_id: str, alias: str, canonical: str, args: dict[str, Any]):
-    return invoke_tool_facet(
+    return fixture_calls.invoke_tool_facet(
         str(root),
         (turn_id, call_id, alias, canonical, json.dumps(args), "direct", 0, 0, 1),
     )
@@ -82,15 +82,22 @@ assert exported is EffectOutcome is tool_protocol.EffectOutcome
 assert RetryDirective is tool_protocol.RetryDirective
 assert actual is CapabilityCall
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src")],
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "python")],
                    check=True, timeout=30)
 
 
-def test_standalone_execution_registration_does_not_load_other_tool_models(tmp_path: Path):
+def test_standalone_execution_registration_does_not_load_other_tool_models(tmp_path: Path, logical_image):
     _write_provider_manifest(tmp_path, ["pal.execution.native_tools"])
     script = """
 import sys
 sys.path.insert(0, sys.argv[1])
+import os
+from pathlib import Path
+from pal.execution import facet_logical
+if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+    facet_logical.installed_executable = lambda: Path(prefix) / "bin/pal-native"
+elif build := os.environ.get("PAL_NATIVE_MODEL_BUILD"):
+    sys._pal_language_image = str(Path(build).absolute() / "libpal_native_python_channel_image.so")
 from pal.execution.native_tool_facet import open_tool_facet, close_tool_facet
 assert open_tool_facet(sys.argv[2]) == 0
 try:
@@ -101,12 +108,19 @@ try:
 finally:
     assert close_tool_facet(sys.argv[2]) == 0
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src"),
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "python"),
                     str(tmp_path)], check=True, timeout=30)
 
 
-def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path):
+def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path, logical_image, monkeypatch):
     """read_file grants edit authority only after delivery commit; aborted reads grant nothing; write_file and run_shell work."""
+    def forbid_python_io(*args, **kwargs):
+        raise AssertionError("mounted file operation reached the Python implementation")
+
+    monkeypatch.setattr("pal.execution.file_read.FileReadTool.invoke", forbid_python_io)
+    monkeypatch.setattr("pal.execution.file_write.FileWriteTool.invoke", forbid_python_io)
+    monkeypatch.setattr("pal.execution.file_edit.FileEditTool.invoke", forbid_python_io)
+    monkeypatch.setattr("pal.execution.shell_exec._ShellProcessSupervisor.run", forbid_python_io)
     root = tmp_path / "root"
     root.mkdir()
     _write_provider_manifest(root, ["pal.execution.native_tools"])
@@ -140,7 +154,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         # Reading, then ABORTING the delivery token, must NOT grant edit authority.
         aborted_read = _invoke(root, "turn-1", "c2", "read_file", "op_file_read", {"file_path": str(target)})
         assert aborted_read[1] is True and aborted_read[11] is not None
-        assert settle_tool_delivery_facet(str(root), aborted_read[11], 2) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), aborted_read[11], 2) == 0
         still_unread = _invoke(
             root, "turn-1", "c3", "edit_file", "op_file_edit",
             {"file_path": str(target), "edits": [{"old_string": "alpha = 1", "new_string": "alpha = 2"}]},
@@ -153,7 +167,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         committed_read = _invoke(root, "turn-1", "c4", "read_file", "op_file_read", {"file_path": str(target)})
         assert committed_read[13] == ("complete", "applied", None)
         assert committed_read[1] is True and committed_read[11] is not None
-        assert settle_tool_delivery_facet(str(root), committed_read[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), committed_read[11], 1) == 0
 
         edited = _invoke(
             root, "turn-1", "c5", "edit_file", "op_file_edit",
@@ -161,7 +175,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert edited[1] is True and edited[11] is not None
         assert target.read_text(encoding="utf-8") == "alpha = 10\nbeta = 2\n"
-        assert settle_tool_delivery_facet(str(root), edited[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), edited[11], 1) == 0
 
         # Post-edit authority lets a follow-up edit proceed without re-reading.
         edited_again = _invoke(
@@ -170,7 +184,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert edited_again[1] is True and edited_again[11] is not None
         assert target.read_text(encoding="utf-8") == "alpha = 10\nbeta = 20\n"
-        assert settle_tool_delivery_facet(str(root), edited_again[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), edited_again[11], 1) == 0
 
         # write_file creates a brand-new file and rejects overwriting an unread existing file.
         created_path = tmp_path / "nested" / "created.txt"
@@ -180,7 +194,7 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert created[1] is True and created_path.read_text(encoding="utf-8") == "hello\n"
         if created[11] is not None:
-            assert settle_tool_delivery_facet(str(root), created[11], 1) == 0
+            assert fixture_calls.settle_tool_delivery_facet(str(root), created[11], 1) == 0
 
         unread_file = tmp_path / "unread.txt"
         unread_file.write_text("original\n", encoding="utf-8")
@@ -198,14 +212,14 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
         )
         assert shelled[1] is True and shelled[11] is not None
         assert "ok-from-shell" in shelled[3]
-        assert settle_tool_delivery_facet(str(root), shelled[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), shelled[11], 1) == 0
 
         assert lifecycle_tool_facet(str(root), 4, "turn-1") == 0
     finally:
         assert close_tool_facet(str(root)) == 0
 
 
-def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path: Path):
+def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path: Path, logical_image):
     """A role root's role_pack.json filters mounted execution tools and enforces workspace write scopes."""
     # Read-only reviewer pack: only op_file_read is mounted.
     reviewer_root = tmp_path / "reviewer"
@@ -261,7 +275,7 @@ def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path
         for cid, path in (("r1", allowed_file), ("r2", forbidden_file)):
             res = _invoke(coder_root, "t1", cid, "read_file", "op_file_read", {"file_path": str(path)})
             assert res[1] is True and res[11] is not None
-            assert settle_tool_delivery_facet(str(coder_root), res[11], 1) == 0
+            assert fixture_calls.settle_tool_delivery_facet(str(coder_root), res[11], 1) == 0
 
         # Writing outside write_path_scopes is rejected cleanly.
         denied_scope = _invoke(
@@ -288,7 +302,7 @@ def test_execution_facet_honors_role_pack_capabilities_and_write_scopes(tmp_path
         )
         assert ok_edit[1] is True and ok_edit[11] is not None
         assert allowed_file.read_text(encoding="utf-8") == "x = 9\n"
-        assert settle_tool_delivery_facet(str(coder_root), ok_edit[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(coder_root), ok_edit[11], 1) == 0
     finally:
         assert close_tool_facet(str(coder_root)) == 0
 

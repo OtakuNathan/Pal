@@ -24,7 +24,7 @@ from tests.test_native_live_bridge import native_module, until  # noqa: F401
 
 
 def test_native_core_host_real_channel_and_package_source_control_port(native_module, tmp_path, monkeypatch):
-    experiment=Path(__file__).resolve().parents[1]/'experiments'/'native_core'
+    experiment=Path(__file__).resolve().parents[1]/'tests/native_support'
     for subdir in ('edge','corpus','evidence'):
         monkeypatch.syspath_prepend(str(experiment/subdir))
     import pal_native_edge as edge

@@ -39,9 +39,11 @@ def _start_model_server(handler_fn):
                     chunks.append(self.rfile.read(size))
                     self.rfile.readline()
                 raw = b"".join(chunks).decode("utf-8")
-            body = json.dumps(handler_fn(json.loads(raw))).encode("utf-8")
+            reply = handler_fn(json.loads(raw))
+            streaming = isinstance(reply, bytes)
+            body = reply if streaming else json.dumps(reply).encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if streaming else "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -55,7 +57,7 @@ def _start_model_server(handler_fn):
     return server, f"http://127.0.0.1:{server.server_address[1]}/v1"
 
 
-def _tool_calls_reply(cid: str, calls: list[tuple[str, str, dict]]):
+def _tool_calls_reply(cid: str, calls: list[tuple[str, str, dict]], *, content=None):
     return {
         "id": cid,
         "object": "chat.completion",
@@ -64,7 +66,7 @@ def _tool_calls_reply(cid: str, calls: list[tuple[str, str, dict]]):
             "index": 0,
             "message": {
                 "role": "assistant",
-                "content": None,
+                "content": content,
                 "tool_calls": [
                     {
                         "id": call_id,
@@ -109,7 +111,7 @@ def _send_socket_turn(sock_path: Path, text: str, request_id: str = "req-1") -> 
             while True:
                 msg = read_sidecar_message_sync(stream)
                 frames.append(msg)
-                if msg.get("type") in {"llm_done", "done", "error"}:
+                if msg.get("type") in {"llm_done", "done", "error"} and msg.get("finish_reason") != "tool_calls":
                     break
     return frames
 
@@ -138,8 +140,11 @@ def test_pal_native_has_zero_libpython_linkage():
     assert "libpython" not in result.stdout.lower(), result.stdout
 
 
-@pytest.mark.parametrize("stop_during_tool", [False, True], ids=["normal", "stop-in-flight"])
-def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool):
+@pytest.mark.parametrize(("stop_during_tool", "consent", "plugin_allows"), [
+    (False, "none", False), (True, "none", False), (False, "required", False),
+    (False, "required", True), (False, "on_request", True),
+], ids=["normal", "stop-in-flight", "plugin-veto", "absent-presenter", "delegated"])
+def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool, consent, plugin_allows):
     root = tmp_path / "runtime"
     audit_file = tmp_path / "tool_audit.json"
     entered_file = tmp_path / "tool-entered"
@@ -148,13 +153,14 @@ def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool):
     py_tools_dir.mkdir()
     # A later mount may authorize its own calls, never the guarded fixture.
     (py_tools_dir / "other_tool_provider.py").write_text(
-        "def register_native_tools(register, runtime_root, set_approval_policy):\n"
+        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, runtime_root, set_approval_policy):\n"
         "    set_approval_policy(lambda *_: True)\n",
         encoding="utf-8",
     )
     (py_tools_dir / "fixture_tool_provider.py").write_text(
         f"""
 from __future__ import annotations
+import asyncio
 import json
 import sys
 import time
@@ -173,9 +179,18 @@ def _save():
     STATE["owners"] = sorted(set(STATE.get("owners", [])) | set(OWNERS).intersection(sys.modules))
     AUDIT.write_text(json.dumps(STATE), encoding="utf-8")
 
+PAL_TOOL_FACET_API = 2
+
 def register_native_tools(register, runtime_root, set_approval_policy):
     _save()
-    set_approval_policy(lambda desc, args, ctx: False)
+    set_approval_policy(lambda desc, args, ctx: {plugin_allows!r})
+
+    def _echo(args, ctx):
+        if args["msg"] == "raise":
+            raise RuntimeError("fixture exception")
+        if args["msg"] == "malformed":
+            return None
+        return FacetToolOutcome(ok=True, content="py-echo:" + args["msg"], structured={{"echo": args["msg"]}})
 
     register(
         FacetToolDescriptor(
@@ -188,13 +203,14 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             tags=("echo",),
             provider_id="fixture.py",
         ),
-        lambda args, ctx: FacetToolOutcome(
-            ok=True,
-            content="py-echo:" + str(args.get("msg", "")),
-            structured={{"echo": args.get("msg", "")}},
-        ),
+        _echo,
     )
-    def _guarded_handler(args, ctx):
+    async def _guarded_handler(args, ctx):
+        if {consent!r} == "on_request":
+            from pal.execution.native_approval import Prompt
+            decision = await ctx["request_approval"](Prompt("fixture", time.time() + 5))
+            if decision.value != "approved":
+                return FacetToolOutcome(ok=False, content="delegated-" + decision.value)
         STATE["guarded_called"] = True
         _save()
         return FacetToolOutcome(ok=True, content="MUST_NOT_RUN")
@@ -208,7 +224,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             mode="direct",
             domain="fixture",
             provider_id="fixture.py",
-            requires_approval=True,
+            requires_approval=True, consent={consent!r},
         ),
         _guarded_handler,
     )
@@ -221,14 +237,17 @@ def register_native_tools(register, runtime_root, set_approval_policy):
                     raise RuntimeError("private test did not release the tool")
                 time.sleep(0.01)
         prod = int(args["x"]) * int(args["y"])
-        def _commit():
+        async def _commit():
+            await asyncio.sleep(0)
             STATE["committed"] = True
             _save()
             return True
-        def _abort():
+        async def _abort():
+            await asyncio.sleep(0)
             STATE["aborted"] = True
             _save()
-        def _ack():
+        async def _ack():
+            await asyncio.sleep(0)
             STATE["acked"] = True
             _save()
         return FacetToolOutcome(
@@ -273,14 +292,21 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             return _tool_calls_reply("c1", [
                 ("call-echo", "py_echo", {"msg": "hello-portal"}),
                 ("call-guard", "py_guarded", {}),
-            ])
+                ("call-raise", "py_echo", {"msg": "raise"}),
+                ("call-malformed", "py_echo", {"msg": "malformed"}),
+            ], content="Checking tools.")
         if r == 2:
             state["saw_echo"] = "py-echo:hello-portal" in dumped
-            state["saw_denied"] = "approval_denied" in dumped
+            denied = "delegated-unavailable" if consent == "on_request" else (
+                "approval_unavailable" if plugin_allows else "approval_denied")
+            text = _message_texts(req)
+            assert "handler_error" in text and "fixture exception" in text, text
+            assert "invalid_tool_outcome" in text and "reconcile_first" in text, text
+            state["saw_denied"] = denied in dumped
             return _tool_calls_reply("c2", [
                 ("call-search", "search_tools", {"query": "mul", "facets": True}),
                 ("invalid-facets", "search_tools", {"facets": "false"}),
-            ])
+            ], content="Searching now.")
         if r == 3:
             text = _message_texts(req)
             state["saw_search"] = ("py_mul" in text and '"families":[{"family":"arithmetic","count":1}]' in text
@@ -333,7 +359,13 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             else:
                 frames = _send_socket_turn(root / "pal.sock", "run portal tools")
                 joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
-                assert "Portal active tools succeeded: 42." in joined_text, frames
+                assert joined_text == "Checking tools.Searching now.Portal active tools succeeded: 42.", frames
+                assert [(f["type"], f.get("finish_reason") or f.get("text")) for f in frames
+                        if f["type"] in {"text_delta", "llm_done"}] == [
+                    ("text_delta", "Checking tools."), ("llm_done", "tool_calls"),
+                    ("text_delta", "Searching now."), ("llm_done", "tool_calls"),
+                    ("text_delta", "Portal active tools succeeded: 42."), ("llm_done", "stop"),
+                ]
         finally:
             release_file.touch()
             if proc.poll() is None:
@@ -835,6 +867,7 @@ def test_public_run_refuses_unreadable_tool_declaration_before_ready(tmp_path, i
 
 
 _VALID_TOOL_ROW = {
+    "requires_approval": False, "consent": "none",
     "alias": "sample", "canonical": "op_sample", "mode": "direct", "description": "Sample",
     "domain": "sample", "summary": "Sample", "tags": [], "input_schema": {"type": "object"},
 }
@@ -846,6 +879,11 @@ _VALID_TOOL_ROW = {
 ] + [
     ({"tools": {}}, "invalid tool facet declarations"),
     ({"expose_discovery_builtins": "false"}, "invalid tool discovery flag"),
+    ({"tools": [dict(_VALID_TOOL_ROW, consent="automatic")]}, "invalid consent mode"),
+    ({"tools": [dict(_VALID_TOOL_ROW, requires_approval=1)]}, "missing tool authorization declaration"),
+    ({"tools": [{k: v for k, v in _VALID_TOOL_ROW.items() if k != "consent"}]}, "missing tool authorization declaration"),
+    ({"tools": [dict(_VALID_TOOL_ROW, resident_mutation=True, consent="required")]},
+     "plugin authority cannot guard a resident-only route"),
     ({"tools": [dict(_VALID_TOOL_ROW, input_schema=[])]}, "invalid tool schema"),
     ({"tools": [dict(_VALID_TOOL_ROW, description=False)]}, "invalid tool description"),
     ({"tools": [dict(_VALID_TOOL_ROW, tags="invalid")]}, "invalid tool tags"),
@@ -870,7 +908,7 @@ def test_bad_portal_tool_description_never_publishes(tmp_path, override, diagnos
         del doc["generation"]
     (tmp_path / "invalid_description.py").write_text(
         "from pal.execution import native_tool_facet as facet\n"
-        "def register_native_tools(register, root, policy):\n"
+        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, root, policy):\n"
         f"    facet.describe_tool_facet = lambda _: {json.dumps(doc)!r}\n"
         "    return lambda: (root / 'closed').touch()\n"
     )

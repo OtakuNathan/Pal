@@ -167,7 +167,7 @@ async def compare(args):
             log = (args.output / f'{label}.stderr').open('w')
             process = await asyncio.create_subprocess_exec(
                 sys.executable, str(Path(__file__).resolve()), '--worker', '--runtime-root', str(args.runtime_root),
-                '--endpoint', args.endpoint, env={**os.environ, 'PYTHONPATH': str(root.resolve() / 'src')},
+                '--endpoint', args.endpoint, env={**os.environ, 'PYTHONPATH': str(root.resolve() / ("python" if (root.resolve() / "python/pal").is_dir() else "src"))},
                 cwd=root, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log)
             processes[label] = (process, log)
         for repetition in range(1, args.repetitions + 1):

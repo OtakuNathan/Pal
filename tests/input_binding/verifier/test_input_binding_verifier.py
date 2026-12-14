@@ -42,7 +42,7 @@ from pal.bunshin.input_binding import (
 WORKSPACE_REPO = Path(__file__).resolve().parents[3]
 
 # Stable tracked files of the workspace repository used as capture sources.
-MODULE_SOURCE = "src/pal/bunshin/input_binding.py"
+MODULE_SOURCE = "python/pal/bunshin/input_binding.py"
 PROJECT_SOURCE = "pyproject.toml"
 
 

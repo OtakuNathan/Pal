@@ -3,17 +3,17 @@
 #include "python_human_queue.hpp"
 #include "text_exchange.hpp"
 #endif
-#include "../../../experiments/native_core/bootstrap/dialogue.hpp"
+#include "../../../src/bootstrap/dialogue.hpp"
 #ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
-#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
+#include "../../../src/bootstrap/dialogue_effects.hpp"
 #endif
-#include "../../../experiments/native_core/checklist/owner.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_session.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_host.hpp"
-#include "../../../experiments/native_core/bootstrap/semantic_compact.hpp"
+#include "../../../src/checklist/owner.hpp"
+#include "../../../src/bootstrap/dialogue_session.hpp"
+#include "../../../src/bootstrap/dialogue_host.hpp"
+#include "../../../src/bootstrap/semantic_compact.hpp"
 #include "pal_native/model_host_port.hpp"
-#include "../../../experiments/native_core/persistence/runtime_key.hpp"
-#include "../../../experiments/native_core/persistence/snapshot_cleanup_journal.hpp"
+#include "../../../src/persistence/runtime_key.hpp"
+#include "../../../src/persistence/snapshot_cleanup_journal.hpp"
 #include <cstdlib>
 #include <charconv>
 #include <filesystem>
@@ -945,11 +945,20 @@ void human_session(std::string directory, m::MountInput config) {
               Code::wrong_mount);
         check(session.admits_plugin_command(*plan.plugin) &&
               session.classify_control("/d").route == R::plugin);
+        auto terminal =
+            take<b::HumanResidentReply>(session.begin_resident_control({"/control", 1, {}, {}}));
+        auto all = take<b::HumanCommandCatalog>(std::move(terminal.reply));
+        check(!terminal.menu && !all.commands.empty() && all.commands.back().name == "hidden" &&
+              !all.commands.back().public_menu);
         auto panel = [&] {
             auto reply = take<b::HumanResidentReply>(
                 session.begin_resident_control({"/control", 1, {}, {false, false, false, true}}));
             auto catalogue = take<b::HumanCommandCatalog>(std::move(reply.reply));
-            check(catalogue.commands.back().name == "hidden" && reply.menu &&
+            check(!catalogue.commands.empty() && catalogue.commands.back().name == "demo" &&
+                  std::ranges::all_of(catalogue.commands, [](auto const& entry) {
+                      return entry.public_menu && entry.name != "hidden";
+                  }));
+            check(reply.menu && !reply.menu->buttons.empty() &&
                   reply.menu->buttons.back().label == "Run demo");
             return b::HumanMenuChoice{reply.menu->identity, reply.menu->buttons.back().token,
                                       b::HumanMenuKind::panel};

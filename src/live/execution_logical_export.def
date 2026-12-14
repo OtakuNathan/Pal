@@ -1,0 +1,45 @@
+BEGIN_CLASS(pal_live, FileAuthority)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(begin)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ContextResult, std::string, ::portal::pal_live::Turn)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(record)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ContextResult, ::portal::pal_live::Evidence)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(grant)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::GrantResult, std::string, std::string, ::portal::pal_live::Visible)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(snapshot)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::SnapshotResult, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(set_snapshot)
+        DECL_MEMBER_FUNCTION(unsigned, std::string, std::string, ::portal::pal_live::Line, bool, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(invalidate)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(start_read)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::FileTicket, ::portal::pal_live::ReadRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(poll_read)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ReadPoll, unsigned, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(start_change)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::FileTicket, ::portal::pal_live::Change)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(poll_change)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::MutationPoll, unsigned, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(claim_change)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ClaimReceipt, unsigned, ::portal::pal_live::Turn)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish_change)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::MutationReceipt, unsigned, ::portal::pal_live::Turn, ::portal::pal_live::Turn, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(take_change_effect)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::EffectReceipt, unsigned)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(close)
+        DECL_MEMBER_FUNCTION(unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

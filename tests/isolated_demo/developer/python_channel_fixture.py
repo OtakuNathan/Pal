@@ -132,6 +132,8 @@ class Provider(NativeEndpointAdapter):
             self.partial[request] = text
         else:
             self.partial.pop(request, None)
+            if self.mode == "render-timeout" and request == "python-private-0":
+                await asyncio.sleep(30)
             if self.mode == "render-failure" and request == "python-private-0":
                 raise OSError("fixture presentation refused")
             self.endpoint.send_reply(handle, text)
@@ -205,11 +207,11 @@ class Provider(NativeEndpointAdapter):
                 elif request == "python-private-1":
                     old = self.model_menus[0]
                     assert old["interaction_id"] != menu_card["interaction_id"]
-                    select(2, menu_card, "mirror-offline", "foreign-actor")
-                    select(3, old, "mirror-offline")
-                    select(4, menu_card, "mirror-offline", suffix="x")
-                    select(5, menu_card, "mirror-offline")
-                    select(6, menu_card, "mirror-offline")
+                    select(2, menu_card, "offline (mirror-offline)", "foreign-actor")
+                    select(3, old, "offline (mirror-offline)")
+                    select(4, menu_card, "offline (mirror-offline)", suffix="x")
+                    select(5, menu_card, "offline (mirror-offline)")
+                    select(6, menu_card, "offline (mirror-offline)")
                 elif request == "python-private-5":
                     select(7, menu_card, "low")
                     select(8, menu_card, "high")
@@ -219,7 +221,7 @@ class Provider(NativeEndpointAdapter):
                     emit(11, "/think")
                 elif request == "python-private-11":
                     select(12, menu_card, "high")
-                    select(13, menu_card, "low")
+                    select(13, menu_card, "[active] low")
                     emit(14, "ordinary after model menu choices")
                     emit(15, "/quit")
                 else:

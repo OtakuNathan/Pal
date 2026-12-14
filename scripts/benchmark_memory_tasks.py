@@ -341,9 +341,9 @@ async def main(args):
                 'cases': [vars(case) for case in CASES], 'production_memory_mutations': False,
                 'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 'implementation_sha256': {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in (
-                    'src/pal/execution/tool_registry.py', 'src/pal/execution/runtime.py',
-                    'src/pal/memory/capabilities.py', 'src/pal/execution/generated_tool_models.py',
-                    'src/pal/core/tool_surface.py', 'src/pal/execution/tool_presentation.py')},
+                    'python/pal/execution/tool_registry.py', 'python/pal/execution/runtime.py',
+                    'python/pal/memory/capabilities.py', 'python/pal/execution/generated_tool_models.py',
+                    'python/pal/core/tool_surface.py', 'python/pal/execution/tool_presentation.py')},
                 'catalog_sha256': hashlib.sha256(json.dumps(catalog, sort_keys=True).encode()).hexdigest()}
     (args.output/'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
     (args.output/'benchmark-source.py').write_text(Path(__file__).read_text())

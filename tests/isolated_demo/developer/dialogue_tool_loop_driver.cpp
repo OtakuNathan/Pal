@@ -1,7 +1,7 @@
-#include "../../../experiments/native_core/bootstrap/dialogue.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
-#include "../../../experiments/native_core/bootstrap/tool_execution_port.hpp"
-#include "../../../experiments/native_core/persistence/runtime_key.hpp"
+#include "../../../src/bootstrap/dialogue.hpp"
+#include "../../../src/bootstrap/dialogue_effects.hpp"
+#include "../../../src/bootstrap/tool_execution_port.hpp"
+#include "../../../src/persistence/runtime_key.hpp"
 #include "pal_native/resident.hpp"
 #include <arpa/inet.h>
 #include <atomic>
@@ -372,6 +372,22 @@ class FixtureToolPort final : public b::ToolExecutionPort {
                            std::function<void(b::ToolCallOutcome)> finish) noexcept override {
         seen_calls.push_back(request);
         auto outcome = execute_(request);
+        // Force every physical delivery onto another loop iteration. The refusal,
+        // invalid-context, ACK failure and interruption fixtures must still drain.
+        if (auto* result = std::get_if<b::ToolCallResult>(&outcome);
+            result && (result->commit_delivery || result->abort_delivery || result->acknowledge)) {
+            result->physical_delivery =
+                [this, commit = std::move(result->commit_delivery),
+                 abort = std::move(result->abort_delivery), ack = std::move(result->acknowledge)](
+                    b::ToolFacetDeliveryAction action, b::DeliveryDone done) {
+                    auto invoke = action == b::ToolFacetDeliveryAction::commit  ? commit
+                                  : action == b::ToolFacetDeliveryAction::abort ? abort
+                                                                                : ack;
+                    check(schedule_fire([invoke = std::move(invoke), done = std::move(done)] {
+                              done(!invoke || invoke());
+                          }) == n::Enqueue::queued);
+                };
+        }
         auto cb = [finish = std::move(finish), outcome = std::move(outcome)]() mutable {
             finish(std::move(outcome));
         };
@@ -384,8 +400,9 @@ class FixtureToolPort final : public b::ToolExecutionPort {
 };
 
 struct ScenarioResult {
+    std::vector<std::string> topics;
     std::vector<b::DialogueTextDelivery> outbox;
-    std::vector<b::DialogueTextDelivery> previews;
+    std::vector<b::DialogueTextDelivery> previews, tool_messages;
     std::vector<b::DialogueTextDiagnostic> diagnostics;
     std::vector<b::DialogueTextSettlement> settlements;
     std::vector<std::pair<std::string, n::TraceOp>> submitted;
@@ -442,6 +459,10 @@ struct TestSink final : b::DialogueTextSink {
         result.outbox.push_back(std::move(delivery));
         return n::OutboxAccepted{std::move(id)};
     }
+    bool finish_tool_message(b::DialogueTextDelivery delivery) noexcept override {
+        result.tool_messages.push_back(std::move(delivery));
+        return true;
+    }
     void preview(b::DialogueTextDelivery delivery) noexcept override {
         result.previews.push_back(std::move(delivery));
     }
@@ -462,6 +483,16 @@ run_scenario(std::string const& lib_dir, std::string const& root, std::string co
     ScenarioResult out;
     TestTrace trace;
     b::DialogueTextEffects effects;
+    auto subscription = effects.subscribe_core_events([&out](std::string wire) {
+        auto frame = ir::Json::parse(wire, nullptr, false);
+        check(frame.is_object() && frame.contains("event"));
+        check(!frame["event"].contains("arguments") && !frame["event"].contains("content"));
+        out.topics.push_back(frame["topic"].get<std::string>());
+        if (out.topics.back() == "turn.end")
+            check(frame.at("state").at("turns").empty());
+        return true;
+    });
+    check(subscription != 0);
     FixtureToolPort* raw_port = nullptr;
 
     struct Service final : n::LoopService {
@@ -594,6 +625,10 @@ run_scenario(std::string const& lib_dir, std::string const& root, std::string co
     auto drain = resident->stop_and_join();
     check(drain.clean && drain.unresolved.empty() && !drain.terminal_close);
     check(service.closure.closed);
+    effects.unsubscribe_core_events(subscription);
+    check(out.topics.front() == "runtime.snapshot");
+    check(std::count(out.topics.begin(), out.topics.end(), "turn.start") ==
+          std::count(out.topics.begin(), out.topics.end(), "turn.end"));
     out.submitted = std::move(trace.submitted);
     return out;
 }
@@ -686,6 +721,11 @@ void test_multi_round_and_restore(std::string const& lib_dir) {
     auto res = run_scenario(lib_dir, dir, server.url(), true, [&](b::ToolCallRequest const& req) {
         return make_echo_result(req, true, nullptr, nullptr, &acked);
     });
+    check(res.topics == std::vector<std::string>{"runtime.snapshot", "turn.start",
+                                                 "turn.tool_call_before", "turn.tool_call_after",
+                                                 "turn.tool_result_committed",
+                                                 "turn.tool_call_before", "turn.tool_call_after",
+                                                 "turn.tool_result_committed", "turn.end"});
     if (round != 2) {
         std::cerr << "round=" << round << " tool_calls=" << res.tool_calls.size()
                   << " diags=" << res.diagnostics.size() << " submitted=" << res.submitted.size()
@@ -703,7 +743,8 @@ void test_multi_round_and_restore(std::string const& lib_dir) {
     check(res.tool_calls[1].call_id == "call_2" && res.tool_calls[1].position.index == 1 &&
           res.tool_calls[1].position.count == 2);
     check(acked);
-    check(res.previews.size() == 1 && res.previews[0].text == "Checking two values...");
+    check(res.previews.empty() && res.tool_messages.size() == 1 &&
+          res.tool_messages[0].text == "Checking two values...");
     check(res.outbox.size() == 1 && res.outbox[0].text == "Combined alpha and beta.");
     check(res.tool_began.size() == 1 && res.tool_sealed.size() == 1 && res.tool_ended.size() == 1);
     // Cold restore must cleanly restore the persisted multi-round tool turn!
@@ -879,6 +920,7 @@ void test_post_commit_failure(std::string const& lib_dir) {
                 return value;
             });
         check(committed && !aborted && acked == 1 && whole == unsigned(invalid_context));
+        check(std::count(res.topics.begin(), res.topics.end(), "turn.tool_result_committed") == 1);
         check(res.outbox.empty() && res.tool_calls.size() == 1);
         check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
         cleanup_dir(dir);
@@ -900,6 +942,7 @@ void test_delivery_commit_rollback(std::string const& lib_dir) {
         return value;
     });
     check(committed_called && aborted_called && !acked_called);
+    check(std::count(res.topics.begin(), res.topics.end(), "turn.tool_result_committed") == 0);
     check(res.outbox.empty());
     check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
     // L1 must have rolled back the tool result cleanly before closing!
@@ -964,6 +1007,19 @@ void test_text_only_still_refuses_tool_calls(std::string const& lib_dir) {
 int main(int argc, char** argv) {
     check(argc >= 2);
     std::string lib_dir = argv[1];
+    {
+        b::DialogueTextEffects source;
+        std::vector<std::string> topics;
+        auto sink = source.subscribe_core_events([&topics](std::string wire) {
+            auto frame = ir::Json::parse(wire, nullptr, false);
+            topics.push_back(frame.at("topic").get<std::string>());
+            return true;
+        });
+        source.fire_core_event("fixture.pulse", {{"n", 1}});
+        source.unsubscribe_core_events(sink);
+        source.fire_core_event("fixture.pulse", {{"n", 2}});
+        check(topics == std::vector<std::string>{"runtime.snapshot", "fixture.pulse"});
+    }
     test_background(lib_dir);
     test_multi_round_and_restore(lib_dir);
     test_interject_between_rounds(lib_dir);

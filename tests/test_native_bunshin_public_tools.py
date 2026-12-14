@@ -1,6 +1,7 @@
 """Public resident -> indirect Bunshin queries -> separately owned installed Manager."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
 import json
 import os
 from pathlib import Path
@@ -774,12 +775,12 @@ def test_retired_reader_cannot_capture_a_turn_after_reattach(tmp_path, monkeypat
     assert facet.open_installed_tool_facet(root, module, (("bunshin", "0.1.0", True),)) == 0
     try:
         assert facet.lifecycle_tool_facet(root, 1, "turn", "a", "socket", '{"session_id":"A"}', "scope-a") == 0
-        assert json.loads(facet.stage_tool_generation(root, 1, 2, module, False))["ok"]
+        assert json.loads(fixture_calls.stage_tool_generation(root, 1, 2, module, False))["ok"]
         assert readers[0]("turn")["channel_id"] == "a"
         assert facet.task_event_binding(root, 2) == (-1, "")
-        assert facet.release_tool_generation(root, 1) == 0
-        assert json.loads(facet.stage_tool_generation(root, 2, 3, module, True))["ok"]
-        assert facet.release_tool_generation(root, 2) == 0
+        assert fixture_calls.release_tool_generation(root, 1) == 0
+        assert json.loads(fixture_calls.stage_tool_generation(root, 2, 3, module, True))["ok"]
+        assert fixture_calls.release_tool_generation(root, 2) == 0
         with pytest.raises(RuntimeError, match="unavailable"):
             readers[0]("turn")
         assert readers[1]("turn")["channel_id"] == "a"
@@ -809,6 +810,7 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = register_other
     for module in (owner, ordinary):
+        module.PAL_TOOL_FACET_API = 2
         monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(
@@ -821,11 +823,11 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
         fd, token = facet.task_event_binding(root, 1)
         assert fd == 42 and token
         assert facet.take_task_event(root, token) == 1
-        facet.stage_tool_generation(root, 1, 2, ordinary.__name__, False)
+        fixture_calls.stage_tool_generation(root, 1, 2, ordinary.__name__, False)
         assert facet.task_event_binding(root, 2) == (fd, token)
-        assert facet.release_tool_generation(root, 2) == 0  # discarded candidate
-        facet.stage_tool_generation(root, 1, 3, ordinary.__name__, False)
-        assert facet.release_tool_generation(root, 1) == 0
+        assert fixture_calls.release_tool_generation(root, 2) == 0  # discarded candidate
+        fixture_calls.stage_tool_generation(root, 1, 3, ordinary.__name__, False)
+        assert fixture_calls.release_tool_generation(root, 1) == 0
         with pytest.raises(KeyError):
             facet.task_event_binding(root, 1)
         assert facet.task_event_binding(root, 3) == (fd, token)
@@ -863,6 +865,7 @@ def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = lambda register, root, policy: None
     for module in (owner, ordinary):
+        module.PAL_TOOL_FACET_API = 2
         monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(
@@ -928,7 +931,7 @@ def test_result_checkpoint_identity_requires_successful_owned_reader(tmp_path, m
     root = str(tmp_path)
     assert facet.open_tool_facet(root, module if owned else "") == 0
     try:
-        response = facet.invoke_tool_facet(root, ("turn", "c", alias, canonical, "{}", "indirect", 0, 0, 1))
+        response = fixture_calls.invoke_tool_facet(root, ("turn", "c", alias, canonical, "{}", "indirect", 0, 0, 1))
         if "\0" in workflow:
             assert not response[0] and not response[12]
         elif owned and ok:
@@ -974,7 +977,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         args = {"title": "Quartz", "goal": "Read weather", "skill_refs": ["demo", "demo"]}
         if case == "invalid":
             args["actor"] = "foreign"
-        reply = facet.invoke_tool_facet(root, (
+        reply = fixture_calls.invoke_tool_facet(root, (
             "turn", "c", "start_bunshin_workflow", "op_bunshin_start_workflow", json.dumps(args), "direct", 0, 0, 1,
         ))
         assert reply[0] and reply[11] is None and "private-" not in str(reply), reply
@@ -1067,7 +1070,7 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
             args["task"] = "Quartz"
         verb, noun = method.split("_", 1)
         alias = f"{verb}_bunshin_{noun}"
-        reply = facet.invoke_tool_facet(root, (
+        reply = fixture_calls.invoke_tool_facet(root, (
             "turn", "call", alias, "op_bunshin_" + method, json.dumps(args), "indirect", 0, 0, 1,
         ))
         assert reply[0] and "private-" not in str(reply), reply
@@ -1114,7 +1117,7 @@ assert not list(root.iterdir())
 assert "pal.bunshin.service" not in sys.modules
 assert "pal.bunshin.workflow_catalog" not in sys.modules
 assert "pal.llm.repository" not in sys.modules
-""", str(tmp_path)], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "src")
+""", str(tmp_path)], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "python")
 
 
 def test_manager_query_contract_preserves_actor_and_selector_results(tmp_path):

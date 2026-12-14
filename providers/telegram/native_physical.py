@@ -19,15 +19,17 @@ from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
 from pal.channel.native_endpoint_record import read_physical_endpoint
 from pal.channel.native_physical_provider import CommandMenu, IngressOffer, PhysicalBinding, PhysicalProvider, PhysicalRegistration
 from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
+from pal.execution.native_approval import attach_presenter
 from pal.foundation import AttachmentSpec, EventEnvelope
-from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ResponseHandle
-from pal.shared.enums import EventKind, SourceKind
+from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ChannelStreamUpdate, ResponseHandle
+from pal.shared.enums import ChannelStreamUpdateKind, EventKind, LLMFinishReason, SourceKind
 
 from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _safe_int
+from .native_approvals import ApprovalCards, PREFIX
 from .native_memory_cards import MemoryCards, Projection, Selection, parse_projection, scope_of
 
 _LOG = logging.getLogger(__name__)
-_VERSION = "0.3.19"
+_VERSION = "0.3.24"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
@@ -48,6 +50,7 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         if self.data_root is None or self.runtime_root is None:
             raise ValueError("Telegram physical endpoint root unavailable")
         self.memory_cards = MemoryCards()
+        self.approval_cards = ApprovalCards(self)
 
     async def _expire_persisted_cache_deadlines_async(self) -> None:
         # These projections belong to the old control composition. Do not
@@ -140,6 +143,13 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
                 return
             thread = _safe_int(getattr(message, "message_thread_id", None))
             message_id = _safe_int(getattr(message, "message_id", None))
+            data = getattr(query, "data", None)
+            if isinstance(data, str) and data.startswith(PREFIX):
+                accepted = bool(getattr(query, "id", None)) and self.approval_cards.select(
+                    chat_id, thread, user_id, message_id, data,
+                )
+                await query.answer("Decision received." if accepted else "Approval no longer available.")
+                return
             selection = self.memory_cards.callback((chat_id, thread, user_id), message_id, getattr(query, "data", None))
             correlation = str(getattr(query, "id", "") or "")
             if selection is None or message_id is None or not correlation:
@@ -150,8 +160,28 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             accepted = self._offer_selection(handle, "callback:" + correlation, selection)
             if selection.card.kind.startswith("bunshin_"):
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Check Bunshin task status.")
+            elif selection.switch_back:
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /model.")
             elif selection.card.kind == "model_switch_confirmation":
-                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen the model switch.")
+                # Ingress acceptance does not establish that the native owner
+                # validated the draft, started Compact or committed a switch.
+                notice = ("Switch requested. Wait for the result." if accepted
+                          else "Selection unconfirmed. Reopen the model switch.")
+                try:
+                    async with asyncio.timeout(2):
+                        await query.answer(notice)
+                except Exception as error:
+                    _LOG.warning("Telegram switch callback acknowledgement failed: %s", type(error).__name__)
+                if accepted:
+                    notice = ("Model switch requested. If Compact is needed, it runs on the current model first. "
+                              "Wait for the final reply before sending more messages. Check /status for the active model.")
+                try:
+                    async with asyncio.timeout(4):
+                        await self.application.bot.edit_message_text(
+                            chat_id=chat_id, message_id=message_id, text=notice, reply_markup=None, parse_mode=None,
+                        )
+                except Exception as error:
+                    _LOG.warning("Telegram switch receipt edit failed: %s", type(error).__name__)
             elif selection.card.kind == "control_panel":
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /control.")
             elif selection.card.kind == "model_menu":
@@ -235,6 +265,7 @@ class TelegramPhysical(NativeEndpointAdapter):
         # not a new bot installation. Preserve the existing SDK backlog.
         endpoint.drop_pending_updates_on_start = False
         self._telegram = endpoint
+        self._detach_approval = None
         self._command_menu = binding.command_menu
         self._partial: dict[tuple[str, str, str, str], str] = {}
         super().__init__(binding, endpoint, offer, self._project, self._present)
@@ -255,6 +286,20 @@ class TelegramPhysical(NativeEndpointAdapter):
                 {"commands": [{"command": name, "description": description}
                               for name, description in self._command_menu]}
             )
+
+        self._detach_approval = attach_presenter(
+            self.binding.runtime_root, self.binding.endpoint, self.binding.kind, self._telegram.approval_cards.present,
+        )
+
+    def _close_approvals(self) -> None:
+        if self._detach_approval is not None:
+            self._detach_approval()
+            self._detach_approval = None
+        self._telegram.approval_cards.close()
+
+    async def quiesce(self) -> None:
+        self._close_approvals()
+        await super().quiesce()
 
     async def refresh_menu(self, menu: CommandMenu) -> None:
         self._command_menu = menu
@@ -366,7 +411,7 @@ class TelegramPhysical(NativeEndpointAdapter):
             raise _rejected("native_presentation_kind")
         key = self._telegram._turn_stream_key(handle)
         text = self._partial.get(key, "")
-        messages: list[str | Projection] = []
+        messages: list[str | Projection | ChannelStreamUpdate] = []
         # Validate the complete frame batch before physical submission.
         # Memory cards are opaque UI only, not action dispatch.
         for frame in frames:
@@ -374,9 +419,11 @@ class TelegramPhysical(NativeEndpointAdapter):
                 text += frame[1]
             elif kind == "terminal" and len(frame) == 3 and frame[0] == "failure":
                 text += frame[2]
-            elif kind == "terminal" and frame == ("message_end",):
-                if text:
-                    messages.append(text)
+            elif frame == ("message_end",):
+                if text.strip():
+                    messages.append(ChannelStreamUpdate(
+                        kind=ChannelStreamUpdateKind.DONE, text=text, finish_reason=LLMFinishReason.TOOL_CALLS.value,
+                    ))
                 text = ""
             elif kind == "terminal" and len(frame) == 3 and frame[0] == "interaction":
                 if text:
@@ -387,25 +434,37 @@ class TelegramPhysical(NativeEndpointAdapter):
                 pass
             else:
                 raise _rejected("native_presentation_frame")
-        if sum(len((item if isinstance(item, str) else item.details).encode("utf-8")) for item in (*messages, text)) > _MAX_BODY:
+        def body_size(item: str | Projection | ChannelStreamUpdate) -> int:
+            body = item if isinstance(item, str) else item.text if isinstance(item, ChannelStreamUpdate) else item.details
+            return len(body.encode("utf-8"))
+
+        if sum(map(body_size, messages)) + body_size(text) > _MAX_BODY:
             raise _rejected("native_presentation_limit")
-        if kind == "preview":
+        if kind == "preview" and text:
             if key not in self._partial and len(self._partial) >= 64:
                 raise _rejected("native_presentation_credit")
             # Telegram's existing delivery policy batches streamed text.
             # This is a nonterminal presentation buffer, not a send receipt.
             self._partial[key] = text
-            return
-        self._partial.pop(key, None)
-        if text:
-            messages.append(text)
+        else:
+            self._partial.pop(key, None)
+            if text:
+                messages.append(text)
         for message in messages:
-            if isinstance(message, str):
+            if isinstance(message, ChannelStreamUpdate):
+                # Keep the reply route until turn termination. A Portal receipt
+                # must include completion of the endpoint's ordered send.
+                delivery = self._telegram.send_stream_update(handle, message)
+                if delivery is None:
+                    raise _rejected("telegram_tool_message_not_scheduled")
+                await delivery
+            elif isinstance(message, str):
                 await self._telegram._send_reply_async(handle, message)
             else:
                 await self._telegram.memory_cards.render(self._telegram, handle, message)
 
     async def stop(self) -> None:
+        self._close_approvals()
         await super().stop()
         self._partial.clear()
         self._telegram.memory_cards.clear()

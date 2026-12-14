@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_membership.hpp"
+#include "../../../src/config/plugin_membership.hpp"
 #include <cassert>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native plugin membership fixture requires no exceptions

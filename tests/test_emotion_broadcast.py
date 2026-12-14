@@ -116,7 +116,7 @@ def test_real_plugin_reload_and_detach_replace_renderer_generation(tmp_path, mon
     from pal.plugins.host import PluginHost
     builtin = tmp_path / "builtin"
     builtin.mkdir()
-    shutil.copytree(Path(__file__).parents[1] / "src/pal/plugins_builtin/emotion", builtin / "emotion")
+    shutil.copytree(Path(__file__).parents[1] / "python/pal/plugins_builtin/emotion", builtin / "emotion")
     renderer = builtin / "test_emotion_renderer"
     renderer.mkdir()
     (renderer / "plugin.toml").write_text('''plugin_id = "test_emotion_renderer"

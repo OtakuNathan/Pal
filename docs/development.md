@@ -24,11 +24,11 @@ selects source code, not a runtime; continue to pass `--runtime-root` explicitly
 
 ## Repository Map
 
-- `src/pal/`: resident subsystems and plugin-owned services.
-- `src/pal/shared/`: cross-domain contracts, including the Tool Protocol IR.
-- `src/pal/foundation/`: low-level infrastructure.
-- `src/pal/bootstrap/`: in-process composition.
-- `src/pal/plugins_builtin/`: packaged first-party manifests.
+- `python/pal/`: resident subsystems and plugin-owned services.
+- `python/pal/shared/`: cross-domain contracts, including the Tool Protocol IR.
+- `python/pal/foundation/`: low-level infrastructure.
+- `python/pal/bootstrap/`: in-process composition.
+- `python/pal/plugins_builtin/`: packaged first-party manifests.
 - `plugins/`: additional plugin source; `providers/`: channel-provider source.
 - `tests/`: pytest suites; `scripts/`: build, audit and validation utilities.
 - `docs/`: guides and contracts; `spec/`: formal models and their inventory.
@@ -107,7 +107,7 @@ runtime overlay, channel-provider wheels and installer. See
 
 Configuration, copied files, loaded code and verified behavior are separate
 states. Read the `pal.self.maintenance` manual in
-[builtin_skills.py](../src/pal/skill/builtin_skills.py) before deployment.
+[builtin_skills.py](../python/pal/skill/builtin_skills.py) before deployment.
 
 - `rescan_plugins` discovers metadata.
 - `manage_plugin(name=..., operation="attach")` loads an enabled detached plugin
@@ -129,7 +129,7 @@ For cached reachability and candidate dead-code chains:
 
 ```bash
 python scripts/audit_dead_code.py
-python scripts/audit_dead_code.py --focus src/pal/bunshin/ --changed src/pal/bunshin/verification.py
+python scripts/audit_dead_code.py --focus python/pal/bunshin/ --changed python/pal/bunshin/verification.py
 ```
 
 The standard-library audit stores its SQLite cache and JSON report under ignored

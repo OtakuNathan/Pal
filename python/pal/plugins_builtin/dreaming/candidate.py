@@ -1,0 +1,77 @@
+"""Prepare a private generation for native review. Only the resident can publish."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+
+from pal.memory.dreaming.catalog import DreamingCatalog, ReviewAttempt
+from pal.memory.dreaming.contracts import DreamingConfig
+from pal.plugins_builtin.dreaming.batch import NativePipeline
+from pal.plugins.l3.native_review_facade import EmbeddingValues
+from pal.plugins_builtin.dreaming.preview import review_tree
+from pal.plugins_builtin.dreaming.image import DreamingImage, Workspace
+from pal.shared.isolated_text import IsolatedTextModel
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewedGeneration:
+    run: str
+    source: str
+    candidate: str
+    report: str
+    before: str
+    after: str
+    cursor: int
+
+
+async def prepare(root: Path, run_id: str, model: IsolatedTextModel, session: str,
+                  embedding: EmbeddingValues, *, image: DreamingImage, expected: tuple[str, str] | None = None) -> ReviewedGeneration | None:
+    """The caller holds exclusive maintenance admission until the resident settles."""
+    catalog = DreamingCatalog(root, attempts=image)
+    attempt = catalog.scheduled_input(run_id)
+    if expected is not None and (attempt.source, attempt.updated_at) != expected:
+        raise RuntimeError("Dreaming reservation changed")
+    try:
+        return await _review(root, attempt, model, session, embedding, catalog, image)
+    except BaseException as exc:
+        catalog.preparation_failed(attempt, exc)
+        raise
+
+
+async def _review(root: Path, attempt: ReviewAttempt, model: IsolatedTextModel, session: str, embedding: EmbeddingValues,
+                  catalog: DreamingCatalog, image: DreamingImage) -> ReviewedGeneration | None:
+    source = attempt.source
+    config = DreamingConfig(**json.loads(attempt.captured))
+    storage = Workspace(root / "memory")
+    pipeline = NativePipeline(model=model, config=config, storage=storage, session=session, image=image)
+    diagnostics = []
+    await image.source_guard(root, source)
+    generation, captured = await image.reserve(root, source)
+    before, cursor = await image.evidence(root, generation)
+    if captured != cursor:
+        raise RuntimeError("Dreaming snapshot cursor changed")
+    async with image.pin_candidate(root, source, generation):
+        diagnostic = await image.refresh(root, generation, embedding, bind=True)
+        if diagnostic is not None:
+            diagnostics.append(diagnostic)
+        publish, report, documents = await review_tree(
+            root, source, storage, generation, pipeline, config, image=image,
+            review=dict(generation=generation, stamp=attempt.updated_at, diagnostics=diagnostics),
+        )
+        if publish:
+            await image.verify(root, generation, embedding, documents)
+        pipeline.assert_configuration()
+        raw = json.dumps(report, allow_nan=False)
+        receipt = None
+        if publish:
+            after, _ = await image.evidence(root, generation)
+            receipt = ReviewedGeneration(attempt.run_id, source, generation, raw, before, after, cursor)
+        observed = await image.evidence(root, source)
+        await image.source_guard(root, source, candidate=generation)
+        if observed != (before, cursor):
+            raise RuntimeError("Dreaming source changed before handoff")
+        if receipt is None:
+            await image.flush_revisions(root, source)
+        catalog.record_review(attempt, raw)
+        return receipt

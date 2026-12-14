@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/history/embedding_configuration.hpp"
+#include "../../../src/history/embedding_configuration.hpp"
 #include <cstdio>
 
 int main(int argc, char** argv) {

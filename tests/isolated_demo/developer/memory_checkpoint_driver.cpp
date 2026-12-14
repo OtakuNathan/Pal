@@ -1,8 +1,8 @@
 #include "memory_checkpoint.hpp"
-#include "../../../experiments/native_core/prompt/compact_projection.hpp"
-#include "../../../experiments/native_core/checklist/owner.hpp"
-#include "../../../experiments/native_core/persistence/runtime_key.hpp"
-#include "../../../experiments/native_core/execution/owner_cell.hpp"
+#include "../../../src/prompt/compact_projection.hpp"
+#include "../../../src/checklist/owner.hpp"
+#include "../../../src/persistence/runtime_key.hpp"
+#include "../../../src/execution/owner_cell.hpp"
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>

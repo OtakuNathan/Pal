@@ -220,7 +220,7 @@ def main():
         ]
         checkout = Path(__file__).resolve().parents[3]
         env = {"PATH": os.defpath, "HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-               "PYTHONPATH": os.pathsep.join((str(checkout), str(checkout / "src"))),
+               "PYTHONPATH": os.pathsep.join((str(checkout), str(checkout / "python"))),
                "PAL_NATIVE_RELEASE_TEST_PREFIX": str(args.prefix.resolve())}
         return subprocess.run(command, input=json.dumps(rows), text=True, env=env, timeout=900).returncode
 

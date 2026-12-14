@@ -65,7 +65,7 @@ WORKSPACE_REPO = Path(__file__).resolve().parents[3]
 
 # Stable tracked files of the workspace repository used as declared inputs.
 SPEC_REPO_PATH = "pyproject.toml"
-NOTES_REPO_PATH = "src/pal/bunshin/input_binding.py"
+NOTES_REPO_PATH = "python/pal/bunshin/input_binding.py"
 
 
 def _workspace_head() -> str:

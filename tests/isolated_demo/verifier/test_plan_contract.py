@@ -21,8 +21,8 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PROJECT_DIR = REPO_ROOT / "experiments" / "native_core"
-CORPUS_CONTRACT = PROJECT_DIR / "contracts" / "pal_native_corpus.pyi"
+PROJECT_DIR = REPO_ROOT / "src"
+CORPUS_CONTRACT = REPO_ROOT / "tests/native_support/contracts" / "pal_native_corpus.pyi"
 
 
 def _build_dir() -> Path:

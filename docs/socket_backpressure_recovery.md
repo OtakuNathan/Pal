@@ -51,7 +51,7 @@ resident socket implementation.
 Focused regression command from the Pal checkout:
 
 ```sh
-PYTHONPATH=src python -m pytest -q \
+PYTHONPATH=python python -m pytest -q \
   tests/test_interrupt_backpressure.py \
   tests/test_socket_backpressure_recovery.py \
   tests/test_socket_interactions.py tests/test_socket_client.py \

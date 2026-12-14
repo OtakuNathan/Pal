@@ -1,7 +1,7 @@
 """Independent verifier harness for the production-Python reference oracle child.
 
 Every case drives the delivered entrypoint as a literal program
-(``experiments/native_core/reference/pal_native_reference.py`` with the seven
+(``tests/native_support/reference/pal_native_reference.py`` with the seven
 argv values ``python_edge.hpp::reference_launch`` promises) against the
 committed content-addressed corpus packages and the real
 ``pal_native_corpus``/``pal_native_evidence`` modules.
@@ -26,9 +26,9 @@ from typing import Any
 import pytest
 
 WORKSPACE = Path(__file__).resolve().parents[3]
-REFERENCE = WORKSPACE / "experiments" / "native_core" / "reference"
-CORPUS = WORKSPACE / "experiments" / "native_core" / "corpus"
-EVIDENCE = WORKSPACE / "experiments" / "native_core" / "evidence"
+REFERENCE = WORKSPACE / "tests/native_support" / "reference"
+CORPUS = WORKSPACE / "tests/native_support" / "corpus"
+EVIDENCE = WORKSPACE / "tests/native_support" / "evidence"
 PACKAGES = CORPUS / "packages"
 CHILD = REFERENCE / "pal_native_reference.py"
 

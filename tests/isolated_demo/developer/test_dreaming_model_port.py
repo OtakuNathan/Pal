@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
 
 
@@ -13,7 +15,6 @@ import asyncio, json, sys
 from pathlib import Path
 from pal.memory.dreaming.clustering import Cluster
 from pal.memory.dreaming.contracts import DreamingConfig
-from pal.memory.dreaming.pipeline import DreamingPipeline
 from pal.memory.storage import MemoryStorage
 
 config = DreamingConfig(endpoint_id="merge", review_endpoint_id="review")
@@ -27,6 +28,7 @@ cluster = Cluster("cluster", "fact", tuple(
 
 
 ORACLE = INPUT + """
+from pal.memory.dreaming.pipeline import DreamingPipeline
 from tests.test_memory_dreaming import ReviewingLLM
 
 class Endpoints(ReviewingLLM):
@@ -39,7 +41,7 @@ class Endpoints(ReviewingLLM):
         merge = preferred_endpoint_id == "merge"
         return dict(endpoint_id=preferred_endpoint_id, model_id="model-" + preferred_endpoint_id,
                     route_origin="offline", wire_shape="completion", replay_compatible_bindings=[],
-                    capabilities={"wide": 2**100}, max_output_tokens=8000 if merge else 12000,
+                    capabilities={"wide": 2**100, "small": 1e-7, "ratio": 0.125}, max_output_tokens=8000 if merge else 12000,
                     thinking_levels=["high", "low"] if merge else ["high", "off"])
 
 responses = []
@@ -48,6 +50,9 @@ pipeline = DreamingPipeline(llm=llm, config=config, storage=storage)
 results = asyncio.run(pipeline.process([cluster]))
 assert len(llm.calls) == 2 and results[0].merges
 print(json.dumps(dict(fingerprint=pipeline.config_fingerprint,
+    corrected=[[q.messages[0].text, q.messages[1].text] for q in
+        (pipeline._request({"内容": 1.2}, kind=k, review=r, correction="检查字段")
+         for k, r in (("case", False), ("fact", False), ("case", True)))],
     facts=pipeline.models, responses=responses, results=[item.model_dump() for item in results],
     calls=[dict(system=request.messages[0].text, user=request.messages[1].text,
         scope=request.logical_scope_id, purpose=request.metadata["purpose"],
@@ -59,8 +64,11 @@ print(json.dumps(dict(fingerprint=pipeline.config_fingerprint,
 
 ISOLATED = """
 import sys
+native = sys.argv[2] == "native"
 class Guard:
     def find_spec(self, fullname, path, target=None):
+        if native and fullname == "pal.memory.dreaming.pipeline":
+            raise AssertionError(fullname)
         if fullname in {"pal.llm", "pal.core", "_pal_native_resident"}:
             raise AssertionError(fullname)
 sys.meta_path.insert(0, Guard())
@@ -94,7 +102,17 @@ async def exchange(wire):
 captures = tuple((name, capture_payload(name)) for name in ("merge", "review"))
 model = NativeTextRun("merge", captures, exchange)
 assert model.capture() is model.capture("merge")
-pipeline = DreamingPipeline(model=model, config=config, storage=storage)
+if native:
+    from pal.plugins_builtin.dreaming.image import DreamingImage
+    from pal.plugins_builtin.dreaming.batch import NativePipeline
+    image = DreamingImage()
+    pipeline = NativePipeline(model=model, config=config, storage=storage, image=image, session="")
+else:
+    from pal.memory.dreaming.pipeline import DreamingPipeline
+    pipeline = DreamingPipeline(model=model, config=config, storage=storage)
+for (kind, review), expected in zip((("case", False), ("fact", False), ("case", True)), oracle["corrected"], strict=True):
+    corrected = pipeline._request({"内容": 1.2}, kind=kind, review=review, correction="检查字段")
+    assert [corrected.system, corrected.user] == expected
 assert pipeline.config_fingerprint == oracle["fingerprint"]
 results = asyncio.run(pipeline.process([cluster]))
 assert calls == oracle["calls"], calls
@@ -118,6 +136,9 @@ except RuntimeError as exc:
 else:
     raise AssertionError("changed model reused stale cache")
 assert len(calls) == 2
+
+if native:
+    image.close()
 
 async def failures():
     replies = [("measurement", False, 50000), ("completion", "partial", "length", 10, 2, 0.0),
@@ -192,11 +213,14 @@ asyncio.run(cancellation())
 """
 
 
-def test_dreaming_without_python_model_or_core_matches_pinned_oracle(tmp_path):
+@pytest.mark.parametrize("adapter", ["portable", "native"])
+def test_dreaming_without_python_model_or_core_matches_pinned_oracle(tmp_path, adapter):
     oracle = _legacy(tmp_path / "legacy", ORACLE, {})
     checkout = Path(__file__).resolve().parents[3]
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not prefix and adapter == "native":
+        pytest.skip("requires the installed Dreaming image")
     python = [str(Path(prefix) / "bin/python"), "-I"] if prefix else [sys.executable]
-    result = subprocess.run([*python, "-c", ISOLATED, str(tmp_path / "isolated")],
+    result = subprocess.run([*python, "-c", ISOLATED, str(tmp_path / "isolated"), adapter],
                             cwd=checkout, input=json.dumps(oracle), text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr

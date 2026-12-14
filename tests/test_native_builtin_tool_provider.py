@@ -1,6 +1,7 @@
 """Real builtin plugin tools mounted through the native Portal tool facet."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
 from importlib import import_module
 import json
 from pathlib import Path
@@ -52,7 +53,7 @@ def _open_facet_root(root: Path) -> dict[str, dict]:
 
 def _invoke(root: Path, tool: dict, arguments: dict):
     mode = "indirect" if tool["mode"] == "indirect" else "direct"
-    return facet.invoke_tool_facet(
+    return fixture_calls.invoke_tool_facet(
         str(root), ("turn-1", f"call-{tool['alias']}", tool["alias"], tool["canonical"], json.dumps(arguments), mode, 0, 0, 1),
     )
 
@@ -122,7 +123,7 @@ def test_facet_publishes_the_legacy_rank_manifest(tmp_path):
 def test_search_records_for_unregistered_tools_refuse_the_facet(tmp_path, monkeypatch):
     (tmp_path / "ghost_tool_provider.py").write_text(
         "from pal.execution.native_tool_facet import FacetToolSession\n"
-        "def register_native_tools(register, runtime_root, set_approval_policy):\n"
+        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, runtime_root, set_approval_policy):\n"
         "    return FacetToolSession(search_records={'ghost': {'domain': 'x', 'purpose': 'p'}})\n",
         encoding="utf-8",
     )
@@ -170,11 +171,10 @@ def test_invalid_arguments_and_unknown_tools_are_typed_rejections(tmp_path):
     assert json.loads(rejected[4]) == {"error": {"code": "invalid_arguments", "retry": "correct_input"}}
     # The rejected call changed nothing.
     assert _invoke(tmp_path, tools["read_checklist"], {})[3] == "No active checklist."
-    mismatched = facet.invoke_tool_facet(
+    mismatched = fixture_calls.invoke_tool_facet(
         str(tmp_path), ("turn-1", "call-x", "upsert_checklist", "op_checklist_clear", "{}", "direct", 0, 0, 1),
     )
-    assert mismatched[0:3] == (True, False, "error")
-    assert json.loads(mismatched[3])["error"]["code"] == "unknown_tool"
+    assert mismatched == ("unknown_tool", "python.tool_facet", "upsert_checklist")
     assert facet.close_tool_facet(str(tmp_path)) == 0
 
 
@@ -392,6 +392,7 @@ def test_registration_scope_and_approval_are_provider_local(tmp_path, monkeypatc
                 set_policy(policy)
             callbacks[name] = (register, set_policy, descriptor, invoke)
 
+        module.PAL_TOOL_FACET_API = 2
         module.register_native_tools = mount
         return module
 
@@ -411,11 +412,11 @@ def test_registration_scope_and_approval_are_provider_local(tmp_path, monkeypatc
         with pytest.raises(RuntimeError):
             set_policy(lambda *_: True)
         for name in modules:
-            reply = facet.invoke_tool_facet(root, ("turn", name, name, name, '{"nested":[1]}', "direct", 0, 0, 1))
+            reply = fixture_calls.invoke_tool_facet(root, ("turn", name, name, name, '{"nested":[1]}', "direct", 0, 0, 1))
             if name == "allow":
                 assert reply[1]
             else:
-                assert reply[-1] == ("rejected", "not_started", "do_not_retry")
+                assert reply == ("policy_denied", "python.plugin", name)
         assert calls == [("allow", {"nested": [1]})]
     finally:
         facet.close_tool_facet(root)
@@ -432,7 +433,9 @@ def test_foreign_search_record_rolls_back_both_mounts(tmp_path, monkeypatch):
         register(FacetToolDescriptor("one", "one", "one", {}), lambda *_: None)
         return lambda: closed.append("first")
 
+    first.PAL_TOOL_FACET_API = 2
     first.register_native_tools = mount
+    second.PAL_TOOL_FACET_API = 2
     second.register_native_tools = lambda *_: facet.FacetToolSession(lambda: closed.append("second"), {"one": {}})
     for module in (first, second):
         monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -456,8 +459,9 @@ def test_resident_memory_contract_excludes_role_roots_and_legacy_execution(tmp_p
     try:
         tool, = json.loads(facet.describe_tool_facet(root))["tools"]
         assert tool["resident_recall"] and tool["canonical"] == "op_memory_recall"
-        result = facet.invoke_tool_facet(root, ("turn", "call", tool["alias"], tool["canonical"], "{}", "direct", 0, 0, 1))
-        assert not result[1] and "resident provider binding" in result[3]
+        result = fixture_calls.invoke_tool_facet(root, ("turn", "call", tool["alias"], tool["canonical"], "{}", "direct", 0, 0, 1))
+        assert result[:2] == ("handler_error", "builtin:memory")
+        assert "resident provider binding" in result[2]
     finally:
         facet.close_tool_facet(root)
 
@@ -486,7 +490,7 @@ try:
 finally:
     assert facet.close_tool_facet(root) == 0
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src"),
+    subprocess.run([sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "python"),
                     str(tmp_path)], check=True, timeout=30)
 
 

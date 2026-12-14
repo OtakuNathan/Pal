@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CORPUS_DIR = REPO_ROOT / "experiments" / "native_core" / "corpus"
+CORPUS_DIR = REPO_ROOT / "tests/native_support" / "corpus"
 PACKAGES = CORPUS_DIR / "packages"
 if str(CORPUS_DIR) not in sys.path:
     sys.path.insert(0, str(CORPUS_DIR))
@@ -374,7 +374,7 @@ def test_lease_race_packages_declare_their_program_rows() -> None:
 
 @pytest.mark.parametrize(("script", "wire"), SELECTIONS)
 def test_wire_frames_decode_through_production_codecs(script: str, wire: str) -> None:
-    production_src = str(REPO_ROOT / "src")
+    production_src = str(REPO_ROOT / "python")
     sys.path.insert(0, production_src)
     try:
         from pal.llm.ir import WireShape

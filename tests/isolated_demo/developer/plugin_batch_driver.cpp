@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_batch.hpp"
+#include "../../../src/config/plugin_batch.hpp"
 #include <cassert>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native plugin batch test requires no exceptions

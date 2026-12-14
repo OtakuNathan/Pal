@@ -1,4 +1,5 @@
 """Declared skill membership follows exactly the selected native tool table."""
+from tests import native_facet_calls as fixture_calls
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -26,7 +27,7 @@ PROMPT = "mcp_demo_prompt_brief"
 
 def _invoke(root, generation, alias, args):
     tool = next(t for t in json.loads(facet.describe_tool_facet(root))["tools"] if t["alias"] == alias)
-    return facet.invoke_tool_generation(root, generation, (
+    return fixture_calls.invoke_tool_generation(root, generation, (
         "turn", "call", alias, tool["canonical"], json.dumps(args), tool["mode"], 0, 0, 1,
     ))
 
@@ -65,11 +66,11 @@ def test_mount_order_withdrawal_rollback_and_stale_declarations(first):
             declared = json.loads(read(1, PROMPT)[4])["skill"]
             assert declared["metadata"]["requires_render"] and not declared["metadata"]["auto_inject"]
             assert declared["capability_refs"] == ["render_mcp_demo_brief"]
-            assert json.loads(facet.stage_tool_generation(d, 1, 2, BROWSER, False))["ok"]
+            assert json.loads(fixture_calls.stage_tool_generation(d, 1, 2, BROWSER, False))["ok"]
             assert not read(2, "pal.web.browser")[1]
             assert read(1, "pal.web.browser")[1]
             assert read(2, PROMPT)[1]
-            assert facet.release_tool_generation(d, 2) == 0
+            assert fixture_calls.release_tool_generation(d, 2) == 0
             assert read(1, "pal.web.browser")[1]
             with sqlite3.connect(root / "pal.sqlite3") as conn:
                 assert conn.execute("SELECT skill_id FROM behavior_skills ORDER BY skill_id").fetchall() == [
@@ -142,12 +143,12 @@ def test_declared_edit_requires_delivery_and_is_bound_to_its_producer(tmp_path):
         first, second = change("Edited"), change("Conflicting")
         original = title()
         assert original != "Edited"
-        assert facet.settle_tool_delivery_facet(root, first, 1) == 0
-        assert facet.settle_tool_delivery_facet(root, first, 3) == 0
-        assert facet.settle_tool_delivery_facet(root, second, 1) == 1
-        assert facet.settle_tool_delivery_facet(root, second, 2) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, first, 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, first, 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(root, second, 1) == 1
+        assert fixture_calls.settle_tool_delivery_facet(root, second, 2) == 0
         assert title() == "Edited"
-        assert json.loads(facet.stage_tool_generation(root, 1, 2, BROWSER, False))["ok"]
+        assert json.loads(fixture_calls.stage_tool_generation(root, 1, 2, BROWSER, False))["ok"]
         assert title(2) == "Edited"
     finally:
         assert facet.close_tool_facet(root) == 0
@@ -240,12 +241,88 @@ finally:
         try:
             state = _invoke(d, 1, "inspect_skill_state", {})
             assert json.loads(state[4])["skill_count"] == len(baseline) == 7
+            from pal.skill.builtin_skills import (
+                PAL_SELF_MAINTENANCE_MANUAL, PAL_PLUGIN_DEVELOPMENT_MANUAL, PAL_CHANNEL_PROVIDER_DEVELOPMENT_MANUAL,
+            )
+            # Only the three version-specific handbooks differ from the legacy content.
+            native_manuals = {
+                "pal.self.maintenance": PAL_SELF_MAINTENANCE_MANUAL,
+                "pal.plugin.development": PAL_PLUGIN_DEVELOPMENT_MANUAL,
+                "pal.channel.provider.development": PAL_CHANNEL_PROVIDER_DEVELOPMENT_MANUAL,
+            }
+            assert native_manuals.keys() <= baseline.keys()
             for name, expected in baseline.items():
                 result = _invoke(d, 1, "read_skill", {"name": name, "include_manual": True})
                 assert result[1], name
                 actual = json.loads(result[4])["skill"]
                 assert actual.pop("updated_at") and expected.pop("updated_at")
-                expected["manual_text"] = expected["manual_text"].replace("`read_tool`", "`man_tool`")
+                expected["manual_text"] = native_manuals.get(
+                    name, expected["manual_text"].replace("`read_tool`", "`man_tool`"),
+                )
                 assert actual == expected, name
         finally:
             assert facet.close_tool_facet(d) == 0
+
+
+def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
+    from pal.skill.builtin_skills import PAL_PLUGIN_DEVELOPMENT_MANUAL
+
+    example = PAL_PLUGIN_DEVELOPMENT_MANUAL.split("Example `demo_native.py`:", 1)[1]
+    (tmp_path / "demo_native.py").write_text(example.split("```python\n", 1)[1].split("```", 1)[0])
+    monkeypatch.syspath_prepend(str(tmp_path))
+    root = str(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [SKILL, "demo_native"]}))
+    PluginSettings(tmp_path).set("plugin.enabled:skill", True)
+    assert facet.open_installed_tool_facet(root, "", (("skill", "1.0.0"),)) == 0
+    try:
+        for name, marker in (
+            ("pal.self.maintenance", "Keep the resident running"),
+            ("pal.plugin.development", "register_native_tools"),
+            ("pal.channel.provider.development", "native_registration()"),
+        ):
+            reply = _invoke(root, 1, "inject_skill", {"name": name})
+            assert reply[1] and marker in reply[12][0][0]
+        reply = _invoke(root, 1, "demo_status", {})
+        assert reply[1] and reply[3] == "Demo is ready."
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+def test_maintenance_skill_reload_reads_edited_installed_manual():
+    requests = []
+    actions = [
+        ("inject_skill", {"name": "pal.self.maintenance"}),
+        ("manage_plugin", {"name": "skill", "operation": "reload"}),
+        ("inject_skill", {"name": "pal.self.maintenance"}),
+    ]
+    marker = "Disposable maintenance revision"
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index == 1:
+            text = source.read_text()
+            source.write_text(text.replace("## Native resident maintenance", "## " + marker, 1))
+        if index >= len(actions):
+            return _text_reply("done", "Maintenance checked.")
+        alias, args = actions[index]
+        return _tool_calls_reply(f"op{index}", [(f"c{index}", "call_tool", {"alias": alias, "arguments": args})])
+
+    server, url = _start_model_server(respond)
+    try:
+        with TemporaryDirectory(dir="/tmp") as d:
+            root = Path(d)
+            source = root / "fixture-site/pal/skill/builtin_skills.py"
+            with installed_services(root, url, "skill", management=True, package_fixture=lambda _: None) as proc:
+                frames = _send_socket_turn(root / "pal.sock", "Check the maintenance guide.")
+                assert proc.poll() is None
+                assert "Maintenance checked." in str(frames)
+                texts = [_message_texts(req) for req in requests]
+                assert "## Native resident maintenance" in texts[1] and marker not in texts[1]
+                assert '"logical_unload_committed":true' in texts[2]
+                assert marker in texts[3]
+                assert all(req["tools"] == requests[0]["tools"] for req in requests)
+    finally:
+        server.shutdown()
+        server.server_close()

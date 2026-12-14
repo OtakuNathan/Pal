@@ -1,0 +1,211 @@
+# Pal C++20 resident
+
+Start with [bootstrap](bootstrap/README.md) for the `pal-native` executable,
+[kernel](kernel/) for turn scheduling, [history](history/) for context
+ownership and [model](model/README.md) for endpoint development. Run CMake
+from the repository root with `-S src`. The production build enables
+`PAL_NATIVE_BUILD_BOOTSTRAP` and disables `PAL_NATIVE_BUILD_APP`.
+
+The [Python package](../python/pal/) launches the installed resident and
+supplies plugin and service integrations. Old Python host fixtures and
+the optional differential driver are isolated from the production launch.
+See the [cutover plan](../docs/native_resident_cutover_plan.md) for the
+release gates and [MIGRATION.md](MIGRATION.md) for the early prototype.
+
+## Differential testing
+
+The optional [live Portal transport](live/README.md) and the
+[comparison adapters](../tests/native_support/) support private tests.
+Run these in isolated roots. Use the independent CLI for production checks.
+
+The driver is `pal-native-demo <native|differential|measure> <script> <wire>`
+(`pal_native/demo.hpp`). It creates a fresh private experiment directory, selects the
+immutable fixture corpus once, opens the native `PythonEdge`, spawns the production
+Python reference adapter as a *separate* process, posts the corpus' ingress envelopes,
+forces the script's fixture rendezvous, joins the resident before closing the edge,
+then reads both evidence artifacts and compares them field for field.
+
+## Provenance (pinned, never fetched)
+
+| Component | Revision | Role |
+| --- | --- | --- |
+| Flux Foundry | `eedb15cf081ad10570c7ae20da86d9d848deaf67` | bounded FF/libuv loop (not a second event loop) |
+| Jacquard | `d5296bb0dff255f929968d741efe7b69e44f3f0c` | generated production DSL (`smgen`) |
+| Lease | `f99738a73fdfef0fcd3684b6e63e746273283345` | resident access handles |
+| Portal | `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` + local Python binding extension | typed in-process Python calls and callbacks |
+| Pal Python environment | `8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00` | retained effect implementations, encrypted storage, differential oracle |
+
+Each pin is supplied as a *local source override* through an explicit CMake cache
+variable; the project never resolves a pin over the network. A missing pin is an input
+blocker that fails configuration with the variable, the pin and the purpose, never a
+silent substitution. `pal-shell-native` is precedent only; Jacquard generated spec
+checks are structural evidence, not proof of I/O correctness.
+
+## Build
+
+The C++ pins are header-only. Use the pinned Flux Foundry and Jacquard trees
+and a Portal checkout based on the pin with the [local Python binding extension](edge/README.md).
+The system link dependencies are libuv and the development/embed library for
+the selected Pal interpreter. The interpreter must import the pinned Pal source
+and its Python dependencies; it serves both the native owner and the separate
+reference process.
+
+Building the resident bootstrap also requires libarchive 3.3 or newer
+with ZIP support, OpenSSL Crypto and toml++ headers. On Debian install
+`libarchive-dev` for the headers and linker metadata. Use the CMake
+`LibArchive_INCLUDE_DIR` and `LibArchive_LIBRARY` cache entries for
+a private installation. The executable requires the corresponding
+libarchive runtime at launch.
+
+```sh
+cmake -S src -B build/native_core -G Ninja \
+  -DPAL_NATIVE_FF_INCLUDE_DIR=<flux-foundry checkout root> \
+  -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard/include> \
+  -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease checkout root> \
+  -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<patched portal checkout root> \
+  -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal python>
+cmake --build build/native_core -j 4
+```
+
+The `pal-native-demo` target lists its fixture, edge, reference and evidence
+sources explicitly. The standalone resident has its own build graph.
+Adding a resident translation unit does not add its dependencies to the demo.
+
+The developer corpus (this module only, no pinned externals required):
+
+```sh
+cmake -S src -B build/native_core-tests -G Ninja -DPAL_NATIVE_BUILD_APP=OFF
+cmake --build build/native_core-tests -j 4
+ctest --test-dir build/native_core-tests --output-on-failure
+# or through the repository harness:
+python -m pytest tests/isolated_demo/developer -q
+```
+
+## Run
+
+```sh
+pal-native-demo differential ordinary openai_completion
+pal-native-demo differential ordinary anthropic_messages
+pal-native-demo differential priority_and_barriers openai_completion
+pal-native-demo differential stale_teardown openai_completion
+pal-native-demo differential stop_before_accept openai_completion
+pal-native-demo differential stop_after_accept openai_completion
+pal-native-demo differential restart openai_completion
+pal-native-demo differential revoked_tool openai_completion
+pal-native-demo differential outbox_rejection openai_completion
+pal-native-demo differential remote_failure openai_completion
+pal-native-demo differential transport_loss openai_completion
+pal-native-demo measure long_history openai_completion
+```
+
+Exit codes: `0` the requested run completed with its expected observations, `1` a
+difference or environment/dependency gap (with a reason), `2` illegal input before any
+state is opened. Script/wire/mode names are the `Replay`/`Wire`/`RunMode` enumerator
+spellings; `measure` runs only `long_history`, `differential` runs every other script,
+`native` runs one writer without a reference (`restart` needs two supervised writers).
+
+Queues and edge capacity are fixed finite constants in `demo/demo_input.hpp`: the CLI
+exposes no runtime option, so queue pressure is reproducible.
+
+## Evidence and report
+
+Each run writes one fresh private directory under the system temporary directory:
+
+```
+pal-native-demo-<pid>-<attempt>/
+  report/report.txt          deterministic report: verdict, checks, differences,
+                             unavailable observations, measurements, record counts,
+                             reproduction commands
+  report/reference.{stdout,stderr}   reference adapter output
+  native-root/  reference-root/      distinct mutable roots
+  native-evidence/  reference-evidence/   one logical v1 artifact per run
+```
+
+Evidence is read only through `read_evidence` and compared record by record; the driver
+never parses private artifact filenames and never normalizes a difference away.
+
+For a separate **external-behavior projection**, read a completed private run:
+
+```sh
+pal-native-demo observable ordinary openai_completion <pal-native-demo-run-dir>
+```
+
+This command uses the same validated v1 readers, not a raw file parser. It compares
+L1 message content and state at admission, close and restore; provider request
+content and tools/replay/route configuration; tool calls and results; reply text and
+acceptance; delivery outcomes; and closure/checkpoint dispositions. It does not
+require equal internal effect counts, lease ordinals, round checkpoint counts or
+causal trace links. Generated request IDs, a message's own generated response-item
+namespace, and the explicitly generated private archive path have named comparison
+rules; other values are compared. Missing or incompatible evidence fails closed.
+
+The projection compares every paired record in each incarnation and lane.
+A repeated field difference shows the first record number and an occurrence
+count such as `x33`. The report keeps at most 16 diagnostic paths or count
+differences and flags truncation. A recurring prompt mismatch does not stop
+comparison of subsequent fields or rounds.
+
+The original `differential` verdict still checks strict raw evidence equality. An
+`observable projection: MATCH` is **only** a match for the selected projection:
+the legacy reference artifact does not identify the original routing handle, and
+turn archive metadata, live streaming/presentation timing and unexercised features
+remain outside this comparison. It does not waive native invariant checks or prove
+complete production parity.
+
+### Diagnose request differences against legacy 27874658
+
+From the repository root, select the clean pinned checkout explicitly. Use
+a fresh private output directory and the interpreter with the test dependencies.
+
+```sh
+PAL_NATIVE_SINK_REFERENCE_ROOT="$legacy" python tests/native_support/demo/check_observable.py \
+  --demo "$demo" --output "$output"
+python -m tests.isolated_demo.developer.audit_legacy_provider "$output"
+```
+
+The first command returns 1 when the projection differs. Keep that result.
+The second command reads a complete 13-case matrix and checks the reference
+revision for every process, including both restart processes. It reconstructs
+the expected request and prefix using the reviewed repository guidance and
+the read_tool to man_tool rename. It accounts for the private archive path,
+generated request IDs and the native-only routing handle. It fails on other
+decoded request changes. It does not compare raw traces, streaming, terminal
+delivery or tool execution. A successful diagnosis cannot clear either
+original verdict.
+
+## Python ownership in the isolated fixtures
+
+The standalone fixture executable is intentionally not the full host. Its
+private corpus does not exercise all production module/control or sidecar
+behaviors. The separate live transport mounts the actual package-completion
+source, compact, reset, `/btw`, maintenance and model-change admission using
+the existing business service ports. The sidecars, provider adapters, Memory,
+prompt IR and their persistence implementations remain independent business
+owners. Bunshin's resident client continues to use RPC, not an embedded role
+runner. See [live/README.md](live/README.md) for the mixed regression path.
+Use fresh private roots for driver runs.
+
+[`tests/native_support/contracts/`](../tests/native_support/contracts/) holds the `python_boundary` public record contracts (`pal_native_corpus.pyi`,
+`pal_native_evidence.pyi`, `pal_native_reference.pyi`): the verified fixture streams and
+`ScheduleRecord` programs, the v1 evidence writer/reader format, and the reference
+adapter's invocation. The driver follows `ScheduleRecord` for the two lease races and
+never invents a second script; continuing pre-tool text is a presentation update, so it
+takes no outbox slot or delivery record.
+
+## Module layout
+
+`demo/` is this module's implementation:
+
+| File | Responsibility |
+| --- | --- |
+| `demo_input.*` | positional CLI parsing, name tables, fixed capacities |
+| `evidence_compare.*` | identity and field-for-field evidence comparison (pure) |
+| `run_plan.*` | per-script driver program: ingress posting, rendezvous, control events, and the shared lease-race programs |
+| `report.*` | deterministic report rendering and atomic file publication |
+| `supervisor.*` | child spawn/reap/terminate in its own process group, marker polling |
+| `memory_metrics.*` | whole-tree PSS/RSS sampling and peak monitoring from `/proc` |
+| `stale_receipts.*` | records the typed rejected reductions a scripted program rendezvouses with |
+| `plan_driver.*` | executes a plan against `Resident`/`PythonEdge`, forwards traces |
+| `incarnation.*` | private supervised-writer process protocol used by `restart` |
+| `run.cpp` | `run_demo`: single-writer and restart orchestration, verification, report |
+| `main.cpp` | the CLI and the private incarnation entry point |

@@ -69,7 +69,7 @@ while preserving namespace separation in compiled names.
 
 ### `CapabilityNodeBlueprint`
 
-Source: [capability_forest.py](../src/pal/shared/capability_forest.py)
+Source: [capability_forest.py](../python/pal/shared/capability_forest.py)
 
 A static template describing:
 
@@ -288,15 +288,15 @@ implementation mechanics.
 
 Recommended code reading order:
 
-1. [capability_forest.py](../src/pal/shared/capability_forest.py)
-2. [capability_compiler.py](../src/pal/execution/capability_compiler.py)
-3. [execution/runtime.py](../src/pal/execution/runtime.py)
-4. [core/main_context.py](../src/pal/core/main_context.py)
-5. [core/runtime.py](../src/pal/core/runtime.py)
+1. [capability_forest.py](../python/pal/shared/capability_forest.py)
+2. [capability_compiler.py](../python/pal/execution/capability_compiler.py)
+3. [execution/runtime.py](../python/pal/execution/runtime.py)
+4. [core/main_context.py](../python/pal/core/main_context.py)
+5. [core/runtime.py](../python/pal/core/runtime.py)
 6. Provider examples:
-   - [channel/capabilities.py](../src/pal/channel/capabilities.py)
-   - [llm/capabilities.py](../src/pal/llm/capabilities.py)
-   - [plugins/l3/stubs.py](../src/pal/plugins/l3/stubs.py)
+   - [channel/capabilities.py](../python/pal/channel/capabilities.py)
+   - [llm/capabilities.py](../python/pal/llm/capabilities.py)
+   - [plugins/l3/stubs.py](../python/pal/plugins/l3/stubs.py)
 
 ## Provider Contribution Rule
 
@@ -304,7 +304,7 @@ First-party modules own their capability trees. Runtime plugins may publish
 capabilities through their provider boundary, but they do not mutate another
 module's forest directly.
 
-LLM wire rendering belongs to the three codecs in `src/pal/llm/shapes/`, not in
+LLM wire rendering belongs to the three codecs in `python/pal/llm/shapes/`, not in
 the generic capability forest. Exact-model tuning belongs to runtime model
 hooks. Provider identity may select its explicit response-normalization hook;
 it does not choose wire semantics, codec, authentication or transport.

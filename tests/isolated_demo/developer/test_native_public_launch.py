@@ -26,7 +26,7 @@ def test_public_launcher_handoff_enters_native_resident_run(tmp_path, explicit):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build or not (Path(build) / "pal-native").is_file():
         pytest.skip("private standalone native bundle not built")
-    source = Path(__file__).resolve().parents[3] / "src"
+    source = Path(__file__).resolve().parents[3] / "python"
     prefix = tmp_path / "installed"
     installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
                                 "--prefix", str(prefix), "--component", "NativeBootstrap"],
@@ -77,7 +77,7 @@ def test_public_launcher_runs_full_native_resident_dialogue_and_tools_end_to_end
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build or not (Path(build) / "pal-native").is_file():
         pytest.skip("private standalone native bundle not built")
-    source = Path(__file__).resolve().parents[3] / "src"
+    source = Path(__file__).resolve().parents[3] / "python"
     prefix = tmp_path / "installed"
     installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
                                 "--prefix", str(prefix), "--component", "NativeBootstrap"],
@@ -98,10 +98,14 @@ def test_release_prefix_runs_installed_cli_with_native_tools(tmp_path):
 def _assert_resident_images(pid, binary):
     if not sys.platform.startswith("linux"):
         return
-    from experiments.native_core.live.benchmark_runtime import mapped_images, verify_images
+    from scripts.native.live.benchmark_runtime import mapped_images, verify_images
 
     assert (Path("/proc") / str(pid) / "exe").samefile(binary)
-    verify_images(mapped_images(pid), binary, tools=True)
+    images = mapped_images(pid)
+    verify_images(images, binary, tools=True)
+    library = binary.resolve().parent.parent / "lib/pal-native"
+    assert str(library / "_pal_execution_logical.so") in images
+    assert str(library / "_pal_execution_process.so") in images
 
 
 def _exercise_installed_tools(tmp_path, binary, source):
@@ -251,7 +255,7 @@ raise SystemExit(main())
 
 
 def public_configuration(binary, *argv):
-    source = Path(__file__).resolve().parents[3] / "src"
+    source = Path(__file__).resolve().parents[3] / "python"
     check = """
 import sys
 from pathlib import Path
@@ -488,7 +492,7 @@ def test_installed_tools_eval(tmp_path):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build or not (Path(build) / "pal-native").is_file():
         pytest.skip("private standalone native bundle not built")
-    source = Path(__file__).resolve().parents[3] / "src"
+    source = Path(__file__).resolve().parents[3] / "python"
     prefix = tmp_path / "installed"
     installed = subprocess.run(["cmake", "--install", str(Path(build).resolve()),
                                 "--prefix", str(prefix), "--component", "NativeBootstrap"],

@@ -1,6 +1,7 @@
 """What the facet makes of a handler's result: settled by the record's own rules and output contract, as the legacy runtime settles it."""
 from __future__ import annotations
 
+from tests import native_facet_calls as fixture_calls
 import pytest
 
 from pal.execution.contracts import CapabilityResult
@@ -210,7 +211,7 @@ def test_unpublishable_reply_releases_delivery_once(tmp_path, monkeypatch, issue
     monkeypatch.setattr(facet, "_load_declared_providers", load)
     assert facet.open_tool_facet(root) == 0
     try:
-        reply = facet.invoke_tool_facet(root, ("turn", "call", "read", "fixture.read", "{}", "direct", 0, 0, 1))
+        reply = fixture_calls.invoke_tool_facet(root, ("turn", "call", "read", "fixture.read", "{}", "direct", 0, 0, 1))
         assert reply[0] is False and reply[11] is None
         assert ("abort failed" in reply[6]) == (issue == "abort")
         assert "private provider detail" not in reply[6]

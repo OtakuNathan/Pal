@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 _WORKSPACE = Path(__file__).resolve().parents[3]
-_SRC = _WORKSPACE / "src"
+_SRC = _WORKSPACE / "python"
 
 # Drop any ``pal`` / ``pal.*`` modules already imported from a different
 # source root so that the first ``import pal`` in the test modules

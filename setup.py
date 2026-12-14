@@ -14,7 +14,7 @@ from setuptools.command.build_ext import build_ext
 
 class NativeResidentBuild(build_ext):
     def build_extension(self, ext: Extension) -> None:
-        source = Path(__file__).resolve().parent / "experiments" / "native_core"
+        source = Path(__file__).resolve().parent / "src"
         destination = Path(self.get_ext_fullpath(ext.name)).resolve()
         build = Path(self.build_temp).resolve() / ext.name
         roots = {}

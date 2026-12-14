@@ -42,3 +42,27 @@ def test_ascii_only_terms_do_not_initialize_jieba():
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
     assert result.returncode == 0, result.stderr
+
+
+def test_batch_tokenizer_has_no_provider_dependency():
+    code = """
+import json
+import sys
+from pal.shared.text_search import archive_terms_facet, jieba_search_terms
+
+texts = ["查看清单进度", "", "Pal-v2 设置", "查看清单进度"]
+rows = json.loads(archive_terms_facet(json.dumps(texts)))
+assert rows == [list(jieba_search_terms(text)) for text in texts]
+assert not any(name.startswith(("pal.plugins.l3", "pal.memory.")) for name in sys.modules)
+"""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("batch", ['"text"', "null", '["ok", 42]', "{}"])
+def test_batch_tokenizer_rejects_invalid_rows(batch):
+    from pal.shared.text_search import archive_terms_facet
+
+    with pytest.raises(ValueError, match="invalid archive tokenization batch"):
+        archive_terms_facet(batch)

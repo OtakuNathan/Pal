@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/history/embedding_journal.hpp"
+#include "../../../src/history/embedding_journal.hpp"
 #include <cstdio>
 #include <charconv>
 #include <iostream>

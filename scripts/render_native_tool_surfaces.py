@@ -51,7 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    base = Path(__file__).resolve().parents[1] / "src/pal/plugins_builtin"
+    base = Path(__file__).resolve().parents[1] / "python/pal/plugins_builtin"
     for name, rows in surfaces():
         target = base / name / "native_direct.json"
         text = json.dumps(rows, indent=2, ensure_ascii=False) + "\n"

@@ -284,7 +284,7 @@ async def compare(args):
             processes[label] = (await asyncio.create_subprocess_exec(sys.executable,'-m',worker,
                 '--worker','--runtime-root',str(args.runtime_root.resolve()),'--snapshot',str(snapshot),
                 *(['--manifest', str(manifest_path)] if manifest_path != MANIFEST.resolve() else []),
-                cwd=worktree,env={**os.environ,'PYTHONPATH':str(worktree.resolve()/'src')},
+                cwd=worktree,env={**os.environ,'PYTHONPATH':str(worktree.resolve() / ("python" if (worktree.resolve() / "python/pal").is_dir() else "src"))},
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=log,limit=4*1024*1024),log)
         for repetition in range(1,4):
             for index, case in enumerate(cases):

@@ -1,3 +1,5 @@
+#include "mounted_review.hpp"
+#include <lease/lease.hpp>
 #include "resident_bootstrap.hpp"
 #include "native_tool_execution.hpp"
 #include "../history/memory_recall.hpp"
@@ -37,8 +39,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
         return 2;
     auto const& cfg = config.value;
     auto ports = b::make_python_language_ports({});
-    auto factory = ports->create_review(
-        "pal.plugins.l3.native_review_facade",
+    auto factory = b::mounted_review::mount(
         {root,
          "sqlite_vec_l3",
          selected->generation,
@@ -47,7 +48,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
           cfg.embedding_ollama_local_base_url, cfg.embedding_ollama_remote_base_urls,
           cfg.embedding_ollama_local_timeout_seconds, cfg.embedding_ollama_remote_timeout_seconds,
           cfg.embedding_ollama_fallback_cooldown_seconds}},
-        true);
+        true, ports->archive_tokenizer());
     if (!factory)
         return 2;
     if (mode == "recall") {
@@ -60,8 +61,24 @@ int swap_worker(std::string root, std::string id, std::string mode) {
         input.mem_ref = std::move(id);
         input.kind = "fact";
         auto* state = PyEval_SaveThread();
+        struct Capture final : recall::Reply {
+            lease::access::exclusive_access<std::optional<recall::FacetReply>> output;
+            explicit Capture(decltype(output) value) : output(std::move(value)) {}
+            void finish(recall::FacetReply result) noexcept override {
+                output->emplace(std::move(result));
+            }
+        };
         auto result = recall::run(std::move(input), [&operation](recall::Query q) {
-            return operation->invoke(std::move(q));
+            uv_loop_t loop{};
+            if (uv_loop_init(&loop))
+                return recall::FacetReply{};
+            std::optional<recall::FacetReply> value;
+            operation->start(loop, std::move(q),
+                             std::make_unique<Capture>(lease::access::make_rw(value)));
+            uv_run(&loop, UV_RUN_DEFAULT);
+            if (uv_loop_close(&loop) || !value)
+                return recall::FacetReply{};
+            return std::move(*value);
         });
         PyEval_RestoreThread(state);
         return output({{"code", static_cast<int>(result.code)},
@@ -112,6 +129,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
             bool held = false, broken = false;
             std::uint64_t ticket = 0;
             std::optional<Owner::ReviewResult> result;
+            std::vector<std::pair<std::string, bool>> sleep;
             Owner owner(
                 loop, root,
                 [&](n::ReceiptSink<n::ControlClaimReceipt> sink) {
@@ -143,7 +161,12 @@ int swap_worker(std::string root, std::string id, std::string mode) {
                     ++mounts;
                     return held;
                 },
-                [&](auto...) { broken = true; }, [] {}, [&] { broken = true; });
+                [&](auto...) { broken = true; }, [] {}, [&] { broken = true; },
+                [&](std::string component, bool active) {
+                    if (held != active)
+                        broken = true;
+                    sleep.emplace_back(std::move(component), active);
+                });
             auto run = candidate.evidence.run;
             if (owner.schedule_review({run, selected->generation, std::move(facet),
                                        [&](std::uint64_t key) {
@@ -184,6 +207,11 @@ int swap_worker(std::string root, std::string id, std::string mode) {
             owner.stop();
             uv_run(&loop, UV_RUN_DEFAULT);
             const bool started = mode != "generation-bg-stop-wait";
+            if (started
+                    ? sleep != std::vector<std::pair<std::string, bool>>{{"dreaming:" + run, true},
+                                                                         {"dreaming:" + run, false}}
+                    : !sleep.empty())
+                broken = true;
             if (broken || held || owner.busy() || terminal != 1 || claims != (started ? 2u : 0u) ||
                 releases != claims || result->claimed != started || result->released != started ||
                 result->work_error)

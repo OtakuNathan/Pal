@@ -1,16 +1,16 @@
 #include "frozen_compact_input.hpp"
 #include "warm_suffix.hpp"
-#include "../../../experiments/native_core/model/replay_guard.hpp"
+#include "../../../src/model/replay_guard.hpp"
 #include "compact_checkpoint.hpp"
 #include "checkpoint_recovery.hpp"
 #ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
-#include "../../../experiments/native_core/bootstrap/cold_restore.hpp"
-#include "../../../experiments/native_core/persistence/journal.hpp"
+#include "../../../src/bootstrap/cold_restore.hpp"
+#include "../../../src/persistence/journal.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
 #include <filesystem>
 #endif
-#include "../../../experiments/native_core/execution/owner_cell.hpp"
+#include "../../../src/execution/owner_cell.hpp"
 #include <cstdlib>
 #include <chrono>
 #include <iostream>

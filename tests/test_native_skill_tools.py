@@ -1,4 +1,5 @@
 """Skill reads and resident-only delivery through the native facet."""
+from tests import native_facet_calls as fixture_calls
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -33,7 +34,7 @@ import pal.plugins_builtin.skill.native_tools
 loaded = sorted(name for name in sys.modules
                 if name == "pal.llm.contracts" or name.startswith("pal.llm.shapes"))
 assert not loaded, loaded
-"""], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "src")
+"""], check=True, timeout=30, cwd=Path(__file__).resolve().parents[1] / "python")
 
 
 SKILL_ALIASES = ["inject_skill", "inspect_skill_state", "read_skill", "search_skills"]
@@ -70,7 +71,7 @@ def _root(path: Path, *, database: bool, skill: bool, initial: SkillDescriptor =
 
 def _invoke(root: Path, tool: dict, arguments: dict):
     mode = "indirect" if tool["mode"] == "indirect" else "direct"
-    return facet.invoke_tool_facet(
+    return fixture_calls.invoke_tool_facet(
         str(root), ("turn-1", f"call-{tool['alias']}", tool["alias"], tool["canonical"], json.dumps(arguments), mode, 0, 0, 1),
     )
 
@@ -210,11 +211,11 @@ def test_resident_skill_update_custody(resident_skills):
 
     first, second = update("First"), update("Second")
     assert not target.exists() and title() == FIXTURE_SKILL.title
-    assert facet.settle_tool_delivery_facet(str(root), first, 1) == 0
-    assert facet.settle_tool_delivery_facet(str(root), first, 3) == 0
-    assert facet.settle_tool_delivery_facet(str(root), second, 1) == 1
-    assert facet.settle_tool_delivery_facet(str(root), second, 2) == 0
-    assert facet.settle_tool_delivery_facet(str(root), update("Aborted"), 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), first, 1) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), first, 3) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), second, 1) == 1
+    assert fixture_calls.settle_tool_delivery_facet(str(root), second, 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), update("Aborted"), 2) == 0
     assert title() == json.loads(target.read_text())["title"] == "First"
 
 
@@ -232,15 +233,15 @@ def test_resident_skill_inline_commit_and_conflict(resident_skills):
         reply = _invoke(root, commit, _candidate())
         assert reply[1] and reply[11], reply
         assert not target.exists()
-        assert facet.settle_tool_delivery_facet(str(root), reply[11], action) == 0
-    assert facet.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], action) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
     assert json.loads(target.read_text()) == json.loads(reply[4])["skill"]
     duplicate = _invoke(root, commit, _candidate())
     assert not duplicate[1] and not duplicate[11] and duplicate[13][1] == "not_started", duplicate
     replacement = _invoke(root, commit, {**_candidate(), "replace": True})
     assert replacement[1] and replacement[11], replacement
-    assert facet.settle_tool_delivery_facet(str(root), replacement[11], 1) == 0
-    assert facet.settle_tool_delivery_facet(str(root), replacement[11], 3) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), replacement[11], 1) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), replacement[11], 3) == 0
     assert json.loads(target.read_text())["version"] == 2
 
 
@@ -254,8 +255,8 @@ def test_resident_skill_file_failure_rolls_back_database(resident_skills, monkey
         raise OSError("disk full")
 
     monkeypatch.setattr(delivery, "_publish", fail)
-    assert facet.settle_tool_delivery_facet(str(root), reply[11], 1) == 1
-    assert facet.settle_tool_delivery_facet(str(root), reply[11], 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 1) == 1
+    assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 2) == 0
     assert not (root / "SKILL/demo.check/skill.json").exists()
     assert not _invoke(root, tools["read_skill"], {"name": "demo.check"})[1]
 
@@ -383,8 +384,8 @@ finally:
     for alias, args in operations:
         reply = _invoke(root, tools[alias], args)
         assert reply[1] and reply[11], reply
-        assert facet.settle_tool_delivery_facet(str(root), reply[11], 1) == 0
-        assert facet.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 1) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), reply[11], 3) == 0
         actual.append(json.loads(reply[4]))
     assert actual == expected
     path = "SKILL/demo.check/skill.json"
@@ -396,7 +397,7 @@ def test_skill_sanitizer_only_publishes_after_delivery(resident_skills):
     prepare = tools["prepare_skill_candidate"]
     request = ("turn-1", "prepare", prepare["alias"], prepare["canonical"],
                json.dumps({"source_text": "Run the test.", "desired_name": "demo.check"}), "indirect", 0, 0, 1)
-    first = facet.invoke_tool_facet(str(root), request)
+    first = fixture_calls.invoke_tool_facet(str(root), request)
     assert len(first) == 2 and "sanitizer" in first[0], first
     assert json.loads(first[1])["desired_skill_id"] == "demo.check"
 
@@ -405,19 +406,19 @@ def test_skill_sanitizer_only_publishes_after_delivery(resident_skills):
         return json.loads(state[4])["pending_candidates"]
 
     for action in (2, 1):
-        result = facet.invoke_tool_facet(str(root), (*request, (True, json.dumps(_candidate()["candidate"]))))
+        result = fixture_calls.invoke_tool_facet(str(root), (*request, (True, json.dumps(_candidate()["candidate"]))))
         assert result[1] and result[11], result
         assert pending() == []
-        assert facet.settle_tool_delivery_facet(str(root), result[11], action) == 0
-    assert facet.settle_tool_delivery_facet(str(root), result[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), result[11], action) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), result[11], 3) == 0
     proposal = json.loads(result[4])
     assert pending()[0]["candidate_id"] == proposal["candidate_id"]
     for action in (2, 1):
         commit = _invoke(root, tools["commit_skill_candidate"], {"candidate_id": proposal["candidate_id"]})
         assert commit[1] and commit[11], commit
         assert len(pending()) == 1
-        assert facet.settle_tool_delivery_facet(str(root), commit[11], action) == 0
-    assert facet.settle_tool_delivery_facet(str(root), commit[11], 3) == 0
+        assert fixture_calls.settle_tool_delivery_facet(str(root), commit[11], action) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), commit[11], 3) == 0
     assert pending() == []
 
 
@@ -548,8 +549,8 @@ finally:
     monkeypatch.setattr("pal.skill.service.utc_now", lambda: "fixed")
     prepare = tools["prepare_skill_candidate"]
     call = ("turn-1", "prep", prepare["alias"], prepare["canonical"], json.dumps(args), "indirect", 0, 0, 1)
-    assert list(facet.invoke_tool_facet(str(root), call)) == messages
-    result = facet.invoke_tool_facet(str(root), (*call, (True, raw)))
+    assert list(fixture_calls.invoke_tool_facet(str(root), call)) == messages
+    result = fixture_calls.invoke_tool_facet(str(root), (*call, (True, raw)))
     assert result[1] and result[11], result
     assert json.loads(result[4]) == expected
-    assert facet.settle_tool_delivery_facet(str(root), result[11], 2) == 0
+    assert fixture_calls.settle_tool_delivery_facet(str(root), result[11], 2) == 0

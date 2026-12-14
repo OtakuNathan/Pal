@@ -57,7 +57,7 @@ Native executable / Bootstrap
 
 | 现状位置 | 必须消除的生产依赖 |
 | --- | --- |
-| `src/pal/core/native_profile.py`、`bootstrap/service.py` | 20 个 pilot 开关、22 个布尔字段组合底层 slice；Native 模式仍创建 Python LLMRuntime、MemoryService、ExecutionRuntime 等旧 Owner。 |
+| `python/pal/core/native_profile.py`、`bootstrap/service.py` | 20 个 pilot 开关、22 个布尔字段组合底层 slice；Native 模式仍创建 Python LLMRuntime、MemoryService、ExecutionRuntime 等旧 Owner。 |
 | `core/native_host.py:98`、`core/agent_turn_runtime.py`、`core/native_effects.py:445-509, 561` | Native Resident 的 Generate、Compact、Accept 仍进入 Python TurnExecutor；移除 Python 业务 Owner 才算切换，不是仅更换调度器。 |
 | `llm/runtime.py`、`llm/endpoint.py`、`llm/native_model_invocation.py` | LLMRuntime 编排请求、模型事务和可用性；NativeRouteAdmission 及 _admit 重复决定能否进入 Native。 |
 | `core/prompt_compiler.py:238`、`core/turn_executor.py:575, 1836` | Python 每轮构造语义请求和调试副本，混合 turn、cache、artifact、context 控制字段。 |
@@ -271,7 +271,7 @@ Service。C++ 行数和 driver 通过不能替代该门。
   `python scripts/run_tlc.py --jar <verified-jar>` 的实际相关 formal cases；
   最终记录完整 suite 结果或具体阻塞，检查生成关系一致性。
 - 按[模型开发手册](native_model_development.md)和
-  [Native contributor contract](../experiments/native_core/AGENTS.md)
+  [Native contributor contract](../src/AGENTS.md)
   使用实际 native build、shape fixtures、driver/ABI 环境；因缺构建而 skip 不能
   算通过。CI 在本地运行，不为本计划触发远程 CI。
 

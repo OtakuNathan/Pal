@@ -2,7 +2,7 @@
 # Entry point for the python_boundary_corpus verifier corpus.
 #
 # Runs every case in this directory from the repository root (the pytest corpus
-# includes the C++ probe build of experiments/native_core/corpus/fixture_corpus.cpp),
+# includes the C++ probe build of src/corpus/fixture_corpus.cpp),
 # reports all failures together and exits nonzero if any case fails.
 set -eu
 

@@ -1,0 +1,9 @@
+BEGIN_CLASS(pal_live, LocalProcess)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(start)
+        DECL_MEMBER_FUNCTION(unsigned, ::portal::pal_live::ProcessInput)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(poll)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ProcessPoll, unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-EDGE = Path(__file__).resolve().parents[3] / "experiments" / "native_core" / "edge"
+EDGE = Path(__file__).resolve().parents[3] / "tests/native_support" / "edge"
 sys.path.insert(0, str(EDGE))
 
 import pal_native_edge as edge  # noqa: E402

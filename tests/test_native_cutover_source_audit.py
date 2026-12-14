@@ -9,14 +9,14 @@ from scripts import check_native_resident_cutover as audit
 
 
 def _fixture(tmp_path: Path, monkeypatch, source: str, *, entry: str = "pal.main:main") -> Path:
-    path = tmp_path / "src/pal/bootstrap/example.py"
+    path = tmp_path / "python/pal/bootstrap/example.py"
     path.parent.mkdir(parents=True)
     path.write_text(source, encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text(
         f'[project.scripts]\npal = "{entry}"\n', encoding="utf-8"
     )
     monkeypatch.setattr(audit, "PROBES", (
-        audit.Probe("2", "src/pal/bootstrap/example.py", "compose_runtime",
+        audit.Probe("2", "python/pal/bootstrap/example.py", "compose_runtime",
                     ("LLMRuntime",), "Model service owns generation"),
     ))
     return path
@@ -67,7 +67,7 @@ def test_unreadable_source_refuses(tmp_path, monkeypatch, capsys):
     assert audit.main(["--root", str(tmp_path), "--json"]) == 1
     result = json.loads(capsys.readouterr().out)
     assert result["source_gate"] == "refused"
-    assert result["unreadable"] == ["src/pal/bootstrap/example.py"]
+    assert result["unreadable"] == ["python/pal/bootstrap/example.py"]
 
 
 def test_standalone_dialogue_help_does_not_prove_production_run(tmp_path, monkeypatch, capsys):
@@ -97,10 +97,10 @@ def test_changed_entry_requires_new_probe_review(tmp_path, monkeypatch, capsys):
 
 
 def test_public_cli_probe_detects_reintroduced_owner_in_renamed_helper(tmp_path, monkeypatch):
-    probes = tuple(probe for probe in audit.PROBES if probe.path == "src/pal/main.py")
+    probes = tuple(probe for probe in audit.PROBES if probe.path == "python/pal/main.py")
     _fixture(tmp_path, monkeypatch, "")
     monkeypatch.setattr(audit, "PROBES", probes)
-    (tmp_path / "src/pal/main.py").write_text("""\
+    (tmp_path / "python/pal/main.py").write_text("""\
 def main():
     return _launch_run()
 def _launch_run():
@@ -116,11 +116,11 @@ def renamed_helper():
 
 def test_retired_role_composition_cannot_reappear_unnoticed(tmp_path, monkeypatch):
     _fixture(tmp_path, monkeypatch, "def compose_runtime(): pass")
-    runner = tmp_path / "src/pal/bunshin/runner_components/runtime_build.py"
+    runner = tmp_path / "python/pal/bunshin/runner_components/runtime_build.py"
     runner.parent.mkdir(parents=True)
     runner.write_text("def build_role_llm(): return LLMRuntime()")
     result = audit.audit_sources(tmp_path)
-    assert [item.path for item in result.blockers] == ["src/pal/bunshin/runner_components/runtime_build.py"]
+    assert [item.path for item in result.blockers] == ["python/pal/bunshin/runner_components/runtime_build.py"]
 
 
 def test_role_broker_fixtures_cannot_ship_again(tmp_path, monkeypatch):
@@ -128,23 +128,23 @@ def test_role_broker_fixtures_cannot_ship_again(tmp_path, monkeypatch):
     fixtures = Path(__file__).parent / "legacy_host/role"
     names = {p.name for p in fixtures.glob("*.py") if p.name != "__init__.py"}
     assert {"llm_proxy.py", "native_role_model_data.py", "semantic_request_policy.py"} <= names
-    target = tmp_path / "src/pal/bunshin"
+    target = tmp_path / "python/pal/bunshin"
     target.mkdir()
     for name in names:
         (target / name).touch()
     assert {item.path for item in audit.audit_sources(tmp_path).blockers} == {
-        f"src/pal/bunshin/{name}" for name in names
+        f"python/pal/bunshin/{name}" for name in names
     }
 
 
 def test_retired_mixed_host_cannot_reappear_unnoticed(tmp_path, monkeypatch):
     _fixture(tmp_path, monkeypatch, "def compose_runtime(): pass")
-    paths = ["src/pal/bootstrap/service.py", "src/pal/runtime_app.py", "src/pal/core/native_host.py",
-             "src/pal/core/prompt_compiler.py", "src/pal/core/compaction_operation.py",
-             "src/pal/core/runtime.py", "src/pal/core/turn_executor.py",
-             "src/pal/llm/commands.py", "src/pal/llm/control.py", "src/pal/llm/control_presentation.py",
-             "src/pal/core/native_profile.py", "src/pal/core/native_effects.py",
-             "src/pal/core/native_bridge.py", "src/pal/core/native_control_transactions.py"]
+    paths = ["python/pal/bootstrap/service.py", "python/pal/runtime_app.py", "python/pal/core/native_host.py",
+             "python/pal/core/prompt_compiler.py", "python/pal/core/compaction_operation.py",
+             "python/pal/core/runtime.py", "python/pal/core/turn_executor.py",
+             "python/pal/llm/commands.py", "python/pal/llm/control.py", "python/pal/llm/control_presentation.py",
+             "python/pal/core/native_profile.py", "python/pal/core/native_effects.py",
+             "python/pal/core/native_bridge.py", "python/pal/core/native_control_transactions.py"]
     for name in paths:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +155,7 @@ def test_retired_mixed_host_cannot_reappear_unnoticed(tmp_path, monkeypatch):
 def test_production_tree_cannot_host_another_python_resident():
     import ast
 
-    source = Path(__file__).resolve().parents[1] / "src" / "pal"
+    source = Path(__file__).resolve().parents[1] / "python" / "pal"
     violations = []
     retired = {"MinimalOperatingRulesPromptFragmentProvider", "agent_turn_program", "channel_turn_program", "background_observation_program",
                "CoreScheduler", "reduce_scheduling", "CoreRuntimeState", "AgentTurnRuntimeState", "CompactionGate",
@@ -183,7 +183,7 @@ def test_production_tree_cannot_host_another_python_resident():
 def test_tools_manifest_and_scoring_import_no_business_owner():
     import sys
 
-    source = Path(__file__).resolve().parents[1] / "src"
+    source = Path(__file__).resolve().parents[1] / "python"
     script = """
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -214,7 +214,7 @@ def test_resident_without_installed_eval_command_is_incomplete(tmp_path, monkeyp
 def test_pending_request_contract_loads_without_resident_state():
     import sys
 
-    source = Path(__file__).resolve().parents[1] / "src"
+    source = Path(__file__).resolve().parents[1] / "python"
     script = """
 import sys
 sys.path.insert(0, sys.argv[1])

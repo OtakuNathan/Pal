@@ -1,4 +1,5 @@
 """Proactive query parity, generation ownership and public socket lifecycle."""
+from tests import native_facet_calls as fixture_calls
 import json
 from pathlib import Path
 import sqlite3
@@ -64,7 +65,7 @@ def _mount(root, name):
 
 def _invoke(root, alias, args):
     tool, = [row for row in json.loads(facet.describe_tool_facet(str(root)))["tools"] if row["alias"] == alias]
-    return facet.invoke_tool_facet(str(root), ("turn", "call", alias, tool["canonical"], json.dumps(args), tool["mode"], 0, 0, 1))
+    return fixture_calls.invoke_tool_facet(str(root), ("turn", "call", alias, tool["canonical"], json.dumps(args), tool["mode"], 0, 0, 1))
 
 
 def test_proactive_queries_match_independent_python_and_isolate_roots(tmp_path):
@@ -568,7 +569,7 @@ def test_edit_failure_cannot_publish_or_retain_private_routes(tmp_path):
                         "dispatch_request": {"delivery_binding": {"reply_target": private}}}
             db.execute("UPDATE proactive_runs SET trigger_metadata=?", (json.dumps(run_data),))
         reply = _invoke(root, "manage_proactive_task", {"name": "original", "operation": "disable"})
-        assert not reply[1] and "fixture refusal" in reply[3], reply
+        assert reply == ("handler_error", "builtin:proactive", "fixture refusal")
         for alias in ("read_proactive_task", "list_proactive_runs"):
             result = _invoke(root, alias, {"name": "original"})
             assert result[1] and "private-999" in result[4] and "private-999" not in result[3]
@@ -660,6 +661,8 @@ from pal.memory.dreaming.failure_reminders import reconcile_failure_reminders
 from pal.memory.storage import MemoryStorage
 from pal.shared.proactive_protocol import SILENT_ONCE_SCHEDULER
 
+
+PAL_TOOL_FACET_API = 2
 
 def register_service_native_tools(add, root, policy):
     add(FacetToolDescriptor("read_notice", "op_read_notice", "Read notice", {"type": "object"},
@@ -817,11 +820,11 @@ def test_deadline_binding_is_typed_and_generation_scoped(tmp_path, monkeypatch, 
     assert status == 0
     try:
         assert json.loads(facet.describe_tool_facet(root))["service_deadline"]
-        detached = json.loads(facet.stage_tool_generation(root, 1, 2, first.__name__, False))
+        detached = json.loads(fixture_calls.stage_tool_generation(root, 1, 2, first.__name__, False))
         assert detached["ok"] and "service_deadline" not in detached
-        assert facet.invoke_service_deadline(root, 2, ()) == 0 and not seen
-        assert facet.invoke_service_deadline(root, 1, ()) == 42 and seen == [port]
-        assert facet.release_tool_generation(root, 1) == 0
+        assert fixture_calls.invoke_service_deadline(root, 2, ()) == 0 and not seen
+        assert fixture_calls.invoke_service_deadline(root, 1, ()) == 42 and seen == [port]
+        assert fixture_calls.release_tool_generation(root, 1) == 0
         assert seen == [port, "left"]
     finally:
         assert facet.close_tool_facet(root) == 0

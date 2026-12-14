@@ -61,7 +61,7 @@ PY
     -w "$dist_dir"
 done
 
-PYTHONPATH="$repo_root/src${PYTHONPATH:+:$PYTHONPATH}" \
+PYTHONPATH="$repo_root/python${PYTHONPATH:+:$PYTHONPATH}" \
   "$python_bin" - "$dist_dir" "${provider_ids[@]}" <<'PY'
 from __future__ import annotations
 

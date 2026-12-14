@@ -11,7 +11,7 @@ Public tool target **14 → 8**. After `list_plugins` is downgraded from residen
 
 ## Current Baseline
 
-Per the capability declarations in `src/pal/plugins/capabilities.py`, there are currently 14 tools, with only `list_plugins` as a resident direct call. This is the source-code view, not a snapshot of a live instance's tools.
+Per the capability declarations in `python/pal/plugins/capabilities.py`, there are currently 14 tools, with only `list_plugins` as a resident direct call. This is the source-code view, not a snapshot of a live instance's tools.
 
 | Capability group | Existing tools | Count |
 | --- | --- | ---: |

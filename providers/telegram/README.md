@@ -130,8 +130,18 @@ status/UI parity are still separate cutover gates.
 The physical Native contribution additionally advertises the explicit
 model-confirmation capability. The native resident owns the pending
 switch, compact/direct policy and exact actor-scoped confirmation.
-Telegram renders the detached target details and one confirmation
-button, binds a random physical callback to the opaque native card/token,
+Telegram renders the detached target details and confirmation button.
+In 0.3.24 the resident can close an assistant message with `message_end`
+while keeping the turn open. The provider passes that message to the existing
+Telegram stream handler as `DONE(tool_calls)` and awaits the ordered send.
+An unadmitted suffix and its boundary may arrive in the final batch. Only
+the terminal batch retires the reply route. Deploy the provider with the
+matching resident to avoid losing tool-round text.
+
+Since 0.3.23 a resident can also offer a separate Back to models button.
+Going back retires the pending switch and reuses the message for the
+directory. Only confirmation reserves the message for a switch receipt.
+Telegram binds each physical callback to an opaque native card/token
 and rejects stale, wrong-message/thread/actor and repeated physical
 selections. A new model card in the same actor scope retires the older
 keyboard. Telegram never supplies model settings or calls any legacy
@@ -188,8 +198,9 @@ thinking-level choices with exact opaque tokens. Selection uses the same
 native model assessment, confirmation and effort-setting transactions as
 the existing text commands. The provider renders labels and returns only
 the selected token; it never constructs an endpoint request or slash
-command. Menus are scoped, one-use, generation-bound and expire after
-60 seconds. A stale, wrong-scope or replayed choice is refused. A provider
+command. Browsing menus are scoped, one-use and generation-bound.
+They remain available until replaced or invalidated. The resident checks
+a separate five-minute deadline on model switch confirmation. A stale, wrong-scope or replayed choice is refused. A provider
 without this capability retains the complete existing text view.
 
 
@@ -216,7 +227,7 @@ reconstructs executable command text or domain parameters. New panel
 and model/reset cards retire their related old physical keyboards;
 the Native owner independently refuses stale/foreign/repeated choices.
 The reset button opens the existing confirmation card, not a committed
-reset. A consumed or expired panel can be reopened with `/control`.
+reset. A consumed or replaced panel can be reopened with `/control`.
 
 ### Native task completion notices (0.3.15)
 
@@ -272,3 +283,8 @@ its exact message and topic instead.
 
 The resident passes the private route through physical ABI 39 to the
 owned task facade for that turn. The tool accepts no chat or user IDs.
+
+The native physical endpoint presents Execution consent requests on the
+originating chat and topic. Only the original actor's callback on the exact
+card can answer once. Text replies and model output cannot approve a request.
+Oversized details are delivered as a plain text document before the keyboard.

@@ -1,5 +1,5 @@
-#include "../../../experiments/native_core/history/generation_fence.hpp"
-#include "../../../experiments/native_core/history/generation_seal.hpp"
+#include "../../../src/history/generation_fence.hpp"
+#include "../../../src/history/generation_seal.hpp"
 #include <cstdio>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native generation lifecycle must compile without exceptions

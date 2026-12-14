@@ -80,7 +80,7 @@ def environment(live_dir: Path, direct_dir: Path, legacy_root: Path | None,
     # The extension directory goes on PYTHONPATH: some fixtures import it
     # directly instead of through the fixture that reads PAL_NATIVE_LIVE_DIR.
     env.update({
-        "PYTHONPATH": os.pathsep.join([str(live_dir), str(ROOT / "src"), str(ROOT)]),
+        "PYTHONPATH": os.pathsep.join([str(live_dir), str(ROOT / "python"), str(ROOT)]),
         "PAL_NATIVE_LIVE_DIR": str(live_dir),
         "PAL_NATIVE_MODEL_BUILD": str(direct_dir),
     })

@@ -1,9 +1,10 @@
 #include <fcntl.h>
+#include "../../../src/bootstrap/tool_failure.hpp"
 #include <sqlite3.h>
-#include "../../../experiments/native_core/bootstrap/dialogue.hpp"
-#include "../../../experiments/native_core/bootstrap/dialogue_effects.hpp"
-#include "../../../experiments/native_core/bootstrap/native_tool_execution.hpp"
-#include "../../../experiments/native_core/persistence/runtime_key.hpp"
+#include "../../../src/bootstrap/dialogue.hpp"
+#include "../../../src/bootstrap/dialogue_effects.hpp"
+#include "../../../src/bootstrap/native_tool_execution.hpp"
+#include "../../../src/persistence/runtime_key.hpp"
 #include "pal_native/resident.hpp"
 #include <arpa/inet.h>
 #include <atomic>
@@ -731,7 +732,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
         std::atomic<bool> ran_off_loop{false};
         std::atomic<int> committed{0}, acked{0}, began{0}, sealed{0}, ended{0}, aborted{0},
             destroyed{0};
-        bool transport_ok = true, abort_ok = true;
+        bool transport_ok = true, commit_ok = true, abort_ok = true, deferred = false;
         std::thread::id worker_thread{};
         std::atomic<unsigned> invocations{0};
         std::atomic<bool> same_worker{true};
@@ -803,10 +804,20 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
                 stats_.ended.fetch_add(1);
             return true;
         }
+        bool asynchronous_delivery() const noexcept override {
+            return stats_.deferred;
+        }
+        void start_delivery(std::string token, b::ToolFacetDeliveryAction action,
+                            b::FacetReplyOwner<int> done) noexcept override {
+            check(stats_.worker_thread == std::this_thread::get_id());
+            check(!stats_.destroyed.load());
+            done->finish(settle_delivery(std::move(token), action) ? 0 : 1);
+        }
         bool settle_delivery(std::string, b::ToolFacetDeliveryAction action) noexcept override {
-            if (action == b::ToolFacetDeliveryAction::commit)
+            if (action == b::ToolFacetDeliveryAction::commit) {
                 stats_.committed.fetch_add(1);
-            else if (action == b::ToolFacetDeliveryAction::acknowledge)
+                return stats_.commit_ok;
+            } else if (action == b::ToolFacetDeliveryAction::acknowledge)
                 stats_.acked.fetch_add(1);
             else if (action == b::ToolFacetDeliveryAction::abort) {
                 stats_.aborted.fetch_add(1);
@@ -883,9 +894,11 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
                                   check(::unlink(path.c_str()) == 0);
                                   check(!value.commit_delivery());
                               }
-                              if (index == 5)
+                              if (index == 5) {
                                   check(value.commit_delivery() && value.acknowledge());
-                              else {
+                                  check(!value.abort_delivery() &&
+                                        ::access(path.c_str(), F_OK) == 0);
+                              } else {
                                   check(value.abort_delivery());
                                   check(::access(path.c_str(), F_OK) != 0 && errno == ENOENT);
                               }
@@ -906,53 +919,61 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     }
     // Exercise physical completion independently of a live dialogue owner:
     // destruction before callback, missing consumer, and failed transport.
-    for (int mode = 0; mode < 5; ++mode) {
-        Stats retired;
-        retired.transport_ok = mode < 2;
-        retired.abort_ok = mode != 3;
-        uv_loop_t loop;
-        check(uv_loop_init(&loop) == 0);
-        b::NativeToolHostOptions options;
-        options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retired);
-        auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
-            b::NativeToolExecutionHost::create(&loop, std::move(options)));
-        unsigned callbacks = 0;
-        std::function<void(b::ToolCallOutcome)> done;
-        if (mode != 1)
-            done = [&](b::ToolCallOutcome value) {
-                ++callbacks;
-                auto failure = take<n::Fault>(std::move(value));
-                check(failure.kind == n::FaultKind::transport);
-                if (mode == 3)
-                    check(failure.diagnostic.find("delivery abort failed") != std::string::npos);
-            };
-        check(
-            host->submit_call(
-                {"retirement", "retired-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
-                std::move(done)) == n::Enqueue::queued);
-        bool joined = false;
-        if (mode == 0)
-            host.reset();
-        if (mode == 4) {
-            host->quiesce([&] {
-                check(callbacks == 1 && retired.destroyed.load() == 1);
-                joined = true;
+    for (bool deferred : {false, true})
+        for (int mode = 0; mode < 5; ++mode) {
+            Stats retired;
+            retired.deferred = deferred;
+            retired.transport_ok = mode < 2;
+            retired.abort_ok = mode != 3;
+            uv_loop_t loop;
+            check(uv_loop_init(&loop) == 0);
+            b::NativeToolHostOptions options;
+            options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retired);
+            auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
+                b::NativeToolExecutionHost::create(&loop, std::move(options)));
+            unsigned callbacks = 0;
+            std::function<void(b::ToolCallOutcome)> done;
+            if (mode != 1)
+                done = [&](b::ToolCallOutcome value) {
+                    ++callbacks;
+                    auto failure = take<n::Fault>(std::move(value));
+                    check(failure.kind == n::FaultKind::transport);
+                    if (mode == 3)
+                        check(failure.diagnostic.find("delivery abort failed") !=
+                              std::string::npos);
+                };
+            check(host->submit_call({"retirement",
+                                     "retired-call",
+                                     "big_facet",
+                                     ir::Json::object(),
+                                     0,
+                                     {0, 1, 0},
+                                     true},
+                                    std::move(done)) == n::Enqueue::queued);
+            bool joined = false;
+            if (mode == 0)
                 host.reset();
-            });
-            check(!joined);
-            check(host->submit_call(
-                      {"late", "late-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
-                      {}) == n::Enqueue::closed);
+            if (mode == 4) {
+                host->quiesce([&] {
+                    check(callbacks == 1 && retired.destroyed.load() == 1);
+                    joined = true;
+                    host.reset();
+                });
+                check(!joined);
+                check(
+                    host->submit_call(
+                        {"late", "late-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
+                        {}) == n::Enqueue::closed);
+            }
+            uv_run(&loop, UV_RUN_DEFAULT);
+            check(joined == (mode == 4));
+            check(callbacks == (mode >= 2 ? 1u : 0u));
+            check(retired.aborted.load() == 1 && retired.committed.load() == 0 &&
+                  retired.acked.load() == 0);
+            host.reset();
+            check(retired.destroyed.load() == 1);
+            check(uv_loop_close(&loop) == 0);
         }
-        uv_run(&loop, UV_RUN_DEFAULT);
-        check(joined == (mode == 4));
-        check(callbacks == (mode >= 2 ? 1u : 0u));
-        check(retired.aborted.load() == 1 && retired.committed.load() == 0 &&
-              retired.acked.load() == 0);
-        host.reset();
-        check(retired.destroyed.load() == 1);
-        check(uv_loop_close(&loop) == 0);
-    }
 
     // A plain result may outlive the host. The job owns the only physical
     // admission until libuv close, even when quiesce starts inside finish.
@@ -986,38 +1007,143 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
         check(uv_loop_close(&loop) == 0);
     }
 
-    {
-        Stats retained;
-        uv_loop_t loop;
-        check(uv_loop_init(&loop) == 0);
-        b::NativeToolHostOptions options;
-        options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retained);
-        auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
-            b::NativeToolExecutionHost::create(&loop, std::move(options)));
-        std::optional<b::ToolCallResult> held;
-        check(
-            host->submit_call(
-                {"retained", "retained-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
-                [&](b::ToolCallOutcome result) {
-                    held = take<b::ToolCallResult>(std::move(result));
-                }) == n::Enqueue::queued);
-        bool joined = false;
-        host->quiesce([&] {
-            check(retained.destroyed.load() == 1);
-            joined = true;
-            host.reset();
-        });
-        uv_run(&loop, UV_RUN_DEFAULT);
-        check(held.has_value() && !joined && retained.destroyed.load() == 0);
-        check(held->commit_delivery());
-        auto acknowledge = held->acknowledge;
-        held.reset();
-        check(!joined);
-        acknowledge();
-        check(retained.committed.load() == 1 && retained.acked.load() == 1);
-        acknowledge = {};
-        check(joined && retained.destroyed.load() == 1 && retained.aborted.load() == 0);
-        check(uv_loop_close(&loop) == 0);
+    for (bool deferred : {false, true}) {
+        for (bool accepted : {false, true}) {
+            Stats retained;
+            retained.commit_ok = accepted;
+            retained.deferred = deferred;
+            uv_loop_t loop;
+            check(uv_loop_init(&loop) == 0);
+            b::NativeToolHostOptions options;
+            options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retained);
+            auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
+                b::NativeToolExecutionHost::create(&loop, std::move(options)));
+            std::optional<b::ToolCallResult> held;
+            check(host->submit_call({"retained",
+                                     "retained-call",
+                                     "big_facet",
+                                     ir::Json::object(),
+                                     0,
+                                     {0, 1, 0},
+                                     true},
+                                    [&](b::ToolCallOutcome result) {
+                                        held = take<b::ToolCallResult>(std::move(result));
+                                    }) == n::Enqueue::queued);
+            bool joined = false;
+            host->quiesce([&] {
+                check(retained.destroyed.load() == 1);
+                joined = true;
+                host.reset();
+            });
+            uv_run(&loop, UV_RUN_DEFAULT);
+            check(held.has_value() && !joined && retained.destroyed.load() == 0);
+            using Action = b::ToolFacetDeliveryAction;
+            if (deferred) {
+                auto dispatch = held->physical_delivery;
+                held.reset();
+                bool committed = false, acknowledged = false;
+                unsigned denied = 0;
+                auto reject = [&](bool ok) {
+                    check(!ok);
+                    ++denied;
+                };
+                dispatch(Action::acknowledge, reject);
+                dispatch(Action::commit, [&](bool ok) {
+                    check(ok == accepted);
+                    committed = true;
+                });
+                dispatch(Action::commit, reject);
+                dispatch(Action::abort, reject);
+                dispatch(Action::acknowledge, reject);
+                check(denied == 4);
+                uv_run(&loop, UV_RUN_DEFAULT);
+                check(committed && !joined);
+                auto last = dispatch;
+                dispatch = {};
+                host.reset();
+                last(Action::commit, reject);
+                last(accepted ? Action::abort : Action::acknowledge, reject);
+                auto terminal = accepted ? Action::acknowledge : Action::abort;
+                last(terminal, [&](bool ok) {
+                    check(!joined && !retained.destroyed.load());
+                    acknowledged = ok;
+                });
+                last(terminal, reject);
+                check(denied == 7);
+                // Only the queued terminal job will pin the retired generation.
+                last = {};
+                check(!joined && !retained.destroyed.load());
+                uv_run(&loop, UV_RUN_DEFAULT);
+                check(acknowledged);
+            } else {
+                check(!held->acknowledge());
+                check(held->commit_delivery() == accepted);
+                check(!held->commit_delivery());
+                check(!(accepted ? held->abort_delivery : held->acknowledge)());
+                auto acknowledge = accepted ? held->acknowledge : held->abort_delivery;
+                held.reset();
+                check(!joined);
+                check(acknowledge() && !acknowledge());
+                acknowledge = {};
+            }
+            check(retained.committed.load() == 1 && retained.acked.load() == int(accepted));
+            check(joined && retained.destroyed.load() == 1 &&
+                  retained.aborted.load() == int(!accepted));
+            check(uv_loop_close(&loop) == 0);
+        }
+    }
+    // Drop every callback while quiescing, including the case in which
+    // the queued commit is the only remaining owner. A successful commit
+    // preserves the spill. All other paths must remove it before retirement.
+    for (bool deferred : {false, true}) {
+        for (auto commit :
+             {std::optional<bool>{}, std::optional<bool>{false}, std::optional<bool>{true}}) {
+            Stats dropped;
+            dropped.deferred = deferred;
+            dropped.commit_ok = commit.value_or(false);
+            uv_loop_t loop;
+            check(uv_loop_init(&loop) == 0);
+            b::NativeToolHostOptions options;
+            options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), dropped);
+            options.max_inline_chars = 128;
+            options.snapshot_root = dir + "/drop";
+            auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
+                b::NativeToolExecutionHost::create(&loop, std::move(options)));
+            std::optional<b::ToolCallResult> held;
+            check(host->submit_call(
+                      {"drop", "dropped", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
+                      [&](b::ToolCallOutcome result) {
+                          held = take<b::ToolCallResult>(std::move(result));
+                      }) == n::Enqueue::queued);
+            uv_run(&loop, UV_RUN_DEFAULT);
+            check(held && held->result.value.snapshot_refs.size() == 1);
+            auto path = held->result.value.snapshot_refs.front().path;
+            bool joined = false;
+            host->quiesce([&] {
+                check(dropped.destroyed.load() == 1);
+                check(dropped.aborted.load() == int(!dropped.commit_ok));
+                check(dropped.acked.load() == int(dropped.commit_ok));
+                joined = true;
+                host.reset();
+            });
+            auto copy = *held;
+            held.reset();
+            check(!joined && ::access(path.c_str(), F_OK) == 0 && !dropped.aborted.load());
+            bool received = false;
+            if (commit)
+                copy.settle(b::ToolFacetDeliveryAction::commit, [&](bool ok) {
+                    check(ok == *commit && !joined);
+                    received = true;
+                });
+            copy = {};
+            if (deferred)
+                check(!joined);
+            uv_run(&loop, UV_RUN_DEFAULT);
+            check(joined && received == commit.has_value() &&
+                  dropped.committed.load() == int(commit.has_value()));
+            check((::access(path.c_str(), F_OK) == 0) == dropped.commit_ok);
+            check(uv_loop_close(&loop) == 0);
+        }
     }
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
@@ -1833,6 +1959,7 @@ void test_live_registry() {
     check(host->begin_turn("next"));
     auto delivery = take<b::ToolCallResult>(
         invoke({"next", "hold", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
+    check(delivery.commit_delivery());
     auto acknowledge = delivery.acknowledge;
     delivery = {};
     check(!host->publish_routes(4, ReloadFacet::manifest(5, true), retire));
@@ -2035,10 +2162,49 @@ void test_facet_search_rank() {
         check(uv_loop_close(&loop) == 0);
     }
 }
+void test_invocation_failures() {
+    using enum b::InvocationKind;
+    using n::execution::Retry;
+    using n::ir::Effect;
+    for (auto code : {"unknown_tool", "invalid_arguments", "policy_denied", "approval_denied",
+                      "approval_unavailable", "approval_expired", "approval_cancelled",
+                      "handler_error", "invalid_tool_outcome"}) {
+        std::string name(code);
+        bool argument = name == "unknown_tool" || name == "invalid_arguments";
+        bool started = name == "handler_error" || name == "invalid_tool_outcome";
+        auto reply = b::invocation_failure(
+            name, "provider",
+            argument || name == "policy_denied" || name == "handler_error" ? "a\n\"文" : "");
+        check(reply && reply->transport_ok && !reply->ok && !reply->delivery_token &&
+              reply->provider_id == "provider");
+        check(reply->receipt && reply->receipt->valid(false));
+        check(reply->receipt->kind == (started ? failed : rejected));
+        check(reply->receipt->effect == (started ? Effect::unknown : Effect::not_started));
+        check(reply->receipt->retry == (started    ? Retry::reconcile_first
+                                        : argument ? Retry::correct_input
+                                                   : Retry::do_not_retry));
+        check(reply->status == (started || argument ? "error" : "rejected"));
+        check(reply->content == reply->structured_json);
+        auto parsed = nlohmann::json::parse(reply->content, nullptr, false);
+        check(parsed.is_object() && parsed["ok"] == false &&
+              parsed["error"]["code"] == (name == "policy_denied" ? "approval_denied" : name));
+        check(parsed["error"]["retry"] == (started    ? "reconcile_first"
+                                           : argument ? "correct_input"
+                                                      : "do_not_retry"));
+        if (name == "handler_error")
+            check(
+                reply->content ==
+                R"({"ok": false, "error": {"code": "handler_error", "message": "a\n\"\u6587", "retry": "reconcile_first"}})");
+    }
+    check(!b::invocation_failure("approval_approved", "provider", ""));
+    check(!b::invocation_failure("approval_denied", "provider", "forged"));
+    check(!b::invocation_failure("invalid_tool_outcome", "provider", "forged"));
+}
 } // namespace
 
 int main(int argc, char** argv) {
     check(argc >= 2);
+    test_invocation_failures();
     std::string lib_dir = argv[1];
     test_pure_native_discovery_and_execution(lib_dir);
     test_tool_declared_context_follows_the_batch(lib_dir);

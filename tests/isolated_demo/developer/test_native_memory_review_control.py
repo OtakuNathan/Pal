@@ -791,7 +791,7 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
     for plugin in ["sqlite_vec_l3"] + ([] if mode == "unbound" else ["bunshin"]):
         path = root / "plugins/_builtin" / plugin / "plugin.toml"
         path.parent.mkdir(parents=True)
-        path.write_text((checkout / "src/pal/plugins_builtin" / plugin / "plugin.toml").read_text())
+        path.write_text((checkout / "python/pal/plugins_builtin" / plugin / "plugin.toml").read_text())
     manager = BunshinManager(root, native_model_service=True)
     repo = manager.workflow_service.repository
     seed_producer(repo)

@@ -127,7 +127,7 @@ chat, and recovers by persisted run/workflow identity.
 Worker tool results and native replay remain in Bunshin. A model-neutral result
 enters Resident L1 only at the next ordinary user turn, with its receipt
 identity checkpointed before acknowledgement. Historical L1 and run records are
-not rewritten. See the [subsystem README](../src/pal/proactive/README.md).
+not rewritten. See the [subsystem README](../python/pal/proactive/README.md).
 
 ## Invariants
 

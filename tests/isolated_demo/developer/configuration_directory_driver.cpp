@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/bootstrap/configuration_directory.hpp"
+#include "../../../src/bootstrap/configuration_directory.hpp"
 #include <cassert>
 #include <thread>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)

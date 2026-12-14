@@ -129,7 +129,7 @@ def _native_fixture(tmp_path):
     binary.write_bytes(b"fixture")
     libraries = prefix / "lib/pal-native"
     libraries.mkdir(parents=True)
-    for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "libpal_native_python_channel_image", "pal_model_common_strategies",
+    for name in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "_pal_execution_process", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
                  "pal_model_openai_completion", "pal_model_openai_response",
                  "pal_model_anthropic_messages", "pal_model_gemini_interactions"):
         (libraries / (name + ".so")).write_bytes(b"image")
@@ -155,7 +155,9 @@ def test_native_release_detects_component_and_wheel_changes_before_install(tmp_p
     assert checked == [prefix, venv]
     assert (venv / "lib/pal-native/link.so").readlink() == link.readlink()
     checked.clear()
-    for path in (wheel, binary, libraries / "_pal_bunshin_guards.so", libraries / "_pal_artifact_metadata.so", libraries / "pal_model_openai_response.so"):
+    for path in (wheel, binary, libraries / "_pal_bunshin_guards.so", libraries / "_pal_artifact_metadata.so", libraries / "_pal_execution_approval.so", libraries / "_pal_execution_logical.so", libraries / "_pal_execution_process.so",
+                 libraries / "dreaming.so", libraries / "_pal_dreaming.so", libraries / "sqlite_vec_l3.so",
+                 libraries / "pal_model_openai_response.so"):
         original = path.read_bytes()
         path.write_bytes(b"changed")
         with pytest.raises(ValueError, match="differs"):
@@ -207,9 +209,9 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
     for name in ("pyproject.toml", "setup.py", "LICENSE", "README.md", "MANIFEST.in"):
         (tmp_path / name).touch()
     (tmp_path / "licenses").mkdir()
-    (tmp_path / "src/pal").mkdir(parents=True)
-    (tmp_path / "src/pal/__init__.py").touch()
-    for marker in ("build/pins/keep", "src/pal_v2.egg-info/keep"):
+    (tmp_path / "python/pal").mkdir(parents=True)
+    (tmp_path / "python/pal/__init__.py").touch()
+    for marker in ("build/pins/keep", "python/pal_v2.egg-info/keep"):
         path = tmp_path / marker
         path.parent.mkdir(parents=True)
         path.write_text("untouched")
@@ -218,8 +220,8 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
         "from pathlib import Path\nimport sys\n"
         "stage = Path(sys.argv[2])\n"
         "assert stage.resolve() != Path.cwd()\n"
-        "assert (stage / 'src/pal/__init__.py').is_file()\n"
-        "assert not (stage / 'src/pal_v2.egg-info').exists()\n"
+        "assert (stage / 'python/pal/__init__.py').is_file()\n"
+        "assert not (stage / 'python/pal_v2.egg-info').exists()\n"
         "Path('stage-path').write_text(str(stage))\n"
         "raise SystemExit(42)\n"
     )
@@ -228,7 +230,7 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 42, result.stderr
     assert not Path((tmp_path / "stage-path").read_text()).exists()
-    for marker in ("build/pins/keep", "src/pal_v2.egg-info/keep"):
+    for marker in ("build/pins/keep", "python/pal_v2.egg-info/keep"):
         assert (tmp_path / marker).read_text() == "untouched"
 
 

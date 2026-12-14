@@ -45,7 +45,7 @@ print(json.dumps({"created":True}))
         manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
         manifest.parent.mkdir(parents=True)
         checkout = Path(__file__).resolve().parents[3]
-        source = (checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml").read_text()
+        source = (checkout / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml").read_text()
         # If a rejected declaration is erroneously imported, it cannot
         # accidentally mount some other language provider.
         source = source.replace("pal.plugins.l3.native_review_facade", "not_an_importable_native_memory")
@@ -111,7 +111,7 @@ def test_native_installed_composition_without_language_image(tmp_path, provider,
                             "{}", "{}", "created", "original", None))
     checkout = Path(__file__).resolve().parents[3]
     if mode in {"disabled-memory", "enabled-memory", "malformed"}:
-        source = (checkout / "src/pal/plugins_builtin/sqlite_vec_l3/plugin.toml").read_text()
+        source = (checkout / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml").read_text()
         manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
         manifest.parent.mkdir(parents=True)
         if mode == "malformed":
@@ -139,14 +139,14 @@ def test_native_installed_composition_without_language_image(tmp_path, provider,
     if mode in {"enabled-cache", "disabled-cache"}:
         manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
         manifest.parent.mkdir(parents=True)
-        manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+        manifest.write_text((checkout / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
         with sqlite3.connect(db) as connection:
             connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
                                ("plugin.enabled:cache_reminder", "true" if mode == "enabled-cache" else "false", "fixture"))
     if mode == "incompatible-cache":
         manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
         manifest.parent.mkdir(parents=True)
-        manifest.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text()
+        manifest.write_text((checkout / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text()
                             .replace('"llm:settings"', '"unrelated:settings"'))
     if mode == "missing-committed-memory":
         _legacy(root, """
@@ -278,7 +278,7 @@ def _checklist_install_fixture(root, url):
                            ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
                             "{}", "{}", "created", "original", None))
     checkout = Path(__file__).resolve().parents[3]
-    source = (checkout / "src/pal/plugins_builtin/checklist/plugin.toml").read_text()
+    source = (checkout / "python/pal/plugins_builtin/checklist/plugin.toml").read_text()
     manifest = root / "plugins/_builtin/checklist/plugin.toml"
     manifest.parent.mkdir(parents=True)
     return db, manifest, source
@@ -400,7 +400,7 @@ def test_installed_cache_control_selection_preserves_offline_settings(tmp_path, 
     db, _, _ = _checklist_install_fixture(root, url)
     checkout = Path(__file__).resolve().parents[3]
     path = root / "plugins/_builtin/cache_reminder/plugin.toml"
-    source = (checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text()
+    source = (checkout / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text()
     native = _build() / "pal-native"
     executable = _build() / "native_resident_bootstrap_driver"
     env = _edge_environment()
@@ -495,7 +495,7 @@ def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_
     cache = root / "plugins/_builtin/cache_reminder/plugin.toml"
     cache.parent.mkdir()
     checkout = Path(__file__).resolve().parents[3]
-    cache.write_text((checkout / "src/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
+    cache.write_text((checkout / "python/pal/plugins_builtin/cache_reminder/plugin.toml").read_text())
     # An unsupported declaration is observable, not imported or presented
     # as a live native owner. Its missing dependency remains explicit.
     manifest(root, "fixture-unmounted", dependencies=("missing-fixture",))

@@ -134,12 +134,14 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
                                                 c::HumanFrames) noexcept override {
         return wrong(route);
     }
-    b::LocalDeliveryAdmission present_delta(b::HumanReplyRoute route,
-                                            std::string text) noexcept override {
+    b::LocalDeliveryAdmission present_preview(b::HumanReplyRoute route,
+                                              c::HumanFrames frames) noexcept override {
         if (active_ != route)
             return wrong(route, b::LocalDeliveryKind::preview);
-        auto count = text.size();
-        text_ += text;
+        auto count = frames.size();
+        for (auto const& frame : frames)
+            if (auto* text = std::get_if<c::TextDelta>(&frame))
+                text_ += text->text;
         receipts_.push_back(
             {b::LocalDeliveryCode::ok, route, count, count, 0, 0, b::LocalDeliveryKind::preview});
         if (wake_)

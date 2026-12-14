@@ -39,7 +39,7 @@ def build_inventory() -> dict:
                                and node.func.id == "capability_action"}
             node = trees[path][declaration.line]
             fields = {key.arg: key.value for key in node.keywords}
-            module = importlib.import_module(".".join(path.relative_to(ROOT / "src").with_suffix("").parts))
+            module = importlib.import_module(".".join(path.relative_to(ROOT / "python").with_suffix("").parts))
             metadata = _ast_value(fields["metadata"], module) if "metadata" in fields else {}
             native_opt_in = metadata.get("native_function") is True
         grouped[declaration.alias].append({

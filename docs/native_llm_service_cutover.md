@@ -250,7 +250,7 @@ operation lanes, generation pinning and generic transport. All models share
 the same semantic interface. Compatible image changes can refresh without
 rebuilding the resident; a replay-contract change requires explicit source
 handoff and compaction. The image identity must be new rather than replacing
-a loaded binary in place. See [the native model contract](../../../experiments/native_core/model/README.md)
+a loaded binary in place. See [the native model contract](../../../src/model/README.md)
 and [migration acceptance](../../../docs/native_model_service_migration.md).
 
 Native L/R and immutable tool pins provide exact generation and auxiliary

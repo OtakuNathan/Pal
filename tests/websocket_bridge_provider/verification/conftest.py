@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 _WORKSPACE = Path(__file__).resolve().parents[3]
-_SRC = _WORKSPACE / "src"
+_SRC = _WORKSPACE / "python"
 _PROVIDERS = _WORKSPACE / "providers"
 
 for _name in list(sys.modules):

@@ -1,4 +1,4 @@
-#include "../../../experiments/native_core/config/plugin_scope_rollback.hpp"
+#include "../../../src/config/plugin_scope_rollback.hpp"
 #include <cassert>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native scope rollback fixture requires no exceptions
