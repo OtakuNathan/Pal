@@ -460,15 +460,16 @@ constexpr std::array human_commands{
                        HumanControlRoute::catalogue,
                        true,
                        "Compact"},
-    CommandDeclaration{Command::reset,
-                       CommandDomain::memory,
-                       "reset",
-                       "/reset [confirm <request-id>]",
-                       "Open memory reset confirmation for this scope.",
-                       {},
-                       HumanControlRoute::catalogue,
-                       true,
-                       "Reset Memory"},
+    CommandDeclaration{
+        Command::reset,
+        CommandDomain::memory,
+        "reset",
+        "/reset [all | confirm <request-id>]",
+        "Open memory reset confirmation for this scope (add 'all' to also clear the personal background card).",
+        {},
+        HumanControlRoute::catalogue,
+        true,
+        "Reset Memory"},
     CommandDeclaration{Command::confirm,
                        CommandDomain::model,
                        "confirm",
@@ -964,6 +965,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         DialogueTicket ticket;
         std::uint64_t token;
         std::string choice_token{}, cancel_token{};
+        bool clear_personal = false;
     };
     control::PendingControls pending_;
     std::optional<Draft> draft_;
@@ -1389,12 +1391,26 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         HumanReply reply;
         bool discard = false;
     };
+    static std::optional<bool> reset_offer_scope(std::vector<std::string> const& args) {
+        if (args.empty())
+            return false;
+        if (args.size() != 1)
+            return {};
+        std::string flag = args[0];
+        for (auto& ch : flag)
+            if (ch >= 'A' && ch <= 'Z')
+                ch = static_cast<char>(ch + ('a' - 'A'));
+        if (flag == "all")
+            return true;
+        return {};
+    }
     ResetOfferPresentation
     reset_offer_result(std::variant<DialogueResetOffer, DialogueFault> offered) {
         if (auto* rejected = std::get_if<DialogueFault>(&offered))
             return {HumanResetRefused{std::move(*rejected)}};
         auto offer = std::get<DialogueResetOffer>(offered);
-        if (!draft_ || draft_->ticket != offer.ticket) {
+        if (!draft_ || draft_->ticket != offer.ticket ||
+            draft_->clear_personal != offer.clear_personal) {
             if (auto code = discard(DraftKind::reset); code != control::PendingCode::ok)
                 return {pending_failure(code), true};
             auto id = identifier();
@@ -1404,6 +1420,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
                                 control::PendingStage::waiting);
             if (code != control::PendingCode::ok)
                 return {pending_failure(code), true};
+            draft_->clear_personal = offer.clear_personal;
         }
         auto facts = observe(DraftKind::reset);
         if (facts.code != control::PendingCode::ok || facts.stage != control::PendingStage::waiting)
@@ -1424,7 +1441,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         draft_->choice_token = std::move(*confirm);
         draft_->cancel_token = std::move(*cancel);
         return {HumanResetOffered{draft_->request, offer.sequence, draft_->choice_token,
-                                  draft_->cancel_token}};
+                                  draft_->cancel_token, offer.clear_personal}};
     }
     using ResetApproval = std::variant<DialogueResetInput, HumanRefused, HumanFailed>;
     ResetApproval reset_approval(std::vector<std::string> args) {
@@ -1446,14 +1463,14 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         if (auto code = consume_draft(DraftKind::reset); code != control::PendingCode::ok)
             return pending_failure(code);
         return DialogueResetInput{permit.ticket, std::move(permit.request),
-                                  identity_->archive_timezone()};
+                                  identity_->archive_timezone(), permit.clear_personal};
     }
     HumanReply reset_control(DialogueOwner& owner, DialogueJoiner& joiner,
                              std::vector<std::string> args) {
         if (auto code = discard(DraftKind::selection); code != control::PendingCode::ok)
             return pending_failure(code);
-        if (args.empty()) {
-            auto offered = reset_offer_result(owner.offer_reset());
+        if (auto clear_personal = reset_offer_scope(args)) {
+            auto offered = reset_offer_result(owner.offer_reset(*clear_personal));
             if (offered.discard)
                 if (auto cleanup = clear_reset(owner))
                     return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
@@ -2220,13 +2237,15 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         if (kind == Command::reset) {
             if (auto code = discard(DraftKind::selection); code != control::PendingCode::ok)
                 return resident_finish(pending_failure(code));
-            if (command.arguments.empty()) {
+            if (auto clear_personal = reset_offer_scope(command.arguments)) {
                 if (!resident_phase_.dispatch<RE::ResetOfferQuery>())
                     return resident_finish(HumanFailed{HumanError::not_ready});
-                // A new human scope (or intervening command) must never renew an
-                // old domain reset permit merely because its epoch is unchanged.
-                bool fresh = !draft_ || draft_->kind != DraftKind::reset;
-                return HumanResidentQuery{ResetOfferRequest{fresh}, HumanResetOfferCompletion{}};
+                // A new human scope (or intervening command, or scope change between
+                // /reset and /reset all) must never renew an old domain reset permit.
+                bool fresh = !draft_ || draft_->kind != DraftKind::reset ||
+                             draft_->clear_personal != *clear_personal;
+                return HumanResidentQuery{ResetOfferRequest{fresh, *clear_personal},
+                                          HumanResetOfferCompletion{}};
             }
             auto approved = reset_approval(std::move(command.arguments));
             if (auto* failed = std::get_if<HumanFailed>(&approved))

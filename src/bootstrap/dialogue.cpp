@@ -549,6 +549,9 @@ class DialogueOwner::Impl {
     bool prompt_debug_ = false;
     std::unique_ptr<MemoryCheckpoint> journal_;
     std::string repair_root_;
+    std::unique_ptr<personal_semantics::Store> personal_store_;
+    std::optional<personal_semantics::Snapshot> personal_;
+    std::optional<personal_semantics::PendingSettlement> pending_personal_;
     std::unique_ptr<m::ModelHostPort> model_;
     std::unique_ptr<execution::OwnerCell<ColdMemory>> memory_;
     // Startup plan and the published state-only graph are distinct owners.
@@ -562,6 +565,7 @@ class DialogueOwner::Impl {
     };
     std::optional<ResetPermit> reset_offer_;
     std::unique_ptr<PassiveCheckpointModules> reset_candidate_, cleanup_candidate_;
+    bool reset_clear_personal_ = false;
     std::variant<PassiveContributions, DialogueFault> capture_modules() {
         if (!passive_modules_)
             return fault(DialogueCode::invariant);
@@ -659,6 +663,7 @@ class DialogueOwner::Impl {
         bool prompt_debug = false;
         std::optional<PassiveRetirementCandidate> retirement;
         std::unique_ptr<PassiveCheckpointModules> cleanup_candidate;
+        std::optional<std::string> personal_epoch;
     };
     std::optional<CompactCurrent> compact_;
 
@@ -1519,6 +1524,98 @@ class DialogueOwner::Impl {
     // Compact has its own explicit human admission and one live producer
     // credit. No model observation can select this entry, change route,
     // invoke a tool, or initiate another generation.
+    void load_personal_if_ready() {
+        if (!personal_ && personal_store_ && personal_store_->ensure_open())
+            personal_ = personal_store_->read();
+    }
+    bool reconcile_pending_personal() {
+        if (!pending_personal_ || !personal_store_)
+            return true;
+        if (!personal_store_->resolve(pending_personal_->epoch, pending_personal_->durable))
+            return false;
+        pending_personal_.reset();
+        if (auto current = personal_store_->read())
+            personal_ = std::move(*current);
+        return true;
+    }
+    bool clear_personal_semantics() {
+        if (!personal_store_) {
+            pending_personal_.reset();
+            personal_ = personal_semantics::Snapshot{};
+            return true;
+        }
+        if (!personal_store_->clear())
+            return false;
+        pending_personal_.reset();
+        personal_ = personal_semantics::Snapshot{};
+        return true;
+    }
+    void restore_personal(ColdMemory const& memory) {
+        if (!personal_store_ || !personal_store_->ensure_open())
+            return;
+        if (auto pending = personal_store_->pending()) {
+            bool durable = false;
+            auto observed = pr::observe_epoch(*memory.records, *memory.cut);
+            if (auto* epoch = std::get_if<pr::EpochObservation>(&observed)) {
+                if (!epoch->cold() && epoch->epoch == pending->epoch) {
+                    auto pinned = memory.records->preamble_batch(epoch->epoch, epoch->preamble);
+                    if (!pinned.outcome)
+                        return; // Do not discard a pending row without an exact read.
+                    durable = personal_semantics::matches(pinned.messages, pending->proposal.text);
+                }
+                if (!personal_store_->resolve(pending->epoch, durable)) {
+                    pending_personal_ =
+                        personal_semantics::PendingSettlement{pending->epoch, durable};
+                    if (durable)
+                        personal_ = personal_semantics::Snapshot{pending->proposal.base + 1,
+                                                                 pending->proposal.text};
+                    std::fputs("personal semantics pending reconciliation deferred\n", stderr);
+                    return;
+                }
+            }
+        }
+        pending_personal_.reset();
+        personal_ = personal_store_->read();
+    }
+    void stage_personal(CompactCurrent& current) {
+        load_personal_if_ready();
+        if (!personal_store_ || !personal_ || !current.source.next_preamble ||
+            !current.input.next_authors)
+            return;
+        auto rebuild = [&](personal_semantics::Snapshot const& snapshot)
+            -> std::optional<h::FixedPreambleCommit> {
+            if (snapshot.text.empty())
+                return current.source.next_preamble;
+            auto authors = *current.input.next_authors;
+            personal_semantics::add_author(authors, snapshot);
+            auto prepared = pr::prepare_fixed_successor(current.source.stamp, std::move(authors));
+            if (auto* commit = std::get_if<h::FixedPreambleCommit>(&prepared))
+                return std::move(*commit);
+            return {};
+        };
+        if (auto* semantic = std::get_if<SemanticCompactCandidate>(&current.candidate);
+            semantic && semantic->personal && semantic->personal->base == personal_->revision &&
+            personal_->revision < std::numeric_limits<std::int64_t>::max() &&
+            reconcile_pending_personal()) {
+            personal_semantics::Snapshot snapshot{personal_->revision + 1,
+                                                  semantic->personal->text};
+            if (auto proposed = rebuild(snapshot);
+                proposed && personal_store_->stage(*semantic->personal, proposed->epoch)) {
+                current.personal_epoch = proposed->epoch;
+                current.source.next_preamble = std::move(*proposed);
+                return;
+            }
+            std::fputs("personal semantics update not staged\n", stderr);
+        }
+        // Native/opaque Compact (or an un-staged update) only carries the existing
+        // snapshot through the same canonical fixed-preamble compiler.
+        if (!personal_->text.empty()) {
+            if (auto carried = rebuild(*personal_))
+                current.source.next_preamble = std::move(*carried);
+            else
+                std::fputs("personal semantics preamble unavailable\n", stderr);
+        }
+    }
     DialogueStep finish_compact(bool healthy, std::optional<DialogueFault> error = {}) {
         auto& current = *compact_;
         auto& report = current.report;
@@ -1543,6 +1640,14 @@ class DialogueOwner::Impl {
                 if (status != h::Status::ok)
                     healthy = false;
                 current.run_open = false;
+            }
+        }
+        if (current.personal_epoch && !(report.install && report.install->history_published) &&
+            !report.installed) {
+            if (!personal_store_->resolve(*current.personal_epoch, false)) {
+                pending_personal_ =
+                    personal_semantics::PendingSettlement{*current.personal_epoch, false};
+                std::fputs("personal semantics staging cleanup deferred\n", stderr);
             }
         }
         report.ready = healthy && !report.cleanup;
@@ -1655,13 +1760,17 @@ class DialogueOwner::Impl {
                 std::get<OpaqueCompactProjection>(std::move(projection)));
             preparation = owned.preparation();
         } else {
+            (void)reconcile_pending_personal();
+            load_personal_if_ready();
             auto projection = SemanticCompactProjection::prepare(
                 current.source, std::move(selected), std::move(policy), input.limits, input.run,
                 handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target,
                                                                   handoff_->history_budget}}
                          : std::nullopt,
                 current.input.memory_proposals, input.hot_compact, input.frozen_tools,
-                input.tool_choice);
+                input.tool_choice,
+                current.source.next_preamble && current.input.next_authors ? personal_
+                                                                           : std::nullopt);
             if (auto* error = std::get_if<h::TableOutcome>(&projection))
                 return finish_compact(true, history_fault(*error));
             auto& owned = current.model_projection.emplace<SemanticCompactProjection>(
@@ -2055,6 +2164,7 @@ class DialogueOwner::Impl {
                              MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
         if (!available_ticket())
             return finish_compact(true, fault(DialogueCode::exhausted));
+        stage_personal(current);
         auto receipt = memory_->read([&](ColdMemory const& state) {
             return journal_->begin_compact_archive(
                 state,
@@ -2134,6 +2244,23 @@ class DialogueOwner::Impl {
             return finish_compact(false, fault(DialogueCode::storage, checkpoint.transport.ok()
                                                                           ? checkpoint.reply.failure
                                                                           : checkpoint.transport));
+        if (current.personal_epoch) {
+            auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate);
+            if (text && text->personal) {
+                // The card is already pinned in the durable epoch. Advance the
+                // authoritative snapshot and record any deferred SQLite promotion.
+                personal_ =
+                    personal_semantics::Snapshot{text->personal->base + 1, text->personal->text};
+                if (personal_store_->resolve(*current.personal_epoch, true))
+                    pending_personal_.reset();
+                else {
+                    pending_personal_ =
+                        personal_semantics::PendingSettlement{*current.personal_epoch, true};
+                    std::fputs("personal semantics publication deferred for reconciliation\n",
+                               stderr);
+                }
+            }
+        }
         if (!available_ticket())
             return finish_compact(false, fault(DialogueCode::exhausted));
         std::optional<p::snapshot_retirement::Plan> cleanup;
@@ -2237,6 +2364,7 @@ class DialogueOwner::Impl {
             return restore_fault(fault(DialogueCode::recovery, recovery_evidence(result)));
         if (!memory->references.outcome || memory->references.legacy)
             return restore_fault(fault(DialogueCode::reference_owner));
+        restore_personal(*memory);
         auto index = memory->records->index();
         if (!index.outcome)
             return restore_fault(history_fault(index.outcome));
@@ -2449,6 +2577,9 @@ class DialogueOwner::Impl {
             return;
         }
         passive_plan_ = std::get<std::unique_ptr<PassiveCheckpointPlan>>(std::move(bound));
+        if (descriptors.passive_artifacts)
+            personal_store_ =
+                std::make_unique<personal_semantics::Store>(descriptors.passive_artifacts->path);
         journal_ = std::make_unique<MemoryCheckpoint>(std::move(root), std::move(key),
                                                       std::move(descriptors));
         model_ = std::make_unique<m::ModelHostPort>(capacity);
@@ -2688,7 +2819,7 @@ class DialogueOwner::Impl {
             return fault(DialogueCode::prompt, *failure);
         return std::get<pr::CompactProjection>(std::move(captured));
     }
-    std::variant<DialogueResetOffer, DialogueFault> offer_reset() {
+    std::variant<DialogueResetOffer, DialogueFault> offer_reset(bool clear_personal = false) {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
         if (side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ ||
@@ -2704,6 +2835,7 @@ class DialogueOwner::Impl {
         auto now = std::chrono::steady_clock::now();
         if (reset_offer_ && reset_offer_->expires > now &&
             reset_offer_->offer.sequence == *current.sequence &&
+            reset_offer_->offer.clear_personal == clear_personal &&
             reset_offer_->epoch.same(epoch_value)) {
             reset_offer_->expires = now + std::chrono::seconds(60);
             return reset_offer_->offer;
@@ -2711,8 +2843,8 @@ class DialogueOwner::Impl {
         if (!available_ticket())
             return fault(DialogueCode::exhausted);
         advice_.reset();
-        DialogueResetOffer offer{{session_, next_++, DialogueOperation::reset_offer},
-                                 *current.sequence};
+        DialogueResetOffer offer{
+            {session_, next_++, DialogueOperation::reset_offer}, *current.sequence, clear_personal};
         reset_offer_.emplace(
             ResetPermit{offer, std::move(epoch_value), now + std::chrono::seconds(60)});
         return offer;
@@ -2729,7 +2861,8 @@ class DialogueOwner::Impl {
         if (side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ ||
             paid_cancel_ || turn_ || compact_ || handoff_ || reset_candidate_ || cleanup_candidate_)
             return fault(DialogueCode::busy);
-        if (!reset_offer_ || reset_offer_->offer.ticket != input.offer)
+        if (!reset_offer_ || reset_offer_->offer.ticket != input.offer ||
+            reset_offer_->offer.clear_personal != input.clear_personal)
             return fault(DialogueCode::advice_required);
         auto permit = std::move(*reset_offer_);
         reset_offer_.reset();
@@ -2749,7 +2882,12 @@ class DialogueOwner::Impl {
             // Authenticated absence is already a fresh complete graph.
             if (!epoch_value->cold())
                 return fault(DialogueCode::invariant);
-            return DialogueResetReport{true, false, true, 0};
+            if (!input.clear_personal)
+                return DialogueResetReport{true, false, true, 0};
+            if (!clear_personal_semantics())
+                return DialogueResetReport{false, false, true, 0, fault(DialogueCode::storage),
+                                           {},    {},    false};
+            return DialogueResetReport{true, false, true, 0, {}, {}, {}, true};
         }
         if (!available_ticket())
             return fault(DialogueCode::exhausted);
@@ -2814,11 +2952,13 @@ class DialogueOwner::Impl {
             return std::move(*failed);
         reset_candidate_ = std::move(fresh);
         cleanup_candidate_ = std::move(cleaned);
+        reset_clear_personal_ = input.clear_personal;
         return std::get<DialogueWait>(std::move(submitted));
     }
     DialogueStep reset_joined(MemoryResetJoin joined) {
         if (!reset_candidate_)
             return fault(DialogueCode::invariant);
+        bool clear_personal = std::exchange(reset_clear_personal_, false);
         DialogueResetReport report;
         report.storage = std::move(joined.receipt);
         if (report.storage && report.storage->saved && report.storage->saved->failure.ok() &&
@@ -2842,10 +2982,18 @@ class DialogueOwner::Impl {
                 report.checkpoint = report.storage->cleanup->journal.sequence;
             }
             report.pending_snapshot_retirements = passive_modules_->pending_snapshot_retirements();
+            if (report.ready && clear_personal) {
+                if (clear_personal_semantics())
+                    report.personal_cleared = true;
+                else {
+                    report.ready = false;
+                    report.failure = fault(DialogueCode::storage);
+                }
+            }
         }
         reset_candidate_.reset();
         cleanup_candidate_.reset();
-        if (!report.ready) {
+        if (!report.ready && !report.failure) {
             auto failure = joined.transport.ok() ? joined.cleanup : joined.transport;
             report.failure =
                 failure.ok() ? fault(DialogueCode::storage) : fault(DialogueCode::storage, failure);
@@ -2873,7 +3021,7 @@ class DialogueOwner::Impl {
                                   input.hot_compact->key.anchor.scope != "pal:resident" ||
                                   !std::isfinite(input.hot_compact->expires_at)))
             return fault(DialogueCode::invalid);
-        auto source = capture_compact(std::move(input.next_authors), input.hot_compact.has_value());
+        auto source = capture_compact(input.next_authors, input.hot_compact.has_value());
         if (auto* error = std::get_if<DialogueFault>(&source))
             return std::move(*error);
         auto captured = std::get<pr::CompactProjection>(std::move(source));
@@ -2924,7 +3072,7 @@ class DialogueOwner::Impl {
             return refuse_active_compact(ticket, fault(DialogueCode::invalid));
         auto captured = memory_->write([&](ColdMemory& state) {
             return pr::capture_compact_projection(*state.records, *state.cut, {}, false,
-                                                  std::move(input.next_authors),
+                                                  input.next_authors,
                                                   h::TurnKey{turn.input.turn, turn.active.value});
         });
         if (auto* error = std::get_if<h::TableOutcome>(&captured))
@@ -3119,6 +3267,9 @@ class DialogueOwner::Impl {
         input.policy.request.level.reset();
         input.policy.request.selection = ir::ThinkingSelection::configured;
         input.policy.request.configured = {m::policy::Configured::unresolved, {}};
+        load_personal_if_ready();
+        if (input.epoch.cold() && personal_)
+            personal_semantics::add_author(input.contributions, *personal_);
         auto captured = memory_->write([&](ColdMemory& state) {
             return pr::TransientProjection::capture(
                 *state.records, *state.cut, std::move(input.epoch), std::move(input.contributions),
@@ -3340,6 +3491,9 @@ class DialogueOwner::Impl {
                 return fail_before_stream(fault(DialogueCode::module_state, std::move(*failed)));
             auto checklist = std::get<std::optional<ChecklistFacts>>(std::move(observed));
             auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
+                load_personal_if_ready();
+                if (turn.input.epoch.cold() && personal_)
+                    personal_semantics::add_author(turn.input.contributions, *personal_);
                 pr::EpochInput input{turn.input.epoch,
                                      turn.input.turn,
                                      turn.input.boundary,
@@ -3819,7 +3973,7 @@ class DialogueOwner::Impl {
             auto source = pr::capture_compact_projection(
                 *state.records, *state.cut,
                 epoch.cold() ? std::optional<ir::MessageBatch>{fixed} : std::nullopt, true,
-                std::move(handoff.options.next_authors));
+                handoff.options.next_authors);
             if (auto* error = std::get_if<h::TableOutcome>(&source))
                 return history_fault(*error);
             if (auto* error = std::get_if<pr::EpochFailure>(&source))
@@ -3838,7 +3992,7 @@ class DialogueOwner::Impl {
                                    handoff.request.policy,
                                    handoff.request.limits,
                                    handoff.options.timeout_ms,
-                                   {},
+                                   std::move(handoff.options.next_authors),
                                    handoff.options.memory_proposals,
                                    {},
                                    handoff.options.frozen_tools,
@@ -4370,8 +4524,8 @@ DialogueStep DialogueOwner::refuse_active_compact(DialogueTicket ticket, Dialogu
 DialogueStep DialogueOwner::abandon_active_compact(DialogueTicket ticket) {
     return impl_->abandon_active_compact(ticket);
 }
-std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() {
-    return impl_->offer_reset();
+std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset(bool clear_personal) {
+    return impl_->offer_reset(clear_personal);
 }
 std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() {
     return impl_->cancel_reset_offer();

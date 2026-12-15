@@ -2180,6 +2180,10 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_dialogue_active_restore_test COMMAND native_dialogue_driver --active-restore)
         add_test(NAME native_dialogue_passive_module_restore_test COMMAND native_dialogue_driver --passive-module-restore)
         add_test(NAME native_dialogue_passive_execution_clock_test COMMAND native_dialogue_driver --passive-execution-clock)
+        add_executable(native_personal_semantics_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/personal_semantics_driver.cpp)
+        target_link_libraries(native_personal_semantics_driver PRIVATE pal_native_dialogue pal_native_model_compile_mode OpenSSL::Crypto SQLite::SQLite3)
+        add_test(NAME native_personal_semantics_test COMMAND native_personal_semantics_driver)
         if(TARGET pal_native_resident_owner)
             add_executable(native_dialogue_tool_loop_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/dialogue_tool_loop_driver.cpp)

@@ -1015,7 +1015,15 @@ void human_session(std::string directory, m::MountInput config) {
     // reset id cannot consume that draft, and a new model proposal displaces it.
     auto reset = take<b::HumanResetOffered>(call("/reset"));
     auto repeated = take<b::HumanResetOffered>(call("/reset"));
-    check(reset.request_id == repeated.request_id && reset.sequence == repeated.sequence);
+    check(reset.request_id == repeated.request_id && reset.sequence == repeated.sequence &&
+          !reset.clear_personal);
+    auto reset_all = take<b::HumanResetOffered>(call("/reset all"));
+    check(reset_all.clear_personal && reset_all.request_id != reset.request_id);
+    check(take<b::HumanRefused>(call("/reset confirm " + reset.request_id)).reason ==
+          b::HumanRefusal::no_confirmation);
+    check(take<b::HumanResetOffered>(call("/reset all")).request_id == reset_all.request_id);
+    reset = take<b::HumanResetOffered>(call("/reset"));
+    check(!reset.clear_personal && reset.request_id != reset_all.request_id);
     check(take<b::HumanRefused>(call("/reset confirm wrong")).reason ==
           b::HumanRefusal::no_confirmation);
     check(take<b::HumanResetOffered>(call("/reset")).request_id == reset.request_id);
@@ -3382,10 +3390,23 @@ int main(int argc, char** argv) {
             check(take<b::DialogueFault>(owner.reset({offer.ticket, "reset-cancelled", "UTC"}))
                       .code == b::DialogueCode::advice_required);
             offer = take<b::DialogueResetOffer>(owner.offer_reset());
+            check(!offer.clear_personal);
+            check(take<b::DialogueFault>(owner.reset({offer.ticket, "reset-escalate", "UTC", true}))
+                      .code == b::DialogueCode::advice_required);
+            auto all_offer = take<b::DialogueResetOffer>(owner.offer_reset(true));
+            check(all_offer.clear_personal && all_offer.ticket != offer.ticket);
+            check(take<b::DialogueFault>(
+                      owner.reset({all_offer.ticket, "reset-downgrade", "UTC", false}))
+                      .code == b::DialogueCode::advice_required);
+            auto reset_all = take<b::DialogueResetReport>(
+                owner.reset({all_offer.ticket, "reset-empty-all", "UTC", true}));
+            check(reset_all.ready && reset_all.already_empty && !reset_all.published &&
+                  reset_all.checkpoint == 0 && !reset_all.storage && reset_all.personal_cleared);
+            offer = take<b::DialogueResetOffer>(owner.offer_reset());
             auto reset =
                 take<b::DialogueResetReport>(owner.reset({offer.ticket, "reset-empty", "UTC"}));
             check(reset.ready && reset.already_empty && !reset.published && reset.checkpoint == 0 &&
-                  !reset.storage);
+                  !reset.storage && !reset.personal_cleared);
             check(take<b::DialogueFault>(owner.reset({offer.ticket, "reset-repeat", "UTC"})).code ==
                   b::DialogueCode::advice_required);
             check(take<pr::EpochObservation>(owner.epoch()).cold() && owner.close().closed);

@@ -298,10 +298,12 @@ struct DialogueHandoffReport {
 struct DialogueResetOffer {
     DialogueTicket ticket;
     std::uint64_t sequence;
+    bool clear_personal = false;
 };
 struct DialogueResetInput {
     DialogueTicket offer;
     std::string operation, timezone;
+    bool clear_personal = false;
 };
 struct DialogueResetReport {
     bool ready = false, published = false, already_empty = false;
@@ -309,6 +311,7 @@ struct DialogueResetReport {
     std::optional<DialogueFault> failure;
     std::optional<persistence::ResetStorageReceipt> storage;
     std::size_t pending_snapshot_retirements{};
+    bool personal_cleared = false;
 };
 struct DialogueActiveCompact {
     DialogueCompactReport report;
@@ -431,7 +434,8 @@ class DialogueOwner final {
     [[nodiscard]] DialogueStep compact_active(DialogueTicket, DialogueCompactInput);
     [[nodiscard]] DialogueStep refuse_active_compact(DialogueTicket, DialogueFault);
     [[nodiscard]] DialogueStep abandon_active_compact(DialogueTicket);
-    [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset();
+    [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault>
+    offer_reset(bool clear_personal = false);
     [[nodiscard]] std::optional<DialogueFault> cancel_reset_offer();
     [[nodiscard]] DialogueStep reset(DialogueResetInput);
     // This separate explicit user entry cannot be reached through model

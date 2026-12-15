@@ -147,6 +147,7 @@ struct HumanResetOffered {
     std::string request_id;
     std::uint64_t sequence;
     std::string confirm_token, cancel_token;
+    bool clear_personal = false;
 };
 struct HumanResetCancelled {};
 struct HumanResetRefused {
