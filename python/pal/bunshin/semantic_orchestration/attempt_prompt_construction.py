@@ -104,7 +104,7 @@ class PromptConstruction:
                 },
                 "requirements_brief": {
                     "references": references,
-                    "research_mode": snapshot.payload.get("research_mode", "local_only"),
+                    "research_mode": command.research_mode,
                 },
                 "allow_text_only_completion": False,
                 **(

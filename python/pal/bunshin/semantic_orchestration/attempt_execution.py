@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pal.bunshin.background_assignments import BackgroundAssignments
 from pal.bunshin.storage.role_assignments import semantic_business_lease
 from typing import Any
-from pal.bunshin.contracts import AggregateSnapshot, DeferredEffectError, SubmissionInvariantError
+from pal.bunshin.contracts import AggregateSnapshot, AggregateType, DeferredEffectError, SubmissionInvariantError
 from pal.bunshin.role_protocol import RoleAssignmentState
 from pal.bunshin.semantic_orchestration.role_environment import _role_submission_kind
 from pal.bunshin.harnesses import NATIVE_ROLE_HARNESS_ID
@@ -195,10 +195,18 @@ class AttemptExecution:
         workspace_override: Mapping[str, Any] | None = None,
         prepare_workspace: bool = True,
     ) -> tuple[dict[str, Any], ArtifactRef, ArtifactRef]:
+        workflow_id = str(snapshot.workflow_id or (snapshot.aggregate_id if snapshot.aggregate_type == AggregateType.WORKFLOW else "") or "")
+        workflow = self.repository.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id) if workflow_id else None
+        research_mode = str(
+            (workflow.payload.get("research_mode") if workflow is not None else None)
+            or snapshot.payload.get("research_mode")
+            or "local_only"
+        )
         command = RoleAttemptRequest(
             effect=effect, snapshot=snapshot, invocation_id=invocation_id, lease_resource=lease_resource,
             fencing_token=fencing_token, profile=profile, activation=activation, instruction=instruction,
             reference_refs=reference_refs, workspace_override=workspace_override, prepare_workspace=prepare_workspace,
+            research_mode=research_mode,
         )
         effect_key = str(effect.get("effect_key") or effect.get("effect_id") or "")
         if self.background is not None and effect_key:

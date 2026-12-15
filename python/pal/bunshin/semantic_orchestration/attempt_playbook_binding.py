@@ -142,6 +142,6 @@ class PlaybookBinding:
             pack = apply_revision_scope_capability_policy(pack)
         pack = _dependency_role_policy.apply_research_capability_policy(
             pack,
-            research_mode=str(snapshot.payload.get("research_mode") or "local_only"),
+            research_mode=command.research_mode,
         )
         return BoundRolePlaybook(pack=pack)
