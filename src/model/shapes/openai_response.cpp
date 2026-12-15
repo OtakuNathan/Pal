@@ -610,6 +610,9 @@ struct ResponsesConverter {
         return {};
     }
 #if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
+    static bool supports_contiguous_http(EndpointConfig const& config) noexcept {
+        return stateful_generation(config);
+    }
     static bool contiguous_main_prefix(ir::Request const& request) noexcept {
         return request.logical_scope_id == "pal:resident";
     }

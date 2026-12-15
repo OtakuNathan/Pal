@@ -88,6 +88,22 @@ function(pal_native_add_shape_tests)
                 COMMAND native_shape_image_offline_driver ${shape} $<TARGET_FILE:pal_model_${shape}>)
             set_tests_properties(native_shape_image_${shape} PROPERTIES LABELS native-shape TIMEOUT 30)
         endforeach()
+        foreach(pair IN ITEMS "openai_response|RESPONSES" "openai_completion|CHAT"
+                              "anthropic_messages|ANTHROPIC" "gemini_interactions|GEMINI")
+            string(REPLACE "|" ";" fields "${pair}")
+            list(GET fields 0 shape)
+            list(GET fields 1 family)
+            if(PAL_NATIVE_${family}_CONTIGUOUS_PREFIX)
+                set(round_prefix_expect arena)
+            else()
+                set(round_prefix_expect baseline)
+            endif()
+            add_test(NAME native_${shape}_sealed_round_prefix
+                COMMAND native_shape_image_offline_driver --sealed-round-prefix ${shape}
+                    $<TARGET_FILE:pal_model_${shape}> ${round_prefix_expect})
+            set_tests_properties(native_${shape}_sealed_round_prefix PROPERTIES
+                LABELS native-shape TIMEOUT 30)
+        endforeach()
         if(PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX)
             set(responses_prefix_expect arena)
         else()

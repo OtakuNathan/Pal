@@ -1109,6 +1109,7 @@ struct BoundHumanGenerate {
     bool prompt_debug = false;
     // Real ordinary turn identity; empty for transient/isolated operations.
     std::string cache_turn{};
+    std::string sealed_round_through{};
 };
 struct RetainedAux {
     GenerateOpening opening;

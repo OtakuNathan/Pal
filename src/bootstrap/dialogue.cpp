@@ -625,6 +625,7 @@ class DialogueOwner::Impl {
         ir::ResponseRef staged, accepted;
         bool prompt_debug = false;
         std::uint64_t round = 0;
+        std::string sealed_round_through;
         bool batch_round = false, finalization_only = false;
         std::uint64_t batch_id = 0;
         std::vector<ir::ToolCallLocator> expected_calls;
@@ -1441,7 +1442,8 @@ class DialogueOwner::Impl {
                 {std::move(ready.opening), turn.round_response_id(), turn.input.stream},
                 m::HumanGenerateKind::ordinary,
                 turn.prompt_debug,
-                turn.input.transient ? std::string{} : turn.input.turn});
+                turn.input.transient ? std::string{} : turn.input.turn,
+                turn.input.transient ? std::string{} : turn.sealed_round_through});
         if (auto* error = std::get_if<DialogueFault>(&operation)) {
             if (pending_)
                 return fault(DialogueCode::invariant);
@@ -2390,6 +2392,25 @@ class DialogueOwner::Impl {
         if (pending_ || !turn_ || !turn_->accepted || turn_->completion || !available_ticket() ||
             !phase_.dispatch<Event>())
             return fault(DialogueCode::invariant);
+        if (turn_->batch_round && !turn_->input.transient &&
+            std::holds_alternative<DialogueCheckpoint>(point)) {
+            // Record the exact visible boundary before a later interjection
+            // can add the next round's authored input to the active record.
+            auto through = memory_->write([&](ColdMemory& memory) -> std::string {
+                auto projected = memory.records->project_active(turn_->input.turn, turn_->active);
+                if (!projected.batch.outcome || !projected.active)
+                    return {};
+                std::string last;
+                for (auto const& slice : projected.active->slices()) {
+                    auto messages = slice.messages();
+                    if (!messages.empty())
+                        last = messages[messages.size() - 1].message_id;
+                }
+                return last;
+            });
+            if (!through.empty())
+                turn_->sealed_round_through = std::move(through);
+        }
         DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
         turn_->completion = ticket;
         return DialogueCloseReady{ticket,

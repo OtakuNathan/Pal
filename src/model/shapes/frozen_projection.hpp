@@ -617,6 +617,50 @@ ShapeResult<ir::Json> compose_projection(EndpointConfig const& config, ir::Reque
                                               [](auto&, auto&) -> ShapeStatus { return {}; });
 }
 enum class ProjectionUse { inspect, encode };
+// Derive the wire-only L/R division from an owner-published round boundary.
+// The history request, active-region labels (including marker eligibility),
+// model policy, and tool dependencies are unchanged. Fail closed to the old
+// layout when this capture cannot prove the exact end of the sealed round.
+inline std::optional<ir::Request> sealed_round_wire_layout(ir::Request const& request,
+                                                           std::string_view through) {
+    if (through.empty() || request.left || !request.frozen_input || !request.active_input)
+        return {};
+    auto active = request.active_input.pin();
+    std::size_t current = 0, sealed = 0;
+    for (auto slice : active->slices())
+        for (auto message : std::move(slice).messages()) {
+            ++current;
+            if (message.message_id == through) {
+                if (sealed)
+                    return {}; // ambiguous identity cannot authorize promotion
+                sealed = current;
+            }
+        }
+    if (!sealed)
+        return {};
+    auto combined = ir::NativeValues::compose_input(
+        {{request.frozen_input, 0, request.frozen_input->count, {}}, {active, 0, sealed, {}}});
+    auto* stable = std::get_if<ir::FrozenInput>(&combined);
+    if (!stable)
+        return {};
+    ir::ActiveInput right;
+    if (sealed < current) {
+        auto split = ir::NativeValues::compose_input({{active, sealed, current - sealed, {}}});
+        auto* tail = std::get_if<ir::FrozenInput>(&split);
+        if (!tail)
+            return {};
+        auto selected = ir::NativeValues::as_active_input(std::move(*tail));
+        auto* admitted = std::get_if<ir::ActiveInput>(&selected);
+        if (!admitted)
+            return {};
+        right = std::move(*admitted);
+    }
+    auto result = request;
+    result.frozen_input = std::move(*stable);
+    result.active_input = std::move(right);
+    return result;
+}
+
 template <class Converter> class ProjectionCache {
     using State = typename Converter::ProjectionState;
     struct DetachedKey {
