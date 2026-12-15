@@ -54,13 +54,29 @@ def _destination(routes: FacetDestinations, channel: str, requested: dict[str, A
     matches = [row for row in routes if row[0] == channel]
     if len(matches) != 1:
         raise ValueError("Scheduled channel missing or ambiguous")
-    _, kind, default, _ = matches[0]
-    target = requested if requested is not None else json.loads(default)
+    _, kind, default, scope = matches[0]
+    default_target = json.loads(default) if default else {}
+    if not isinstance(default_target, dict):
+        raise ValueError("Scheduled channel has no unambiguous destination")
+    target = default_target if requested is None else dict(requested)
     if not isinstance(target, dict) or not target:
         raise ValueError("Scheduled channel has no unambiguous destination")
-    if kind == "telegram" and not str(target.get("chat_id") or "").strip():
-        raise ValueError("Scheduled Telegram destination requires chat_id")
-    return {"channel_id": channel, "channel_kind": kind, "reply_target": target}
+    if kind == "telegram":
+        if not str(target.get("chat_id") or "").strip():
+            raise ValueError("Scheduled Telegram destination requires chat_id")
+        # A partial Telegram target that names the endpoint's own bound
+        # recipient is the same default destination. Complete it so native
+        # task notices match the provider's canonical reply target.
+        nonempty = [(key, value) for key, value in target.items() if value not in (None, "")]
+        if requested is not None and default_target and all(
+            key in default_target and str(default_target[key]) == str(value)
+            for key, value in nonempty
+        ):
+            target = default_target
+    result: dict[str, Any] = {"channel_id": channel, "channel_kind": kind, "reply_target": target}
+    if scope:
+        result["control_scope_key"] = scope
+    return result
 
 
 PAL_TOOL_FACET_API = 2

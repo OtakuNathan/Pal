@@ -316,9 +316,48 @@ print(json.dumps(out))
             with pytest.raises(ValueError):
                 _destination(routes, channel, requested)
         else:
-            assert _destination(routes, channel, requested) == original
+            route = _destination(routes, channel, requested)
+            assert route["control_scope_key"] == "private"
+            assert {key: value for key, value in route.items() if key != "control_scope_key"} == original
     with pytest.raises(ValueError, match="ambiguous"):
         _destination(routes * 2, "chat", None)
+
+
+def test_destination_preserves_task_scope_and_completes_bound_telegram_target():
+    from pal.plugins_builtin.proactive.native_tools import _destination
+
+    canonical = '{"chat_id":"42","message_id":"","thread_id":"","user_id":"42","control_scope_key":"telegram:chat:42:root"}'
+    telegram_routes = (("chat", "telegram", canonical, "chat:42:root:42"),)
+
+    promoted = _destination(telegram_routes, "chat", {"chat_id": "42"})
+    assert promoted == {
+        "channel_id": "chat",
+        "channel_kind": "telegram",
+        "reply_target": json.loads(canonical),
+        "control_scope_key": "chat:42:root:42",
+    }
+    defaulted = _destination(telegram_routes, "chat", None)
+    assert defaulted == promoted
+
+    override = _destination(telegram_routes, "chat", {"chat_id": "77", "thread_id": "5"})
+    assert override["reply_target"] == {"chat_id": "77", "thread_id": "5"}
+    assert override["control_scope_key"] == "chat:42:root:42"
+
+    for invalid in ({"chat_id": ""}, {"chat_id": "   "}, {"thread_id": ""}, {"user_id": "42"}):
+        with pytest.raises(ValueError, match="chat_id"):
+            _destination(telegram_routes, "chat", invalid)
+    with pytest.raises(ValueError, match="unambiguous destination"):
+        _destination(telegram_routes, "chat", {})
+    with pytest.raises(ValueError, match="unambiguous destination"):
+        _destination((("chat", "telegram", "", "chat:42:root:42"),), "chat", None)
+
+    # Passive sinks and unbound providers have no task control scope.
+    passive = _destination((("null", "null", '{"sink":"null"}', ""),), "null", None)
+    assert passive == {"channel_id": "null", "channel_kind": "null", "reply_target": {"sink": "null"}}
+    unbound = _destination((("first", "fixture_provider", "{}", ""),), "first", {"peer": "private-target"})
+    assert unbound == {"channel_id": "first", "channel_kind": "fixture_provider", "reply_target": {"peer": "private-target"}}
+    with pytest.raises(ValueError, match="ambiguous"):
+        _destination(telegram_routes * 2, "chat", None)
 
 
 def test_installed_deadline_resolves_private_route_and_rejects_missing_channel():
