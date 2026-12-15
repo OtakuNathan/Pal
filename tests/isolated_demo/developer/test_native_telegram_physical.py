@@ -575,7 +575,11 @@ def test_actual_installed_telegram_memory_review(tmp_path, provider, mode, deriv
     if mode == "review-edit":
         assert any(item["event"] == "telegram_prompt" for item in events)
         assert sum("Memory review input is unavailable" in item.get("text", "") for item in events) == 2
-    assert len([item for item in events if item["event"] == "telegram_keyboard_revoked"]) == (5 if mode == "review-edit" else 2)
+    keyboards = [item["message_id"] for item in events if item["event"] == "telegram_keyboard"]
+    assert len(keyboards) == (5 if mode == "review-edit" else 2)
+    assert len(set(keyboards)) == 1
+    assert [item["message_id"] for item in events if item["event"] == "telegram_review_resolved"] == keyboards[:1]
+    assert not any(item["event"] == "telegram_keyboard_revoked" for item in events)
     route = _rows(root)[batch]["route"]
     prior = _legacy(oracle, ORACLE_STEP, {"batch": batch, "route": route})
     operations = [("skip", "c1", "", None), ("submit", "", "", None)]
@@ -649,6 +653,84 @@ def test_reset_card_requires_two_exact_opaque_choices():
             module.parse_projection("open", json.dumps(invalid))
     with pytest.raises(ChannelDeliveryError):
         module.parse_projection("update", json.dumps(value))
+
+
+@pytest.mark.parametrize("case", ["in_place", "stale", "unknown", "long"])
+def test_native_memory_review_inline_update(case):
+    from pal.shared.agent_io import EndpointConfig
+    from telegram.error import BadRequest
+
+    module = load_runtime_channel_provider_module("telegram", "native_memory_cards")
+    owner = module.MemoryCards()
+    scope = (100, 7, 200)
+    handle = ResponseHandle("endpoint", {"chat_id": "100", "thread_id": "7", "user_id": "200"})
+    bot = SimpleNamespace(
+        send_message=AsyncMock(side_effect=[SimpleNamespace(message_id=51), SimpleNamespace(message_id=52)]),
+        edit_message_text=AsyncMock(),
+        edit_message_reply_markup=AsyncMock(),
+        send_document=AsyncMock(),
+    )
+    endpoint = SimpleNamespace(endpoint=EndpointConfig("endpoint", "telegram", "chat:100"),
+                               _send_reply_async=AsyncMock(), application=SimpleNamespace(bot=bot))
+
+    def projection(mode, revision, text, token=None):
+        return module.parse_projection(mode, json.dumps({
+            "interaction_id": "review", "interaction_kind": "memory_candidate_approval",
+            "text": text, "revision": revision, "expires_at": None, "items": [], "inputs": [],
+            "buttons": [[{"label": "Reject", "token": token}]] if token else [],
+        }))
+
+    def callback(call):
+        return call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+
+    async def run():
+        await owner.render(endpoint, handle, projection("open", "1", "First candidate", "first"))
+        first = callback(bot.send_message.await_args)
+        selection = owner.callback(scope, 51, first)
+        assert selection and selection.body == ("interaction", "review", "first", None)
+        assert "First candidate" in bot.send_message.await_args.kwargs["text"]
+        owner.consume(selection)
+        update = projection("update", "2", "Next candidate", "second")
+        if case == "stale":
+            bot.edit_message_text.side_effect = BadRequest("Message to edit not found")
+        if case == "unknown":
+            bot.edit_message_text.side_effect = TimeoutError("unknown edit outcome")
+            with pytest.raises(TimeoutError):
+                await owner.render(endpoint, handle, update)
+            assert bot.send_message.await_count == 1
+            assert owner.callback(scope, 51, callback(bot.edit_message_text.await_args)) is None
+        elif case == "long":
+            details = "🧪" * 2049  # 4098 UTF-16 units, not 2049.
+            await owner.render(endpoint, handle, projection("update", "2", details, "second"))
+            bot.edit_message_text.assert_not_awaited()
+            bot.edit_message_reply_markup.assert_awaited_once_with(chat_id=100, message_id=51, reply_markup=None)
+            assert bot.send_document.await_args.kwargs["filename"] == "memory-review.md"
+            assert bot.send_message.await_count == 2
+            assert owner.callback(scope, 52, callback(bot.send_message.await_args)) is not None
+        else:
+            await owner.render(endpoint, handle, update)
+            assert bot.edit_message_text.await_args.kwargs["message_id"] == 51
+            assert "Next candidate" in bot.edit_message_text.await_args.kwargs["text"]
+            if case == "stale":
+                assert bot.send_message.await_count == 2
+                assert bot.send_message.await_args.kwargs["message_thread_id"] == 7
+                target, current = 52, callback(bot.send_message.await_args)
+                bot.edit_message_text.side_effect = None
+            else:
+                assert bot.send_message.await_count == 1
+                target, current = 51, callback(bot.edit_message_text.await_args)
+            selection = owner.callback(scope, target, current)
+            assert selection and selection.body == ("interaction", "review", "second", None)
+            assert owner.callback((100, 8, 200), target, current) is None
+            assert owner.callback((100, 7, 201), target, current) is None
+            await owner.render(endpoint, handle, projection("resolve", "3", "Memory review complete"))
+            assert bot.edit_message_text.await_args.kwargs["message_id"] == target
+            assert bot.edit_message_text.await_args.kwargs["reply_markup"] is None
+            assert owner.callback(scope, target, current) is None
+        assert owner.callback(scope, 51, first) is None
+        endpoint._send_reply_async.assert_not_awaited()
+
+    asyncio.run(run())
 
 
 def test_native_memory_card_projection_failure_never_publishes_selection(tmp_path):
@@ -898,7 +980,7 @@ def test_native_telegram_fixed_hot_compact_result(tmp_path, outcome, card_mode):
                  "buttons": [[{"label": "Reject", "token": "native-reject"}]], "items": [], "inputs": []}
         card = json.dumps(value) if card_mode in ("review", "lost") else "{}" if card_mode == "invalid" else None
         if card_mode == "lost":
-            bot.send_message.side_effect = [SimpleNamespace(message_id=48), SimpleNamespace(message_id=49), OSError("unconfirmed card")]
+            bot.send_message.side_effect = [SimpleNamespace(message_id=48), OSError("unconfirmed card")]
         result = ("result", "cache_warm_hot", outcome, card, False)
         assert queue.submit_cache_notice(2, request, target, result) == 0
         assert await queue.render_one(physical.render)
@@ -910,8 +992,8 @@ def test_native_telegram_fixed_hot_compact_result(tmp_path, outcome, card_mode):
             expected = "Context compacted" if outcome == "compacted" else "Cache keep-alive ended"
             assert expected in bot.send_message.await_args_list[0].kwargs["text"].replace("\\", "")
             if card_mode in ("review", "lost"):
-                assert bot.send_message.await_count == 3
-                callback = bot.send_message.await_args_list[2].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+                assert bot.send_message.await_count == 2
+                callback = bot.send_message.await_args_list[1].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
                 selected = endpoint.memory_cards.callback((100, 7, 200), 50, callback)
                 assert (selected is not None) is (card_mode == "review")
         await physical.stop()
