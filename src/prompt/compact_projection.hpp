@@ -69,7 +69,7 @@ capture_compact_projection(history::TurnTable const& table, history::CutAuthorit
         return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
     auto source =
         h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema,
-                                        hot, table.artifact_projection());
+                                        true, table.artifact_projection());
     if (!source.outcome)
         return source.outcome;
     std::optional<h::FixedPreambleCommit> next_preamble;

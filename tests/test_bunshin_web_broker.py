@@ -213,6 +213,46 @@ class BunshinWebBrokerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_role_facet_mounts_brokered_web_tools_only_when_allowed(self) -> None:
+        from pal.bunshin.ipc import BunshinRoleGatewayClient
+        from pal.bunshin.native_tools import register_native_tools, write_role_pack
+
+        with tempfile.TemporaryDirectory(prefix="pal_role_web_") as tmp:
+            root = Path(tmp)
+            pack = BunshinInvocationPack(
+                invocation_id="inv_abcd1234efgh5678",
+                allowed_capabilities=["op_browser_read"],
+            )
+            write_role_pack(root, pack, manager_runtime_root=root)
+            tools: dict[str, object] = {}
+
+            def register(descriptor, handler) -> None:
+                tools[descriptor.alias] = handler
+
+            def reply(method, params):
+                self.assertEqual(method, "web_read")
+                return {"result": {"status": "ok", "text": "page", "llm_text": "page body", "structured": {"document": {"text": "page body"}}}}
+
+            with patch.dict(os.environ, {"PAL_BUNSHIN_WEB_BROKER": "1", ROLE_GATEWAY_TOKEN_ENV: "token"}), patch.object(BunshinRoleGatewayClient, "request_sync", side_effect=reply):
+                session = register_native_tools(register, root, lambda *_: None)
+                try:
+                    self.assertEqual(sorted(tools), ["read_browser_page"])
+                    self.assertIn("read_browser_page", session.search_records)
+                    outcome = tools["read_browser_page"]({"url": "https://example.invalid", "max_chars": 1000, "max_links": 0}, {"turn_id": "t", "call_id": "c"})
+                    self.assertTrue(outcome.ok)
+                finally:
+                    if session.close is not None:
+                        session.close()
+            tools.clear()
+            with patch.dict(os.environ, {"PAL_BUNSHIN_WEB_BROKER": "1", ROLE_GATEWAY_TOKEN_ENV: ""}):
+                session = register_native_tools(register, root, lambda *_: None)
+                try:
+                    self.assertEqual(tools, {})
+                    self.assertEqual(session.search_records, {})
+                finally:
+                    if session.close is not None:
+                        session.close()
+
 
 if __name__ == "__main__":
     unittest.main()

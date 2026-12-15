@@ -31,6 +31,7 @@ class RoleAttemptRequest:
     reference_refs: Mapping[str, ArtifactRef]
     workspace_override: Mapping[str, Any] | None
     prepare_workspace: bool
+    research_mode: str = "local_only"
 
 
 @dataclass(frozen=True)

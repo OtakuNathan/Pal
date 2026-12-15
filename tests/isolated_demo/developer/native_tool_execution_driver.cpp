@@ -4,6 +4,7 @@
 #include "../../../src/bootstrap/dialogue.hpp"
 #include "../../../src/bootstrap/dialogue_effects.hpp"
 #include "../../../src/bootstrap/native_tool_execution.hpp"
+#include "../../../src/bootstrap/recall_tool.hpp"
 #include "../../../src/persistence/runtime_key.hpp"
 #include "pal_native/resident.hpp"
 #include <arpa/inet.h>
@@ -2064,16 +2065,44 @@ void test_facet_search_rank() {
         };
         auto revoked = take<n::Fault>(invoke("search_tools", ir::Json::object(), false));
         check(revoked.kind == n::FaultKind::revoked);
-        auto reject = [&](std::string name, ir::Json args) {
+        auto reject = [&](std::string name, ir::Json args, std::string_view expected) {
             auto result = take<b::ToolCallResult>(invoke(std::move(name), std::move(args)));
             check(!result.result.value.ok && result.receipt &&
                   result.receipt->kind == b::InvocationKind::rejected);
             check(result.receipt->effect == ir::Effect::not_started &&
                   result.receipt->retry == ex::Retry::correct_input);
+            auto body = take<ir::Json>(ir::parse_json(result.result.value.content));
+            check(body["error"]["code"] == "invalid_arguments");
+            check(body["error"]["message"].get<std::string>().find(expected) != std::string::npos);
+            check(result.result.value.content.find("opaque-fixture-key") == std::string::npos);
         };
-        reject("search_tools", {{"namespace", "invalid_namespace"}, {"query", "multiply numbers"}});
-        reject("search_tools", {{"top_k", 6}});
-        reject("search_tools", {{"limit", 6}});
+        reject("search_tools", {{"namespace", "invalid_namespace"}, {"query", "multiply numbers"}},
+               "namespace must be");
+        reject("search_tools", {{"top_k", 6}}, "top_k must be an integer from 1 to 5");
+        reject("search_tools", {{"limit", 6}}, "limit must be an integer from 1 to 5");
+        reject("search_tools", {{"opaque-fixture-key", true}}, "accepted fields");
+        reject("search_tools", {{"query", 2}}, "query must be a string");
+        reject("man_tool", ir::Json::object(), "name is required");
+        reject("man_tool", {{"name", 42}}, "name must be a string");
+        reject("man_tool", {{"name", "search_tools"}, {"view", false}}, "view must be");
+        reject("call_tool", {{"name", "facet_weather"}, {"args", ir::Json::array()}},
+               "args must be a JSON object");
+        reject("call_tool", {{"alias", "facet_weather"}, {"arguments", ir::Json::array()}},
+               "arguments must be a JSON object");
+        reject("call_tool", {{"name", "  "}}, "name must not be blank");
+        auto invalid_recall = [&](ir::Json args, std::string_view expected) {
+            auto result = b::recall_tool::decode(std::move(args));
+            check(take<ir::Error>(std::move(result)).diagnostic.starts_with(expected));
+        };
+        invalid_recall({{"queries", {"a", 4}}}, "queries must be an array of strings");
+        invalid_recall({{"topic_scope", true}}, "topic_scope must be an array of strings");
+        invalid_recall({{"view", "other"}}, "view must be origin or summary");
+        invalid_recall({{"provider_id", " "}}, "provider_id must be a nonblank string or null");
+        invalid_recall({{"opaque-fixture-key", true}}, "unexpected argument");
+        auto recall = take<n::memory::recall::Input>(b::recall_tool::decode(
+            {{"queries", {"a"}}, {"provider_id", nullptr}, {"mem_ref", nullptr}, {"limit", 10}}));
+        check(recall.queries == std::vector<std::string>{"a"} && recall.limit == 10 &&
+              recall.provider.empty() && recall.mem_ref.empty());
         auto scoped = [&](ir::Json query) {
             auto result = take<b::ToolCallResult>(invoke("search_tools", std::move(query)));
             check(result.result.value.ok);
@@ -2090,15 +2119,19 @@ void test_facet_search_rank() {
         check(excluded["returned_count"] == 0 && excluded["directory"]["total_count"] == 1);
         auto empty = scoped({{"domain", "math"}, {"namespace", "inspect"}});
         check(empty["returned_count"] == 0 && !empty.contains("directory"));
-        reject("search_tools", {{"module_name", "python"}, {"module_id", "python"}});
+        reject("search_tools", {{"module_name", "python"}, {"module_id", "python"}},
+               "specify only one of module_name and module_id");
         auto filtered = take<b::ToolCallResult>(
             invoke("search_tools", {{"query", "multiply numbers"}, {"module_id", "absent"}}));
         check(filtered.result.value.ok &&
               take<ir::Json>(ir::parse_json(filtered.result.value.content))["returned_count"] == 0);
-        reject("search_tools", {{"tags", {"math", 1}}});
-        reject("search_tools", {{"limit", std::numeric_limits<std::uint64_t>::max()}});
-        reject("man_tool", {{"name", "facet_math"}, {"alias", "facet_weather"}});
-        reject("call_tool", {{"alias", "facet_weather"}, {"args", ir::Json::object()}});
+        reject("search_tools", {{"tags", {"math", 1}}}, "tags must contain only strings");
+        reject("search_tools", {{"limit", std::numeric_limits<std::uint64_t>::max()}},
+               "limit must be an integer from 1 to 5");
+        reject("man_tool", {{"name", "facet_math"}, {"alias", "facet_weather"}},
+               "specify only one of name and alias");
+        reject("call_tool", {{"alias", "facet_weather"}, {"args", ir::Json::object()}},
+               "use arguments with alias, not args");
         auto manual = take<b::ToolCallResult>(invoke("man_tool", {{"name", "search_tools"}}));
         check(manual.result.value.ok &&
               manual.result.value.content.find("introspection") != std::string::npos);

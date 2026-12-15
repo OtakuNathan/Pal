@@ -863,34 +863,37 @@ struct NativeToolExecutionHost::Impl {
         std::string raw_query;
         std::size_t limit = 3;
         bool explicit_limit = false;
-        auto invalid = [&] {
-            return make_error_result(
-                req, "invalid_arguments",
-                "Invalid search_tools arguments. Inspect man_tool for the search_tools contract.");
+        auto invalid = [&](std::string detail) {
+            return make_error_result(req, "invalid_arguments",
+                                     "search_tools: " + std::move(detail));
         };
         for (auto const& [key, value] : req.arguments.items()) {
             if (key == "limit" || key == "top_k") {
                 if (!value.is_number_integer() || value < 1 || value > 5)
-                    return invalid();
+                    return invalid(std::string(key) + " must be an integer from 1 to 5");
                 if (key == "top_k" || !req.arguments.contains("top_k"))
                     limit = value.get<std::size_t>();
                 explicit_limit = true;
             } else if (key == "facets") {
                 if (!value.is_boolean())
-                    return invalid();
+                    return invalid("facets must be a boolean");
             } else if (key == "tags") {
                 if (!value.is_array())
-                    return invalid();
+                    return invalid("tags must be an array of strings");
                 for (auto const& tag : value) {
                     if (!tag.is_string())
-                        return invalid();
+                        return invalid("tags must contain only strings");
                     auto filter = to_lower_ascii(trim_whitespace(tag.get<std::string>()));
                     if (!filter.empty())
                         query.tags.push_back(std::move(filter));
                 }
             } else {
+                if (key != "domain" && key != "query" && key != "family" && key != "module_name" &&
+                    key != "module_id" && key != "namespace")
+                    return invalid(
+                        "unexpected argument; accepted fields: query, domain, namespace, facets, family, module_name (or module_id), top_k (or limit), tags");
                 if (!value.is_string())
-                    return invalid();
+                    return invalid(std::string(key) + " must be a string");
                 auto text = trim_whitespace(value.get<std::string>());
                 if (key != "query")
                     text = to_lower_ascii(std::move(text));
@@ -904,7 +907,7 @@ struct NativeToolExecutionHost::Impl {
                 else if (key == "module_name" || key == "module_id") {
                     if (req.arguments.contains("module_name") &&
                         req.arguments.contains("module_id"))
-                        return invalid();
+                        return invalid("specify only one of module_name and module_id");
                     query.module = std::move(text);
                 } else if (key == "namespace") {
                     if (text == "inspect" || text == "introspection")
@@ -912,9 +915,9 @@ struct NativeToolExecutionHost::Impl {
                     else if (text == "action" || text == "operation")
                         query.name_space = "operation";
                     else
-                        return invalid();
-                } else
-                    return invalid();
+                        return invalid(
+                            "namespace must be inspect, action, introspection, or operation");
+                }
             }
         }
         auto selected = catalog_->select(query);
@@ -1206,13 +1209,22 @@ struct NativeToolExecutionHost::Impl {
         if (specified && *selection != "input" && *selection != "output" && *selection != "full")
             return make_error_result(req, "invalid_arguments",
                                      "man_tool view must be input, output or full");
-        if (req.arguments.size() != (specified ? 2u : 1u) || !req.arguments.contains(key) ||
-            !req.arguments[key].is_string())
-            return make_error_result(req, "invalid_arguments", "man_tool requires one tool alias");
+        if (!req.arguments.contains(key))
+            return make_error_result(req, "invalid_arguments", "man_tool name is required");
+        if (req.arguments.contains("name") && req.arguments.contains("alias"))
+            return make_error_result(req, "invalid_arguments",
+                                     "man_tool: specify only one of name and alias");
+        if (!req.arguments[key].is_string())
+            return make_error_result(req, "invalid_arguments",
+                                     std::string("man_tool ") + key + " must be a string");
+        if (req.arguments.size() != (specified ? 2u : 1u))
+            return make_error_result(
+                req, "invalid_arguments",
+                "man_tool: unexpected argument; accepted fields: name (or alias), view");
         auto alias = trim_whitespace(req.arguments[key].get<std::string>());
         if (alias.empty())
             return make_error_result(req, "invalid_arguments",
-                                     "man_tool requires a nonempty tool alias");
+                                     std::string("man_tool ") + key + " must not be blank");
         auto project = [&](ir::Json contract) -> ToolCallOutcome {
             if (!contract.is_object())
                 return make_error_result(req, "invalid_contract", "invalid tool contract");
@@ -1359,21 +1371,23 @@ struct NativeToolExecutionHost::Impl {
         std::optional<recall_tool::Work> recall;
         std::optional<mutation_tool::Work> mutation;
         if (bind_recall_ && alias == "recall_memory") {
-            auto input = recall_tool::decode(std::move(req.arguments));
-            if (!input)
-                return schedule_deferred(std::move(finish),
-                                         make_error_result(req, "invalid_arguments",
-                                                           "Invalid recall_memory arguments",
-                                                           "correct_input", "builtin:memory"));
+            auto decoded = recall_tool::decode(std::move(req.arguments));
+            if (auto* error = std::get_if<ir::Error>(&decoded))
+                return schedule_deferred(
+                    std::move(finish),
+                    make_error_result(req, "invalid_arguments",
+                                      "recall_memory: " + std::string(error->diagnostic),
+                                      "correct_input", "builtin:memory"));
+            auto input = std::get<memory::recall::Input>(std::move(decoded));
             auto binding = bind_recall_();
             if (!binding.operation || binding.provider.empty() ||
-                (!input->provider.empty() && input->provider != binding.provider))
+                (!input.provider.empty() && input.provider != binding.provider))
                 return schedule_deferred(
                     std::move(finish), make_error_result(req, "unavailable",
                                                          "Requested memory provider is not mounted",
                                                          "inspect_storage", "builtin:memory"));
-            input->active_provider = std::move(binding.provider);
-            auto query = memory::recall::prepare(std::move(*input));
+            input.active_provider = std::move(binding.provider);
+            auto query = memory::recall::prepare(std::move(input));
             if (!query)
                 return schedule_deferred(std::move(finish),
                                          make_error_result(req, "invalid_arguments",
@@ -1764,19 +1778,28 @@ struct NativeToolExecutionHost::Impl {
                 const auto key = named ? "name" : "alias";
                 const auto args = named ? "args" : "arguments";
                 const bool supplied = req.arguments.contains(args);
-                if (!req.arguments.contains(key) || !req.arguments[key].is_string() ||
-                    req.arguments.size() != (supplied ? 2u : 1u) ||
-                    (supplied && !req.arguments[args].is_object()))
-                    return schedule_deferred(
-                        std::move(finish),
-                        make_error_result(req, "invalid_arguments",
-                                          "call_tool requires one alias and its arguments object"));
+                auto invalid = [&](std::string message) {
+                    return schedule_deferred(std::move(finish),
+                                             make_error_result(req, "invalid_arguments",
+                                                               "call_tool: " + std::move(message)));
+                };
+                if (!req.arguments.contains(key))
+                    return invalid("name is required");
+                if (req.arguments.contains("name") && req.arguments.contains("alias"))
+                    return invalid("specify only one of name and alias");
+                if (!req.arguments[key].is_string())
+                    return invalid(std::string(key) + " must be a string");
+                if (req.arguments.contains(named ? "arguments" : "args"))
+                    return invalid(named ? "use args with name, not arguments"
+                                         : "use arguments with alias, not args");
+                if (supplied && !req.arguments[args].is_object())
+                    return invalid(std::string(args) + " must be a JSON object");
+                if (req.arguments.size() != (supplied ? 2u : 1u))
+                    return invalid(
+                        "unexpected argument; accepted fields: name, args (or alias, arguments)");
                 auto alias = trim_whitespace(req.arguments[key].get<std::string>());
                 if (alias.empty())
-                    return schedule_deferred(
-                        std::move(finish),
-                        make_error_result(req, "invalid_arguments",
-                                          "call_tool requires a nonempty alias"));
+                    return invalid(std::string(key) + " must not be blank");
                 ir::Json inner_args =
                     supplied ? std::move(req.arguments[args]) : ir::Json::object();
                 if (req.transform) {

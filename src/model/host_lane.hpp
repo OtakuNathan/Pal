@@ -125,6 +125,12 @@ inline bool valid_human_tools(ir::RequestRef request, bool allows_calls) {
                request->policy.tool_choice == "none";
     return request->policy.tool_choice == "none" || request->policy.tool_choice == "auto";
 }
+inline bool valid_semantic_compact_tools(ir::ToolBatch const& tools,
+                                         std::string_view choice) noexcept {
+    if (ir::tool_definitions(tools).empty())
+        return choice == "none";
+    return tools && tools->unique_names && (choice == "auto" || choice == "none");
+}
 struct HumanUsageEvidence {
     usage::Identity identity;
     Extent extent = Extent::unknown;
@@ -2824,7 +2830,8 @@ class ModelHostState {
             auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
             const bool valid_tools = valid_human_tools(
                 retained, input.context.purpose == GenerationPurpose::conversation ||
-                              input.context.purpose == GenerationPurpose::side_question);
+                              input.context.purpose == GenerationPurpose::side_question ||
+                              input.context.purpose == GenerationPurpose::semantic_compaction);
             if (!identity || identity->endpoint != input.input.endpoint || !valid_tools ||
                 input.retry.limit != 1 || input.recovery.capture || input.recovery.continuation ||
                 input.cache_scope) {
@@ -6145,9 +6152,10 @@ class ModelHostLane {
                 !input.retain_input || input.retain_usage || !input.check_route ||
                 !input.check_history || input.compact || input.generation_call.value ||
                 !request.frozen_input || request.active_input || request.right_batch ||
-                request.frozen_tools || !request.stable.empty() || !request.right.empty() ||
-                request.preamble != "[]" || !request.surface ||
-                request.surface->policy.tool_choice != "none" ||
+                !request.stable.empty() || !request.right.empty() || request.preamble != "[]" ||
+                !request.surface ||
+                !valid_semantic_compact_tools(request.frozen_tools,
+                                              request.surface->policy.tool_choice) ||
                 (input.hot_compact ? request.key.scope != "pal:resident"
                                    : !request.key.scope.starts_with("compact:")) ||
                 request.surface->logical_scope_id != request.key.scope ||
@@ -7015,7 +7023,8 @@ class ModelHostLane {
     static void generate_human_on_lane(ModelHostState& state, BoundHumanGenerate value, Done done) {
         auto const& seed = value.input.opening.seed;
         const bool conversation_tools = value.kind == HumanGenerateKind::ordinary ||
-                                        value.kind == HumanGenerateKind::side_question;
+                                        value.kind == HumanGenerateKind::side_question ||
+                                        value.kind == HumanGenerateKind::semantic_compact;
         const bool valid_tools = valid_human_tools(seed.right, conversation_tools);
         if (!seed.catalog ||
             bool(seed.semantic_prefix) != (value.kind == HumanGenerateKind::semantic_compact) ||
@@ -7120,8 +7129,9 @@ class ModelHostLane {
                 selected.code != HostCatalogCode::ok ||
                 selected.endpoint != std::optional<std::string>(opening.seed.endpoint) ||
                 opening.projection.detached != opening.seed.semantic_prefix ||
-                !opening.seed.right || !ir::tool_definitions(opening.seed.right->tools).empty() ||
-                opening.seed.right->policy.tool_choice != "none") {
+                !opening.seed.right ||
+                !valid_semantic_compact_tools(opening.seed.right->tools,
+                                              opening.seed.right->policy.tool_choice)) {
                 done(HostGenerateResult(host_failure(FailureKind::invalid_request,
                                                      Extent::not_submitted,
                                                      "semantic compact binding changed")));

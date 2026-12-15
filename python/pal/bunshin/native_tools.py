@@ -14,19 +14,23 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 import inspect
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 from pydantic import ValidationError
 
 from pal.bunshin.candidate_builder import candidate_builder_tool_result, is_candidate_builder_capability
 from pal.bunshin.contract_submission import CONTRACT_SUBMIT_CAPABILITY, contract_submit_tool_result
+from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
 from pal.bunshin.review_findings import is_review_finding_capability, review_finding_tool_result
 from pal.bunshin.review_submission import REVIEW_SUBMIT_CAPABILITY, review_submit_tool_result
 from pal.bunshin.scoped_execution import _WORKSPACE_TOOL_SPECS, _scoped_workspace_tool_spec
 from pal.bunshin.swe_verification import is_swe_verification_capability, swe_verification_tool_result
 from pal.bunshin.work_items import UPDATE_CHECKLIST_CAPABILITY, update_checklist_tool_result
 from pal.bunshin.workspace_tools import _workspace_tool_result
+from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
     FacetApprovalPolicy,
     FacetToolDescriptor,
@@ -34,6 +38,7 @@ from pal.execution.native_tool_facet import (
     FacetToolOutcome,
     FacetToolSession,
 )
+from pal.plugins_builtin.native_tool_support import mount_native_tool_provider
 from pal.shared import BunshinInvocationPack, ToolExecutionResult
 from pal.shared.tool_protocol import new_tool_call
 
@@ -173,7 +178,7 @@ def register_native_tools(
     workspace = _role_workspace(pack, manager_runtime_root)
     produced_artifacts: list[dict[str, Any]] = []
     allowed = tuple(dict.fromkeys(str(name) for name in pack.allowed_capabilities if str(name) in _WORKSPACE_TOOL_SPECS))
-    search_records: dict[str, dict[str, Any]] = {}
+    search_records: dict[str, Mapping[str, Any]] = {}
 
     for canonical in allowed:
         spec = _scoped_workspace_tool_spec(canonical, _WORKSPACE_TOOL_SPECS[canonical], workspace=workspace)
@@ -226,4 +231,52 @@ def register_native_tools(
 
         register(descriptor, make_handler(canonical, input_model))
 
-    return FacetToolSession(close=None, search_records=search_records)
+    sessions: list[FacetToolSession] = []
+
+    def close() -> None:
+        for session in reversed(sessions):
+            if session.close is not None:
+                session.close()
+
+    allowed_caps = {str(name) for name in pack.allowed_capabilities}
+    if (
+        allowed_caps & {"op_browser_read", "op_web_search"}
+        and os.environ.get("PAL_BUNSHIN_WEB_BROKER") == "1"
+        and str(os.environ.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip()
+    ):
+        from pal.bunshin.paths import role_run_id
+        from pal.bunshin.web_broker import BunshinBrokerWebClient
+
+        broker = BunshinBrokerWebClient(manager_runtime_root, role_run_id(pack.invocation_id))
+        try:
+            if "op_browser_read" in allowed_caps:
+                from pal.web_fetch.capabilities import WebFetchIntrospectionProvider
+
+                session = mount_native_tool_provider(
+                    register,
+                    WebFetchIntrospectionProvider(service=cast(Any, SimpleNamespace()), read_delegate=broker.read),
+                    module_id="web_fetch",
+                    lifecycle_scope=MODULE_TIER_DETACHABLE,
+                    detachable=True,
+                    actions=("read_browser_page",),
+                )
+                sessions.append(session)
+                search_records.update(session.search_records)
+            if "op_web_search" in allowed_caps:
+                from pal.web_search.capabilities import WebSearchIntrospectionProvider
+
+                session = mount_native_tool_provider(
+                    register,
+                    WebSearchIntrospectionProvider(service=cast(Any, SimpleNamespace(list_providers=lambda: [])), query_delegate=broker.search),
+                    module_id="web_search",
+                    lifecycle_scope=MODULE_TIER_DETACHABLE,
+                    detachable=True,
+                    actions=("search_web",),
+                )
+                sessions.append(session)
+                search_records.update(session.search_records)
+        except BaseException:
+            close()
+            raise
+
+    return FacetToolSession(close=close if sessions else None, search_records=search_records)

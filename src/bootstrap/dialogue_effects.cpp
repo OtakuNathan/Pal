@@ -1221,12 +1221,20 @@ class DialogueTextEffects::Impl {
         if (!now || RAND_bytes(random.data(), static_cast<int>(random.size())) != 1)
             return consume(
                 owner_->refuse_active_compact(ticket, DialogueFault{DialogueCode::invalid}));
+        auto [tools, choice] = compact_tools();
         consume(owner_->compact_active(
-            ticket, {"auto-compact:" + persistence::hex(random), std::move(*now),
-                     recipe_->archive_timezone, recipe_->policy.generation, recipe_->policy.request,
-                     recipe_->limits, recipe_->compact_timeout_ms,
+            ticket, {"auto-compact:" + persistence::hex(random),
+                     std::move(*now),
+                     recipe_->archive_timezone,
+                     recipe_->policy.generation,
+                     recipe_->policy.request,
+                     recipe_->limits,
+                     recipe_->compact_timeout_ms,
                      std::get<std::vector<prompt::EpochContribution>>(std::move(value)),
-                     recipe_->memory_proposals}));
+                     recipe_->memory_proposals,
+                     {},
+                     std::move(tools),
+                     std::move(choice)}));
     }
     void begin(Request<Open>& request) {
         auto user = std::move(request.input.opening);
@@ -1717,17 +1725,39 @@ class DialogueTextEffects::Impl {
         if (!runner(ReplyDebugJob{loop_, std::move(turn), std::move(body), acceptance}))
             receiver.emplace(flux_foundry::error_t<RefreshFlowError>{RefreshFlowError{UV_ENOMEM}});
     }
+    std::pair<ir::ToolBatch, std::string> compact_tools() const {
+        if (tool_port_ && tool_port_->tools_enabled()) {
+            auto tools = tool_port_->frozen_tools();
+            if (tools && !ir::tool_definitions(tools).empty())
+                return {std::move(tools), tool_port_->tool_choice()};
+        }
+        if (recipe_ && recipe_->tools_enabled && recipe_->frozen_tools &&
+            !ir::tool_definitions(recipe_->frozen_tools).empty())
+            return {recipe_->frozen_tools, recipe_->surface.policy.tool_choice};
+        return {{}, "none"};
+    }
     void run_control(ResidentControlWork input) {
         std::visit(
             [this](auto value) {
                 using T = std::decay_t<decltype(value)>;
-                if constexpr (std::is_same_v<T, CatalogueControlInput>)
+                if constexpr (std::is_same_v<T, CatalogueControlInput>) {
+                    if (auto* confirm = std::get_if<DialogueConfirmSelection>(&value);
+                        confirm && confirm->handoff && !confirm->handoff->frozen_tools) {
+                        auto [tools, choice] = compact_tools();
+                        confirm->handoff->frozen_tools = std::move(tools);
+                        confirm->handoff->tool_choice = std::move(choice);
+                    }
                     consume(std::visit(
                         [this](auto request) { return owner_->control(std::move(request)); },
                         std::move(value)));
-                else if constexpr (std::is_same_v<T, DialogueCompactInput>)
+                } else if constexpr (std::is_same_v<T, DialogueCompactInput>) {
+                    if (!value.frozen_tools) {
+                        auto [tools, choice] = compact_tools();
+                        value.frozen_tools = std::move(tools);
+                        value.tool_choice = std::move(choice);
+                    }
                     consume(owner_->compact(std::move(value)));
-                else if constexpr (std::is_same_v<T, model::PaidHeartbeat>)
+                } else if constexpr (std::is_same_v<T, model::PaidHeartbeat>)
                     consume(owner_->paid_heartbeat(std::move(value)));
                 else if constexpr (std::is_same_v<T, IdentityPromptRead>)
                     control_result(value);
