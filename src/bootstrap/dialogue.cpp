@@ -1267,7 +1267,7 @@ class DialogueOwner::Impl {
       auto projection = SemanticCompactProjection::prepare(
           current.source, std::move(selected), std::move(policy), input.limits, input.run,
           handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target, handoff_->history_budget}} : std::nullopt,
-          current.input.memory_proposals, input.hot_compact);
+          current.input.memory_proposals, input.hot_compact, input.frozen_tools, input.tool_choice);
       if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
       auto& owned = current.model_projection.emplace<SemanticCompactProjection>(std::get<SemanticCompactProjection>(std::move(projection)));
       preparation = owned.preparation();
@@ -2832,7 +2832,10 @@ public:
                                handoff.request.limits,
                                handoff.options.timeout_ms,
                                {},
-                               handoff.options.memory_proposals},
+                               handoff.options.memory_proposals,
+                               {},
+                               handoff.options.frozen_tools,
+                               handoff.options.tool_choice},
                               std::move(source));
     if(auto* error = std::get_if<DialogueFault>(&step)) return finish_handoff(true, std::move(*error));
     return step;

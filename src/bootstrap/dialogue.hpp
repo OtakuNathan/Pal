@@ -216,6 +216,8 @@ struct DialogueHandoffOptions {
   // preamble is for post-compact advice, never the source projection.
   std::optional<std::vector<prompt::EpochContribution>> next_authors{};
   bool memory_proposals = false;
+  ir::ToolBatch frozen_tools{};
+  std::string tool_choice = "none";
 };
 struct DialogueConfirmSelection {
   DialogueTicket advice;
@@ -242,7 +244,8 @@ struct DialogueControlReceipt {
   bool compact_confirmable = false;
   std::optional<DialogueAdviceTarget> target{};
 };
-// One human-selected semantic checkpoint request, no tools or automatic retry.
+// One human-selected semantic checkpoint request, preserving the resident's
+// frozen prefix/tool surface for cache reuse without executing any tool calls.
 struct DialogueCompactInput {
   std::string run, timestamp, timezone;
   std::uint64_t generation;
@@ -252,6 +255,8 @@ struct DialogueCompactInput {
   std::optional<std::vector<prompt::EpochContribution>> next_authors{};
   bool memory_proposals = false;
   std::optional<model::budget::PaidHotCompact> hot_compact{};
+  ir::ToolBatch frozen_tools{};
+  std::string tool_choice = "none";
 };
 struct DialogueCompactReport {
   std::string run;

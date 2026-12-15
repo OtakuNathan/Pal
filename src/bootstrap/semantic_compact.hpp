@@ -12,18 +12,22 @@ using SemanticCompactResult = std::variant<SemanticCompactCandidate, CompactCand
 
 // One explicitly requested ordinary-text summary. The actual selected
 // assembly declares the compact route. The request retains its detached L
-// input; no history publication, model-generated control or tools exist.
+// input and resident tool surface for KV-prefix reuse; no history publication,
+// model-generated control or tool execution exists.
 class SemanticCompactProjection {
   model::replay::CatalogBinding binding_;
   model::HostCompactRoute route_;
   ir::FrozenInput prefix_;
+  ir::ToolBatch frozen_tools_;
+  std::string tool_choice_;
   model::HostCataloguePreparation preparation_;
   std::optional<std::uint64_t> measured_visible_;
   bool accepts_candidates_;
 
-  SemanticCompactProjection(model::replay::CatalogBinding binding, model::HostCompactRoute route, ir::FrozenInput prefix, model::HostCataloguePreparation input,
-                            bool accepts_candidates)
-      : binding_(std::move(binding)), route_(route), prefix_(std::move(prefix)), preparation_(std::move(input)), accepts_candidates_(accepts_candidates) {}
+  SemanticCompactProjection(model::replay::CatalogBinding binding, model::HostCompactRoute route, ir::FrozenInput prefix, ir::ToolBatch frozen_tools,
+                            std::string tool_choice, model::HostCataloguePreparation input, bool accepts_candidates)
+      : binding_(std::move(binding)), route_(route), prefix_(std::move(prefix)), frozen_tools_(std::move(frozen_tools)), tool_choice_(std::move(tool_choice)),
+        preparation_(std::move(input)), accepts_candidates_(accepts_candidates) {}
   static std::uint64_t visible_estimate(std::string_view text) noexcept {
     std::uint64_t ascii = 0, other = 0;
     for(unsigned char c : text) {
@@ -38,7 +42,8 @@ public:
   [[nodiscard]] static Prepared prepare(prompt::CompactProjection const& source, model::HostCatalogueBindingReceipt selected,
                                         model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run,
                                         std::optional<model::HostPortableHandoff> handoff = {}, bool accepts_candidates = false,
-                                        std::optional<model::budget::PaidHotCompact> hot = {}) {
+                                        std::optional<model::budget::PaidHotCompact> hot = {}, ir::ToolBatch frozen_tools = {},
+                                        std::string tool_choice = "none") {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
        (selected.compact_route->mode != model::HostCompactMode::semantic_checkpoint && !handoff && !hot) || !selected.compact_route->visible_tokens)
@@ -76,17 +81,23 @@ public:
     tail.semantic_kind = "compaction_request";
     auto encoded = ir::encode_message(tail);
     if(auto* failure = std::get_if<ir::Error>(&encoded)) return h::table_error(*failure);
+    const bool has_tools = !ir::tool_definitions(frozen_tools).empty();
+    if(!has_tools ? (bool(frozen_tools) || tool_choice != "none")
+                  : (!frozen_tools || !frozen_tools->unique_names || (tool_choice != "auto" && tool_choice != "none")))
+      return h::TableOutcome{h::TableCode::invalid, "invalid semantic compact tool surface"};
     ir::Policy surface;
-    surface.tool_choice = "none";
+    surface.tool_choice = tool_choice;
     model::budget::Input budget{{binding.endpoint, scope}, model::budget::BoundaryProfile{binding.generation, binding.digest}, "[]", {}, ""};
     budget.frozen_input = source.source.wire;
+    budget.frozen_tools = frozen_tools;
     budget.surface = model::budget::Surface{std::move(surface), {}, scope, "", ir::Json::array({std::get<ir::Json>(std::move(encoded))}).dump()};
     model::HostCataloguePreparation input{std::move(policy), {std::move(budget), limits}, false, true, true, true};
     input.require_active_route = true;
     input.semantic_checkpoint = true;
     input.portable_handoff = std::move(handoff);
     input.hot_compact = std::move(hot);
-    return SemanticCompactProjection(std::move(binding), route, source.source.wire, std::move(input), accepts_candidates);
+    return SemanticCompactProjection(std::move(binding), route, source.source.wire, std::move(frozen_tools), std::move(tool_choice), std::move(input),
+                                     accepts_candidates);
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
   using Binding = std::variant<model::BoundGenerateOpening, model::HostCataloguePrepared, model::Failure>;
@@ -107,10 +118,10 @@ public:
                      seed.semantic_handoff->target.endpoint != expected->target.endpoint || seed.semantic_handoff->target.digest != expected->target.digest ||
                      seed.semantic_handoff->history_budget != expected->history_budget)))
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "portable compact measured target changed");
+    const bool same_tools = frozen_tools_ ? seed.right->tools == frozen_tools_ : ir::tool_definitions(seed.right->tools).empty();
     if(!timeout || !seed.catalog || seed.catalog->owner != binding_.owner || seed.catalog->generation != binding_.generation ||
        seed.catalog->endpoint != binding_.endpoint || seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
-       seed.semantic_prefix != prefix_ || seed.active_input || seed.recovery || !seed.right || !ir::tool_definitions(seed.right->tools).empty() ||
-       seed.right->policy.tool_choice != "none")
+       seed.semantic_prefix != prefix_ || seed.active_input || seed.recovery || !seed.right || !same_tools || seed.right->policy.tool_choice != tool_choice_)
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "semantic compact measured binding changed");
     measured_visible_ = plan.policy.target ? std::max<std::uint64_t>(1, std::min(route_.visible_tokens, plan.policy.target / 2)) : route_.visible_tokens;
     m::CountProjection layout{0, "", {}};

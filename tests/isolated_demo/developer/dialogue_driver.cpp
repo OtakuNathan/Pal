@@ -1229,6 +1229,27 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
   bad.budget.request.surface->policy.tool_choice = "auto";
   auto refused = take<m::HostCataloguePrepared>(call(std::move(bad)));
   check(refused.admission.code == m::HostCatalogCode::invalid && !refused.prepared);
+  auto frozen_tools = take<ir::ToolBatch>(ir::NativeValues::seal_tools({{"lookup_note", "Read a note", {{"type", "object"}}}}));
+  check(std::holds_alternative<h::TableOutcome>(
+      b::SemanticCompactProjection::prepare(source, binding, policy, limits, run, {}, false, {}, frozen_tools, "required")));
+  auto with_tools =
+      take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(source, binding, policy, limits, run, {}, false, {}, frozen_tools, "auto"));
+  auto bad_tools = with_tools.preparation();
+  bad_tools.budget.request.surface->policy.tool_choice = "required";
+  auto refused_tools = take<m::HostCataloguePrepared>(call(std::move(bad_tools)));
+  check(refused_tools.admission.code == m::HostCatalogCode::invalid && !refused_tools.prepared);
+  auto prepared_tools = take<m::HostCataloguePrepared>(call(with_tools.preparation()));
+  check(prepared_tools.admission.code == m::HostCatalogCode::ok && prepared_tools.prepared && prepared_tools.prepared->input);
+  auto opening_tools = take<m::BoundGenerateOpening>(with_tools.bind(std::move(prepared_tools), 3000));
+  check(opening_tools.seed.right && opening_tools.seed.right->tools == frozen_tools && opening_tools.seed.right->policy.tool_choice == "auto");
+  ir::Response tool_reply;
+  tool_reply.finish_reason = ir::Finish::stop;
+  tool_reply.message.role = ir::Role::assistant;
+  tool_reply.message.state = ir::State::complete;
+  tool_reply.message.message_id = "compact-tool-reply";
+  tool_reply.message.parts.emplace_back(ir::ToolCall{"call_1", "lookup_note", ir::Json::object()});
+  auto sealed_tool_reply = take<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(tool_reply)));
+  check(std::holds_alternative<m::Failure>(with_tools.candidate(std::move(sealed_tool_reply))));
   auto prepared = take<m::HostCataloguePrepared>(call(projection.preparation()));
   if(prepared.admission.code != m::HostCatalogCode::ok || !prepared.prepared || !prepared.prepared->input) {
     std::cerr << "semantic compact prepare " << static_cast<int>(prepared.admission.code) << " policy "

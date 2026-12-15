@@ -51,7 +51,7 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   auto captured = table.capture_owned_compact_source(stamp);
   if(!captured.outcome) return captured.outcome;
   if(captured.summary_only && !handoff) return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
-  auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema, hot, table.artifact_projection());
+  auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema, true, table.artifact_projection());
   if(!source.outcome) return source.outcome;
   std::optional<h::FixedPreambleCommit> next_preamble;
   if(next_authors) {
