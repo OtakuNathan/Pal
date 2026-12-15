@@ -56,7 +56,7 @@ def assert_native_control_panel(panel, *, common=False):
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [all | confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "isolated-text", "portal-text", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "isolated-text", "portal-text", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "owner-personal-epoch", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
     portal_text = mode == "portal-text"
     if portal_text:
@@ -196,6 +196,16 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                 if number == 6:
                     with sqlite3.connect(db) as connection:
                         connection.execute("UPDATE pal_personas SET core_policy='invalid'")
+            if mode == "owner-personal-epoch":
+                answer = {1: "private first answer", 2: json.dumps({
+                    "schema": "pal.compaction.continuity.v1", "kind": "pal",
+                    "summary": {"summary": "Fixture conversation."},
+                    "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                    "retained_result_refs": [],
+                    "personal_semantics_update": {
+                        "text": "Works at Example Labs.", "source_excerpt": "I work at Example Labs.",
+                    },
+                }), 3: "private second answer"}[number]
             if mode in ("owner-compact", "owner-compact-modules", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade"):
                 answer = {1: "private first answer", 2: json.dumps({
                     "schema": "pal.compaction.continuity.v1", "kind": "pal",
@@ -276,7 +286,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-common-config", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-common-config", "cli-human-session", "owner-compact", "owner-compact-modules", "owner-personal-epoch", "human-host"):
             db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-common-config", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
@@ -2816,7 +2826,7 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
             # Continue through all normal control, checkpoint and restart assertions.
             del seen[1:4], bindings[1:4]
             mode = "controls"
-        assert len(seen) == (6 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact", "owner-compact-modules") else 2)
+        assert len(seen) == (6 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact", "owner-compact-modules", "owner-personal-epoch") else 2)
         assert all(path == "/v1/chat/completions" and body["model"] == ("offline-b" if mode == "controls" else "offline") and not body.get("tools")
                    for path, body in seen)
 
@@ -2844,6 +2854,13 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
             assert rows(seen[0][1]) == [("system", "<identity>\nnative fixed prompt\n</identity>"), ("user", "first question")]
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
+            return
+        if mode == "owner-personal-epoch":
+            first, compact, resumed = [rows(body) for _, body in seen]
+            assert "I work at Example Labs." in str(first)
+            assert "personal_semantics_update" in str(compact)
+            assert "Works at Example Labs." in str(resumed)
+            assert "I work at Example Labs." not in str(resumed)
             return
         if mode in ("owner-compact", "owner-compact-modules"):
             first, compact, resumed = [rows(body) for _, body in seen]
