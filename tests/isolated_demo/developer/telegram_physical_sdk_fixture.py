@@ -118,7 +118,10 @@ class Bot:
     async def edit_message_text(self, *, chat_id, message_id, text, reply_markup, parse_mode=None):
         assert chat_id == 100 and parse_mode in (None, "MarkdownV2")
         if reply_markup is None:
-            if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") in ("control-panel-card", "cache-panel-card"):
+            if "Memory review complete" in text:
+                _event("telegram_review_resolved", message_id=message_id, text=text)
+                self.app.cards.put_nowait(("resolve", message_id, {}))
+            elif os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") in ("control-panel-card", "cache-panel-card"):
                 _event("telegram_panel_resolved", message_id=message_id, text=text)
                 self.app.cards.put_nowait(("text", message_id, text))
             else:
@@ -127,7 +130,8 @@ class Bot:
         buttons = {button.text: button.callback_data for row in reply_markup.keyboard for button in row}
         _event("telegram_edit", message_id=message_id, widths=[len(row) for row in reply_markup.keyboard])
         _event("telegram_keyboard", message_id=message_id, labels=list(buttons), text=text)
-        self.app.cards.put_nowait(("text", message_id, text))
+        if not all(token.startswith("mr1:") for token in buttons.values()):
+            self.app.cards.put_nowait(("text", message_id, text))
         self.app.cards.put_nowait(("keyboard", message_id, buttons))
         return SimpleNamespace(message_id=message_id)
 

@@ -365,8 +365,10 @@ class MemoryCards:
         key = (scope, projection.identity)
         limit = min(max(int(endpoint.endpoint.send_policy.get("max_message_chars") or 4096), 1), 4096)
         panels = ("model_menu", "model_switch_confirmation", "control_panel")
+        memory_review = projection.kind == "memory_candidate_approval"
         segments = []
-        if (projection.kind in panels and sum(map(len, projection.rows)) <= 96
+        if ((projection.kind in panels or (memory_review and (projection.rows or projection.mode == "resolve")))
+                and sum(map(len, projection.rows)) <= 96
                 and len(projection.details.encode("utf-16-le")) // 2 <= limit):
             segments = _telegram_text_segments(projection.details, limit=limit)
         inline = len(segments) == 1
@@ -385,7 +387,11 @@ class MemoryCards:
             if previous is not None:
                 previous.selectable = False
                 for message_id in previous.keyboards:
-                    if inline and previous.inline and edit_id is None:
+                    # Unlike panel navigation, a Memory review can only reuse
+                    # its own batch's inline message on update or resolve.
+                    reuse = not memory_review or (
+                        previous.kind == projection.kind and projection.mode != "open")
+                    if inline and previous.inline and edit_id is None and reuse:
                         edit_id = message_id
                         continue
                     await endpoint.application.bot.edit_message_reply_markup(chat_id=scope[0], message_id=message_id, reply_markup=None)
@@ -411,10 +417,28 @@ class MemoryCards:
         if projection.kind == "bunshin_architecture_review" and projection.mode == "open":
             digest = hashlib.sha256(projection.details.encode()).hexdigest()
             delivered = endpoint._delivered_details.get((endpoint._typing_key(handle), digest))
+        async def edit_inline(markup: Any) -> bool:
+            if edit_id is None:
+                return False
+            try:
+                await _deliver_interaction_segment(
+                    endpoint.application.bot.edit_message_text, segments[0],
+                    dict(chat_id=scope[0], message_id=edit_id, reply_markup=markup),
+                )
+            except Exception as error:
+                # An unknown outcome must never cause a second send.
+                from telegram.error import BadRequest
+                if not isinstance(error, BadRequest) or not _telegram_interaction_target_is_stale(error):
+                    raise
+                return False
+            return True
+
+        if projection.mode == "resolve":
+            if not await edit_inline(None):
+                await send_details(projection.details)
+            return
         if not delivered and not inline:
             await send_details(projection.details)
-        if projection.mode == "resolve":
-            return
         card = Card(scope, projection.identity, projection.revision, projection.kind)
         if projection.kind == "model_switch_confirmation" and len(projection.rows) == 2:
             card.switch_back = projection.rows[1][0].token
@@ -433,21 +457,10 @@ class MemoryCards:
                     choices = [row[0] for row in rows[:-1]]
                     layout = [choices[i:i + 3] for i in range(0, len(choices), 3)] + [rows[-1]]
                 markup = InlineKeyboardMarkup(layout)
-                if edit_id is not None:
-                    try:
-                        await _deliver_interaction_segment(
-                            endpoint.application.bot.edit_message_text, segments[0],
-                            dict(chat_id=scope[0], message_id=edit_id, reply_markup=markup),
-                        )
-                    except Exception as error:
-                        # An unknown outcome must never cause a second send.
-                        from telegram.error import BadRequest
-                        if not isinstance(error, BadRequest) or not _telegram_interaction_target_is_stale(error):
-                            raise
-                    else:
-                        card.inline = True
-                        card.keyboards[edit_id] = dict(mapping)
-                        return
+                if edit_id is not None and await edit_inline(markup):
+                    card.inline = True
+                    card.keyboards[edit_id] = dict(mapping)
+                    return
                 sent = await _deliver_interaction_segment(
                     endpoint.application.bot.send_message, segments[0], dict(kwargs, reply_markup=markup),
                 )
