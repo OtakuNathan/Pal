@@ -7,62 +7,80 @@ namespace pal::native_v1::bootstrap {
 // Owner-loop only. libuv owns the final close callback. It must never
 // dereference the channel or the producer after withdrawal.
 class TaskEventWatch final {
-  struct Close {
-    template <class T> void operator()(T* handle) const noexcept {
-      handle->data = nullptr;
-      uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* closed) { delete reinterpret_cast<T*>(closed); });
-    }
-  };
-  std::unique_ptr<uv_poll_t, Close> poll_;
-  std::unique_ptr<uv_timer_t, Close> retry_;
-  uv_poll_cb readable_{};
+    struct Close {
+        template <class T> void operator()(T* handle) const noexcept {
+            handle->data = nullptr;
+            uv_close(reinterpret_cast<uv_handle_t*>(handle),
+                     [](uv_handle_t* closed) { delete reinterpret_cast<T*>(closed); });
+        }
+    };
+    std::unique_ptr<uv_poll_t, Close> poll_;
+    std::unique_ptr<uv_timer_t, Close> retry_;
+    uv_poll_cb readable_{};
 
-public:
-  TaskEventWatch() = default;
-  TaskEventWatch(TaskEventWatch const&) = delete;
-  [[nodiscard]] explicit operator bool() const noexcept { return bool(poll_); }
-  // Loop, data and callbacks are the libuv ABI. Both handles are ready
-  // before publication. A failed start leaves no installed watcher.
-  [[nodiscard]] int attach(uv_loop_t* loop, int fd, void* data, uv_poll_cb readable) noexcept {
-    if(poll_) return UV_EBUSY;
-    if(!loop || fd < 0 || !data || !readable) return UV_EINVAL;
-    auto poll = std::unique_ptr<uv_poll_t>(new(std::nothrow) uv_poll_t{});
-    auto timer = std::unique_ptr<uv_timer_t>(new(std::nothrow) uv_timer_t{});
-    if(!poll || !timer) return UV_ENOMEM;
-    if(int rc = uv_poll_init(loop, poll.get(), fd)) return rc;
-    decltype(poll_) ready_poll(poll.release());
-    if(int rc = uv_timer_init(loop, timer.get())) return rc;
-    decltype(retry_) ready_timer(timer.release());
-    ready_poll->data = data;
-    ready_timer->data = data;
-    if(int rc = uv_poll_start(ready_poll.get(), UV_READABLE, readable)) return rc;
-    poll_ = std::move(ready_poll);
-    retry_ = std::move(ready_timer);
-    readable_ = readable;
-    return 0;
-  }
-  [[nodiscard]] int watch() noexcept { return poll_ ? uv_poll_start(poll_.get(), UV_READABLE, readable_) : UV_EINVAL; }
-  [[nodiscard]] int retry(uv_timer_cb callback) noexcept { return retry_ && callback ? uv_timer_start(retry_.get(), callback, 1000, 0) : UV_EINVAL; }
-  [[nodiscard]] int pause() noexcept {
-    if(!poll_) return UV_EINVAL;
-    if(int rc = uv_poll_stop(poll_.get())) return rc;
-    return uv_timer_stop(retry_.get());
-  }
-  // The poll stays stopped throughout FF work, channel delivery, a
-  // multi-part loan and receipt retry. Only a fresh empty read rearms it.
-  [[nodiscard]] bool listening() const noexcept {
-    return poll_ && uv_is_active(reinterpret_cast<uv_handle_t*>(poll_.get())) && !uv_is_active(reinterpret_cast<uv_handle_t*>(retry_.get()));
-  }
-  [[nodiscard]] int withdraw() noexcept {
-    if(!listening()) return UV_EBUSY;
-    if(int rc = uv_poll_stop(poll_.get())) return rc;
-    close();
-    return 0;
-  }
-  void close() noexcept {
-    poll_.reset();
-    retry_.reset();
-    readable_ = nullptr;
-  }
+  public:
+    TaskEventWatch() = default;
+    TaskEventWatch(TaskEventWatch const&) = delete;
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return bool(poll_);
+    }
+    // Loop, data and callbacks are the libuv ABI. Both handles are ready
+    // before publication. A failed start leaves no installed watcher.
+    [[nodiscard]] int attach(uv_loop_t* loop, int fd, void* data, uv_poll_cb readable) noexcept {
+        if (poll_)
+            return UV_EBUSY;
+        if (!loop || fd < 0 || !data || !readable)
+            return UV_EINVAL;
+        auto poll = std::unique_ptr<uv_poll_t>(new (std::nothrow) uv_poll_t{});
+        auto timer = std::unique_ptr<uv_timer_t>(new (std::nothrow) uv_timer_t{});
+        if (!poll || !timer)
+            return UV_ENOMEM;
+        if (int rc = uv_poll_init(loop, poll.get(), fd))
+            return rc;
+        decltype(poll_) ready_poll(poll.release());
+        if (int rc = uv_timer_init(loop, timer.get()))
+            return rc;
+        decltype(retry_) ready_timer(timer.release());
+        ready_poll->data = data;
+        ready_timer->data = data;
+        if (int rc = uv_poll_start(ready_poll.get(), UV_READABLE, readable))
+            return rc;
+        poll_ = std::move(ready_poll);
+        retry_ = std::move(ready_timer);
+        readable_ = readable;
+        return 0;
+    }
+    [[nodiscard]] int watch() noexcept {
+        return poll_ ? uv_poll_start(poll_.get(), UV_READABLE, readable_) : UV_EINVAL;
+    }
+    [[nodiscard]] int retry(uv_timer_cb callback) noexcept {
+        return retry_ && callback ? uv_timer_start(retry_.get(), callback, 1000, 0) : UV_EINVAL;
+    }
+    [[nodiscard]] int pause() noexcept {
+        if (!poll_)
+            return UV_EINVAL;
+        if (int rc = uv_poll_stop(poll_.get()))
+            return rc;
+        return uv_timer_stop(retry_.get());
+    }
+    // The poll stays stopped throughout FF work, channel delivery, a
+    // multi-part loan and receipt retry. Only a fresh empty read rearms it.
+    [[nodiscard]] bool listening() const noexcept {
+        return poll_ && uv_is_active(reinterpret_cast<uv_handle_t*>(poll_.get())) &&
+               !uv_is_active(reinterpret_cast<uv_handle_t*>(retry_.get()));
+    }
+    [[nodiscard]] int withdraw() noexcept {
+        if (!listening())
+            return UV_EBUSY;
+        if (int rc = uv_poll_stop(poll_.get()))
+            return rc;
+        close();
+        return 0;
+    }
+    void close() noexcept {
+        poll_.reset();
+        retry_.reset();
+        readable_ = nullptr;
+    }
 };
 }

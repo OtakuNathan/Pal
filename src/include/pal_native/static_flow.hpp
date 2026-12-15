@@ -14,5 +14,7 @@ namespace pal::native_v1::ff_static {
 using InlineResume = flux_foundry::flow_impl::inline_executor;
 static_assert(std::is_empty_v<InlineResume> && std::is_trivially_destructible_v<InlineResume>);
 inline constinit InlineResume inline_resume{};
-template <class Awaitable> constexpr auto await_inline() noexcept { return flux_foundry::await<Awaitable>(&inline_resume); }
+template <class Awaitable> constexpr auto await_inline() noexcept {
+    return flux_foundry::await<Awaitable>(&inline_resume);
+}
 }

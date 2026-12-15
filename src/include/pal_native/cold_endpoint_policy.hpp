@@ -6,38 +6,41 @@ namespace pal::native_v1::model {
 // shape/strategy descriptor. No mounted endpoint, credential authority,
 // provider submission or runtime generation is created.
 struct ColdEndpointPolicyFault {
-  HostEndpointPolicyCode code;
-  endpoints::DeclarationField field{};
-  RegistryStatus image{};
-  RegistryJoin close{};
+    HostEndpointPolicyCode code;
+    endpoints::DeclarationField field{};
+    RegistryStatus image{};
+    RegistryJoin close{};
 };
 class ColdEndpointAdmission {
-  endpoints::Row row_;
-  explicit ColdEndpointAdmission(endpoints::Row row) : row_(std::move(row)) {}
-  friend struct ColdEndpointInspector;
+    endpoints::Row row_;
+    explicit ColdEndpointAdmission(endpoints::Row row) : row_(std::move(row)) {}
+    friend struct ColdEndpointInspector;
 
-public:
-  ColdEndpointAdmission(ColdEndpointAdmission const&) = delete;
-  ColdEndpointAdmission& operator=(ColdEndpointAdmission const&) = delete;
-  ColdEndpointAdmission(ColdEndpointAdmission&&) noexcept = default;
-  ColdEndpointAdmission& operator=(ColdEndpointAdmission&&) noexcept = default;
-  [[nodiscard]] endpoints::Row take() && noexcept { return std::move(row_); }
+  public:
+    ColdEndpointAdmission(ColdEndpointAdmission const&) = delete;
+    ColdEndpointAdmission& operator=(ColdEndpointAdmission const&) = delete;
+    ColdEndpointAdmission(ColdEndpointAdmission&&) noexcept = default;
+    ColdEndpointAdmission& operator=(ColdEndpointAdmission&&) noexcept = default;
+    [[nodiscard]] endpoints::Row take() && noexcept {
+        return std::move(row_);
+    }
 };
 // A read-only transition contains the exact canonical source and admitted
 // successor, plus the affected old replay identities. It grants no storage
 // write authority; retained history must be checked by its owner.
 struct ColdEndpointTransition {
-  endpoints::Row source;
-  ColdEndpointAdmission target;
-  bool route_changed;
-  std::vector<std::string> affected;
+    endpoints::Row source;
+    ColdEndpointAdmission target;
+    bool route_changed;
+    std::vector<std::string> affected;
 };
 using ColdEndpointTransitionOutcome = std::variant<ColdEndpointTransition, ColdEndpointPolicyFault>;
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("default")))
 #endif
 [[nodiscard]] ColdEndpointTransitionOutcome
-inspect_cold_endpoint_transition(endpoints::Row source, endpoints::Row target, HostEndpointPolicyQuery deployment) noexcept;
+inspect_cold_endpoint_transition(endpoints::Row source, endpoints::Row target,
+                                 HostEndpointPolicyQuery deployment) noexcept;
 using ColdEndpointPolicyOutcome = std::variant<ColdEndpointAdmission, ColdEndpointPolicyFault>;
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("default")))
