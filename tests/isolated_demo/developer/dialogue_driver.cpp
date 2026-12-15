@@ -1900,10 +1900,11 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
   std::cout << "native paid compact dialogue passed\n";
 }
 
-void owner_compact_recovery(std::string directory, std::string db, std::string image, bool checklist = false) {
+void owner_compact_recovery(std::string directory, std::string db, std::string image, bool checklist = false, bool personal_epoch = false) {
   namespace archive = p::archive_outbox;
   Consumer consumer;
   auto roster = checklist ? passive_descriptors() : descriptors();
+  if(personal_epoch) roster.passive_artifacts = b::PassiveArtifactDatabase{db};
   const std::uint64_t base = checklist ? 1 : 0;
   if(checklist) {
     auto created = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
@@ -1930,6 +1931,73 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
     check(settings.code == m::HostCatalogCode::ok && settings.setting.view && settings.setting.view->active == "fixture-offline");
     return control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, {}, false});
   };
+  if(personal_epoch) {
+    namespace ps = b::personal_semantics;
+    constexpr auto quote = "I work at Example Labs.";
+    constexpr auto card = "Works at Example Labs.";
+    auto submit = [&](b::DialogueOwner& owner, const m::HostCatalogueBindingReceipt& route, std::string id, std::string text) {
+      auto request = input(owner, 1, std::move(id), std::move(text), false);
+      request.policy.endpoint = route.binding->endpoint;
+      request.policy.digest = route.binding->digest;
+      return take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request))));
+    };
+    {
+      auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+      check(key.failure.ok() && key.key);
+      b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
+      check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+      auto route = configure(owner);
+      check(bool(route.binding));
+      successful(submit(owner, route, "first", quote), 1, "private first answer");
+      ps::Store profile(db);
+      check(bool(profile));
+      sqlite3* raw = nullptr;
+      check(sqlite3_open(db.c_str(), &raw) == SQLITE_OK);
+      pal::native_v1::sqlite::Database writer(raw);
+      auto sql = [&](char const* query) { check(sqlite3_exec(writer.get(), query, nullptr, nullptr, nullptr) == SQLITE_OK); };
+      // Permit archive/checkpoint writes and staging; fail only SQLite promotion.
+      sql("CREATE TRIGGER fail_personal_promotion BEFORE INSERT ON personal_semantic_profile "
+          "BEGIN SELECT RAISE(ABORT,'fixture promotion failure'); END");
+      b::DialogueCompactInput work{"profile-compact",
+                                   std::string(when),
+                                   "UTC",
+                                   1,
+                                   {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
+                                   {0, 0, 0, 16, 0, 0, false, false, true, true},
+                                   3000};
+      work.next_authors = std::vector<pr::EpochContribution>{
+          {{"identity", "system", "", "", 0, 0, true, false, false}, {"private.identity", "", false, false}, std::string("native fixed prompt"), {}}};
+      auto result = take<b::DialogueCompactReport>(consumer.finish(owner, owner.compact(std::move(work))));
+      check(result.ready && result.installed && profile.read()->revision == 0);
+      auto pending = profile.pending();
+      check(pending && pending->proposal.text == card);
+      auto before = take<pr::EpochObservation>(owner.epoch());
+      check(before.epoch == pending->epoch);
+      auto offer = take<b::DialogueResetOffer>(owner.offer_reset());
+      check(take<b::DialogueFault>(owner.reset({offer.ticket, "blocked-reset", "UTC"})).code == b::DialogueCode::storage);
+      check(before.same(take<pr::EpochObservation>(owner.epoch())));
+      check(profile.pending() && profile.read()->revision == 0);
+
+      sql("DROP TRIGGER fail_personal_promotion");
+      offer = take<b::DialogueResetOffer>(owner.offer_reset());
+      auto reset = take<b::DialogueResetReport>(consumer.finish(owner, owner.reset({offer.ticket, "retry-reset", "UTC"})));
+      check(reset.ready && reset.published && !reset.personal_cleared);
+      check(!profile.pending() && profile.read()->revision == 1 && profile.read()->text == card);
+      check(owner.close().closed);
+    }
+    {
+      auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+      check(key.failure.ok() && key.key);
+      b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
+      auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+      check(started.restored && take<pr::EpochObservation>(owner.epoch()).cold());
+      auto route = configure(owner);
+      check(bool(route.binding));
+      successful(submit(owner, route, "after", "Who am I?"), started.sequence + 1, "private second answer");
+      check(owner.close().closed);
+    }
+    return;
+  }
   auto calendar = std::filesystem::path(directory) / "data/conversation-history";
   {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
@@ -2653,8 +2721,8 @@ int main(int argc, char** argv) {
   }
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
   check(active_fixture || argc == 4 ||
-        (argc == 5 &&
-         (std::string_view(argv[3]) == "persisted" || (std::string_view(argv[3]) == "owner-compact" || std::string_view(argv[3]) == "owner-compact-modules"))));
+        (argc == 5 && (std::string_view(argv[3]) == "persisted" || std::string_view(argv[3]) == "owner-compact" ||
+                       std::string_view(argv[3]) == "owner-compact-modules" || std::string_view(argv[3]) == "owner-personal-epoch")));
   auto mode = active_fixture ? std::string_view("active") : std::string_view(argv[3]);
   bool stream = mode == "stream";
   bool failures = mode == "failures";
@@ -2662,10 +2730,10 @@ int main(int argc, char** argv) {
   auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-dialogue-XXXXXX").string();
   check(!ec && ::mkdtemp(directory.data()));
   Consumer consumer;
-  if(mode == "persisted" || mode == "owner-compact" || mode == "owner-compact-modules") {
+  if(mode == "persisted" || mode == "owner-compact" || mode == "owner-compact-modules" || mode == "owner-personal-epoch") {
     check(argc == 5);
     if(mode == "persisted") persisted_dialogue(directory, argv[4], argv[1]);
-    else owner_compact_recovery(directory, argv[4], argv[1], mode == "owner-compact-modules");
+    else owner_compact_recovery(directory, argv[4], argv[1], mode == "owner-compact-modules", mode == "owner-personal-epoch");
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";

@@ -1372,13 +1372,13 @@ class DialogueOwner::Impl {
     m::HostGenerationPolicyQuery policy{selected.binding->endpoint, selected.binding->digest, input.generation, input.policy, {}, false, input.timestamp};
     m::HostCataloguePreparation preparation;
     if(handoff_ && selected.binding->endpoint != handoff_->proposal.expected_active.value_or("")) return finish_compact(true, fault(DialogueCode::stale));
+    (void)reconcile_pending_personal();
     if(!input.hot_compact && !handoff_ && selected.compact_route && selected.compact_route->mode == m::HostCompactMode::opaque_window) {
       auto projection = OpaqueCompactProjection::prepare(current.source, std::move(selected), std::move(policy), input.limits, input.run);
       if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
       auto& owned = current.model_projection.emplace<OpaqueCompactProjection>(std::get<OpaqueCompactProjection>(std::move(projection)));
       preparation = owned.preparation();
     } else {
-      (void)reconcile_pending_personal();
       load_personal_if_ready();
       auto projection = SemanticCompactProjection::prepare(
           current.source, std::move(selected), std::move(policy), input.limits, input.run,
@@ -1687,6 +1687,9 @@ class DialogueOwner::Impl {
     auto& current = *compact_;
     if(current.stream || current.opaque_attempt || !current.report.joined || current.report.extent != m::Extent::submitted)
       return finish_compact(false, fault(DialogueCode::invariant));
+    // The current epoch is the recovery proof for a durable profile update.
+    // Keep it until SQLite has promoted the update, including for opaque Compact.
+    if(pending_personal_ && pending_personal_->durable && !reconcile_pending_personal()) return finish_compact(true, fault(DialogueCode::storage));
     std::string identity;
     if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate)) identity = text->value.identity;
     else if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current.candidate)) identity = opaque->identity;
@@ -2208,6 +2211,9 @@ public:
     if(current.code != MemoryCheckpointCode::ok || current.sequence != permit.offer.sequence || !epoch_value || !permit.epoch.same(*epoch_value))
       return fault(DialogueCode::stale);
     if(!valid_identity(input.operation) || !valid_identity(input.timezone) || input.operation.size() > 256) return fault(DialogueCode::invalid);
+    // Ordinary /reset replaces the epoch while keeping the profile. Do not
+    // retire the only proof of a durable profile update before SQLite promotes it.
+    if(!input.clear_personal && pending_personal_ && pending_personal_->durable && !reconcile_pending_personal()) return fault(DialogueCode::storage);
     advice_.reset();
     if(!permit.offer.sequence) {
       // Authenticated absence is already a fresh complete graph.
