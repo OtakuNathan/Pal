@@ -11,16 +11,16 @@ namespace pal::native_v1::model {
 #define PAL_MODEL_PORT_VISIBLE
 #endif
 class PAL_MODEL_PORT_VISIBLE ModelHostPort final {
-  class Impl;
-  std::unique_ptr<Impl> impl_;
+    class Impl;
+    std::unique_ptr<Impl> impl_;
 
-public:
-  explicit ModelHostPort(unsigned capacity) noexcept;
-  ~ModelHostPort();
-  ModelHostPort(ModelHostPort const&) = delete;
-  ModelHostPort& operator=(ModelHostPort const&) = delete;
-  HostInit status() const noexcept;
-  RegistryJoin shutdown() noexcept;
+  public:
+    explicit ModelHostPort(unsigned capacity) noexcept;
+    ~ModelHostPort();
+    ModelHostPort(ModelHostPort const&) = delete;
+    ModelHostPort& operator=(ModelHostPort const&) = delete;
+    HostInit status() const noexcept;
+    RegistryJoin shutdown() noexcept;
 #define PAL_HOST_CALL(Name, Result, Argument) Result Name(Argument value) noexcept;
 #include "pal_native/model_host_port.def"
 #undef PAL_HOST_CALL

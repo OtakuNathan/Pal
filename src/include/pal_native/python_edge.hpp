@@ -10,21 +10,21 @@ namespace pal::native_v1 {
 // implementations; neither session implements a private copy of either format.
 enum class Wire { openai_completion, anthropic_messages };
 enum class Replay {
-  ordinary,
-  priority_and_barriers,
-  stale_teardown,
-  stop_before_accept,
-  stop_after_accept,
-  restart,
-  revoked_tool,
-  outbox_rejection,
-  remote_failure,
-  transport_loss,
-  long_history
+    ordinary,
+    priority_and_barriers,
+    stale_teardown,
+    stop_before_accept,
+    stop_after_accept,
+    restart,
+    revoked_tool,
+    outbox_rejection,
+    remote_failure,
+    transport_loss,
+    long_history
 };
 struct ReplayInput {
-  Replay script;
-  Wire wire;
+    Replay script;
+    Wire wire;
 };
 // python_boundary_corpus alone authors and supplies the immutable corpus. A selection is
 // not data: resolve it once, then pass the SAME content-addressed file to every
@@ -40,9 +40,9 @@ struct ReplayInput {
 // spellings. No session-specific parsing or synthesis. Cursors and gates are
 // local to each run; C++ fixture_input exposes only the indexed ingress view.
 struct FixtureCorpus {
-  ReplayInput selection;
-  std::filesystem::path file;
-  std::string sha256;
+    ReplayInput selection;
+    std::filesystem::path file;
+    std::string sha256;
 };
 FixtureCorpus select_fixture(ReplayInput);
 // Public view of the native driver's inputs, not a second fixture generator.
@@ -52,9 +52,9 @@ std::optional<UserInput> fixture_input(FixtureCorpus const&, std::size_t index);
 // recovery fixture. Never open a current Pal installation. Factory owns rollback
 // on failure (diagnostic exception); no work accepted before validated restore.
 struct EdgeConfig {
-  FixtureCorpus corpus;
-  std::filesystem::path temporary_root, evidence_dir;
-  std::size_t capacity;
+    FixtureCorpus corpus;
+    std::filesystem::path temporary_root, evidence_dir;
+    std::size_t capacity;
 };
 // Launch description for python_boundary_reference's separately runnable production-Python
 // reference adapter. executable + literal arguments (no shell, no native loop or
@@ -69,8 +69,8 @@ struct EdgeConfig {
 // Launch itself starts no process. Caller spawns, monitors and reaps; child exits
 // nonzero with diagnostics on invalid configuration, missing input or run failure.
 struct ReferenceLaunch {
-  std::filesystem::path executable;
-  std::vector<std::string> arguments;
+    std::filesystem::path executable;
+    std::vector<std::string> arguments;
 };
 ReferenceLaunch reference_launch(EdgeConfig const&);
 
@@ -82,21 +82,21 @@ ReferenceLaunch reference_launch(EdgeConfig const&);
 enum class EvidenceOrigin { native, reference };
 enum class EvidenceLane { resident, history, provider, tool, outbox, delivery, closure };
 struct EvidenceId {
-  std::uint64_t incarnation; // 1-based in this run, increment on restart
-  EvidenceLane lane;
-  std::uint64_t ordinal; // 1-based observation order within incarnation/lane
-  bool operator==(EvidenceId const&) const = default;
+    std::uint64_t incarnation; // 1-based in this run, increment on restart
+    EvidenceLane lane;
+    std::uint64_t ordinal; // 1-based observation order within incarnation/lane
+    bool operator==(EvidenceId const&) const = default;
 };
 struct EvidenceRecord {
-  EvidenceId id;
-  std::vector<EvidenceId> causes; // sorted unique immediate semantic prerequisites across lanes
-  std::string payload;            // comparable UTF-8 JSON array, specified below
-  bool operator==(EvidenceRecord const&) const = default;
+    EvidenceId id;
+    std::vector<EvidenceId> causes; // sorted unique immediate semantic prerequisites across lanes
+    std::string payload;            // comparable UTF-8 JSON array, specified below
+    bool operator==(EvidenceRecord const&) const = default;
 };
 struct EvidenceHeader {
-  EvidenceOrigin origin;
-  ReplayInput selection;
-  std::string corpus_sha256;
+    EvidenceOrigin origin;
+    ReplayInput selection;
+    std::string corpus_sha256;
 };
 // read_evidence opens a complete v1 artifact, validates its identity, schema,
 // required observations for the selected fixture/terminal path, lane continuity
@@ -105,14 +105,15 @@ struct EvidenceHeader {
 // exception (including from next()), never an empty comparable stream. Unexpected
 // observations are retained for comparison, not filtered to match the fixture.
 class EvidenceReader {
-public:
-  virtual EvidenceHeader header() const = 0;
-  // Owned value, ordered by (incarnation, lane in declaration order, ordinal).
-  // EOF only after validated end. Does not load the full long run into memory.
-  virtual std::optional<EvidenceRecord> next() = 0;
-  virtual ~EvidenceReader() = default;
+  public:
+    virtual EvidenceHeader header() const = 0;
+    // Owned value, ordered by (incarnation, lane in declaration order, ordinal).
+    // EOF only after validated end. Does not load the full long run into memory.
+    virtual std::optional<EvidenceRecord> next() = 0;
+    virtual ~EvidenceReader() = default;
 };
-std::unique_ptr<EvidenceReader> read_evidence(std::filesystem::path const& evidence_dir, FixtureCorpus const&, EvidenceOrigin expected);
+std::unique_ptr<EvidenceReader> read_evidence(std::filesystem::path const& evidence_dir,
+                                              FixtureCorpus const&, EvidenceOrigin expected);
 
 // Both session owners feed observed fields and causes to pal_native_evidence's
 // streaming writer on their Python owner. To submit a native resident event,
@@ -171,8 +172,8 @@ std::string project_resident(Trace const&);
 // event order, not wall time. No blanket timestamp/ID/path removal from payloads.
 
 struct EdgeClose {
-  Persistence checkpoint;
-  std::vector<Fault> unresolved;
+    Persistence checkpoint;
+    std::vector<Fault> unresolved;
 };
 // Fixture-only rendezvous. Reached by actual effect handling, not sleep timing.
 // wait returns false if the session closes/fails before reaching this occurrence.
@@ -216,23 +217,23 @@ enum class Gate { model_stream_open, first_tool_in_flight, accepted_round_saved,
 // Record the verified corpus digest with evidence.
 // Restart repairs interrupted context through existing restore; no tool dispatch.
 class PythonEdge : public EffectPort {
-public:
-  static std::unique_ptr<PythonEdge> open(EdgeConfig const&);
-  // Driver forwards every native Observer record once while its Trace is valid.
-  // Bounded, nonblocking on the FF loop; account for any loss as incomplete
-  // evidence. Join producer before closing edge. The Python reference writer
-  // captures equivalent semantic boundaries directly from its own resident.
-  virtual void observe_native(Trace const&) noexcept = 0;
-  virtual bool wait_at(Gate) = 0; // driver thread only, not FF or Python owner
-  virtual void release(Gate) = 0;
-  // After Resident join, release gates, settle local delivery diagnostics
-  // separately, perform clean-shutdown checkpoint, join asyncio worker, release
-  // references under the GIL, then release interpreter resources. Idempotent.
-  // Never manufacture delivered on transport error. Evidence includes canonical
-  // requests, ordered schemas/replay/prefix and cache-routing inputs before I/O,
-  // per-call issue/result records and local vs remote outcomes in evidence_dir.
-  virtual EdgeClose close_and_join() = 0;
-  ~PythonEdge() override = default; // concrete destructor also joins
+  public:
+    static std::unique_ptr<PythonEdge> open(EdgeConfig const&);
+    // Driver forwards every native Observer record once while its Trace is valid.
+    // Bounded, nonblocking on the FF loop; account for any loss as incomplete
+    // evidence. Join producer before closing edge. The Python reference writer
+    // captures equivalent semantic boundaries directly from its own resident.
+    virtual void observe_native(Trace const&) noexcept = 0;
+    virtual bool wait_at(Gate) = 0; // driver thread only, not FF or Python owner
+    virtual void release(Gate) = 0;
+    // After Resident join, release gates, settle local delivery diagnostics
+    // separately, perform clean-shutdown checkpoint, join asyncio worker, release
+    // references under the GIL, then release interpreter resources. Idempotent.
+    // Never manufacture delivered on transport error. Evidence includes canonical
+    // requests, ordered schemas/replay/prefix and cache-routing inputs before I/O,
+    // per-call issue/result records and local vs remote outcomes in evidence_dir.
+    virtual EdgeClose close_and_join() = 0;
+    ~PythonEdge() override = default; // concrete destructor also joins
 };
 
 } // namespace pal::native_v1
