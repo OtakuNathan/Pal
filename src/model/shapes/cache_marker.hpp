@@ -320,6 +320,24 @@ public:
     rollback_.erase(found, rollback_.end());
     return {};
   }
+  // Readdress the exact old sources before replacing their local inventory.
+  // This changes only byte coordinates; marker paths and digests stay intact.
+  ShapeStatus pack_prefix(std::span<http::UploadChunk const> old, std::size_t count, http::UploadChunk const& packed) {
+    if(!count || count > old.size()) return invalid_shape_request("cache marker pack count invalid");
+    for(auto const& site : sites_)
+      if(site.chunk_index >= old.size() || site.source != old[site.chunk_index] || site.offset > site.source.bytes().size())
+        return invalid_shape_request("cache marker packed coordinate changed");
+    for(auto& site : sites_) {
+      if(site.chunk_index >= count) {
+        site.chunk_index -= count - 1;
+        continue;
+      }
+      for(std::size_t i = 0; i < site.chunk_index; ++i) site.offset += old[i].bytes().size();
+      site.chunk_index = 0;
+      site.source = packed;
+    }
+    return {};
+  }
   // Record source coordinates while sealing the newly frozen items. Existing
   // chunks and their exact pins are never re-read or re-serialized.
   ShapeStatus freeze(std::vector<http::UploadChunk>& chunks, std::size_t& frozen, ir::Json const& values, std::size_t start, std::size_t count,

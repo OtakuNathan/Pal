@@ -7,6 +7,8 @@
 #include <deque>
 #include <iterator>
 #include <source_location>
+#include "pal_native/json_values.hpp"
+#include "../../../src/transport/upload_cursor.hpp"
 
 using namespace pal::native_v1;
 namespace m = pal::native_v1::model;
@@ -45,6 +47,24 @@ struct FixtureHttp final : m::HttpIo {
     auto value = std::move(observations.front());
     observations.pop_front();
     std::move(pin).resume(std::move(value));
+  }
+};
+
+namespace pal::native_v1::http {
+// Use the resident sealing contract with the driver's own allocation owners.
+UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
+  if(!utf8::valid_utf8(bytes)) return {};
+  return UploadChunk(std::make_shared<const std::string>(std::move(bytes)), true);
+}
+}
+struct FixtureWireStorage final : m::WireStorage {
+  std::size_t arenas = 0;
+  http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_text_chunk(std::move(bytes)); }
+  std::unique_ptr<http::UploadArena> reserve_upload(std::size_t size) override {
+    ++arenas;
+    std::shared_ptr<char[]> bytes(new(std::nothrow) char[size]);
+    check(bool(bytes));
+    return std::make_unique<http::UploadArena>(std::move(bytes), size);
   }
 };
 
@@ -136,10 +156,296 @@ int stream_corpus(m::ModuleV1 descriptor, std::string shape, bool stateless) {
   return 0;
 }
 
+std::string body_bytes(http::Request const& request) {
+  if(request.body) return *request.body;
+  check(bool(request.chunk_body));
+  http::detail::UploadCursor cursor(*request.chunk_body);
+  check(cursor.status() == http::detail::UploadCode::ok);
+  std::array<char, 257> block{};
+  std::string text;
+  text.reserve(cursor.size());
+  while(auto bytes = cursor.read(block)) text.append(block.data(), bytes);
+  check(text.size() == cursor.size());
+  return text;
+}
+
+int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected) {
+  struct FixtureStrategy final : m::CommonStrategy {
+    m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override {
+      std::vector<m::MarkerPath> paths;
+      if(facts.stable) paths.push_back(*facts.stable);
+      if(!facts.recent.empty() && facts.recent.back() != facts.stable) paths.push_back(facts.recent.back());
+      std::sort(paths.begin(), paths.end());
+      return {facts.stable, std::move(paths)};
+    }
+  };
+  const FixtureStrategy strategy;
+  auto io = std::make_shared<FixtureHttp>();
+  auto storage = std::make_shared<FixtureWireStorage>();
+  m::EndpointConfig config{"fixture",
+                           "offline",
+                           "http://127.0.0.1:1/v1",
+                           {"openai_response"},
+                           {},
+                           {{"cache_affinity", {{"kind", "key"}, {"profile", ""}}},
+                            {"cache_marker_policy", {{"mode", "explicit"}, {"gateway", false}, {"lookup_limit", 4}}},
+                            {"response_keepalive", true}}};
+  config.strategy.emplace(lease::access::make_ro(static_cast<m::CommonStrategy const&>(strategy)));
+  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io, {}, storage}), descriptor.destroy);
+  check(bool(service));
+  auto seed = ir_test::take(ir::decode_request(request_input()));
+  auto batch = [](std::string id, std::string text, ir::Region region) {
+    ir::Message msg;
+    msg.role = region == ir::Region::stable_system ? ir::Role::system : ir::Role::user;
+    msg.message_id = std::move(id);
+    msg.prompt_region = region;
+    msg.parts.emplace_back(ir::Text{std::move(text)});
+    return ir_test::take(ir::NativeValues::seal_messages({std::move(msg)}));
+  };
+  auto add = [](ir::FrozenLeftRef parent, std::uint64_t revision, std::uint64_t epoch, ir::MessageBatch segment) {
+    return ir_test::take(ir::NativeValues::seal_left({"prefix", std::to_string(epoch) + "/" + std::to_string(revision), revision, epoch}, std::move(segment),
+                                                     std::move(parent)));
+  };
+  auto receive = [&](m::GenerateResult const& opened) {
+    if(auto* error = std::get_if<m::Failure>(&opened)) std::cerr << error->diagnostic << '\n';
+    check(std::holds_alternative<m::StreamOpened>(opened));
+    auto id = std::get<m::StreamOpened>(opened).id;
+    io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
+    io->observations.emplace_back(http::Chunk{std::string(fixtures[2].payload)});
+    io->observations.emplace_back(http::End{});
+    bool heartbeat = false;
+    for(int i = 0; i < 16; ++i) {
+      auto next = run(service->next({id}), *io);
+      heartbeat = std::holds_alternative<m::KeepaliveCompleted>(next);
+      if(heartbeat || std::holds_alternative<m::Completed>(next)) break;
+      if(auto* error = std::get_if<m::Failure>(&next)) std::cerr << error->diagnostic << '\n';
+      check(i < 15 && !std::holds_alternative<m::Failure>(next));
+    }
+    check(bool(io->request));
+    auto request = std::exchange(io->request, {});
+    auto disposition = heartbeat ? m::GenerationDisposition::discard : m::GenerationDisposition::accept;
+    auto closed = run(service->close({id, disposition}), *io);
+    if(auto* error = std::get_if<m::Failure>(&closed)) std::cerr << error->diagnostic << '\n';
+    check(std::holds_alternative<m::Joined>(closed));
+    return std::pair{std::move(*request), std::get<m::Joined>(std::move(closed))};
+  };
+  auto send = [&](m::Generate command) { return receive(run(service->generate(std::move(command)), *io)); };
+  std::vector<ir::MessageSlice> snapshot;
+  for(std::uint64_t i = 1; i <= 32; ++i) {
+    auto part =
+        batch("f" + std::to_string(i), "frozen bytes " + std::string(64, 'x') + " 中文", i == 1 ? ir::Region::stable_system : ir::Region::settled_history);
+    snapshot.push_back(ir_test::take(ir::MessageSlice::select(part, 0, 1)));
+  }
+  auto detached = ir_test::take(ir::NativeValues::seal_input(snapshot));
+  auto initial = *seed;
+  initial.frozen_input = detached;
+  initial.logical_scope_id = "pal:resident";
+  initial.messages = batch("right", "ordinary R", ir::Region::active_input);
+  auto gen = [](ir::Request message, std::string id) {
+    return m::Generate{ir_test::take(ir::NativeValues::seal_request(std::move(message))), std::move(id), true, 1000};
+  };
+  // The body fixture uses non-SSE completion, but prep need not stream to
+  // exercise the marker and retained heartbeat wire.
+  auto cmd = gen(initial, "ordinary-1");
+  cmd.streaming = false;
+  cmd.cache_scope = m::GenerationCacheScope{"turn", "turn", true};
+  auto [original, joined] = send(std::move(cmd));
+  const auto original_bytes = body_bytes(original);
+  check(original.chunk_body && original_bytes.find("prompt_cache_breakpoint") != std::string::npos);
+  check((storage->arenas > 0) == arena_expected);
+
+  auto grow_part = batch("grow", std::string(320 * 1024, 'z'), ir::Region::settled_history);
+  snapshot.push_back(ir_test::take(ir::MessageSlice::select(grow_part, 0, 1)));
+  initial.frozen_input = ir_test::take(ir::NativeValues::seal_input(snapshot));
+  auto grow = gen(initial, "ordinary-2");
+  grow.streaming = false;
+  auto [next, joined_next] = send(std::move(grow));
+  check(body_bytes(original) == original_bytes);
+  check(!arena_expected || storage->arenas >= 2);
+  const auto growth_allocations = storage->arenas;
+
+  check(bool(joined.carrier));
+  auto [heartbeat, ignored_ping] = receive(run(service->prepare_keepalive({*joined.carrier, 1000}), *io));
+  const auto ping = ir_test::take(ir::parse_json(body_bytes(heartbeat)));
+  check(ping.at("max_output_tokens") == 16 && !ping.contains("stream"));
+  check(body_bytes(heartbeat).find("Reply only with PING") != std::string::npos);
+  check(body_bytes(heartbeat).find(std::string(128, 'z')) == std::string::npos);
+  auto side = *seed;
+  side.frozen_input = detached;
+  side.logical_scope_id = "side:fixture";
+  side.messages = batch("btw", "private BTW", ir::Region::active_input);
+  auto before = gen(side, "side-1");
+  before.streaming = false;
+  before.context.purpose = m::GenerationPurpose::side_question;
+  auto [btw1, ignored] = send(std::move(before));
+
+  auto later = batch("later", "main advanced while BTW was suspended", ir::Region::settled_history);
+  snapshot.push_back(ir_test::take(ir::MessageSlice::select(later, 0, 1)));
+  initial.frozen_input = ir_test::take(ir::NativeValues::seal_input(std::move(snapshot)));
+  auto intervening = gen(initial, "ordinary-during-btw");
+  intervening.streaming = false;
+  auto [interleave, ignored_main] = send(std::move(intervening));
+  check(storage->arenas == growth_allocations);
+  auto after = gen(side, "side-2");
+  after.streaming = false;
+  after.context.purpose = m::GenerationPurpose::side_question;
+  auto [btw2, ignored_after] = send(std::move(after));
+  check(body_bytes(btw1) == body_bytes(btw2));
+  // Replacement represents a successfully published compact cut. The
+  // Dialogue barrier and its failure semantics are not changed by this test.
+  initial.frozen_input = {};
+  initial.left = add({}, 1, 2, batch("summary", "compact summary", ir::Region::settled_history));
+  auto compacted = gen(initial, "ordinary-3");
+  compacted.streaming = false;
+  auto [replacement, ignored_compact] = send(std::move(compacted));
+  check(body_bytes(original) == original_bytes);
+  for(auto const* req : {&original, &next, &heartbeat, &btw1, &interleave, &btw2, &replacement}) std::cout << body_bytes(*req) << '\n';
+  check(service->quiescent());
+  return 0;
+}
+
+int ordinary_prefix_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expected) {
+  const bool chat = spec.shape == "openai_completion";
+  const bool gemini = spec.shape == "gemini_interactions";
+  const bool anthropic = spec.shape == "anthropic_messages";
+  check(chat || gemini || anthropic);
+  auto io = std::make_shared<FixtureHttp>();
+  auto storage = std::make_shared<FixtureWireStorage>();
+  m::EndpointConfig config{"fixture",
+                           chat ? "deepseek-fixture" : "offline",
+                           "http://127.0.0.1:1/v1",
+                           {std::string(spec.shape)},
+                           {},
+                           chat ? ir::Json::object() : ir::Json{{"instructions", true}}};
+  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io, {}, storage}), descriptor.destroy);
+  check(bool(service));
+  auto seed = ir_test::take(ir::decode_request(request_input()));
+  auto range = [](std::string id, std::string text, ir::Role role, ir::Region region) {
+    ir::Message msg;
+    msg.role = role;
+    msg.message_id = std::move(id);
+    msg.prompt_region = region;
+    msg.parts.emplace_back(ir::Text{std::move(text)});
+    auto part = ir_test::take(ir::NativeValues::seal_messages({std::move(msg)}));
+    return ir_test::take(ir::MessageSlice::select(part, 0, 1));
+  };
+  auto gen = [&](ir::FrozenInput left, std::string id, std::string tail, bool side = false) {
+    auto request = *seed;
+    request.messages = ir_test::take(ir::NativeValues::seal_messages({}));
+    request.frozen_input = std::move(left);
+    request.active_input = ir_test::take(ir::NativeValues::seal_active_input({range(id, std::move(tail), ir::Role::user, ir::Region::active_input)}));
+    request.logical_scope_id = side ? "side:fixture" : "pal:resident";
+    if(!chat) request.request_instructions = "per-request \"instructions\" 中文";
+    m::Generate input{ir_test::take(ir::NativeValues::seal_request(std::move(request))), id + "-response", false, 1000};
+    if(side) input.context.purpose = m::GenerationPurpose::side_question;
+    return input;
+  };
+  auto send = [&](m::Generate command, bool interrupt = false) {
+    const auto opened = run(service->generate(std::move(command)), *io);
+    if(auto* error = std::get_if<m::Failure>(&opened)) std::cerr << error->diagnostic << '\n';
+    check(std::holds_alternative<m::StreamOpened>(opened));
+    auto id = std::get<m::StreamOpened>(opened).id;
+    io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
+    io->observations.emplace_back(http::Chunk{std::string(spec.payload)});
+    io->observations.emplace_back(http::End{});
+    if(interrupt) {
+      io->stream_fixture = true;
+      (void)run(service->next({id}), *io); // lower request submitted, no model draft
+      check(bool(io->request));
+      check(std::holds_alternative<m::CancelSignalled>(run(service->cancel({id}), *io)));
+      check(std::holds_alternative<m::Cancelled>(run(service->next({id}), *io)));
+      check(std::holds_alternative<m::Joined>(run(service->close({id}), *io)));
+      io->stream_fixture = false;
+    } else {
+      for(int i = 0; i < 16; ++i) {
+        auto next = run(service->next({id}), *io);
+        if(std::holds_alternative<m::Completed>(next)) break;
+        if(auto* failure = std::get_if<m::Failure>(&next)) std::cerr << failure->diagnostic << '\n';
+        check(i < 15 && !std::holds_alternative<m::Failure>(next));
+      }
+      check(std::holds_alternative<m::Joined>(run(service->close({id, m::GenerationDisposition::discard}), *io)));
+    }
+    check(bool(io->request) && io->observations.empty());
+    return *std::exchange(io->request, {});
+  };
+
+  std::vector<ir::MessageSlice> slices;
+  slices.push_back(range("system", "fixed rules　 ", ir::Role::system, ir::Region::stable_system));
+  std::vector<http::Request> head_bodies;
+  if(!chat) {
+    auto first_system = ir_test::take(ir::NativeValues::seal_input(slices));
+    head_bodies.push_back(send(gen(first_system, "header-one", "only system one")));
+    slices.push_back(range("system2", "第二条 \"规则\"", ir::Role::system, ir::Region::stable_system));
+    auto two_systems = ir_test::take(ir::NativeValues::seal_input(slices));
+    head_bodies.push_back(send(gen(two_systems, "header-two", "two fixed systems")));
+  }
+  for(int i = 0; i < 32; ++i)
+    slices.push_back(range("settled-" + std::to_string(i), "stable message 中文", i % 2 ? ir::Role::assistant : ir::Role::user, ir::Region::settled_history));
+  slices.push_back(range("a", "未答的 A", ir::Role::user, ir::Region::settled_history));
+  auto snapshot = ir_test::take(ir::NativeValues::seal_input(slices));
+  auto original = send(gen(snapshot, "b", "新的 B"));
+  const auto before = body_bytes(original);
+  auto root = ir_test::take(ir::parse_json(before));
+  auto const& rows = root.at(gemini ? "input" : "messages");
+  if(gemini) {
+    check(rows.size() == 34 && rows.back().at("type") == "user_input");
+    check(rows[32].at("content")[0].at("text") == "未答的 A" && rows[33].at("content")[0].at("text") == "新的 B");
+    check(root.at("system_instruction") == "fixed rules　 \n\n第二条 \"规则\"\n\nper-request \"instructions\" 中文");
+    check(!root.contains("previous_interaction_id"));
+  } else {
+    check(rows.size() == (anthropic ? 33 : 34) && rows.back().at("role") == "user");
+    auto const& joined = rows.back().at("content");
+    check(joined.size() == 2 && joined[0].at("text") == "未答的 A" && joined[1].at("text") == "新的 B");
+    if(anthropic) {
+      auto const& system = root.at("system");
+      check(system.size() == 3 && system[0].at("text") == "fixed rules　 " && system[1].at("text") == "第二条 \"规则\"" &&
+            system[2].at("text") == "per-request \"instructions\" 中文");
+      check(before.find("cache_control") == std::string::npos);
+    }
+  }
+  check((storage->arenas > 0) == arena_expected);
+  auto cancelled = send(gen(snapshot, "cancel-r", "interrupt this draft"), true);
+  auto repeated = send(gen(snapshot, "b", "新的 B"));
+  check(body_bytes(repeated) == before);
+  auto side_before = send(gen(snapshot, "side-r", "private BTW", true));
+
+  if(!chat) {
+    slices.push_back(range("warm-a", "closed reply", ir::Role::assistant, ir::Region::settled_history));
+    slices.push_back(range("warm-u", "new user", ir::Role::user, ir::Region::settled_history));
+    auto warmed = ir_test::take(ir::NativeValues::seal_input(slices));
+    head_bodies.push_back(send(gen(warmed, "warm-tail", "small append")));
+    check(!arena_expected || storage->arenas >= 2);
+  }
+  const auto before_growth = storage->arenas;
+  slices.push_back(range("big-assistant", std::string(360 * 1024, 'z'), ir::Role::assistant, ir::Region::settled_history));
+  if(!chat) slices.push_back(range("close-big", "seal the preceding message", ir::Role::user, ir::Region::settled_history));
+  auto long_left = ir_test::take(ir::NativeValues::seal_input(slices));
+  auto grown = send(gen(long_left, "new-r", "after the large committed reply"));
+  check(!arena_expected || storage->arenas > before_growth);
+  auto allocated = storage->arenas;
+  slices.push_back(range("c", "未答的 C", ir::Role::user, ir::Region::settled_history));
+  auto advanced = send(gen(ir_test::take(ir::NativeValues::seal_input(std::move(slices))), "d", "新的 D"));
+  check(storage->arenas == allocated);
+  auto side_after = send(gen(snapshot, "side-r", "private BTW", true));
+  check(body_bytes(side_before) == body_bytes(side_after));
+  check(body_bytes(original) == before);
+  auto fresh = ir_test::take(ir::NativeValues::seal_input({range("compact", "compact replacement", ir::Role::assistant, ir::Region::settled_history)}));
+  auto replaced = send(gen(fresh, "post-compact", "new epoch"));
+  check(body_bytes(replaced).find("未答的 A") == std::string::npos);
+  check(body_bytes(original) == before);
+  check(service->quiescent());
+  for(auto const& request : head_bodies) std::cout << body_bytes(request) << '\n';
+  for(auto const* request : {&original, &cancelled, &repeated, &side_before, &grown, &advanced, &side_after, &replaced})
+    std::cout << body_bytes(*request) << '\n';
+  return 0;
+}
+
 int main(int argc, char** argv) {
   bool encode = argc == 4 && std::string_view(argv[1]) == "--encode-policy";
-  bool corpus = encode || (argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture");
-  check(corpus ? argc == 4 || (argc == 5 && std::string_view(argv[4]) == "stateless") : argc == 3);
+  bool responses_prefix = argc == 5 && std::string_view(argv[1]) == "--responses-prefix";
+  bool chat_prefix = argc == 5 && (std::string_view(argv[1]) == "--chat-prefix" || std::string_view(argv[1]) == "--ordinary-prefix");
+  bool corpus = encode || responses_prefix || chat_prefix || (argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture");
+  check(corpus ? argc == 4 || (argc == 5 && (responses_prefix || chat_prefix || std::string_view(argv[4]) == "stateless")) : argc == 3);
   auto shape = argv[corpus ? 2 : 1];
   auto path = argv[corpus ? 3 : 2];
   auto found = std::find_if(std::begin(fixtures), std::end(fixtures), [&](auto value) { return value.shape == shape; });
@@ -155,6 +461,11 @@ int main(int argc, char** argv) {
   auto descriptor = entry();
   check(descriptor && descriptor->version == m::module_abi && descriptor->size == sizeof(m::ModuleV1) && descriptor->shape_id == spec.shape);
   check(descriptor->create && descriptor->destroy);
+  if(responses_prefix) {
+    check(spec.shape == "openai_response");
+    return responses_prefix_corpus(*descriptor, std::string_view(argv[4]) == "arena");
+  }
+  if(chat_prefix) return ordinary_prefix_corpus(*descriptor, spec, std::string_view(argv[4]) == "arena");
   if(encode) {
     auto data = ir_test::take(ir::parse_json(std::string(std::istreambuf_iterator<char>(std::cin), {})));
     auto io = std::make_shared<FixtureHttp>();

@@ -384,6 +384,10 @@ struct WebSocketIo {
 // Images borrow this factory; returned refs have resident-owned deleters.
 struct WireStorage {
   virtual http::UploadChunk seal(std::string) = 0;
+  // The resident owns the allocation's control block and deleter. A shape
+  // may opt in to contiguous storage; fixtures/older port implementations
+  // which cannot provide it keep the existing independently sealed chunks.
+  virtual std::unique_ptr<http::UploadArena> reserve_upload(std::size_t) { return {}; }
   virtual ~WireStorage() = default;
 };
 struct IoPorts {

@@ -42,6 +42,55 @@ inline ShapeResult<http::UploadChunk> seal_bytes(WireStorage& storage, std::stri
   return sealed;
 }
 
+// A projection can pack its closed wire runs without knowing the shape's
+// mutable seam. No range aliases bytes that may be overwritten or relocated.
+struct PackedFrozenRun {
+  std::shared_ptr<http::UploadArena> arena;
+  http::UploadChunk bytes;
+};
+inline ShapeResult<PackedFrozenRun> pack_frozen_run(WireStorage& storage, std::shared_ptr<http::UploadArena> const& arena,
+                                                    std::span<http::UploadChunk const> parts) {
+  if(parts.empty()) return PackedFrozenRun{};
+  const bool extends = arena && arena->extends(parts.front());
+  if(extends && parts.size() == 1) return PackedFrozenRun{};
+  std::size_t size = 0;
+  for(auto const& part : parts) {
+    if(!part || part.bytes().size() > std::numeric_limits<std::size_t>::max() - size) return invalid_shape_request("contiguous wire prefix extent");
+    size += part.bytes().size();
+  }
+  const auto added = extends ? size - parts.front().bytes().size() : size;
+  if(extends && added <= arena->capacity() - arena->used()) {
+    auto packed = arena->append(parts.subspan(1), &parts.front());
+    if(!packed) return invalid_shape_request("contiguous wire append refused");
+    return PackedFrozenRun{arena, std::move(packed)};
+  }
+  constexpr std::size_t initial = 256 * 1024;
+  // A fork never overwrites a pinned range; it gets a new backing. A full
+  // block grows geometrically, and cached reads do not consult its end.
+  auto proposed = initial;
+  if(arena && arena->capacity() <= std::numeric_limits<std::size_t>::max() / 2) proposed = extends ? 2 * arena->capacity() : arena->capacity();
+  auto next = storage.reserve_upload(std::max(proposed, size));
+  if(!next) return PackedFrozenRun{}; // existing independently sealed bytes remain exact
+  auto packed = next->append(parts);
+  if(!packed) return invalid_shape_request("contiguous wire allocation refused");
+  return PackedFrozenRun{std::move(next), std::move(packed)};
+}
+
+inline ShapeStatus pack_closed_wire_lane(WireStorage& storage, std::shared_ptr<http::UploadArena>& arena, std::vector<http::UploadChunk>& chunks) {
+  // A single existing chunk is already contiguous. Reserve only when a
+  // lane actually has multiple segments to consolidate.
+  if(chunks.size() < 2) return {};
+  auto result = pack_frozen_run(storage, arena, chunks);
+  if(auto* error = std::get_if<Failure>(&result)) return std::move(*error);
+  auto packed = std::get<PackedFrozenRun>(std::move(result));
+  if(packed.bytes) {
+    chunks.front() = std::move(packed.bytes);
+    chunks.resize(1);
+    arena = std::move(packed.arena);
+  }
+  return {};
+}
+
 // Optional root edit coordinates. The writer isolates just these small
 // boundaries while sealing ordinary fields once. Coordinates refer to
 // the immutable manifest returned by finish, never to mutable JSON.
@@ -395,6 +444,10 @@ template <class Converter> auto projection_key(ir::Request const& request) {
   if constexpr(requires { Converter::projection_key(request); }) return Converter::projection_key(request);
   else return std::monostate{};
 }
+template <class Converter, class State> ShapeStatus freeze_projection(State& state, WireStorage& storage, bool committed_left) {
+  if constexpr(requires { Converter::freeze_projection(state, storage, committed_left); }) return Converter::freeze_projection(state, storage, committed_left);
+  else return Converter::freeze_projection(state, storage);
+}
 template <class Converter, class Finalize>
 ShapeResult<ir::Json> compose_projection_with(EndpointConfig const& config, ir::Request const& request, bool omit_updates, Finalize&& finalize,
                                               ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
@@ -480,13 +533,24 @@ public:
   }
   template <class Output, class Validate, class Finish>
   ShapeResult<Output> project(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate validate, bool omit_updates,
-                              ProjectionUse use, Finish finish, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
+                              ProjectionUse use, Finish finish, ProjectionPurpose purpose = ProjectionPurpose::ordinary,
+                              [[maybe_unused]] bool permit_contiguous = false) {
     if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
+    bool contiguous = false, preserve_resident = false;
+    if constexpr(requires { Converter::contiguous_main_prefix(request); }) {
+      contiguous = permit_contiguous && use == ProjectionUse::encode && purpose == ProjectionPurpose::ordinary && Converter::contiguous_main_prefix(request);
+      preserve_resident = !contiguous && cached_ && Converter::owns_contiguous_prefix(cached_->state);
+    }
     bool borrowing = use == ProjectionUse::inspect && can_inspect_prefix(request, omit_updates, purpose);
-    bool reusable = borrowing || (cached_ && cached_->policy == key && cached_->omit_updates == omit_updates && cached_->purpose == purpose &&
-                                  (cached_->input ? cached_->input->matches(request.frozen_input) : !request.frozen_input));
+    const bool same_policy = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates && cached_->purpose == purpose;
+    // A growing committed detached prefix must prove each previously
+    // selected batch/range and metadata rule, not just the same scope.
+    const bool detached_append = contiguous && same_policy && !request.left && cached_->source.matches(request.left) && !borrowing && cached_->input &&
+                                 request.frozen_input && cached_->input->ranges.size() < request.frozen_input->slices().size() &&
+                                 cached_->input->prefix_of(request.frozen_input);
+    bool reusable = borrowing || (same_policy && (cached_->input ? cached_->input->matches(request.frozen_input) : !request.frozen_input));
     if(!reusable || !cached_->source.matches(request.left)) {
       std::vector<ir::FrozenLeftRef> additions;
       auto cursor = request.left;
@@ -494,21 +558,22 @@ public:
         additions.push_back(cursor);
         cursor = cursor->read([](ir::FrozenLeftData const& data) { return data.parent; });
       }
-      State candidate = cursor && reusable ? cached_->state : projection_state<Converter>(request, omit_updates, purpose);
+      State candidate = (cursor && reusable) || detached_append ? cached_->state : projection_state<Converter>(request, omit_updates, purpose);
       for(auto it = additions.rbegin(); it != additions.rend(); ++it) {
         // Take only the immutable owning batch pin under the read lease.
         // Parsing and storage sealing do not extend that borrow.
         auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
         if(auto error = validate(batch)) return std::move(*error);
         if(auto error = Converter::append_projection(config, candidate, batch)) return std::move(*error);
-        if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
+        if(auto error = freeze_projection<Converter>(candidate, storage, contiguous && !request.frozen_input)) return std::move(*error);
       }
       if(request.frozen_input) {
-        for(auto const& slice : request.frozen_input->slices()) {
+        auto skip = detached_append ? cached_->input->ranges.size() : 0;
+        for(auto const& slice : request.frozen_input->slices() | std::views::drop(skip)) {
           if(auto error = validate(slice.messages())) return std::move(*error);
           if(auto error = Converter::append_projection(config, candidate, slice.messages())) return std::move(*error);
         }
-        if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
+        if(auto error = freeze_projection<Converter>(candidate, storage, contiguous)) return std::move(*error);
       }
       std::optional<DetachedKey> detached;
       if(use == ProjectionUse::encode && request.frozen_input) detached.emplace(request.frozen_input);
@@ -521,7 +586,7 @@ public:
     State const* prefix = std::addressof(base);
     if(request.active_input) {
       auto input = request.active_input.pin();
-      bool compatible_active = !replacement && active_ && (!borrowing || can_inspect_state(active_->state, purpose));
+      bool compatible_active = !replacement && !preserve_resident && active_ && (!borrowing || can_inspect_state(active_->state, purpose));
       bool active_hit = compatible_active && active_->key.matches(input);
       if(active_hit) prefix = std::addressof(active_->state);
       else {
@@ -533,7 +598,7 @@ public:
           if(auto error = validate(slice.messages())) return std::move(*error);
           if(auto error = Converter::append_projection(config, candidate, slice.messages())) return std::move(*error);
         }
-        if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
+        if(auto error = freeze_projection<Converter>(candidate, storage, false)) return std::move(*error);
         active_replacement.emplace(ActiveEntry{DetachedKey(input), std::move(candidate)});
         prefix = std::addressof(active_replacement->state);
       }
@@ -548,7 +613,7 @@ public:
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
     auto result = finish(current, std::get<0>(payload));
-    if(use == ProjectionUse::encode && std::holds_alternative<Output>(result)) {
+    if(use == ProjectionUse::encode && !preserve_resident && std::holds_alternative<Output>(result)) {
       if(replacement) {
         cached_.emplace(std::move(*replacement));
         active_.reset();
@@ -562,7 +627,7 @@ public:
   template <class Validate, class Prepare>
   ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate validate, Prepare prepare,
                                          bool omit_updates = false, ProjectionPurpose purpose = ProjectionPurpose::ordinary,
-                                         ProjectionUse use = ProjectionUse::encode) {
+                                         ProjectionUse use = ProjectionUse::encode, bool permit_contiguous = false) {
     return project<http::Request>(
         config, request, storage, std::move(validate), omit_updates, use,
         [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
@@ -578,24 +643,26 @@ public:
           lower.chunk_body = std::move(std::get<0>(manifest));
           return lower;
         },
-        purpose);
+        purpose, permit_contiguous);
   }
   template <class Validate>
   ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate validate,
-                                    GenerationEvidence* evidence = nullptr) {
-    return encode_with(config, request, storage, std::move(validate),
-                       [streaming, &request, evidence, &storage](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
-                         if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence, storage); }) {
-                           if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence, storage)) return std::move(*error);
-                         } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); }) {
-                           if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence)) return std::move(*error);
-                         } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); }) {
-                           if(auto error = Converter::finalize_projection_generation(c, request, current, root)) return std::move(*error);
-                         } else if constexpr(requires { Converter::finalize_generation(c, request, root); }) {
-                           if(auto error = Converter::finalize_generation(c, request, root)) return std::move(*error);
-                         }
-                         return Converter::prepare_http(c, root, streaming);
-                       });
+                                    GenerationEvidence* evidence = nullptr, bool permit_contiguous = false) {
+    return encode_with(
+        config, request, storage, std::move(validate),
+        [streaming, &request, evidence, &storage](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
+          if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence, storage); }) {
+            if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence, storage)) return std::move(*error);
+          } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); }) {
+            if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence)) return std::move(*error);
+          } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); }) {
+            if(auto error = Converter::finalize_projection_generation(c, request, current, root)) return std::move(*error);
+          } else if constexpr(requires { Converter::finalize_generation(c, request, root); }) {
+            if(auto error = Converter::finalize_generation(c, request, root)) return std::move(*error);
+          }
+          return Converter::prepare_http(c, root, streaming);
+        },
+        false, ProjectionPurpose::ordinary, ProjectionUse::encode, permit_contiguous);
   }
 };
 }
