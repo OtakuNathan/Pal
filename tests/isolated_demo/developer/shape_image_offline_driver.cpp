@@ -440,12 +440,156 @@ int ordinary_prefix_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expe
   return 0;
 }
 
+int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expected) {
+  struct Strategy final : m::CommonStrategy {
+    m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override {
+      std::vector<m::MarkerPath> points;
+      if(facts.stable) points.push_back(*facts.stable);
+      if(!facts.recent.empty() && facts.recent.back() != facts.stable) points.push_back(facts.recent.back());
+      std::sort(points.begin(), points.end());
+      return {facts.stable, std::move(points)};
+    }
+  };
+  const Strategy strategy;
+  const bool responses = spec.shape == "openai_response";
+  m::EndpointConfig config{"fixture", "offline", "http://127.0.0.1:1/v1", {std::string(spec.shape)}, {}, ir::Json::object()};
+  if(responses) {
+    config.model_options = {{"cache_affinity", {{"kind", "key"}, {"profile", ""}}},
+                            {"cache_marker_policy", {{"mode", "explicit"}, {"gateway", false}, {"lookup_limit", 4}}},
+                            {"response_keepalive", true}};
+    config.strategy.emplace(lease::access::make_ro(static_cast<m::CommonStrategy const&>(strategy)));
+  }
+  auto seed = ir_test::take(ir::decode_request(request_input()));
+  auto make_message = [](ir::Role role, std::string id, ir::Region region) {
+    ir::Message value;
+    value.role = role;
+    value.message_id = std::move(id);
+    value.prompt_region = region;
+    return value;
+  };
+  auto slice = [](std::vector<ir::Message> messages) {
+    auto batch = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
+    return ir_test::take(ir::MessageSlice::select(batch, 0, batch->size()));
+  };
+  auto text = [&](ir::Role role, std::string id, ir::Region region, std::string value) {
+    auto message = make_message(role, std::move(id), region);
+    message.parts.emplace_back(ir::Text{std::move(value)});
+    return slice({std::move(message)});
+  };
+  std::vector<ir::MessageSlice> history;
+  history.push_back(text(ir::Role::system, "stable", ir::Region::stable_system, "rules 中文"));
+  for(int row = 0; row < 12; ++row)
+    history.push_back(
+        text(row % 2 ? ir::Role::assistant : ir::Role::user, "old-" + std::to_string(row), ir::Region::settled_history, "settled-" + std::to_string(row)));
+  auto frozen = ir_test::take(ir::NativeValues::seal_input(std::move(history)));
+  auto seed_active = text(ir::Role::user, "turn-u", ir::Region::active_input, "current turn");
+  auto interjection = text(ir::Role::user, "turn-u2", ir::Region::active_input, "插话");
+  auto tail = text(ir::Role::user, "next-unsealed", ir::Region::active_input, "next round");
+  auto corpus = [&](bool advertise_boundary) {
+    auto io = std::make_shared<FixtureHttp>();
+    auto storage = std::make_shared<FixtureWireStorage>();
+    auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io, {}, storage}), descriptor.destroy);
+    check(bool(service));
+    auto send = [&](std::vector<ir::MessageSlice> r, std::string boundary, std::string id, bool side = false) {
+      auto req = *seed;
+      req.messages = ir_test::take(ir::NativeValues::seal_messages({}));
+      req.frozen_input = frozen;
+      req.active_input = ir_test::take(ir::NativeValues::seal_active_input(std::move(r)));
+      req.logical_scope_id = side ? "side:fixture" : "pal:resident";
+      m::Generate gen{ir_test::take(ir::NativeValues::seal_request(std::move(req))), std::move(id), false, 1000};
+      if(responses && !side) gen.cache_scope = m::GenerationCacheScope{"same-user-turn", "same-user-turn", true};
+      if(side) gen.context.purpose = m::GenerationPurpose::side_question;
+      if(advertise_boundary) gen.context.sealed_round_through = std::move(boundary);
+      auto opened = run(service->generate(std::move(gen)), *io);
+      if(auto* error = std::get_if<m::Failure>(&opened)) std::cerr << error->diagnostic << '\n';
+      check(std::holds_alternative<m::StreamOpened>(opened));
+      auto stream = std::get<m::StreamOpened>(opened).id;
+      io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
+      io->observations.emplace_back(http::Chunk{std::string(spec.payload)});
+      io->observations.emplace_back(http::End{});
+      for(int i = 0; i < 16; ++i) {
+        auto next = run(service->next({stream}), *io);
+        if(std::holds_alternative<m::Completed>(next)) break;
+        check(i < 15 && !std::holds_alternative<m::Failure>(next));
+      }
+      check(std::holds_alternative<m::Joined>(
+          run(service->close({stream, responses ? m::GenerationDisposition::accept : m::GenerationDisposition::discard}), *io)));
+      check(bool(io->request) && io->observations.empty());
+      return *std::exchange(io->request, {});
+    };
+    std::vector<ir::MessageSlice> r{seed_active};
+    std::vector<std::string> wire;
+    auto before = send(r, {}, "opening");
+    wire.push_back(body_bytes(before));
+    // Unknown boundaries are not an authorization to move bytes.
+    wire.push_back(body_bytes(send(r, "unverified", "opening")));
+    check(wire[0] == wire[1]);
+    const auto opened_arenas = storage->arenas;
+    for(int i = 0; i < 3; ++i) {
+      auto id = std::to_string(i);
+      std::vector<ir::Message> batch;
+      auto assistant = make_message(ir::Role::assistant, "assistant-" + id, ir::Region::active_history);
+      for(int j = 0; j < 3; ++j) {
+        auto call = id + "-" + std::to_string(j);
+        assistant.parts.emplace_back(ir::ToolCall{call, "fixture_tool", ir::Json::object()});
+      }
+      batch.push_back(std::move(assistant));
+      std::string boundary;
+      for(int j = 0; j < 3; ++j) {
+        auto call = id + "-" + std::to_string(j);
+        boundary = "result-" + call;
+        auto tool = make_message(ir::Role::tool, boundary, ir::Region::active_history);
+        ir::ToolResult result;
+        result.call_id = call;
+        result.name = "fixture_tool";
+        result.content = i == 0 && j == 1 ? std::string(350 * 1024, 'z') : "result " + call;
+        tool.parts.emplace_back(std::move(result));
+        batch.push_back(std::move(tool));
+      }
+      r.push_back(slice(std::move(batch)));
+      if(i == 0) r.push_back(interjection);
+      auto request = send(r, boundary, "next-" + id);
+      auto body = body_bytes(request);
+      check(body.find("result " + id + "-2") != body.npos);
+      if(i == 0) {
+        check(body.find("插话") != body.npos);
+        check((storage->arenas > opened_arenas) == (advertise_boundary && arena_expected));
+      }
+      wire.push_back(std::move(body));
+      if(i == 2) {
+        auto unsealed = r;
+        // The request still carries R; even a very large R must not
+        // grow a committed arena before its own round is sealed.
+        unsealed.push_back(text(ir::Role::user, "unsealed-large", ir::Region::active_input, std::string(2 * 1024 * 1024, 'x')));
+        auto before_tail = storage->arenas;
+        auto pending = body_bytes(send(std::move(unsealed), boundary, "pending-round"));
+        check(pending.find(std::string(128, 'x')) != pending.npos);
+        check(storage->arenas == before_tail);
+        wire.push_back(std::move(pending));
+      }
+      if(i == 1) {
+        auto pinned = storage->arenas;
+        auto side = body_bytes(send({seed_active, tail}, "next-unsealed", "side", true));
+        check(side.find("next round") != side.npos);
+        check(storage->arenas == pinned);
+        wire.push_back(std::move(side));
+      }
+    }
+    check(body_bytes(before) == wire.front()); // arena rollover does not mutate the old pin
+    check(service->quiescent());
+    return wire;
+  };
+  check(corpus(false) == corpus(true));
+  return 0;
+}
+
 int main(int argc, char** argv) {
   bool encode = argc == 4 && std::string_view(argv[1]) == "--encode-policy";
   bool responses_prefix = argc == 5 && std::string_view(argv[1]) == "--responses-prefix";
   bool chat_prefix = argc == 5 && (std::string_view(argv[1]) == "--chat-prefix" || std::string_view(argv[1]) == "--ordinary-prefix");
-  bool corpus = encode || responses_prefix || chat_prefix || (argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture");
-  check(corpus ? argc == 4 || (argc == 5 && (responses_prefix || chat_prefix || std::string_view(argv[4]) == "stateless")) : argc == 3);
+  bool round_prefix = argc == 5 && std::string_view(argv[1]) == "--sealed-round-prefix";
+  bool corpus = encode || responses_prefix || chat_prefix || round_prefix || (argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture");
+  check(corpus ? argc == 4 || (argc == 5 && (responses_prefix || chat_prefix || round_prefix || std::string_view(argv[4]) == "stateless")) : argc == 3);
   auto shape = argv[corpus ? 2 : 1];
   auto path = argv[corpus ? 3 : 2];
   auto found = std::find_if(std::begin(fixtures), std::end(fixtures), [&](auto value) { return value.shape == shape; });
@@ -461,6 +605,7 @@ int main(int argc, char** argv) {
   auto descriptor = entry();
   check(descriptor && descriptor->version == m::module_abi && descriptor->size == sizeof(m::ModuleV1) && descriptor->shape_id == spec.shape);
   check(descriptor->create && descriptor->destroy);
+  if(round_prefix) return sealed_round_corpus(*descriptor, spec, std::string_view(argv[4]) == "arena");
   if(responses_prefix) {
     check(spec.shape == "openai_response");
     return responses_prefix_corpus(*descriptor, std::string_view(argv[4]) == "arena");

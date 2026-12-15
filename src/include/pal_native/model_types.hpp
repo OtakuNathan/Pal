@@ -32,6 +32,9 @@ enum class GenerationPurpose : std::uint8_t { conversation, semantic_compaction,
 struct GenerationContext {
   GenerationPurpose purpose = GenerationPurpose::conversation;
   std::string legacy_scope;
+  // Owner-authorized, inclusive boundary of the last durably sealed round.
+  // It is not a turn boundary and does not change provider-visible regions.
+  std::string sealed_round_through{};
 };
 struct Generate {
   ir::RequestRef request;

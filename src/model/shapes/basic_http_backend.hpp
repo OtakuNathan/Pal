@@ -319,6 +319,16 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if(attempt) owner->discard_policy(*attempt);
         }
       } unpublished{this, &attempt};
+      // Keep the history/admission/recovery request intact. Only the
+      // supported wire encoder sees completed rounds on its left side.
+      bool contiguous = false;
+      std::optional<ir::Request> sealed_round_layout;
+      if constexpr(requires { Converter::supports_contiguous_http(config); }) {
+        contiguous = cmd.context.purpose == GenerationPurpose::conversation && Converter::supports_contiguous_http(config);
+        if(contiguous && cmd.request->logical_scope_id == "pal:resident" && !(cmd.cache_scope && cmd.cache_scope->compact_claim))
+          sealed_round_layout = sealed_round_wire_layout(*cmd.request, cmd.context.sealed_round_through);
+      }
+      auto const& wire_input = sealed_round_layout ? *sealed_round_layout : *cmd.request;
       bool stateful = false;
       if constexpr(requires {
                      Converter::stateful_generation(config);
@@ -327,7 +337,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
                    }) {
         stateful = Converter::stateful_generation(config);
         if(stateful)
-          prepared = Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, std::move(cmd.context), cmd.streaming, projection, wire_storage,
+          prepared = Converter::prepare_stateful(config, wire_input, cmd.cache_scope, std::move(cmd.context), cmd.streaming, projection, wire_storage,
                                                  generation_policy_owner, attempt, evidence);
       }
       if(!stateful && cmd.cache_scope) return complete<GenerateResult>(done, invalid_shape_request("cache scope requires a stateful native shape"));
@@ -335,11 +345,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(cmd.request->has_prefix()) {
           if(!wire_storage)
             return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
-          bool contiguous = false;
-          if constexpr(requires { Converter::supports_contiguous_http(config); })
-            contiguous = cmd.context.purpose == GenerationPurpose::conversation && Converter::supports_contiguous_http(config);
           prepared = projection.encode(
-              config, *cmd.request, cmd.streaming, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+              config, wire_input, cmd.streaming, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
               &evidence, contiguous);
         } else if constexpr(requires { Converter::encode(config, *cmd.request, cmd.streaming, evidence); })
           prepared = Converter::encode(config, *cmd.request, cmd.streaming, evidence);

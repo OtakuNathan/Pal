@@ -5183,17 +5183,17 @@ private:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human generation purpose")));
       return;
     }
-    if(value.kind != HumanGenerateKind::ordinary && !value.cache_turn.empty()) {
+    if(value.kind != HumanGenerateKind::ordinary && (!value.cache_turn.empty() || !value.sealed_round_through.empty())) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "isolated human generation cannot capture an ordinary cache")));
       return;
     }
     generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human, purpose, value.prompt_debug,
-                           std::move(value.cache_turn));
+                           std::move(value.cache_turn), std::move(value.sealed_round_through));
   }
   template <class Done>
   static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done,
                                      GenerationAccounting accounting = GenerationAccounting::none, GenerationPurpose purpose = GenerationPurpose::conversation,
-                                     bool prompt_debug = false, std::string human_turn = {}) {
+                                     bool prompt_debug = false, std::string human_turn = {}, std::string sealed_round_through = {}) {
     auto& opening = value.opening;
     if(opening.seed.hot_compact && (accounting != GenerationAccounting::human || purpose != GenerationPurpose::semantic_compaction ||
                                     !opening.seed.semantic_prefix || !opening.seed.catalog || opening.seed.semantic_handoff || value.stream || opening.poll ||
@@ -5231,7 +5231,7 @@ private:
                                std::move(value.response_id),
                                value.stream,
                                {},
-                               {purpose, {}}},
+                               {purpose, {}, std::move(sealed_round_through)}},
                               std::move(done), accounting, prompt_debug, std::move(human_turn));
   }
 
