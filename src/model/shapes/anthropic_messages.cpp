@@ -61,7 +61,7 @@ struct AnthropicConverter {
   };
   struct ProjectionState {
 #if defined(PAL_NATIVE_ANTHROPIC_CONTIGUOUS_PREFIX)
-    std::shared_ptr<http::UploadArena> body_arena, system_arena;
+    CappedWireLane body_arena, system_arena;
 #endif
     WireArray messages, system;
     std::optional<EconomicProjection> economic;

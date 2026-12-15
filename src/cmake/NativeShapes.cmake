@@ -103,7 +103,23 @@ function(pal_native_add_shape_tests)
                     $<TARGET_FILE:pal_model_${shape}> ${round_prefix_expect})
             set_tests_properties(native_${shape}_sealed_round_prefix PROPERTIES
                 LABELS native-shape TIMEOUT 30)
+            if(PAL_NATIVE_${family}_CONTIGUOUS_PREFIX)
+                add_test(NAME native_${shape}_capped_wire_corpus
+                    COMMAND native_shape_image_offline_driver --capped-wire-corpus ${shape}
+                        $<TARGET_FILE:pal_model_${shape}> capped)
+                set_tests_properties(native_${shape}_capped_wire_corpus PROPERTIES
+                    LABELS native-shape TIMEOUT 60)
+            endif()
         endforeach()
+        add_executable(native_capped_wire_packer_driver
+            ${native_root}/../tests/isolated_demo/developer/capped_wire_packer_driver.cpp)
+        target_include_directories(native_capped_wire_packer_driver PRIVATE
+            ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_link_libraries(native_capped_wire_packer_driver PRIVATE
+            pal_native_ir pal_native_model_compile_mode OpenSSL::Crypto)
+        add_dependencies(pal_native_shape_tests native_capped_wire_packer_driver)
+        add_test(NAME native_capped_wire_packer COMMAND native_capped_wire_packer_driver)
+        set_tests_properties(native_capped_wire_packer PROPERTIES LABELS native-shape TIMEOUT 30)
         if(PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX)
             set(responses_prefix_expect arena)
         else()
@@ -114,6 +130,13 @@ function(pal_native_add_shape_tests)
                 $<TARGET_FILE:pal_model_openai_response> ${responses_prefix_expect})
         set_tests_properties(native_responses_prefix_snapshot PROPERTIES
             LABELS native-shape TIMEOUT 30)
+        if(PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX)
+            add_test(NAME native_responses_capped_heartbeat
+                COMMAND native_shape_image_offline_driver --responses-rollover openai_response
+                    $<TARGET_FILE:pal_model_openai_response> capped)
+            set_tests_properties(native_responses_capped_heartbeat PROPERTIES
+                LABELS native-shape TIMEOUT 60)
+        endif()
         if(PAL_NATIVE_CHAT_CONTIGUOUS_PREFIX)
             set(chat_prefix_expect arena)
         else()
