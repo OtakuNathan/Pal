@@ -79,6 +79,9 @@ struct AnthropicConverter {
         anthropic_cache::WireSites messages, system;
     };
     struct ProjectionState {
+#if defined(PAL_NATIVE_ANTHROPIC_CONTIGUOUS_PREFIX)
+        std::shared_ptr<http::UploadArena> body_arena, system_arena;
+#endif
         WireArray messages, system;
         std::optional<EconomicProjection> economic;
         ReplayReviewSlot recovery;
@@ -356,7 +359,19 @@ struct AnthropicConverter {
         }
         return {};
     }
-    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+#if defined(PAL_NATIVE_ANTHROPIC_CONTIGUOUS_PREFIX)
+    static bool supports_contiguous_http(EndpointConfig const& config) noexcept {
+        return !stateful_generation(config);
+    }
+    static bool contiguous_main_prefix(ir::Request const& request) noexcept {
+        return request.logical_scope_id == "pal:resident";
+    }
+    static bool owns_contiguous_prefix(ProjectionState const& state) noexcept {
+        return bool(state.body_arena || state.system_arena);
+    }
+#endif
+    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage,
+                                         [[maybe_unused]] bool committed_left = false) {
         if (state.economic) {
             if (auto error = state.economic->messages.freeze(
                     state.messages, anthropic_cache::Root::messages, storage))
@@ -368,7 +383,17 @@ struct AnthropicConverter {
         }
         if (auto error = state.messages.freeze(storage, true))
             return error;
-        return state.system.freeze(storage);
+        if (auto error = state.system.freeze(storage))
+            return error;
+#if defined(PAL_NATIVE_ANTHROPIC_CONTIGUOUS_PREFIX)
+        if (committed_left && !state.economic) {
+            if (auto error =
+                    pack_closed_wire_lane(storage, state.body_arena, state.messages.frozen))
+                return error;
+            return pack_closed_wire_lane(storage, state.system_arena, state.system.frozen);
+        }
+#endif
+        return {};
     }
     static auto projection_splices(ProjectionState&& state) {
         return std::array{std::move(state.messages).take_splice("messages"),

@@ -175,6 +175,11 @@ struct ResponsesConverter {
         std::size_t message_start = 0;
         bool first_omitted = false;
         std::uint64_t compact_wire_markers = 0;
+#if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
+        // Shared by projection states only. Transports own the individual
+        // resident byte allocation, not this append authority.
+        std::shared_ptr<http::UploadArena> prefix_arena;
+#endif
         bool raw_controls_removed = false;
         bool compact_markers() const noexcept {
             return purpose == ProjectionPurpose::compact_markers;
@@ -604,7 +609,39 @@ struct ResponsesConverter {
         }
         return {};
     }
-    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+#if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
+    static bool contiguous_main_prefix(ir::Request const& request) noexcept {
+        return request.logical_scope_id == "pal:resident";
+    }
+    static bool owns_contiguous_prefix(ProjectionState const& state) noexcept {
+        return bool(state.prefix_arena);
+    }
+    static ShapeStatus pack_committed_prefix(ProjectionState& state, WireStorage& storage) {
+        auto& chunks = state.input.frozen;
+        // Suppressible preamble items remain individually droppable.
+        if (state.frozen_preamble.size() > chunks.size())
+            return invalid_shape_request("responses frozen preamble extent");
+        const auto count = chunks.size() - state.frozen_preamble.size();
+        if (!count)
+            return {};
+        auto result = pack_frozen_run(storage, state.prefix_arena,
+                                      std::span<http::UploadChunk const>(chunks).first(count));
+        if (auto* error = std::get_if<Failure>(&result))
+            return std::move(*error);
+        auto packed = std::get<PackedFrozenRun>(std::move(result));
+        if (!packed.bytes)
+            return {};
+        if (state.markers)
+            if (auto error = state.markers->pack_prefix(chunks, count, packed.bytes))
+                return error;
+        chunks.front() = std::move(packed.bytes);
+        chunks.erase(chunks.begin() + 1, chunks.begin() + count);
+        state.prefix_arena = std::move(packed.arena);
+        return {};
+    }
+#endif
+    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage,
+                                         [[maybe_unused]] bool committed_left = false) {
         if (state.lineage) {
             if (state.markers || state.omit_updates)
                 return invalid_shape_request("socket lineage cannot freeze altered input");
@@ -652,6 +689,11 @@ struct ResponsesConverter {
                 std::make_shared<ir::Json const>(std::move(wire.tail[i])));
         }
         wire.tail = ir::Json::array();
+#if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
+        if (committed_left && state.purpose == ProjectionPurpose::ordinary)
+            if (auto error = pack_committed_prefix(state, storage))
+                return error;
+#endif
         if (state.diagnostics)
             if (auto error = state.diagnostics->freeze())
                 return error;
@@ -836,8 +878,8 @@ struct ResponsesConverter {
     }
     static ShapeResult<http::Request>
     prepare_stateful(EndpointConfig const& config, ir::Request const& request,
-                     std::optional<GenerationCacheScope> scope, GenerationContext, bool streaming,
-                     ProjectionCache<ResponsesConverter>& projection,
+                     std::optional<GenerationCacheScope> scope, GenerationContext context,
+                     bool streaming, ProjectionCache<ResponsesConverter>& projection,
                      std::shared_ptr<WireStorage> const& storage, GenerationState& owner,
                      GenerationAttempt& attempt, GenerationEvidence& evidence) {
         std::optional<responses_keepalive::Carrier> claim;
@@ -904,7 +946,8 @@ struct ResponsesConverter {
             return projection.template project<http::Request>(
                 config, request, *storage,
                 [&](ir::MessageRange batch) { return validate_messages(config, batch, features); },
-                false, ProjectionUse::encode, finish);
+                false, ProjectionUse::encode, finish, ProjectionPurpose::ordinary,
+                context.purpose == GenerationPurpose::conversation);
         }
         auto state = projection_state(request, false, ProjectionPurpose::ordinary);
         if (auto error = append_projection(config, state, request.messages))

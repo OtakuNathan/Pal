@@ -29,6 +29,9 @@ struct CompletionConverter {
             {"function", {{"name", call.name}, {"arguments", std::move(std::get<0>(argument))}}}};
     }
     struct ProjectionState {
+#if PAL_NATIVE_CHAT_CONTIGUOUS_PREFIX
+        std::shared_ptr<http::UploadArena> prefix_arena;
+#endif
         WireArray head, messages;
         bool leading = true;
         std::optional<ChatMarkerProjection> markers;
@@ -217,7 +220,21 @@ struct CompletionConverter {
         }
         return {};
     }
-    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+#if PAL_NATIVE_CHAT_CONTIGUOUS_PREFIX
+    static bool supports_contiguous_http(EndpointConfig const& config) noexcept {
+        // Marker-bearing Chat projections have separate seam coordinates.
+        // This pilot covers ordinary implicit-cache Chat/DeepSeek only.
+        return !config.model_options.contains("cache_marker_policy");
+    }
+    static bool contiguous_main_prefix(ir::Request const& request) noexcept {
+        return request.logical_scope_id == "pal:resident";
+    }
+    static bool owns_contiguous_prefix(ProjectionState const& state) noexcept {
+        return bool(state.prefix_arena);
+    }
+#endif
+    static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage,
+                                         [[maybe_unused]] bool committed_left = false) {
         // Keep the last leading system item amendable; its existing content is
         // still held as a sealed seam, independent from the rest of the messages.
         auto const& tail = state.messages.tail;
@@ -227,7 +244,26 @@ struct CompletionConverter {
             return state.markers->freeze(state.head, state.messages, storage, seam);
         if (auto error = state.head.freeze(storage, true, true))
             return error;
-        return state.messages.freeze(storage, seam, true);
+        if (auto error = state.messages.freeze(storage, seam, true))
+            return error;
+#if PAL_NATIVE_CHAT_CONTIGUOUS_PREFIX
+        if (committed_left) {
+            // Only closed chronological rows enter the contiguous run.
+            // WireArray retains the amendable last user/system item's sealed
+            // content and emits its closing delimiters per request.
+            auto& closed = state.messages.frozen;
+            auto result = pack_frozen_run(storage, state.prefix_arena, closed);
+            if (auto* error = std::get_if<Failure>(&result))
+                return std::move(*error);
+            auto packed = std::get<PackedFrozenRun>(std::move(result));
+            if (packed.bytes) {
+                closed.front() = std::move(packed.bytes);
+                closed.resize(1);
+                state.prefix_arena = std::move(packed.arena);
+            }
+        }
+#endif
+        return {};
     }
     static auto projection_splices(ProjectionState&& state) {
         auto splice = std::move(state.messages).take_splice("messages");

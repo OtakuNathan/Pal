@@ -455,12 +455,16 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                         return complete<GenerateResult>(
                             done, failure(FailureKind::unsupported, Extent::not_submitted,
                                           "frozen projection requires resident wire storage"));
+                    bool contiguous = false;
+                    if constexpr (requires { Converter::supports_contiguous_http(config); })
+                        contiguous = cmd.context.purpose == GenerationPurpose::conversation &&
+                                     Converter::supports_contiguous_http(config);
                     prepared = projection.encode(
                         config, *cmd.request, cmd.streaming, *wire_storage,
                         [&](ir::MessageRange segment) {
                             return validate_messages(config, segment, features);
                         },
-                        &evidence);
+                        &evidence, contiguous);
                 } else if constexpr (requires {
                                          Converter::encode(config, *cmd.request, cmd.streaming,
                                                            evidence);

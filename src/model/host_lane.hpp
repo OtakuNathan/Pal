@@ -655,6 +655,14 @@ class HostWireStorage final : public WireStorage {
     http::UploadChunk seal(std::string bytes) override {
         return http::Pool::seal_upload_text_chunk(std::move(bytes));
     }
+    std::unique_ptr<http::UploadArena> reserve_upload(std::size_t capacity) override {
+        if (!capacity)
+            return {};
+        std::shared_ptr<char[]> bytes(new (std::nothrow) char[capacity]);
+        if (!bytes)
+            return {};
+        return std::make_unique<http::UploadArena>(std::move(bytes), capacity);
+    }
 };
 class ModelHostState {
     using Executor = flux_foundry::uv_executor;
