@@ -168,6 +168,7 @@ using AutoProfileResult = std::variant<std::vector<prompt::EpochContribution>, I
 using AutoProfilePort = std::function<AutoProfileResult(AutoProfileInput)>;
 struct ResetOfferRequest {
   bool fresh;
+  bool clear_personal = false;
 };
 struct ResetDiscardRequest {};
 struct ResetOfferObserved {

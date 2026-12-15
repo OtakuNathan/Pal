@@ -378,7 +378,9 @@ channel::HumanFrame control_text(Json event) {
   } else if(name == "compacted") {
     human = "Context compacted.";
   } else if(name == "reset") {
-    human = "Working dialogue reset. Searchable history is preserved in the archive.";
+    human = event.value("personal_cleared", false)
+                ? "Working dialogue reset and personal background card cleared. Searchable history is preserved in the archive."
+                : "Working dialogue reset. Searchable history is preserved in the archive.";
     if(event.contains("pending_snapshot_retirements"))
       human += "\nPhysical snapshot cleanup pending: " + display_field(event, "pending_snapshot_retirements") +
                ". Unconfirmed cleanup will be retried after recovery.";
@@ -426,8 +428,8 @@ channel::HumanFrame control_text(Json event) {
   } else if(name == "cache_policy") {
     auto state = std::move(event["state"]);
     StatusCard policy;
-    policy.text = "# Cache policy\nCurrent: **" + status_literal(display_field(state, "mode")) + "**" +
-                  (state.value("enabled", false) ? " (enabled)" : " (disabled)");
+    policy.text =
+        "# Cache policy\nCurrent: **" + status_literal(display_field(state, "mode")) + "**" + (state.value("enabled", false) ? " (enabled)" : " (disabled)");
     policy.text += "\n\n**reminder** — Manual Compact\nNotify before the estimated cache deadline. No paid heartbeats."
                    "\n\n**keep-alive** — Automatic renewal\nUse bounded paid requests on eligible idle caches. "
                    "The final action can automatically Compact the conversation. Unsupported routes fall back to reminders.\n";
@@ -938,6 +940,7 @@ bool reset_result(EventSink const& output, DialogueResetReport value) {
              {"published", value.published},
              {"already_empty", value.already_empty},
              {"checkpoint", value.checkpoint ? Json(*value.checkpoint) : Json(nullptr)}};
+  if(value.personal_cleared) event["personal_cleared"] = true;
   if(value.pending_snapshot_retirements) event["pending_snapshot_retirements"] = value.pending_snapshot_retirements;
   if(value.storage && value.storage->cleanup) event["snapshot_cleanup"] = cleanup_json(*value.storage->cleanup);
   if(!value.ready) {
@@ -1097,12 +1100,16 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         } else if constexpr(std::is_same_v<T, HumanCompactRefused>) {
           return rendered(output(DisplayKind::failure, {{"event", "compact_refused"}, {"fault", fault_json(item.fault)}}));
         } else if constexpr(std::is_same_v<T, HumanResetOffered>) {
-          return rendered(output(DisplayKind::reset_offer, {{"event", "reset_confirmation"},
-                                                            {"request_id", item.request_id},
-                                                            {"checkpoint", item.sequence},
-                                                            {"expires_in", 60},
-                                                            {"confirm", "/reset confirm " + item.request_id},
-                                                            {"message", "Reset working dialogue? Searchable history is preserved in the archive."}}));
+          Json offer{{"event", "reset_confirmation"},
+                     {"request_id", item.request_id},
+                     {"checkpoint", item.sequence},
+                     {"expires_in", 60},
+                     {"confirm", "/reset confirm " + item.request_id},
+                     {"message", item.clear_personal
+                                     ? "Reset working dialogue and clear the personal background card? Searchable history is preserved in the archive."
+                                     : "Reset working dialogue? Searchable history is preserved in the archive."}};
+          if(item.clear_personal) offer["clear_personal"] = true;
+          return rendered(output(DisplayKind::reset_offer, std::move(offer)));
         } else if constexpr(std::is_same_v<T, HumanResetCancelled>) {
           return rendered(output(DisplayKind::control, {{"event", "reset_cancelled"}}));
         } else if constexpr(std::is_same_v<T, HumanResetRefused>) {

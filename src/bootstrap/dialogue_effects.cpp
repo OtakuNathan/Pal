@@ -1395,7 +1395,7 @@ public:
           } else if constexpr(std::is_same_v<T, ResetOfferRequest>) {
             if(value.fresh)
               if(auto refusal = owner_->cancel_reset_offer()) return control_result(ResetOfferObserved{std::move(*refusal)});
-            control_result(ResetOfferObserved{owner_->offer_reset()});
+            control_result(ResetOfferObserved{owner_->offer_reset(value.clear_personal)});
           } else if constexpr(std::is_same_v<T, ResetDiscardRequest>) control_result(ResetDiscarded{owner_->cancel_reset_offer()});
           else if constexpr(std::is_same_v<T, RefreshSourceReadRequest>) start_refresh(std::move(value));
           else {

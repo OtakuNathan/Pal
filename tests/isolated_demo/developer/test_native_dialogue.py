@@ -53,7 +53,7 @@ def assert_native_control_panel(panel, *, common=False):
         "btw", "control", "status", "interrupt", "model", "refresh_llm_endpoint", "log", "think", "cache_policy", "compact", "reset", "confirm", "quit",
     ] + (["memory_review"] if common else [])
     assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
-    assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
+    assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [all | confirm <request-id>]"
 
 
 @pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "opening-checkpoint", "opening-conflict", "opening-continue", "round-conflict", "admission-crash", "round-crash", "restore-conflict", "resident-effects", "controls", "isolated-text", "portal-text", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-configured", "cli-common-configured-side", "cli-common-configured-null", "cli-common-configured-null-disabled", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "cli-common-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])

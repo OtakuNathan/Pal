@@ -366,8 +366,8 @@ constexpr std::array human_commands{
     CommandDeclaration{Command::reset,
                        CommandDomain::memory,
                        "reset",
-                       "/reset [confirm <request-id>]",
-                       "Open memory reset confirmation for this scope.",
+                       "/reset [all | confirm <request-id>]",
+                       "Open memory reset confirmation for this scope (add 'all' to also clear the personal background card).",
                        {},
                        HumanControlRoute::catalogue,
                        true,
@@ -728,6 +728,7 @@ private:
     DialogueTicket ticket;
     std::uint64_t token;
     std::string choice_token{}, cancel_token{};
+    bool clear_personal = false;
   };
   control::PendingControls pending_;
   std::optional<Draft> draft_;
@@ -806,8 +807,7 @@ private:
           if constexpr(std::is_same_v<T, MenuEndpoint>) {
             if(value.active) return {true, "think", {}, {}};
             return {true, "model", {std::move(value.endpoint)}, {}};
-          }
-          else if constexpr(std::is_same_v<T, MenuTargetEffort>) return {true, "model", {std::move(value.endpoint), std::move(value.level)}, {}};
+          } else if constexpr(std::is_same_v<T, MenuTargetEffort>) return {true, "model", {std::move(value.endpoint), std::move(value.level)}, {}};
           else if constexpr(std::is_same_v<T, MenuCurrentEffort>) return {true, "think", {std::move(value.level)}, {}};
           else if constexpr(std::is_same_v<T, MenuBackToPanel>) return {true, "control", {}, {}};
           else if constexpr(std::is_same_v<T, MenuBackToModels>) return {true, "model", {}, {}};
@@ -1029,15 +1029,25 @@ private:
     HumanReply reply;
     bool discard = false;
   };
+  static std::optional<bool> reset_offer_scope(std::vector<std::string> const& args) {
+    if(args.empty()) return false;
+    if(args.size() != 1) return {};
+    std::string flag = args[0];
+    for(auto& ch : flag)
+      if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+    if(flag == "all") return true;
+    return {};
+  }
   ResetOfferPresentation reset_offer_result(std::variant<DialogueResetOffer, DialogueFault> offered) {
     if(auto* rejected = std::get_if<DialogueFault>(&offered)) return {HumanResetRefused{std::move(*rejected)}};
     auto offer = std::get<DialogueResetOffer>(offered);
-    if(!draft_ || draft_->ticket != offer.ticket) {
+    if(!draft_ || draft_->ticket != offer.ticket || draft_->clear_personal != offer.clear_personal) {
       if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return {pending_failure(code), true};
       auto id = identifier();
       if(!id) return {HumanFailed{HumanError::reset_prepare}, true};
       auto code = publish(DraftKind::reset, "reset_" + std::move(*id), offer.ticket, control::PendingStage::waiting);
       if(code != control::PendingCode::ok) return {pending_failure(code), true};
+      draft_->clear_personal = offer.clear_personal;
     }
     auto facts = observe(DraftKind::reset);
     if(facts.code != control::PendingCode::ok || facts.stage != control::PendingStage::waiting)
@@ -1051,7 +1061,7 @@ private:
     }
     draft_->choice_token = std::move(*confirm);
     draft_->cancel_token = std::move(*cancel);
-    return {HumanResetOffered{draft_->request, offer.sequence, draft_->choice_token, draft_->cancel_token}};
+    return {HumanResetOffered{draft_->request, offer.sequence, draft_->choice_token, draft_->cancel_token, offer.clear_personal}};
   }
   using ResetApproval = std::variant<DialogueResetInput, HumanRefused, HumanFailed>;
   ResetApproval reset_approval(std::vector<std::string> args) {
@@ -1065,12 +1075,12 @@ private:
     if(draft_->request != args[1]) return HumanRefused{HumanRefusal::no_confirmation};
     auto permit = *draft_;
     if(auto code = consume_draft(DraftKind::reset); code != control::PendingCode::ok) return pending_failure(code);
-    return DialogueResetInput{permit.ticket, std::move(permit.request), identity_->archive_timezone()};
+    return DialogueResetInput{permit.ticket, std::move(permit.request), identity_->archive_timezone(), permit.clear_personal};
   }
   HumanReply reset_control(DialogueOwner& owner, DialogueJoiner& joiner, std::vector<std::string> args) {
     if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
-    if(args.empty()) {
-      auto offered = reset_offer_result(owner.offer_reset());
+    if(auto clear_personal = reset_offer_scope(args)) {
+      auto offered = reset_offer_result(owner.offer_reset(*clear_personal));
       if(offered.discard)
         if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       return std::move(offered.reply);
@@ -1472,8 +1482,8 @@ public:
     if(public_panel) {
       // Match the original module registration order. Keep plugin rows in
       // their published order and private TTY commands off physical panels.
-      constexpr std::array order{Command::btw, Command::status, Command::interrupt, Command::log, Command::compact, Command::reset,
-                                 Command::think, Command::model, Command::refresh_model, Command::memory_review, Command::control, Command::cache_policy};
+      constexpr std::array order{Command::btw,   Command::status, Command::interrupt,     Command::log,           Command::compact, Command::reset,
+                                 Command::think, Command::model,  Command::refresh_model, Command::memory_review, Command::control, Command::cache_policy};
       std::erase_if(catalog.commands, [](auto const& row) { return !row.public_menu; });
       auto next = catalog.commands.begin();
       for(auto kind : order) {
@@ -1621,12 +1631,12 @@ public:
     auto kind = bound_command(pin);
     if(kind == Command::reset) {
       if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
-      if(command.arguments.empty()) {
+      if(auto clear_personal = reset_offer_scope(command.arguments)) {
         if(!resident_phase_.dispatch<RE::ResetOfferQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
-        // A new human scope (or intervening command) must never renew an
-        // old domain reset permit merely because its epoch is unchanged.
-        bool fresh = !draft_ || draft_->kind != DraftKind::reset;
-        return HumanResidentQuery{ResetOfferRequest{fresh}, HumanResetOfferCompletion{}};
+        // A new human scope (or intervening command, or scope change between
+        // /reset and /reset all) must never renew an old domain reset permit.
+        bool fresh = !draft_ || draft_->kind != DraftKind::reset || draft_->clear_personal != *clear_personal;
+        return HumanResidentQuery{ResetOfferRequest{fresh, *clear_personal}, HumanResetOfferCompletion{}};
       }
       auto approved = reset_approval(std::move(command.arguments));
       if(auto* failed = std::get_if<HumanFailed>(&approved)) return resident_finish(std::move(*failed));
@@ -1668,8 +1678,8 @@ public:
       if(auto request = log_request(std::move(args))) {
         if(request->setting || !line.capabilities.control_panel) return resident_finish(*request);
         auto card = publish_choices(HumanMenuKind::panel, {{"Start logging", PanelCommand{Command::log, "start"}},
-                                                          {"Stop logging", PanelCommand{Command::log, "end"}},
-                                                          {"Back", PanelCommand{Command::control}}});
+                                                           {"Stop logging", PanelCommand{Command::log, "end"}},
+                                                           {"Back", PanelCommand{Command::control}}});
         if(auto* failed = std::get_if<HumanFailed>(&card)) return resident_finish(std::move(*failed));
         auto result = resident_finish(*request);
         result.menu = std::get<std::optional<HumanMenuCard>>(std::move(card));
@@ -1703,7 +1713,8 @@ public:
     else if(kind == Command::model && args.size() == 2) {
       if(!resident_phase_.dispatch<RE::SwitchQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
       auto endpoint = args[0];
-      return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, std::move(args[0]), false}, HumanSwitchRoute{std::move(endpoint), std::move(args[1]), line.capabilities.model_menu}};
+      return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, std::move(args[0]), false},
+                                HumanSwitchRoute{std::move(endpoint), std::move(args[1]), line.capabilities.model_menu}};
     }
     if(work) {
       work->expected.model_menu = kind == Command::cache_policy ? line.capabilities.control_panel : line.capabilities.model_menu;

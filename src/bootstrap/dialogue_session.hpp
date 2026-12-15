@@ -145,6 +145,7 @@ struct HumanResetOffered {
   std::string request_id;
   std::uint64_t sequence;
   std::string confirm_token, cancel_token;
+  bool clear_personal = false;
 };
 struct HumanResetCancelled {};
 struct HumanResetRefused {
@@ -191,7 +192,9 @@ struct HumanSwitchRoute {
   std::string endpoint, level;
   bool model_menu = false;
 };
-struct HumanSwitchAdvice { bool model_menu = false; };
+struct HumanSwitchAdvice {
+  bool model_menu = false;
+};
 struct HumanSwitchConfirm {};
 struct HumanProfileRead {
   std::variant<DialogueConfirmSelection, DialogueCompactInput, DialogueResetInput> operation;

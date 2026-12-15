@@ -543,7 +543,8 @@ class CommonTextService final : public LoopService {
                         {"text", std::move(text->text)},
                         {"revision", "reset_card_" + reset->confirm_token},
                         {"expires_at", nullptr},
-                        {"buttons", Json::array({Json::array({Json{{"label", "Confirm Reset"}, {"token", std::move(reset->confirm_token)}}}),
+                        {"buttons", Json::array({Json::array({Json{{"label", reset->clear_personal ? "Confirm Reset All" : "Confirm Reset"},
+                                                                   {"token", std::move(reset->confirm_token)}}}),
                                                  Json::array({Json{{"label", "Cancel"}, {"token", std::move(reset->cancel_token)}}})})},
                         {"items", Json::array()},
                         {"inputs", Json::array()}};
