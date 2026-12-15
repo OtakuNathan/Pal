@@ -178,7 +178,7 @@ struct ResponsesConverter {
 #if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
         // Shared by projection states only. Transports own the individual
         // resident byte allocation, not this append authority.
-        std::shared_ptr<http::UploadArena> prefix_arena;
+        CappedWireLane prefix_arena;
 #endif
         bool raw_controls_removed = false;
         bool compact_markers() const noexcept {
@@ -631,15 +631,14 @@ struct ResponsesConverter {
                                       std::span<http::UploadChunk const>(chunks).first(count));
         if (auto* error = std::get_if<Failure>(&result))
             return std::move(*error);
-        auto packed = std::get<PackedFrozenRun>(std::move(result));
-        if (!packed.bytes)
+        auto& packed = std::get<std::optional<PackedWireSuffix>>(result);
+        if (!packed)
             return {};
         if (state.markers)
-            if (auto error = state.markers->pack_prefix(chunks, count, packed.bytes))
+            if (auto error =
+                    state.markers->pack_prefix(chunks, packed->first, count, packed->blocks))
                 return error;
-        chunks.front() = std::move(packed.bytes);
-        chunks.erase(chunks.begin() + 1, chunks.begin() + count);
-        state.prefix_arena = std::move(packed.arena);
+        commit_wire_suffix(state.prefix_arena, chunks, count, std::move(*packed));
         return {};
     }
 #endif

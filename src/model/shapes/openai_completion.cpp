@@ -30,7 +30,7 @@ struct CompletionConverter {
     }
     struct ProjectionState {
 #if PAL_NATIVE_CHAT_CONTIGUOUS_PREFIX
-        std::shared_ptr<http::UploadArena> prefix_arena;
+        CappedWireLane prefix_arena;
 #endif
         WireArray head, messages;
         bool leading = true;
@@ -251,16 +251,9 @@ struct CompletionConverter {
             // Only closed chronological rows enter the contiguous run.
             // WireArray retains the amendable last user/system item's sealed
             // content and emits its closing delimiters per request.
-            auto& closed = state.messages.frozen;
-            auto result = pack_frozen_run(storage, state.prefix_arena, closed);
-            if (auto* error = std::get_if<Failure>(&result))
-                return std::move(*error);
-            auto packed = std::get<PackedFrozenRun>(std::move(result));
-            if (packed.bytes) {
-                closed.front() = std::move(packed.bytes);
-                closed.resize(1);
-                state.prefix_arena = std::move(packed.arena);
-            }
+            if (auto error =
+                    pack_closed_wire_lane(storage, state.prefix_arena, state.messages.frozen, true))
+                return error;
         }
 #endif
         return {};

@@ -400,23 +400,42 @@ class MarkerProjection {
     }
     // Readdress the exact old sources before replacing their local inventory.
     // This changes only byte coordinates; marker paths and digests stay intact.
-    ShapeStatus pack_prefix(std::span<http::UploadChunk const> old, std::size_t count,
-                            http::UploadChunk const& packed) {
-        if (!count || count > old.size())
-            return invalid_shape_request("cache marker pack count invalid");
+    ShapeStatus pack_prefix(std::span<http::UploadChunk const> old, std::size_t begin,
+                            std::size_t end, std::span<http::UploadChunk const> packed) {
+        if (begin > end || end > old.size() || packed.empty())
+            return invalid_shape_request("cache marker packed extent changed");
+        // One linear prefix sum over the changed run; already sealed blocks
+        // never participate. Rebind each marker to its exact new source pin.
+        std::vector<std::size_t> starts{0};
+        for (auto const& chunk : old.subspan(begin, end - begin))
+            starts.push_back(starts.back() + chunk.bytes().size());
+        std::vector<std::size_t> ends;
+        std::size_t total = 0;
+        for (auto const& chunk : packed) {
+            total += chunk.bytes().size();
+            ends.push_back(total);
+        }
+        if (total != starts.back())
+            return invalid_shape_request("cache marker packed extent changed");
         for (auto const& site : sites_)
             if (site.chunk_index >= old.size() || site.source != old[site.chunk_index] ||
                 site.offset > site.source.bytes().size())
                 return invalid_shape_request("cache marker packed coordinate changed");
         for (auto& site : sites_) {
-            if (site.chunk_index >= count) {
-                site.chunk_index -= count - 1;
+            if (site.chunk_index < begin)
+                continue;
+            if (site.chunk_index >= end) {
+                site.chunk_index = begin + packed.size() + (site.chunk_index - end);
                 continue;
             }
-            for (std::size_t i = 0; i < site.chunk_index; ++i)
-                site.offset += old[i].bytes().size();
-            site.chunk_index = 0;
-            site.source = packed;
+            const auto logical = starts[site.chunk_index - begin] + site.offset;
+            auto it = std::lower_bound(ends.begin(), ends.end(), logical);
+            if (it == ends.end())
+                return invalid_shape_request("cache marker packed offset changed");
+            const auto block = static_cast<std::size_t>(it - ends.begin());
+            site.chunk_index = begin + block;
+            site.offset = logical - (block ? ends[block - 1] : 0);
+            site.source = packed[block];
         }
         return {};
     }

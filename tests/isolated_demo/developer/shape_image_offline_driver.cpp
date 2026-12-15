@@ -59,12 +59,13 @@ UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
 }
 }
 struct FixtureWireStorage final : m::WireStorage {
-    std::size_t arenas = 0;
+    std::size_t arenas = 0, max_arena = 0;
     http::UploadChunk seal(std::string bytes) override {
         return http::Pool::seal_upload_text_chunk(std::move(bytes));
     }
     std::unique_ptr<http::UploadArena> reserve_upload(std::size_t size) override {
         ++arenas;
+        max_arena = std::max(max_arena, size);
         std::shared_ptr<char[]> bytes(new (std::nothrow) char[size]);
         check(bool(bytes));
         return std::make_unique<http::UploadArena>(std::move(bytes), size);
@@ -190,7 +191,8 @@ std::string body_bytes(http::Request const& request) {
     return text;
 }
 
-int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected) {
+int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool rollover = false,
+                            bool capped = false, bool emit = false) {
     struct FixtureStrategy final : m::CommonStrategy {
         m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override {
             std::vector<m::MarkerPath> paths;
@@ -291,7 +293,9 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected) {
           original_bytes.find("prompt_cache_breakpoint") != std::string::npos);
     check((storage->arenas > 0) == arena_expected);
 
-    auto grow_part = batch("grow", std::string(320 * 1024, 'z'), ir::Region::settled_history);
+    auto grow_part =
+        batch("grow", std::string(rollover ? 5 * 1024 * 1024 + 333 : 320 * 1024, 'z') + " 中文",
+              ir::Region::settled_history);
     snapshot.push_back(ir_test::take(ir::MessageSlice::select(grow_part, 0, 1)));
     initial.frozen_input = ir_test::take(ir::NativeValues::seal_input(snapshot));
     auto grow = gen(initial, "ordinary-2");
@@ -299,6 +303,11 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected) {
     auto [next, joined_next] = send(std::move(grow));
     check(body_bytes(original) == original_bytes);
     check(!arena_expected || storage->arenas >= 2);
+    if (capped) {
+        check(storage->max_arena <= 4 * 1024 * 1024);
+        check(storage->max_arena == 4 * 1024 * 1024);
+        check(next.chunk_body && next.chunk_body->chunks.size() > 2);
+    }
     const auto growth_allocations = storage->arenas;
 
     check(bool(joined.carrier));
@@ -324,7 +333,8 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected) {
     auto intervening = gen(initial, "ordinary-during-btw");
     intervening.streaming = false;
     auto [interleave, ignored_main] = send(std::move(intervening));
-    check(storage->arenas == growth_allocations);
+    if (!rollover || capped)
+        check(storage->arenas == growth_allocations);
     auto after = gen(side, "side-2");
     after.streaming = false;
     after.context.purpose = m::GenerationPurpose::side_question;
@@ -338,8 +348,10 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected) {
     compacted.streaming = false;
     auto [replacement, ignored_compact] = send(std::move(compacted));
     check(body_bytes(original) == original_bytes);
-    for (auto const* req : {&original, &next, &heartbeat, &btw1, &interleave, &btw2, &replacement})
-        std::cout << body_bytes(*req) << '\n';
+    if (!rollover || emit)
+        for (auto const* req :
+             {&original, &next, &heartbeat, &btw1, &interleave, &btw2, &replacement})
+            std::cout << body_bytes(*req) << '\n';
     check(service->quiescent());
     return 0;
 }
@@ -505,7 +517,8 @@ int ordinary_prefix_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expe
     return 0;
 }
 
-int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expected) {
+int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expected,
+                        bool rollover = false, bool capped = false, bool emit = false) {
     struct Strategy final : m::CommonStrategy {
         m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override {
             std::vector<m::MarkerPath> points;
@@ -626,7 +639,15 @@ int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expecte
                 ir::ToolResult result;
                 result.call_id = call;
                 result.name = "fixture_tool";
-                result.content = i == 0 && j == 1 ? std::string(350 * 1024, 'z') : "result " + call;
+                if (rollover && i == 1 && j == 1) {
+                    // Force a single JSON item larger than the cap, including
+                    // UTF-8 on both sides of the nominal chunk boundary.
+                    result.content.reserve(5 * 1024 * 1024);
+                    for (std::size_t k = 0; k < 900000; ++k)
+                        result.content += "中文";
+                } else
+                    result.content =
+                        i == 0 && j == 1 ? std::string(350 * 1024, 'z') : "result " + call;
                 tool.parts.emplace_back(std::move(result));
                 batch.push_back(std::move(tool));
             }
@@ -662,10 +683,17 @@ int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expecte
             }
         }
         check(body_bytes(before) == wire.front()); // arena rollover does not mutate the old pin
+        if (capped)
+            check(storage->max_arena <= 4 * 1024 * 1024);
         check(service->quiescent());
         return wire;
     };
-    check(corpus(false) == corpus(true));
+    auto held = corpus(false);
+    auto promoted = corpus(true);
+    check(held == promoted);
+    if (emit)
+        for (auto const& request : promoted)
+            std::cout << request << '\n';
     return 0;
 }
 
@@ -675,10 +703,13 @@ int main(int argc, char** argv) {
     bool chat_prefix = argc == 5 && (std::string_view(argv[1]) == "--chat-prefix" ||
                                      std::string_view(argv[1]) == "--ordinary-prefix");
     bool round_prefix = argc == 5 && std::string_view(argv[1]) == "--sealed-round-prefix";
-    bool corpus = encode || responses_prefix || chat_prefix || round_prefix ||
-                  (argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture");
-    check(corpus ? argc == 4 || (argc == 5 && (responses_prefix || chat_prefix || round_prefix ||
-                                               std::string_view(argv[4]) == "stateless"))
+    bool rollover = argc == 5 && std::string_view(argv[1]) == "--capped-wire-corpus";
+    bool heartbeat_rollover = argc == 5 && std::string_view(argv[1]) == "--responses-rollover";
+    bool corpus = encode || responses_prefix || chat_prefix || round_prefix || rollover ||
+                  heartbeat_rollover || (argc >= 4 && std::string_view(argv[1]) == "--sdk-fixture");
+    check(corpus ? argc == 4 || (argc == 5 &&
+                                 (responses_prefix || chat_prefix || round_prefix || rollover ||
+                                  heartbeat_rollover || std::string_view(argv[4]) == "stateless"))
                  : argc == 3);
     auto shape = argv[corpus ? 2 : 1];
     auto path = argv[corpus ? 3 : 2];
@@ -698,6 +729,19 @@ int main(int argc, char** argv) {
     check(descriptor && descriptor->version == m::module_abi &&
           descriptor->size == sizeof(m::ModuleV1) && descriptor->shape_id == spec.shape);
     check(descriptor->create && descriptor->destroy);
+    if (rollover) {
+        std::string_view mode(argv[4]);
+        return sealed_round_corpus(*descriptor, spec, true, true,
+                                   mode == "capped" || mode == "emit-capped",
+                                   mode.starts_with("emit-"));
+    }
+    if (heartbeat_rollover) {
+        check(spec.shape == "openai_response");
+        std::string_view mode(argv[4]);
+        return responses_prefix_corpus(*descriptor, true, true,
+                                       mode == "capped" || mode == "emit-capped",
+                                       mode.starts_with("emit-"));
+    }
     if (round_prefix)
         return sealed_round_corpus(*descriptor, spec, std::string_view(argv[4]) == "arena");
     if (responses_prefix) {

@@ -44,64 +44,131 @@ inline ShapeResult<http::UploadChunk> seal_bytes(WireStorage& storage, std::stri
     return sealed;
 }
 
-// A projection can pack its closed wire runs without knowing the shape's
-// mutable seam. No range aliases bytes that may be overwritten or relocated.
-struct PackedFrozenRun {
-    std::shared_ptr<http::UploadArena> arena;
-    http::UploadChunk bytes;
+// The existing UploadChunks are the pin inventory. Only the last packed
+// block can grow; earlier entries are never copied, moved or re-addressed.
+inline constexpr std::size_t wire_prefix_block_limit = 4 * 1024 * 1024;
+struct CappedWireLane {
+    std::shared_ptr<http::UploadArena> tail;
+    std::size_t packed = 0;
+    explicit operator bool() const noexcept {
+        return bool(tail);
+    }
 };
-inline ShapeResult<PackedFrozenRun> pack_frozen_run(WireStorage& storage,
-                                                    std::shared_ptr<http::UploadArena> const& arena,
-                                                    std::span<http::UploadChunk const> parts) {
-    if (parts.empty())
-        return PackedFrozenRun{};
-    const bool extends = arena && arena->extends(parts.front());
-    if (extends && parts.size() == 1)
-        return PackedFrozenRun{};
-    std::size_t size = 0;
-    for (auto const& part : parts) {
-        if (!part || part.bytes().size() > std::numeric_limits<std::size_t>::max() - size)
-            return invalid_shape_request("contiguous wire prefix extent");
-        size += part.bytes().size();
-    }
-    const auto added = extends ? size - parts.front().bytes().size() : size;
-    if (extends && added <= arena->capacity() - arena->used()) {
-        auto packed = arena->append(parts.subspan(1), &parts.front());
-        if (!packed)
-            return invalid_shape_request("contiguous wire append refused");
-        return PackedFrozenRun{arena, std::move(packed)};
-    }
+struct PackedWireSuffix {
+    std::size_t first;
+    std::shared_ptr<http::UploadArena> tail;
+    std::vector<http::UploadChunk> blocks;
+};
+
+inline ShapeResult<std::optional<PackedWireSuffix>>
+pack_frozen_run(WireStorage& storage, CappedWireLane const& lane,
+                std::span<http::UploadChunk const> parts,
+                std::size_t ceiling = wire_prefix_block_limit) {
+    if (ceiling < 4 || lane.packed > parts.size())
+        return invalid_shape_request("invalid capped wire prefix extent");
+    if (lane.packed == parts.size())
+        return std::optional<PackedWireSuffix>{};
     constexpr std::size_t initial = 256 * 1024;
-    // A fork never overwrites a pinned range; it gets a new backing. A full
-    // block grows geometrically, and cached reads do not consult its end.
-    auto proposed = initial;
-    if (arena && arena->capacity() <= std::numeric_limits<std::size_t>::max() / 2)
-        proposed = extends ? 2 * arena->capacity() : arena->capacity();
-    auto next = storage.reserve_upload(std::max(proposed, size));
-    if (!next)
-        return PackedFrozenRun{}; // existing independently sealed bytes remain exact
-    auto packed = next->append(parts);
-    if (!packed)
-        return invalid_shape_request("contiguous wire allocation refused");
-    return PackedFrozenRun{std::move(next), std::move(packed)};
+    const auto start = lane.packed;
+    const bool extend =
+        start && lane.tail && lane.tail->used() < ceiling && lane.tail->extends(parts[start - 1]);
+    const auto first = extend ? start - 1 : start;
+    std::size_t total = 0;
+    for (auto const& part : parts.subspan(first)) {
+        if (!part || part.bytes().size() > std::numeric_limits<std::size_t>::max() - total)
+            return invalid_shape_request("capped wire prefix extent");
+        total += part.bytes().size();
+    }
+    if (!total)
+        return std::optional<PackedWireSuffix>{};
+    PackedWireSuffix result{first, {}, {}};
+    std::size_t at = first, offset = 0, remaining = total;
+    auto tail = lane.tail;
+    http::UploadChunk const* prefix = nullptr;
+    if (extend && (total <= tail->capacity() || tail->capacity() >= ceiling)) {
+        prefix = &parts[at++];
+        remaining -= prefix->bytes().size();
+    } else {
+        const auto previous = tail ? std::min(ceiling, tail->capacity()) : 0;
+        const auto geometric = previous ? previous + std::min(previous, ceiling - previous)
+                                        : std::min(initial, ceiling);
+        tail = storage.reserve_upload(std::min(ceiling, std::max(geometric, remaining)));
+        if (!tail)
+            return std::optional<PackedWireSuffix>{};
+    }
+    std::vector<http::UploadChunk> pieces;
+    while (remaining) {
+        if (!tail) {
+            // The previous block reached the ceiling (or had only enough
+            // slack for part of a code point). Do not touch its backing again.
+            tail = storage.reserve_upload(ceiling);
+            if (!tail)
+                return std::optional<PackedWireSuffix>{};
+        }
+        const auto available = tail->capacity() - tail->used();
+        auto room = available;
+        pieces.clear();
+        while (room && at < parts.size()) {
+            auto const& source = parts[at];
+            auto bytes = source.bytes();
+            if (offset == bytes.size()) {
+                ++at;
+                offset = 0;
+                continue;
+            }
+            auto n = std::min(room, bytes.size() - offset);
+            if (source.utf8_proved() && n < bytes.size() - offset) {
+                // Each packed block remains independently valid UTF-8.
+                while (n && (static_cast<unsigned char>(bytes[offset + n]) & 0xc0) == 0x80)
+                    --n;
+                if (!n)
+                    break;
+            }
+            auto slice = source.slice(offset, n);
+            if (!slice)
+                return invalid_shape_request("capped wire slice refused");
+            pieces.push_back(std::move(*slice));
+            room -= n;
+            remaining -= n;
+            offset += n;
+            if (offset == bytes.size()) {
+                ++at;
+                offset = 0;
+            }
+        }
+        auto packed = pieces.empty() && prefix ? *prefix : tail->append(pieces, prefix);
+        if (!packed || (pieces.empty() && !prefix))
+            return invalid_shape_request("capped wire append refused");
+        result.blocks.push_back(std::move(packed));
+        result.tail = std::move(tail);
+        prefix = nullptr;
+    }
+    if (result.blocks.empty())
+        return std::optional<PackedWireSuffix>{};
+    return std::optional<PackedWireSuffix>(std::move(result));
 }
 
-inline ShapeStatus pack_closed_wire_lane(WireStorage& storage,
-                                         std::shared_ptr<http::UploadArena>& arena,
-                                         std::vector<http::UploadChunk>& chunks) {
-    // A single existing chunk is already contiguous. Reserve only when a
-    // lane actually has multiple segments to consolidate.
-    if (chunks.size() < 2)
+inline void commit_wire_suffix(CappedWireLane& lane, std::vector<http::UploadChunk>& chunks,
+                               std::size_t end, PackedWireSuffix packed) {
+    auto where = chunks.erase(chunks.begin() + packed.first, chunks.begin() + end);
+    chunks.insert(where, std::make_move_iterator(packed.blocks.begin()),
+                  std::make_move_iterator(packed.blocks.end()));
+    lane.packed = packed.first + packed.blocks.size();
+    lane.tail = std::move(packed.tail);
+}
+
+inline ShapeStatus pack_closed_wire_lane(WireStorage& storage, CappedWireLane& lane,
+                                         std::vector<http::UploadChunk>& chunks,
+                                         bool pack_single = false) {
+    // Preserve the shapes that deliberately preallocate even a one-piece lane.
+    if (chunks.empty() || (!pack_single && !lane && chunks.size() == 1 &&
+                           chunks.front().bytes().size() <= wire_prefix_block_limit))
         return {};
-    auto result = pack_frozen_run(storage, arena, chunks);
+    auto result = pack_frozen_run(storage, lane, chunks);
     if (auto* error = std::get_if<Failure>(&result))
         return std::move(*error);
-    auto packed = std::get<PackedFrozenRun>(std::move(result));
-    if (packed.bytes) {
-        chunks.front() = std::move(packed.bytes);
-        chunks.resize(1);
-        arena = std::move(packed.arena);
-    }
+    if (auto& packed = std::get<std::optional<PackedWireSuffix>>(result))
+        commit_wire_suffix(lane, chunks, chunks.size(), std::move(*packed));
     return {};
 }
 

@@ -13,7 +13,7 @@ struct GeminiConverter {
     }
     struct ProjectionState {
 #if defined(PAL_NATIVE_GEMINI_CONTIGUOUS_PREFIX)
-        std::shared_ptr<http::UploadArena> body_arena, system_arena;
+        CappedWireLane body_arena, system_arena;
 #endif
         WireArray steps;
         WireString system;
