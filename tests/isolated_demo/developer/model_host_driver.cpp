@@ -448,7 +448,10 @@ int human_reminder_generation(std::string image, std::string url, std::string db
                                   m::reminder::DeadlineRefusal::absent);
 
     std::uint64_t last_token = 0;
-    auto run = [&](std::string id, m::HumanGenerateKind kind, bool success, bool retired = false) {
+    auto run = [&](std::string id, m::HumanGenerateKind kind, bool success, bool retired = false,
+                   std::string cache_turn = {}) {
+        if (scoped && kind == m::HumanGenerateKind::ordinary && cache_turn.empty())
+            cache_turn = id + ":turn";
         auto scope = kind == m::HumanGenerateKind::ordinary ? std::string("pal:resident")
                                                             : std::string("pal:side:fixture");
         ir::Message fixed{ir::Role::system, {ir::Text{"fixed cache reminder fixture"}}, "s"};
@@ -494,7 +497,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
             {{std::move(*prepared.prepared->input), std::move(layout), 3000, false}, id, false},
             kind,
             false,
-            scoped && kind == m::HumanGenerateKind::ordinary ? id + ":turn" : std::string{}});
+            cache_turn});
         if (retired) {
             auto* error = std::get_if<m::Failure>(&opening);
             check(error && error->kind == m::FailureKind::closed &&
@@ -506,6 +509,10 @@ int human_reminder_generation(std::string image, std::string url, std::string db
         if (auto* failed = std::get_if<m::MountReply>(&opening))
             std::cerr << "fixture mount code: " << static_cast<int>(failed->status.code) << "\n";
         check(std::holds_alternative<m::HostOpened>(opening));
+        auto const& opened = std::get<m::HostOpened>(opening);
+        check(opened.cache_ownership == (cache_turn.empty()
+                                             ? m::HostCacheOwnership::none
+                                             : m::HostCacheOwnership::dialogue_turn));
         if (scoped) {
             auto const& evidence = std::get<m::HostOpened>(opening).evidence;
             std::cerr << "paid fixture " << id << " markers="
@@ -557,23 +564,23 @@ int human_reminder_generation(std::string image, std::string url, std::string db
               joined.accounting.code == m::usage::Code::ok);
         auto& physical = std::get<m::Joined>(joined.physical);
         last_token = physical.keepalive_token;
-        if (scoped && kind == m::HumanGenerateKind::ordinary) {
-            check(joined.cache_retirement &&
-                  std::holds_alternative<m::CacheTurnRetired>(*joined.cache_retirement));
-            check(std::get<m::CacheTurnRetired>(*joined.cache_retirement).scopes ==
-                  (anthropic ? 1u : 0u));
-            if (anthropic && success && id != "cancelled")
-                check(physical.anthropic.has_value());
-        } else
-            check(!joined.cache_retirement);
+        check(!joined.cache_retirement);
+        if (!cache_turn.empty() && anthropic && success && id != "cancelled")
+            check(physical.anthropic.has_value());
         return estimate;
     };
     if (scoped) {
+        auto retire = [&](std::string turn) {
+            auto result = consumer.call<m::CacheRetireResult>(m::RetireCacheTurn{std::move(turn)});
+            check(std::holds_alternative<m::CacheTurnRetired>(result));
+            return std::get<m::CacheTurnRetired>(result).scopes;
+        };
         auto account = [&] {
             return host.keepalive_account(
                 {m::keepalive::Action::snapshot, 0, {}, std::string(64, 'c'), now()});
         };
         run("ordinary", m::HumanGenerateKind::ordinary, true);
+        check(retire("ordinary:turn") == (anthropic ? 1u : 0u));
         auto first = account();
         std::cerr << "paid fixture token=" << last_token << " account=" << first.id
                   << " accepted=" << first.accepted << " target=" << first.target
@@ -886,6 +893,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
         run("side", m::HumanGenerateKind::side_question, true);
         check(!last_token && account().id == first.id);
         run("replacement", m::HumanGenerateKind::ordinary, true);
+        check(retire("replacement:turn") == (anthropic ? 1u : 0u));
         if (paid) {
             check(last_token && last_token != first_token && account().id != first.id);
             auto replaced = configure_deadline({});
@@ -895,14 +903,28 @@ int human_reminder_generation(std::string image, std::string url, std::string db
         } else
             check(!last_token && !account().accepted);
         run("unreported", m::HumanGenerateKind::ordinary, true);
+        check(retire("unreported:turn") == (anthropic ? 1u : 0u));
         check(!last_token && !account().accepted);
         auto no_paid = configure_deadline({});
         check(no_paid.paid_deadline &&
               std::holds_alternative<m::keepalive::DeadlineRefusal>(*no_paid.paid_deadline));
         run("cancelled", m::HumanGenerateKind::ordinary, true);
+        check(retire("cancelled:turn") == (anthropic ? 1u : 0u));
         check(!last_token && !account().accepted);
         run("failed", m::HumanGenerateKind::ordinary, false);
+        check(retire("failed:turn") == (anthropic ? 1u : 0u));
         check(!last_token && !account().accepted);
+
+        // Like two tool-loop rounds: the first stream is fully joined before
+        // opening a fresh response on the same turn-owned cache plan.
+        run("multi-1", m::HumanGenerateKind::ordinary, true, false, "multi:turn");
+        run("multi-2", m::HumanGenerateKind::ordinary, true, false, "multi:turn");
+        check(retire("multi:turn") == (anthropic ? 1u : 0u));
+        run("multi-3", m::HumanGenerateKind::ordinary, false, true, "multi:turn");
+        // Interrupted after a joined round, with no successor stream.
+        run("interrupted-1", m::HumanGenerateKind::ordinary, true, false, "interrupted:turn");
+        check(retire("interrupted:turn") == (anthropic ? 1u : 0u));
+        run("interrupted-2", m::HumanGenerateKind::ordinary, false, true, "interrupted:turn");
         check(bool(host.shutdown()));
         std::cout << "native joined paid cache passed\n";
         return 0;

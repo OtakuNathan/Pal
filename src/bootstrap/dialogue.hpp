@@ -92,7 +92,8 @@ enum class DialogueOperation {
     count_open,
     count_observe,
     count_join,
-    paid_heartbeat
+    paid_heartbeat,
+    retire_cache
 };
 struct DialogueTicket {
     std::uint64_t session{}, sequence{};

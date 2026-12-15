@@ -1605,7 +1605,7 @@ def test_native_ordinary_join_owns_cache_reminder_observation(tmp_path):
 
 @pytest.mark.parametrize("shape,paid", [("openai_response", True), ("anthropic_messages", True), ("anthropic_messages", False)])
 def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path, shape, paid):
-    """Retain an actual image carrier; do not send any background renewal."""
+    """Retain a real carrier and fence only the explicitly retired turn."""
     import sqlite3
 
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
@@ -1671,7 +1671,7 @@ def test_native_ordinary_paid_cache_capture_uses_only_joined_usage(tmp_path, sha
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             print(result.stderr)
         assert result.returncode == 0 and "native joined paid cache passed" in result.stdout, (result.stdout, result.stderr)
-        assert len(seen) == 6  # exactly the six explicit ordinary/side requests
+        assert len(seen) == 9  # six original requests and three scoped rounds, no post-retirement wire sends
         assert "PING" not in json.dumps(seen)
     finally:
         server.shutdown()
