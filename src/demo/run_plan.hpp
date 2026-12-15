@@ -19,37 +19,37 @@ inline constexpr std::size_t kAllFixtures = static_cast<std::size_t>(-1);
 enum class LeaseSource { current, remembered };
 
 struct PostFixtures {
-  std::size_t limit{kAllFixtures};
+    std::size_t limit{kAllFixtures};
 };
 struct WaitGateStep {
-  Gate gate;
+    Gate gate;
 };
 struct ReleaseGateStep {
-  Gate gate;
+    Gate gate;
 };
 // A named hold owned by the experiment driver, not by a live service.
 struct NamedHold {
-  std::string name;
-  bool enabled{false};
+    std::string name;
+    bool enabled{false};
 };
 struct PostInterrupt {
-  LeaseSource lease{LeaseSource::current};
+    LeaseSource lease{LeaseSource::current};
 };
 struct PostTaskFinished {
-  LeaseSource lease{LeaseSource::remembered};
+    LeaseSource lease{LeaseSource::remembered};
 };
 struct RememberRunningLease {};
 struct WaitIdle {};
 // Ask the local scheduler what it would decide for this view; a probe reserves
 // nothing and starts no work.
 struct ProbeAdmission {
-  TurnKind kind{TurnKind::background};
-  Admission expected{Admission::barrier};
+    TurnKind kind{TurnKind::background};
+    Admission expected{Admission::barrier};
 };
 // A posted envelope is queued, not admitted: observe it pending on the local view.
 struct ObserveQueuedUsers {
-  std::size_t at_least{1};
-  bool without_lease{true};
+    std::size_t at_least{1};
+    bool without_lease{true};
 };
 // A queued user takes its reservation once the holds are cleared.
 struct WaitReserved {};
@@ -64,8 +64,10 @@ struct PublishStopMarker {};
 struct AwaitStopSignal {};
 
 using PlanStep =
-    std::variant<PostFixtures, WaitGateStep, ReleaseGateStep, NamedHold, PostInterrupt, PostTaskFinished, RememberRunningLease, WaitIdle, ProbeAdmission,
-                 ObserveQueuedUsers, WaitReserved, WaitUsersConsumed, RequireSuccessorOwnership, PostRemainingOneByOne, PublishStopMarker, AwaitStopSignal>;
+    std::variant<PostFixtures, WaitGateStep, ReleaseGateStep, NamedHold, PostInterrupt,
+                 PostTaskFinished, RememberRunningLease, WaitIdle, ProbeAdmission,
+                 ObserveQueuedUsers, WaitReserved, WaitUsersConsumed, RequireSuccessorOwnership,
+                 PostRemainingOneByOne, PublishStopMarker, AwaitStopSignal>;
 
 std::string_view gate_name(Gate gate);
 std::string_view admission_name(Admission admission);
