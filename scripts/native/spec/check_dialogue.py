@@ -139,6 +139,22 @@ def main() -> int:
                 f"SPECIFICATION ToolSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
 
+    def check_cache_turn(work):
+        model = SPEC / "DialogueCacheTurnSafety.tla"
+        check(model, "dialogue_cache_turn", True)
+        source = model.read_text()
+        before = r'/\ UNCHANGED <<scope, rounds, retirements>>'
+        after = (r'''/\ scope' = IF event' = "DraftReady" THEN "retired" ELSE scope'''
+                 + "\n  " + r'/\ UNCHANGED <<rounds, retirements>>')
+        assert source.count(before) == 1
+        mutant = work / "early_cache_retirement"
+        mutant.mkdir()
+        module = mutant / model.name
+        module.write_text(source.replace(before, after, 1))
+        module.with_suffix(".cfg").write_text(
+            "SPECIFICATION CacheSpec\nINVARIANT DraftKeepsScope\nCHECK_DEADLOCK FALSE\n")
+        check(module, "early_cache_retirement", True, "DraftKeepsScope")
+
     if args.tool_batch_only:
         with tempfile.TemporaryDirectory(prefix="pal-tool-batch-") as directory:
             work = Path(directory)
@@ -149,6 +165,7 @@ def main() -> int:
                 "--check", "--terminals", '{"Closed"}')
             check(phase, "phase")
             check_tool_batch(work)
+            check_cache_turn(work)
         return 0
 
     if args.reference_retirement_only:
@@ -584,6 +601,7 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(phase, "phase")
         check(safety, "safety", True)
+        check_cache_turn(work)
         check_reference_retirement(work)
         effect_binding = SPEC / "DialogueEffectBindingSafety.tla"
         program_phase = SPEC / "TurnProgramPhase.tla"

@@ -123,6 +123,7 @@ struct HumanUsageEvidence {
   std::optional<reminder::Capture> reminder;
   bool capture_requested = false;
   std::string cache_turn;
+  std::optional<RetireCacheTurn> compact_retirement;
   std::optional<keepalive::Usage> paid_usage;
   std::string actual_provider;
 };
@@ -2128,6 +2129,7 @@ public:
       }
       auto turn = "hot-compact:" + input.response_id;
       human->cache_turn = turn;
+      human->compact_retirement = RetireCacheTurn{turn};
       input.cache_scope = HostCacheScope{turn, std::move(turn), true, HostNumber{hot->key.carrier}};
     }
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
@@ -2306,6 +2308,9 @@ public:
         return;
       }
     }
+    const auto cache_ownership = human && !human->cache_turn.empty() && command.context.purpose == GenerationPurpose::conversation
+                                     ? HostCacheOwnership::dialogue_turn
+                                     : HostCacheOwnership::none;
     auto number = streams_.write(
         [service, poll,
          turn = command.cache_scope ? command.cache_scope->turn
@@ -2347,14 +2352,16 @@ public:
     }
     auto operation = continuation ? service.continue_generation(std::move(command)) : service.generate(std::move(command));
     invoke(std::move(operation), Extent::not_submitted,
-           [this, number = *number, claimed = std::move(claimed), done = std::move(done)](GenerateResult result) mutable noexcept {
+           [this, number = *number, claimed = std::move(claimed), cache_ownership, done = std::move(done)](GenerateResult result) mutable noexcept {
              if(auto* opened = std::get_if<StreamOpened>(&result)) {
                if(auto* slot = retry_slot(number)) slot->attempt.opened(opened->id);
                streams_.write([number, lower = opened->id, &evidence = opened->evidence](HostStreams& streams) {
                  streams.publish(number, lower);
                  streams.anchor_prepared(number, evidence);
                });
-               done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
+               HostOpened receipt{number, opened->wire_bytes, -1, std::move(opened->evidence)};
+               receipt.cache_ownership = cache_ownership;
+               done(HostGenerateResult(std::move(receipt)));
              } else {
                auto error = std::move(std::get<Failure>(result));
                if(auto* slot = retry_slot(number)) {
@@ -3348,18 +3355,19 @@ public:
         [this, service = std::move(entry->service), evidence = std::make_unique<HumanUsageEvidence>(std::move(*evidence)),
          done = std::move(done)](CloseResult physical) mutable {
           HumanCloseReceipt receipt{std::move(physical)};
-          if(!std::holds_alternative<Joined>(receipt.physical) || evidence->cache_turn.empty()) {
+          if(!std::holds_alternative<Joined>(receipt.physical) || !evidence->compact_retirement) {
             settle_human_join(std::move(service), std::move(evidence), std::move(receipt), std::move(done));
             return;
           }
-          // One ordinary human request per turn. The exact bound shape
-          // retires its turn plan; the independent retained carrier survives.
-          closed_cache_turns_.write([turn = evidence->cache_turn](auto& guard) { guard.insert(turn); });
-          auto operation = service.retire_cache_turn({evidence->cache_turn});
+          // Paid compact has a private one-attempt scope. Resident scopes
+          // instead belong to the dialogue turn, not to the stream.
+          auto retirement = std::move(*evidence->compact_retirement);
+          closed_cache_turns_.write([&retirement](auto& guard) { guard.insert(retirement.turn); });
+          auto operation = service.retire_cache_turn(std::move(retirement));
           invoke(std::move(operation), Extent::not_submitted,
                  [this, service = std::move(service), evidence = std::move(evidence), receipt = std::make_unique<HumanCloseReceipt>(std::move(receipt)),
                   done = std::move(done)](CacheRetireResult result) mutable {
-                   if(std::holds_alternative<Failure>(result)) std::fputs("native ordinary cache turn retirement refused\n", stderr);
+                   if(std::holds_alternative<Failure>(result)) std::fputs("native paid compact cache turn retirement refused\n", stderr);
                    receipt->cache_retirement.emplace(std::move(result));
                    settle_human_join(std::move(service), std::move(evidence), std::move(*receipt), std::move(done));
                  });
@@ -4227,6 +4235,10 @@ public:
                 });
               else if constexpr(std::is_same_v<Input, PaidHeartbeatCancel>)
                 producer.complete(ModelAsyncResult(std::in_place_type<PaidHeartbeatCancelReceipt>, state_->cancel_paid_heartbeat(std::move(value))));
+              else if constexpr(std::is_same_v<Input, RetireCacheTurn>)
+                state_->retire_cache_turn(std::move(value), [producer](CacheRetireResult result) mutable {
+                  producer.complete(ModelAsyncResult(std::in_place_type<CacheRetireResult>, std::move(result)));
+                });
               else if constexpr(std::is_same_v<Input, AsyncHumanClose>)
                 state_->close_human(value.stream, value.retain_cache,
                                     [producer, debug = value.prompt_debug, response = std::move(value.response), extent = value.extent,

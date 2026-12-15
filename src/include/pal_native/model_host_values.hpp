@@ -821,6 +821,9 @@ enum class PromptDebugCode : std::uint8_t { not_requested, ok, encoding_failed, 
 [[nodiscard]] constexpr bool prompt_debug_failed(PromptDebugCode value) noexcept {
   return value == PromptDebugCode::encoding_failed || value == PromptDebugCode::write_failed;
 }
+// Ordinary Resident generation reports this custody to the Dialogue owner.
+// It is not a stream-close policy. The caller already owns the exact turn ID.
+enum class HostCacheOwnership : std::uint8_t { none, dialogue_turn };
 struct HostOpened {
   HostNumber id;
   std::uint64_t wire_bytes = 0;
@@ -830,6 +833,7 @@ struct HostOpened {
   bool retry_pending = false; // initial open was explicitly refused; first poll carries exact receipt
   std::optional<RecoveryProjectionFacts> recovery_projection{};
   PromptDebugCode debug_failure = PromptDebugCode::not_requested;
+  HostCacheOwnership cache_ownership = HostCacheOwnership::none;
 };
 struct RetryOptions {
   std::uint32_t limit = 1;
@@ -1269,11 +1273,12 @@ using ModelControlInput = std::variant<settings::Configure, HostCatalogueSetting
 using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
                                         HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt,
                                         HostCatalogueRefreshReceipt, HostCacheConfigurationObservation, HostTextEndpointReceipt>;
-using ModelAsyncInput =
-    std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput, BoundRetainedGenerate,
-                 BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount, PaidHeartbeat, PaidHeartbeatCancel>;
-using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,
-                                      compact::FailureDisposition, HumanCloseReceipt, HostBudgetOpening, PaidHeartbeatReceipt, PaidHeartbeatCancelReceipt>;
+using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
+                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish, BoundHumanGenerate, AsyncHumanClose, BoundRetainedCount,
+                                     PaidHeartbeat, PaidHeartbeatCancel, RetireCacheTurn>;
+using ModelAsyncResult =
+    std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,
+                 compact::FailureDisposition, HumanCloseReceipt, HostBudgetOpening, PaidHeartbeatReceipt, PaidHeartbeatCancelReceipt, CacheRetireResult>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};
   std::size_t slot{};

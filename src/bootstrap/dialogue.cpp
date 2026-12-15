@@ -504,6 +504,7 @@ class DialogueOwner::Impl {
     std::vector<std::vector<h::ToolContextBody>> tool_contexts;
     std::vector<ir::SnapshotRef> captures;
     std::string base_instructions;
+    std::optional<m::RetireCacheTurn> cache_retirement;
     // The generated phase distinguishes Draft from ToolBatch and ClosingRecord.
     std::optional<DialogueTicket> completion;
     std::string round_response_id() const { return round == 0 ? input.response_id : input.response_id + "-r" + std::to_string(round); }
@@ -597,7 +598,7 @@ class DialogueOwner::Impl {
     if(receipt.code != MemoryCheckpointCode::ok) return fault(DialogueCode::storage, receipt);
     return arm<Event>(operation, receipt.ticket, receipt.fd);
   }
-  DialogueStep report_terminal(bool healthy) {
+  DialogueStep finish_terminal(bool healthy) {
     if(pending_ || !turn_) return fault(DialogueCode::invariant);
     bool moved = healthy ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>();
     if(!moved) return fault(DialogueCode::invariant);
@@ -606,6 +607,32 @@ class DialogueOwner::Impl {
     auto report = std::move(turn_->report);
     turn_.reset();
     return report;
+  }
+  DialogueStep report_terminal(bool healthy) {
+    if(pending_ || !turn_) return fault(DialogueCode::invariant);
+    if(!turn_->cache_retirement) return finish_terminal(healthy);
+
+    // Every terminal exit consumes the same turn-owned retirement. In
+    // particular, cancelling a tool batch needs no live model stream.
+    auto retirement = std::move(*turn_->cache_retirement);
+    turn_->cache_retirement.reset();
+    auto operation = healthy ? model_operation<E::RetireCache>(DialogueOperation::retire_cache, std::move(retirement))
+                             : model_operation<E::RetireCacheOnFault>(DialogueOperation::retire_cache, std::move(retirement));
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      if(pending_) return fault(DialogueCode::invariant);
+      if(!turn_->report.cleanup) turn_->report.cleanup = std::move(*error);
+      return finish_terminal(false);
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep cache_retired(m::CacheRetireResult result) {
+    const auto state = phase_.state();
+    if(state != S::RetiringCache && state != S::RetiringCacheOnFault) return fault(DialogueCode::invariant);
+    if(auto* failure = std::get_if<m::Failure>(&result)) {
+      if(!turn_->report.cleanup) turn_->report.cleanup = model_fault(std::move(*failure));
+      return finish_terminal(false);
+    }
+    return finish_terminal(state == S::RetiringCache);
   }
   template <E Event = E::CloseRecord> DialogueStep request_close() {
     auto& turn = *turn_;
@@ -1129,6 +1156,8 @@ class DialogueOwner::Impl {
     auto accepted = std::get<m::HostOpened>(std::move(value));
     if(!m::prompt_debug_failed(turn.report.debug_failure)) turn.report.debug_failure = accepted.debug_failure;
     turn.stream = accepted.id;
+    if(accepted.cache_ownership == m::HostCacheOwnership::dialogue_turn && !turn.cache_retirement)
+      turn.cache_retirement.emplace(m::RetireCacheTurn{turn.input.turn});
     observe_cache(m::cache_status::opened(std::move(accepted.evidence)));
     return observe();
   }
@@ -3109,6 +3138,9 @@ public:
       break;
     case DialogueOperation::join:
       if(auto* item = std::get_if<m::HumanCloseReceipt>(&result)) return joined(std::move(*item));
+      break;
+    case DialogueOperation::retire_cache:
+      if(auto* item = std::get_if<m::CacheRetireResult>(&result)) return cache_retired(std::move(*item));
       break;
     case DialogueOperation::paid_heartbeat:
       paid_key_.reset();

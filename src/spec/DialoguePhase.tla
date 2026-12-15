@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "CountOpening", "CountObserving", "CountJoining", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ToolBatch", "ClosingRecord", "SealingRound", "RoundSettled", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "OpenCount", "ObserveCount", "JoinCount", "CountSettled", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "AcceptBatch", "RecordTool", "NextRound", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "CountOpening", "CountObserving", "CountJoining", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ToolBatch", "ClosingRecord", "SealingRound", "RoundSettled", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "RetiringCache", "RetiringCacheOnFault", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "OpenCount", "ObserveCount", "JoinCount", "CountSettled", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "AcceptBatch", "RecordTool", "NextRound", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "RetireCache", "RetireCacheOnFault", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -154,6 +154,38 @@ Next ==
   \/ /\ state = "CompactArchiving" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "CompactSaving" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "CompactReconciling" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CountOpening" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CountObserving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CountJoining" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "NeedsCompact" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Saving" /\ state' = "RetiringCache" /\ event' = "RetireCache"
+  \/ /\ state = "OpeningSettled" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Preparing" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Prepared" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Opening" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Observing" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Joining" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Draft" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "ToolBatch" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "ClosingRecord" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "SealingRound" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "RoundSettled" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "Saving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "OpaqueDriving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "OpaqueObserving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "OpaqueJoining" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "OpaqueFinishing" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactBinding" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactPreparing" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactOpening" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactObserving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactJoining" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactArchiving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactSaving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "CompactReconciling" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "RetiringCache" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "RetiringCache" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "RetiringCacheOnFault" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Boot" /\ state' = "Closed" /\ event' = "Close"
   \/ /\ state = "Ready" /\ state' = "Closed" /\ event' = "Close"
   \/ /\ state = "Faulted" /\ state' = "Closed" /\ event' = "Close"
