@@ -5,9 +5,9 @@
 # needs the pinned Flux Foundry include tree and libuv. Both are inputs, never
 # downloads: an unset or missing PAL_NATIVE_FF_INCLUDE_DIR is an input blocker.
 #
-#   PAL_NATIVE_FF_INCLUDE_DIR  pinned Flux Foundry tree (eedb15cf...), either the
+#   PAL_NATIVE_FF_INCLUDE_DIR  pinned Flux Foundry tree (fb44a2a...), either the
 #                              source root or an installed include directory
-#   PAL_NATIVE_JACQUARD_INCLUDE_DIR  pinned Jacquard include tree (d5296bb...) that
+#   PAL_NATIVE_JACQUARD_INCLUDE_DIR  pinned Jacquard include tree (1a51764...) that
 #                              provides jacquard/machine.hpp
 set -eu
 
@@ -21,7 +21,7 @@ if [ -z "$ff" ]; then
     printf '%s\n' \
         'input blocker: PAL_NATIVE_FF_INCLUDE_DIR is empty.' \
         'The resident kernel runs its reduction on the pinned Flux Foundry uv_executor' \
-        '(eedb15cf081ad10570c7ae20da86d9d848deaf67). Point this at that pinned tree;' \
+        '(fb44a2a4d2e7d9a298a176bc99e6938b40e276d3). Point this at that pinned tree;' \
         'this corpus never substitutes another executor.' >&2
     exit 2
 fi
@@ -29,7 +29,7 @@ fi
 if [ -z "$jj" ]; then
     printf '%s\n' \
         'input blocker: PAL_NATIVE_JACQUARD_INCLUDE_DIR is empty.' \
-        'The phase relation is rendered from the Jacquard DSL (d5296bb0dff2...). Point' \
+        'The phase relation is rendered from the Jacquard DSL (1a51764...). Point' \
         'this at that pinned include tree; the kernel never falls back to a hand table.' >&2
     exit 2
 fi

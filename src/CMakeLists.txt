@@ -66,11 +66,11 @@ endif()
 
 # Revisions this project was verified against. Documented here instead of fetched, so
 # a mismatch is a visible input blocker rather than a silent substitution.
-set(PAL_NATIVE_FLUX_FOUNDRY_PIN "eedb15cf081ad10570c7ae20da86d9d848deaf67" CACHE STRING
+set(PAL_NATIVE_FLUX_FOUNDRY_PIN "fb44a2a4d2e7d9a298a176bc99e6938b40e276d3" CACHE STRING
     "Flux Foundry revision providing the bounded FF loop and libuv bindings")
-set(PAL_NATIVE_JACQUARD_PIN "d5296bb0dff255f929968d741efe7b69e44f3f0c" CACHE STRING
+set(PAL_NATIVE_JACQUARD_PIN "1a5176486bb1bb6396ec03733e823d937f370933" CACHE STRING
     "Jacquard revision providing the generated production DSL")
-set(PAL_NATIVE_PORTAL_PIN "7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0" CACHE STRING
+set(PAL_NATIVE_PORTAL_PIN "18a6752d07e89c9ef96e1b1076dff4e148371c1f" CACHE STRING
     "Portal revision providing the typed in-process Python binding")
 set(PAL_NATIVE_LEASE_PIN "f99738a73fdfef0fcd3684b6e63e746273283345" CACHE STRING
     "Lease revision for scoped native history access")

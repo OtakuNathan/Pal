@@ -28,11 +28,12 @@ and `pal_native_evidence` own them and are imported.
 unavailable, report the missing dependency before opening the session."
 
 The isolated executable defines `PAL_NATIVE_PINNED_PORTAL` and compiles
-`pinned_portal_owner.cpp` against the local Portal checkout. Use
-`OtakuNathan/portal` at `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` with the
-Python binding extension: strict `bool` conversion and a raw `PyObject*` result
-that transfers one new reference to `Session::object_t`. The handle is never
-passed as an `object_ref` value. The unextended pin alone cannot build this binding.
+`pinned_portal_owner.cpp` against the pinned Portal tree. Use
+`OtakuNathan/portal` at `18a6752d07e89c9ef96e1b1076dff4e148371c1f`, whose
+backend provides strict `bool` conversion and a raw `PyObject*` result that
+transfers one new reference to `Session::object_t`. The handle is never passed
+as an `object_ref` value. Portal 63c17a7 upstreamed both, so no local extension
+patch is applied to the pin.
 
 CPython initializes on the existing edge owner thread and is finalized there
 only after releasing the session. Bootstrap uses the CPython embedding API;
