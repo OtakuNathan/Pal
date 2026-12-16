@@ -3918,12 +3918,21 @@ payload matching and transport behavior are covered by portal-text.
 
 Rebuild the executable and physical language image together. The
 detached failure frame now carries optional human text alongside the
-original diagnostic. A single model failure with a checkpoint can report
-its submission extent and HTTP status without forwarding provider
-payloads. Additional cleanup, accounting or persistence failures keep
-the full diagnostic. The socket keeps error_text and optionally sends
-error_display for interactive clients. Piped CLI stderr retains the
-diagnostic. Physical adapters receive the human text when available.
+original diagnostic. Kernel-owned diagnostic codes are translated at
+delivery time by the constexpr tables in `src/bootstrap/fault_text.hpp`
+(every kernel enum is statically checked to stay covered) into plain
+English that says what happened and what to do next; owner-authored
+`human` text on an event takes precedence over the tables. Unknown
+control events fall back to a generic sentence instead of raw JSON, and
+events marked `diagnostic_only` are logged but not displayed. The
+machine diagnostic is never shown as user text; `human_frames` writes
+one `pal-diag {json}` line per failure, diagnostic-only or state-changing
+control event to stderr so journald can retain it, while the protocol
+keeps the diagnostic projection. `candidate_diagnostic` is bounded to
+512 bytes of valid UTF-8 before publication. The socket keeps error_text
+and optionally sends error_display for interactive clients. Piped CLI
+stderr retains the diagnostic. Physical adapters receive the human text
+when available.
 
 The loader keeps the already loaded Python runtime mapped for thread
 destructors even when rejecting an incompatible image before interpreter
