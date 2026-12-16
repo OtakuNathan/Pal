@@ -38,15 +38,7 @@ std::string bounded_diagnostic(std::string_view raw) {
   for(std::size_t i = 0; i < raw.size() && result.size() < limit;) {
     auto byte = static_cast<unsigned char>(raw[i]);
     std::size_t length = byte < 0x80 ? 1 : (byte >> 5) == 0x6 ? 2 : (byte >> 4) == 0xe ? 3 : (byte >> 3) == 0x1e ? 4 : 0;
-    if(!length || i + length > raw.size()) {
-      result += '?';
-      ++i;
-      continue;
-    }
-    bool valid = true;
-    for(std::size_t k = 1; k < length; ++k)
-      if((static_cast<unsigned char>(raw[i + k]) & 0xc0) != 0x80) valid = false;
-    if(!valid) {
+    if(!length || i + length > raw.size() || !ir::valid_utf8(raw.substr(i, length))) {
       result += '?';
       ++i;
       continue;
@@ -1347,6 +1339,8 @@ std::string event_failure_human(Json const& event) {
     auto text = std::string("Pal could not switch to the requested model.");
     auto reason = fault_reason(event, "failure");
     if(reason.empty()) reason = fault_reason(event, "compact_failure");
+    if(reason.empty() && event.contains("candidate_code") && event.at("candidate_code").is_number_integer())
+      reason = std::string(code_text(checkpoint_code_text, event.at("candidate_code").get<int>()));
     if(!reason.empty()) text = append_sentence(std::move(text), reason);
     if(event.value("still_requires_compact", false)) text = append_sentence(std::move(text), "The conversation still needs compaction before switching.");
     return with_diagnostic_note(std::move(text));
