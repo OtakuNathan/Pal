@@ -26,7 +26,7 @@ import threading
 import time
 import tomllib
 import uuid
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pal.execution import native_approval
 from pal.execution.discovery_terms import DOMAIN_ALIASES, search_domain_catalog
@@ -565,6 +565,150 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if not callable(fn):
             raise ValueError(f"tool provider module {entry!r} has an invalid registration function")
         _mount_provider(session, entry, fn)
+    isolated_modules = raw.get("isolated_modules", [])
+    if not isinstance(isolated_modules, list):
+        raise ValueError("native_tool_providers.json 'isolated_modules' must be a list")
+    if any(not isinstance(entry, str) or not entry.strip() for entry in isolated_modules):
+        raise ValueError("invalid isolated provider module name in native_tool_providers.json")
+    isolated_modules = [entry.strip() for entry in isolated_modules]
+    if len(set(isolated_modules)) != len(isolated_modules) or set(isolated_modules) & set(modules):
+        raise ValueError("duplicate isolated provider module")
+    if isolated_modules:
+        from pal.plugins.native_observer import IsolatedToolProvider
+
+        def _adapt_isolated(provider: IsolatedToolProvider) -> Callable[..., FacetToolSession]:
+            def _register(
+                register: Callable[[FacetToolDescriptor, FacetToolHandler], None],
+                _runtime_root: Path,
+                set_approval_policy: Callable[[FacetApprovalPolicy], None],
+            ) -> FacetToolSession:
+                set_approval_policy(lambda _desc, _args, _ctx: False)
+                for row in provider.declared_tools:
+                    if str(row.get("consent") or "none") != "none":
+                        raise ValueError("isolated community tool cannot claim consent authority")
+                    descriptor = FacetToolDescriptor(
+                        alias=str(row["alias"]),
+                        canonical=str(row["canonical"]),
+                        description=str(row["description"]),
+                        input_schema=dict(row["input_schema"]),
+                        mode=str(row.get("mode") or "indirect"),
+                        domain=str(row.get("domain") or ""),
+                        summary=str(row.get("summary") or ""),
+                        tags=tuple(str(t) for t in (row.get("tags") or ())),
+                        provider_id=str(row.get("provider_id") or "python.plugin"),
+                        requires_approval=bool(row.get("requires_approval", False)),
+                        consent="none",
+                        namespace=str(row.get("namespace") or ""),
+                        family=str(row.get("family") or ""),
+                        module_id=str(row.get("module_id") or "python"),
+                        provider_schema=row.get("provider_schema"),
+                        output_schema=row.get("output_schema"),
+                    )
+                    alias = descriptor.alias
+                    provider_id = descriptor.provider_id
+
+                    async def _invoke_remote(
+                        parsed_args: dict[str, Any],
+                        ctx: dict[str, Any],
+                        *,
+                        _alias: str = alias,
+                        _provider_id: str = provider_id,
+                    ) -> FacetToolOutcome:
+                        scope_val = turn_scope(str(session.root), ctx.get("turn_id"))
+                        reply = await provider.invoke_tool(_alias, parsed_args, ctx, scope_val)
+                        if not reply.get("ok"):
+                            return FacetToolOutcome(
+                                ok=False,
+                                content=str(reply.get("error") or f"isolated tool {_alias} unavailable"),
+                                status="error",
+                                provider_id=_provider_id,
+                            )
+                        raw_out = reply.get("outcome") or {}
+                        contexts = tuple(
+                            FacetToolContext(
+                                content=str(item["content"]),
+                                semantic_kind=str(item["semantic_kind"]),
+                                metadata=dict(item.get("metadata") or {}),
+                                artifact_ids=tuple(str(a) for a in (item.get("artifact_ids") or ())),
+                            )
+                            for item in (raw_out.get("contexts") or ())
+                        )
+                        receipt = None
+                        raw_receipt = raw_out.get("receipt")
+                        if isinstance(raw_receipt, dict):
+                            kind = cast(Literal["complete", "failed", "rejected"], str(raw_receipt["kind"]))
+                            effect = EffectOutcome(str(raw_receipt["effect"]))
+                            retry_val = raw_receipt.get("retry")
+                            retry = RetryDirective(str(retry_val)) if retry_val is not None else None
+                            receipt = FacetReceipt(kind=kind, effect=effect, retry=retry)
+                        delivery = None
+                        token = raw_out.get("delivery_token")
+                        if isinstance(token, str) and token:
+                            async def _commit(_tok: str = token) -> bool:
+                                return await provider.settle_delivery(_tok, "commit")
+
+                            async def _abort(_tok: str = token) -> None:
+                                await provider.settle_delivery(_tok, "abort")
+
+                            async def _ack(_tok: str = token) -> None:
+                                await provider.settle_delivery(_tok, "acknowledge")
+
+                            delivery = FacetDeliveryHandle(commit=_commit, abort=_abort, acknowledge=_ack)
+                        return FacetToolOutcome(
+                            ok=bool(raw_out.get("ok", False)),
+                            content=str(raw_out.get("content") or ""),
+                            structured=raw_out.get("structured"),
+                            status=str(raw_out.get("status") or ""),
+                            provider_id=str(raw_out.get("provider_id") or _provider_id),
+                            stop_after_batch=bool(raw_out.get("stop_after_batch", False)),
+                            finalization_required=bool(raw_out.get("finalization_required", False)),
+                            stagnation_structured_json=raw_out.get("stagnation_structured_json"),
+                            stagnation_text=raw_out.get("stagnation_text"),
+                            delivery=delivery,
+                            contexts=contexts,
+                            receipt=receipt,
+                        )
+
+                    register(descriptor, _invoke_remote)
+
+                guides = tuple(
+                    FacetDeveloperGuide(
+                        section=str(g["section"]),
+                        title=str(g["title"]),
+                        text=str(g["text"]),
+                        priority=int(g["priority"]),
+                    )
+                    for g in provider.developer_guides
+                )
+                return FacetToolSession(
+                    close=provider,
+                    search_records=provider.search_records,
+                    developer_guides=guides,
+                )
+
+            return _register
+
+        for entry in isolated_modules:
+            provider = IsolatedToolProvider(session.root, entry)
+            try:
+                provider.prepare()
+                _mount_provider(session, entry, _adapt_isolated(provider))
+            except Exception as error:
+                logging.getLogger(__name__).error(
+                    "Isolated community tool provider %s failed to start (%s); skipping",
+                    entry,
+                    type(error).__name__,
+                )
+                session.close_callbacks.pop(entry, None)
+                session.aliases.pop(entry, None)
+                try:
+                    provider.close_sync()
+                except Exception as close_error:
+                    logging.getLogger(__name__).error(
+                        "Isolated community tool provider %s cleanup failed (%s)",
+                        entry,
+                        type(close_error).__name__,
+                    )
     # A manifest alone cannot authorize an import. Only an explicit local
     # binding matching the resident roster grants this event-only scope.
     requested = raw.get("observation_plugins", {})

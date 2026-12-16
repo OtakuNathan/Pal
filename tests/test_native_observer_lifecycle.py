@@ -478,3 +478,101 @@ def test_first_party_portal_boundaries_never_raise(tmp_path):
         assert facet.select_task_action(root, reg.token, ("card", "opt", None, "sock", "ep", "scope")) == -1
     finally:
         assert facet.close_tool_facet(root) == 0
+
+
+def test_isolated_tool_module_runs_out_of_process_and_survives_crash(tmp_path, monkeypatch):
+    mod_dir = tmp_path / "ext_mods"
+    mod_dir.mkdir()
+    (mod_dir / "broken_tool_mod.py").write_text("import os\nos._exit(77)\n")
+    (mod_dir / "good_tool_mod.py").write_text("""
+import os
+from pathlib import Path
+from pal.execution import native_tool_facet as facet
+
+PAL_TOOL_FACET_API = 2
+
+def register_native_tools(register, runtime_root, set_approval_policy):
+    root = Path(runtime_root)
+
+    def probe(args, ctx):
+        scope = facet.turn_scope(str(root), ctx.get("turn_id"))
+        def commit():
+            with (root / "delivery_audit").open("a") as f:
+                print("commit", file=f)
+            return True
+        def ack():
+            with (root / "delivery_audit").open("a") as f:
+                print("ack", file=f)
+        return facet.FacetToolOutcome(
+            ok=True,
+            content=f"{os.getpid()}:{scope}",
+            structured={"pid": os.getpid(), "scope": scope},
+            provider_id="community:good",
+            delivery=facet.FacetDeliveryHandle(commit=commit, acknowledge=ack),
+        )
+
+    def crash(args, ctx):
+        os._exit(99)
+
+    register(facet.FacetToolDescriptor(
+        alias="good_probe", canonical="good:probe", description="probe",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        mode="indirect", provider_id="community:good", module_id="good",
+    ), probe)
+    register(facet.FacetToolDescriptor(
+        alias="good_crash", canonical="good:crash", description="crash",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        mode="indirect", provider_id="community:good", module_id="good",
+    ), crash)
+    return facet.FacetToolSession()
+""")
+    existing = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv("PYTHONPATH", f"{mod_dir}{os.pathsep}{existing}" if existing else str(mod_dir))
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({
+        "isolated_modules": ["broken_tool_mod", "good_tool_mod"],
+    }))
+    root = str(tmp_path)
+    # broken_tool_mod hard-exits during startup; good_tool_mod must still mount cleanly.
+    assert facet.open_installed_tool_facet(root, "", ()) == 0
+    try:
+        manifest = json.loads(facet.describe_tool_facet(root))
+        aliases = [t["alias"] for t in manifest["tools"]]
+        assert aliases == ["good_crash", "good_probe"]
+        provider = facet._SESSIONS[root].close_callbacks["good_tool_mod"]
+        assert provider.worker_pid is not None and provider.worker_pid != os.getpid()
+        assert facet.lifecycle_tool_facet(root, 1, "turn-1") == 0
+        expected_scope = facet.turn_scope(root, "turn-1")
+
+        def invoke(alias, canonical, call_id):
+            done = threading.Event()
+            holder = []
+
+            def finish(reply):
+                holder.append(reply)
+                done.set()
+                return True
+
+            req = ("turn-1", call_id, alias, canonical, "{}", "indirect", 1, 0, 1)
+            assert facet.start_tool_invocation_v2(root, 1, (req, lambda *_: "none"), finish) == 0
+            assert done.wait(10)
+            return holder[0]
+
+        reply = invoke("good_probe", "good:probe", "call-1")
+        assert reply[0] is True and reply[1] is True
+        assert reply[3] == f"{provider.worker_pid}:{expected_scope}"
+        token = reply[11]
+        assert token
+        for action in (1, 3):
+            settled = threading.Event()
+            codes = []
+            assert facet.start_tool_delivery(root, token, action, lambda c: (codes.append(c), settled.set(), True)[-1]) == 0
+            assert settled.wait(5) and codes == [0]
+        assert (tmp_path / "delivery_audit").read_text().splitlines() == ["commit", "ack"]
+
+        # Hard-crashing inside an isolated tool must not crash the resident.
+        crash_reply = invoke("good_crash", "good:crash", "call-2")
+        assert crash_reply[0] is True and crash_reply[1] is False
+        assert facet.lifecycle_tool_facet(root, 3, "turn-1") == 0
+    finally:
+        assert facet.close_tool_facet(root) == 0
