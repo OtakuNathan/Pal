@@ -10,117 +10,152 @@
 namespace pal::native_v1::dreaming::plan {
 using Json = nlohmann::json;
 using Ids = std::vector<std::string>;
-inline Receipt bad() { return {Status::invalid, "invalid Dreaming neighborhood or tree"}; }
-inline Receipt digest_failure() { return {Status::unavailable, "Dreaming identity digest unavailable"}; }
-inline std::string sha256(std::string bytes) noexcept {
-  unsigned char buf[EVP_MAX_MD_SIZE];
-  unsigned length = 0;
-  if(EVP_Digest(bytes.data(), bytes.size(), buf, &length, EVP_sha256(), nullptr) != 1 || length != 32) return {};
-  constexpr char hex[] = "0123456789abcdef";
-  std::string out;
-  for(unsigned i = 0; i < length; ++i) {
-    out += hex[buf[i] >> 4];
-    out += hex[buf[i] & 15];
-  }
-  return out;
+inline Receipt bad() {
+    return {Status::invalid, "invalid Dreaming neighborhood or tree"};
 }
-inline std::string digest(Json value) noexcept { return sha256(value.dump()).substr(0, 16); }
-inline bool id(Json const& value) { return value.is_string() && !value.get_ref<const std::string&>().empty(); }
+inline Receipt digest_failure() {
+    return {Status::unavailable, "Dreaming identity digest unavailable"};
+}
+inline std::string sha256(std::string bytes) noexcept {
+    unsigned char buf[EVP_MAX_MD_SIZE];
+    unsigned length = 0;
+    if (EVP_Digest(bytes.data(), bytes.size(), buf, &length, EVP_sha256(), nullptr) != 1 ||
+        length != 32)
+        return {};
+    constexpr char hex[] = "0123456789abcdef";
+    std::string out;
+    for (unsigned i = 0; i < length; ++i) {
+        out += hex[buf[i] >> 4];
+        out += hex[buf[i] & 15];
+    }
+    return out;
+}
+inline std::string digest(Json value) noexcept {
+    return sha256(value.dump()).substr(0, 16);
+}
+inline bool id(Json const& value) {
+    return value.is_string() && !value.get_ref<const std::string&>().empty();
+}
 struct Seed {
-  std::string kind;
-  uint64_t uses;
-  Ids neighbors;
+    std::string kind;
+    uint64_t uses;
+    Ids neighbors;
 };
 struct Bucket {
-  uint64_t weight;
-  std::string name;
-  Json value;
+    uint64_t weight;
+    std::string name;
+    Json value;
 };
 inline Receipt seed(Json input) noexcept {
-  auto limit = input.find("limit"), rows = input.find("rows");
-  if(limit == input.end() || !limit->is_number_unsigned() || limit->get<uint64_t>() < 2 || rows == input.end() || !rows->is_object()) return bad();
-  std::map<std::string, Seed> seeds;
-  std::vector<std::pair<bool, std::string>> order;
-  for(auto& [ref, row] : rows->items()) {
-    if(ref.empty() || !row.is_array() || row.size() != 3 || (row[0] != "case" && row[0] != "fact") || !row[1].is_number_unsigned() || !row[2].is_array())
-      return bad();
-    Seed item{row[0].get<std::string>(), row[1].get<uint64_t>(), {}};
-    Ids checked;
-    std::set<std::string> seen;
-    for(auto& edge : row[2]) {
-      if(!edge.is_array() || edge.size() != 2 || !id(edge[0]) || !edge[1].is_boolean()) return bad();
-      auto other = edge[0].get<std::string>();
-      if(ref == other || !rows->contains(other) || !seen.insert(other).second) return bad();
-      (edge[1].get<bool>() ? checked : item.neighbors).push_back(std::move(other));
+    auto limit = input.find("limit"), rows = input.find("rows");
+    if (limit == input.end() || !limit->is_number_unsigned() || limit->get<uint64_t>() < 2 ||
+        rows == input.end() || !rows->is_object())
+        return bad();
+    std::map<std::string, Seed> seeds;
+    std::vector<std::pair<bool, std::string>> order;
+    for (auto& [ref, row] : rows->items()) {
+        if (ref.empty() || !row.is_array() || row.size() != 3 ||
+            (row[0] != "case" && row[0] != "fact") || !row[1].is_number_unsigned() ||
+            !row[2].is_array())
+            return bad();
+        Seed item{row[0].get<std::string>(), row[1].get<uint64_t>(), {}};
+        Ids checked;
+        std::set<std::string> seen;
+        for (auto& edge : row[2]) {
+            if (!edge.is_array() || edge.size() != 2 || !id(edge[0]) || !edge[1].is_boolean())
+                return bad();
+            auto other = edge[0].get<std::string>();
+            if (ref == other || !rows->contains(other) || !seen.insert(other).second)
+                return bad();
+            (edge[1].get<bool>() ? checked : item.neighbors).push_back(std::move(other));
+        }
+        order.emplace_back(item.neighbors.empty(), ref);
+        item.neighbors.insert(item.neighbors.end(), checked.begin(), checked.end());
+        seeds.emplace(ref, std::move(item));
     }
-    order.emplace_back(item.neighbors.empty(), ref);
-    item.neighbors.insert(item.neighbors.end(), checked.begin(), checked.end());
-    seeds.emplace(ref, std::move(item));
-  }
-  std::ranges::sort(order);
-  std::set<std::string> owned;
-  std::vector<Bucket> groups;
-  for(auto const& entry : order) {
-    auto const& ref = entry.second;
-    if(!owned.insert(ref).second) continue;
-    auto const& root = seeds.find(ref)->second;
-    Ids members{ref}, references;
-    auto weight = root.uses;
-    for(auto const& other : root.neighbors) {
-      auto const& node = seeds.find(other)->second;
-      if(node.kind != root.kind) return bad();
-      if(members.size() < limit->get<uint64_t>() && owned.insert(other).second) {
-        if(node.uses > std::numeric_limits<uint64_t>::max() - weight) return bad();
-        weight += node.uses;
-        members.push_back(other);
-      } else if(references.size() < 4) references.push_back(other);
+    std::ranges::sort(order);
+    std::set<std::string> owned;
+    std::vector<Bucket> groups;
+    for (auto const& entry : order) {
+        auto const& ref = entry.second;
+        if (!owned.insert(ref).second)
+            continue;
+        auto const& root = seeds.find(ref)->second;
+        Ids members{ref}, references;
+        auto weight = root.uses;
+        for (auto const& other : root.neighbors) {
+            auto const& node = seeds.find(other)->second;
+            if (node.kind != root.kind)
+                return bad();
+            if (members.size() < limit->get<uint64_t>() && owned.insert(other).second) {
+                if (node.uses > std::numeric_limits<uint64_t>::max() - weight)
+                    return bad();
+                weight += node.uses;
+                members.push_back(other);
+            } else if (references.size() < 4)
+                references.push_back(other);
+        }
+        auto sorted = members;
+        std::ranges::sort(sorted);
+        auto hash = digest(sorted);
+        if (hash.empty())
+            return digest_failure();
+        auto name = "cluster_" + hash;
+        groups.push_back({weight, name, Json::array({name, root.kind, members, references})});
     }
-    auto sorted = members;
-    std::ranges::sort(sorted);
-    auto hash = digest(sorted);
-    if(hash.empty()) return digest_failure();
-    auto name = "cluster_" + hash;
-    groups.push_back({weight, name, Json::array({name, root.kind, members, references})});
-  }
-  std::ranges::stable_sort(groups, [](Bucket const& a, Bucket const& b) { return a.weight != b.weight ? a.weight > b.weight : a.name < b.name; });
-  Json result = Json::array();
-  for(auto& group : groups) result.push_back(std::move(group.value));
-  return {Status::ok, result.dump()};
+    std::ranges::stable_sort(groups, [](Bucket const& a, Bucket const& b) {
+        return a.weight != b.weight ? a.weight > b.weight : a.name < b.name;
+    });
+    Json result = Json::array();
+    for (auto& group : groups)
+        result.push_back(std::move(group.value));
+    return {Status::ok, result.dump()};
 }
 // The caller retains the original reference documents. Return only the bucket
 // index and current primary IDs, including odd trailing nodes.
 inline Receipt tree(Json input) noexcept {
-  auto buckets = input.find("buckets"), replaced = input.find("successors");
-  if(buckets == input.end() || !buckets->is_array() || replaced == input.end() || !(replaced->is_object() || replaced->is_null())) return bad();
-  for(auto const& [ref, next] : replaced->items())
-    if(ref.empty() || !id(next)) return bad();
-  auto result = Json::array();
-  for(auto& bucket : *buckets) {
-    if(!bucket.is_array() || bucket.size() != 3 || !bucket[0].is_number_unsigned() || (bucket[1] != "case" && bucket[1] != "fact") || !bucket[2].is_array())
-      return bad();
-    auto& children = bucket[2];
-    if(children.empty()) return bad();
-    if(children.size() < 2 && !replaced->is_null()) continue;
-    auto nodes = Json::array();
-    for(size_t i = 0; i < children.size(); i += 2) {
-      std::set<std::string> seen;
-      Ids members;
-      for(size_t j = i; j < std::min(i + 2, children.size()); ++j) {
-        if(!children[j].is_array() || children[j].empty()) return bad();
-        for(auto& key : children[j]) {
-          if(!id(key)) return bad();
-          auto ref = key.get<std::string>();
-          auto successor = replaced->find(ref);
-          if(successor != replaced->end()) ref = successor->get<std::string>();
-          if(seen.insert(ref).second) members.push_back(std::move(ref));
+    auto buckets = input.find("buckets"), replaced = input.find("successors");
+    if (buckets == input.end() || !buckets->is_array() || replaced == input.end() ||
+        !(replaced->is_object() || replaced->is_null()))
+        return bad();
+    for (auto const& [ref, next] : replaced->items())
+        if (ref.empty() || !id(next))
+            return bad();
+    auto result = Json::array();
+    for (auto& bucket : *buckets) {
+        if (!bucket.is_array() || bucket.size() != 3 || !bucket[0].is_number_unsigned() ||
+            (bucket[1] != "case" && bucket[1] != "fact") || !bucket[2].is_array())
+            return bad();
+        auto& children = bucket[2];
+        if (children.empty())
+            return bad();
+        if (children.size() < 2 && !replaced->is_null())
+            continue;
+        auto nodes = Json::array();
+        for (size_t i = 0; i < children.size(); i += 2) {
+            std::set<std::string> seen;
+            Ids members;
+            for (size_t j = i; j < std::min(i + 2, children.size()); ++j) {
+                if (!children[j].is_array() || children[j].empty())
+                    return bad();
+                for (auto& key : children[j]) {
+                    if (!id(key))
+                        return bad();
+                    auto ref = key.get<std::string>();
+                    auto successor = replaced->find(ref);
+                    if (successor != replaced->end())
+                        ref = successor->get<std::string>();
+                    if (seen.insert(ref).second)
+                        members.push_back(std::move(ref));
+                }
+            }
+            auto hash = digest(Json::array({bucket[1], members}));
+            if (hash.empty())
+                return digest_failure();
+            nodes.push_back(Json::array({"tree_" + hash, members}));
         }
-      }
-      auto hash = digest(Json::array({bucket[1], members}));
-      if(hash.empty()) return digest_failure();
-      nodes.push_back(Json::array({"tree_" + hash, members}));
+        result.push_back(Json::array({bucket[0], nodes}));
     }
-    result.push_back(Json::array({bucket[0], nodes}));
-  }
-  return {Status::ok, result.dump()};
+    return {Status::ok, result.dump()};
 }
 }
