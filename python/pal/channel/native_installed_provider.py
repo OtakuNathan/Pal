@@ -106,20 +106,28 @@ def _load_package(directory: Path, provider: str, version: str, kinds: tuple[str
 
 
 def refresh_channel_menu(generation: str, menu: CommandMenu) -> int:
-    package = _packages.get(generation)
-    return -1 if package is None else package.registry.refresh_menu(menu)
+    try:
+        package = _packages.get(generation)
+        return -1 if package is None else package.registry.refresh_menu(menu)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel menu refresh failed (%s)", type(error).__name__)
+        return -1
 
 
 def release_channel_generation(generation: str) -> int:
     """Only the native factory retires code after joining its exact mounts."""
-    package = _packages.get(generation)
-    if package is None:
+    try:
+        package = _packages.get(generation)
+        if package is None:
+            return 0
+        if any(attempt is package for attempt in _attempts.values()):
+            return 1
+        package.imports.release()
+        del _packages[generation]
         return 0
-    if any(attempt is package for attempt in _attempts.values()):
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel generation release failed (%s)", type(error).__name__)
         return 1
-    package.imports.release()
-    del _packages[generation]
-    return 0
 
 
 def open_channel_generation(
@@ -127,14 +135,14 @@ def open_channel_generation(
     command_menu: CommandMenu, generation: str,
 ) -> QueueOpening:
     global _last_ticket
-    digits = ticket.removeprefix("physical-")
-    if digits == ticket or not 1 <= len(digits) <= 20 or not digits.isascii() or not digits.isdecimal():
-        return -1
-    number = int(digits)
-    if str(number) != digits or not _last_ticket < number < 1 << 64:
-        return -1
-    _last_ticket = number
     try:
+        digits = ticket.removeprefix("physical-")
+        if digits == ticket or not 1 <= len(digits) <= 20 or not digits.isascii() or not digits.isdecimal():
+            return -1
+        number = int(digits)
+        if str(number) != digits or not _last_ticket < number < 1 << 64:
+            return -1
+        _last_ticket = number
         base = Path(root).resolve(strict=True)
         directory = _exact_directory(base, provider)
         kinds = _manifest(directory, provider, version)
@@ -160,56 +168,98 @@ def open_channel_generation(
 
 def channel_auth_fields(ticket: str) -> str:
     """Return names only for the exact physical instance. Missing tickets fail closed."""
-    package = _attempts.get(ticket)
-    fields = None if package is None else package.registry.auth_fields(ticket)
-    return "" if fields is None else json.dumps(fields, separators=(",", ":"))
+    try:
+        package = _attempts.get(ticket)
+        fields = None if package is None else package.registry.auth_fields(ticket)
+        return "" if fields is None else json.dumps(fields, separators=(",", ":"))
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel auth fields failed (%s)", type(error).__name__)
+        return ""
 
 
 def take_input(ticket: str) -> NativeInput | None:
-    return _attempts[ticket].registry.take_input(ticket)
+    try:
+        package = _attempts.get(ticket)
+        return None if package is None else package.registry.take_input(ticket)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel take_input failed (%s)", type(error).__name__)
+        return None
 
 
 def route_snapshot(ticket: str, key: tuple[str, int] | tuple[str, int, bool]) -> str | None:
-    package = _attempts.get(ticket)
-    return None if package is None else package.registry.route_snapshot(ticket, key)
+    try:
+        package = _attempts.get(ticket)
+        return None if package is None else package.registry.route_snapshot(ticket, key)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel route_snapshot failed (%s)", type(error).__name__)
+        return None
 
 
 def submit(ticket: str, presentation: NativePresentation) -> int:
-    package = _attempts.get(ticket)
-    return -1 if package is None else package.registry.submit(ticket, presentation)
+    try:
+        package = _attempts.get(ticket)
+        return -1 if package is None else package.registry.submit(ticket, presentation)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel submit failed (%s)", type(error).__name__)
+        return -1
 
 
 def submit_task_notice(ticket: str, notice: NativeTaskNotice) -> int:
-    package = _attempts.get(ticket)
-    return -1 if package is None else package.registry.submit_task_notice(ticket, notice)
+    try:
+        package = _attempts.get(ticket)
+        return -1 if package is None else package.registry.submit_task_notice(ticket, notice)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel submit_task_notice failed (%s)", type(error).__name__)
+        return -1
 
 
 def submit_sleep_notice(ticket: str, notice: tuple[int, str, str]) -> int:
-    package = _attempts.get(ticket)
-    return -1 if package is None else package.registry.submit_sleep_notice(ticket, notice)
+    try:
+        package = _attempts.get(ticket)
+        return -1 if package is None else package.registry.submit_sleep_notice(ticket, notice)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel submit_sleep_notice failed (%s)", type(error).__name__)
+        return -1
 
 
 def submit_cache_notice(ticket: str, notice: NativeCacheNotice) -> int:
-    package = _attempts.get(ticket)
-    return -1 if package is None else package.registry.submit_cache_notice(ticket, notice)
+    try:
+        package = _attempts.get(ticket)
+        return -1 if package is None else package.registry.submit_cache_notice(ticket, notice)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel submit_cache_notice failed (%s)", type(error).__name__)
+        return -1
 
 
 def take_receipt(ticket: str) -> NativeReceipt | None:
-    return _attempts[ticket].registry.take_receipt(ticket)
+    try:
+        package = _attempts.get(ticket)
+        return None if package is None else package.registry.take_receipt(ticket)
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel take_receipt failed (%s)", type(error).__name__)
+        return None
 
 
 def fence_channel_queue(ticket: str, pause: int) -> int:
-    package = _attempts.get(ticket)
-    if package is None or type(pause) is not int or pause not in (0, 1):
+    try:
+        package = _attempts.get(ticket)
+        if package is None or type(pause) is not int or pause not in (0, 1):
+            return -1
+        return package.registry.fence(ticket, bool(pause))
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel fence failed (%s)", type(error).__name__)
         return -1
-    return package.registry.fence(ticket, bool(pause))
 
 
 def close_queue(ticket: str) -> int:
-    package = _attempts.get(ticket)
-    if package is None:
-        return 0
-    receipt = package.registry.close_queue(ticket)
-    if receipt == 0:
-        del _attempts[ticket]
-    return receipt
+    try:
+        package = _attempts.get(ticket)
+        if package is None:
+            return 0
+        receipt = package.registry.close_queue(ticket)
+        if receipt == 0:
+            del _attempts[ticket]
+        return receipt
+    except Exception as error:
+        logging.getLogger(__name__).error("Channel close_queue failed (%s)", type(error).__name__)
+        return 1

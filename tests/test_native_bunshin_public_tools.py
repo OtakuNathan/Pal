@@ -828,8 +828,7 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
         assert fixture_calls.release_tool_generation(root, 2) == 0  # discarded candidate
         fixture_calls.stage_tool_generation(root, 1, 3, ordinary.__name__, False)
         assert fixture_calls.release_tool_generation(root, 1) == 0
-        with pytest.raises(KeyError):
-            facet.task_event_binding(root, 1)
+        assert facet.task_event_binding(root, 1) == (-1, "")
         assert facet.task_event_binding(root, 3) == (fd, token)
         assert facet.settle_task_event(root, token, "claim", 1) == 1
     finally:

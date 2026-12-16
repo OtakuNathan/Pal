@@ -97,19 +97,23 @@ def subscribe_core_events(runtime_root: Path, handler: Handler, topics: Iterable
 
 
 def post_core_observation(root: str, wire: str) -> int:
-    frame = json.loads(wire)
-    topic, event = frame["topic"], frame["event"]
-    failed = False
-    with _gate:
-        if topic == "runtime.snapshot":
-            _states[root] = event
-        elif "state" in frame:
-            _states[root] = frame["state"]
-        listeners = _listeners.get(root, set())
-        for sub in tuple(listeners):
-            try:
-                sub._offer(topic, event, frame.get("state"))
-            except RuntimeError:
-                listeners.discard(sub)
-                failed = True
-    return int(not failed)
+    try:
+        frame = json.loads(wire)
+        topic, event = frame["topic"], frame["event"]
+        failed = False
+        with _gate:
+            if topic == "runtime.snapshot":
+                _states[root] = event
+            elif "state" in frame:
+                _states[root] = frame["state"]
+            listeners = _listeners.get(root, set())
+            for sub in tuple(listeners):
+                try:
+                    sub._offer(topic, event, frame.get("state"))
+                except Exception:
+                    listeners.discard(sub)
+                    failed = True
+        return int(not failed)
+    except Exception as error:
+        _log.error("Core observation dispatch failed (%s)", type(error).__name__)
+        return 0

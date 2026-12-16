@@ -170,18 +170,22 @@ observation scope. Preserve the other keys in
 
 The resident must have a matching `plugins/community/panel/plugin.toml`
 with `lifecycle_protocol = "raii.v1"`, matching plugin and module IDs,
-version and entrypoint. This is in-process Python code. Only bind trusted
-local sources. Discovery and `subscribed_events` alone do not authorize
-imports or create subscriptions. The latter documents potential topics.
-New bindings require a resident restart. Disabled bundles stay dormant.
+version and entrypoint. Each community observer runs in its own isolated
+child Python process (`pal.plugins.native_observer_worker`) over an
+anonymous Unix socketpair; community plugin code is never imported into
+the `pal-native` resident process. Discovery and `subscribed_events` alone
+do not authorize imports or create subscriptions. The latter documents
+potential topics. New bindings require a resident restart. Disabled or
+cold-start failed bundles stay dormant without failing resident startup.
 
-The host loads `panel_runtime.py` and its sibling Python sources during
-registration, calls `build_plugin(context=...)` and invokes synchronous
-`start(scope)`. Import siblings at registration time. The scope supplies
-a local event bus, deferred cleanup and optional detachable ModuleHandle.
-It does not supply the full legacy MainContext. A renderer can depend on
-`emotion` and declare `emotion:emotion` as its only port. This binding
-does not add a tool, a channel or a model-visible message.
+The isolated worker loads `panel_runtime.py` and its sibling Python sources
+during registration, calls `build_plugin(context=...)` and invokes
+synchronous `start(scope)`. Import siblings at registration time. The scope
+supplies a local event bus, deferred cleanup and optional detachable
+ModuleHandle. It does not supply the full legacy MainContext. A renderer
+can depend on `emotion` and declare `emotion:emotion` as its only port,
+bridged across the worker socketpair. This binding does not add a tool,
+a channel or a model-visible message.
 
 * Use `scope.subscribe_core_events(topics, max_pending=128)` with a worker
   for blocking I/O. After publication the mailbox starts with a

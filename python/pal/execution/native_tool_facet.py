@@ -584,7 +584,27 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if entry in session.disabled_modules:
             session.dormant[entry] = []
         else:
-            _mount_observer(session, entry)
+            try:
+                _mount_observer(session, entry)
+            except Exception as error:
+                logging.getLogger(__name__).error(
+                    "Community observer %s failed to start (%s); leaving detached",
+                    name,
+                    type(error).__name__,
+                )
+                failed_scope = session.close_callbacks.pop(entry, None)
+                session.aliases.pop(entry, None)
+                session.publications.pop(entry, None)
+                if failed_scope is not None:
+                    try:
+                        failed_scope.close_sync()
+                    except Exception as close_error:
+                        logging.getLogger(__name__).error(
+                            "Community observer %s rollback cleanup failed (%s)",
+                            name,
+                            type(close_error).__name__,
+                        )
+                session.dormant[entry] = []
     if len(session.observation_entries) != len(requested):
         raise ValueError("observer outside resident roster")
     _bind_artifact_consumers(session)
@@ -871,7 +891,11 @@ def open_installed_tool_facet(
                           row[4] if len(row) == 5 else (row[0] == "bunshin" and owned_provider == "pal.plugins_builtin.bunshin.native_tools"))
                          for row in candidates)
     disabled = frozenset(f"pal.plugins_builtin.{row[0]}.native_tools" for row in candidates if len(row) >= 3 and not row[2]) | disabled_observers
-    key = _canonical_root(root)
+    try:
+        key = _canonical_root(root)
+    except Exception as exc:
+        logging.getLogger(__name__).error("Native tool facet root invalid (%s)", type(exc).__name__)
+        return 1
     with _LOCK:
         if key in _ROOT_CLAIMS:
             return 1
@@ -971,13 +995,17 @@ def _refusal(reason: str) -> str:
 
 
 def describe_tool_facet(root: str) -> str:
-    key = _canonical_root(root)
-    with _LOCK:
-        owner = _SESSIONS.get(key)
-        initial = owner.bindings.get(1) if owner else None
-    if not initial or not owner:
-        return _refusal("initial tool facet not open for root")
-    return _describe(initial, turn_destinations=owner.consent_enabled or any(service.turn_destinations for service in owner.service_providers.values()))
+    try:
+        key = _canonical_root(root)
+        with _LOCK:
+            owner = _SESSIONS.get(key)
+            initial = owner.bindings.get(1) if owner else None
+        if not initial or not owner:
+            return _refusal("initial tool facet not open for root")
+        return _describe(initial, turn_destinations=owner.consent_enabled or any(service.turn_destinations for service in owner.service_providers.values()))
+    except Exception as error:
+        logging.getLogger(__name__).error("Native tool facet describe failed (%s)", type(error).__name__)
+        return _refusal("tool facet describe failed")
 
 
 def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str:
@@ -1092,7 +1120,11 @@ def _bind_discovered_service(staged: _RootToolSession, entry: str, discovered: _
 
 def stage_tool_binding(root: str, request: tuple[int, int, str, bool, bool] | tuple[int, int, str, bool, bool, bool]
                        | tuple[int, int, str, bool, bool, bool, _DiscoveredService]) -> str:
-    return stage_tool_generation(root, *request)
+    try:
+        return stage_tool_generation(root, *request)
+    except Exception as error:
+        logging.getLogger(__name__).error("Native tool binding staging failed (%s)", type(error).__name__)
+        return _refusal("invalid tool binding request")
 
 
 def stage_tool_generation(root: str, base: int, generation: int, entry: str, attach: bool, enabling: bool = False,
@@ -1106,7 +1138,11 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             or type(entry) is not str or type(attach) is not bool or type(enabling) is not bool or (enabling and not attach)
             or type(refresh) is not bool or (refresh and (not attach or enabling))):
         return _refusal("invalid tool binding request")
-    key = _canonical_root(root)
+    try:
+        key = _canonical_root(root)
+    except Exception as error:
+        logging.getLogger(__name__).error("Native registration root invalid (%s)", type(error).__name__)
+        return _refusal("invalid tool binding request")
     with _LOCK:
         owner = _SESSIONS.get(key)
         if owner is None or generation <= owner.issued:
@@ -1219,64 +1255,71 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
 
 def start_release_tool_generation(root: str, generation: int, complete: Callable[[int], bool]) -> int:
     """Detach the table first. Keep each retiring registration fenced until cleanup finishes."""
-    if type(generation) is not int:
-        return 1
-    key = _canonical_root(root)
-    with _LOCK:
-        owner = _SESSIONS.get(key)
-        if owner is None:
+    try:
+        if type(generation) is not int:
             return 1
-        failed = owner.failed_stages.pop(generation, None)
-        if failed is not None:
-            closing = [(failed, owner.pending_cleanup[failed])]
-        else:
-            if generation not in owner.bindings or len(owner.bindings) < 2:
+        key = _canonical_root(root)
+        with _LOCK:
+            owner = _SESSIONS.get(key)
+            if owner is None:
                 return 1
-            retired = owner.bindings.pop(generation)
-            for (gen, _, _), pending in owner.approvals.items():
-                if gen == generation:
-                    pending.close()
-            closing = [
-                (entry, owner.close_callbacks.pop(entry))
-                for entry in reversed(retired.aliases)
-                if entry in owner.close_callbacks and not any(entry in table.aliases for table in owner.bindings.values())
-            ]
-            owner.pending_cleanup.update(closing)
-            if generation == 1:
-                owner.tools = {}
-                owner.aliases = {}
-                owner.search_records = {}
-
-        # Retirement of the base confirms publication. Retirement of the
-        # candidate itself is rollback and must never wake its subscribers.
-        owner.observation_commits.pop(generation, None)
-        publish = []
-        for candidate, (base, entry) in tuple(owner.observation_commits.items()):
-            if base == generation:
-                publish.append(owner.close_callbacks[entry])
-                del owner.observation_commits[candidate]
-
-    async def release() -> None:
-        code = 0
-        for observer in publish:
-            try:
-                observer.publish(asyncio.get_running_loop())
-            except Exception as error:
-                logging.getLogger(__name__).error("Observer publication failed (%s)", type(error).__name__)
-                code = 1
-        for entry, closer in closing:
-            try:
-                await _resolved(closer())
-            except (Exception, asyncio.CancelledError) as error:
-                logging.getLogger(__name__).error("Native registration cleanup failed (%s)", type(error).__name__)
-                code = 1
+            failed = owner.failed_stages.pop(generation, None)
+            if failed is not None:
+                closing = [(failed, owner.pending_cleanup[failed])]
             else:
-                with _LOCK:
-                    del owner.pending_cleanup[entry]
-        if not complete(code):
-            logging.getLogger(__name__).error("Generation retirement completion rejected")
+                if generation not in owner.bindings or len(owner.bindings) < 2:
+                    return 1
+                retired = owner.bindings.pop(generation)
+                for (gen, _, _), pending in owner.approvals.items():
+                    if gen == generation:
+                        pending.close()
+                closing = [
+                    (entry, owner.close_callbacks.pop(entry))
+                    for entry in reversed(retired.aliases)
+                    if entry in owner.close_callbacks and not any(entry in table.aliases for table in owner.bindings.values())
+                ]
+                owner.pending_cleanup.update(closing)
+                if generation == 1:
+                    owner.tools = {}
+                    owner.aliases = {}
+                    owner.search_records = {}
 
-    return _submit(owner, release)
+            # Retirement of the base confirms publication. Retirement of the
+            # candidate itself is rollback and must never wake its subscribers.
+            owner.observation_commits.pop(generation, None)
+            publish = []
+            for candidate, (base, entry) in tuple(owner.observation_commits.items()):
+                if base == generation:
+                    publish.append(owner.close_callbacks[entry])
+                    del owner.observation_commits[candidate]
+
+        async def release() -> None:
+            code = 0
+            for observer in publish:
+                try:
+                    observer.publish(asyncio.get_running_loop())
+                except Exception as error:
+                    logging.getLogger(__name__).error("Observer publication failed (%s)", type(error).__name__)
+                    code = 1
+            for entry, closer in closing:
+                try:
+                    await _resolved(closer())
+                except (Exception, asyncio.CancelledError) as error:
+                    logging.getLogger(__name__).error("Native registration cleanup failed (%s)", type(error).__name__)
+                    code = 1
+                else:
+                    with _LOCK:
+                        del owner.pending_cleanup[entry]
+            try:
+                if not complete(code):
+                    logging.getLogger(__name__).error("Generation retirement completion rejected")
+            except Exception as error:
+                logging.getLogger(__name__).error("Generation retirement completion failed (%s)", type(error).__name__)
+
+        return _submit(owner, release)
+    except Exception as error:
+        logging.getLogger(__name__).error("Generation retirement start failed (%s)", type(error).__name__)
+        return 1
 
 
 def _submit(session: _RootToolSession, run: Callable[[], Coroutine[Any, Any, None]]) -> int:
@@ -1304,15 +1347,26 @@ def _submit(session: _RootToolSession, run: Callable[[], Coroutine[Any, Any, Non
 
 def start_service_deadline(root: str, generation: int, routes: FacetDestinations,
                            complete: Callable[[int], bool]) -> int:
-    with _LOCK:
-        session = _SESSIONS[_canonical_root(root)]
-        table = session.bindings[generation]
+    try:
+        key = _canonical_root(root)
+        with _LOCK:
+            session = _SESSIONS.get(key)
+            table = session.bindings.get(generation) if session is not None else None
+        if session is None or table is None:
+            return 1
 
-    async def deliver() -> None:
-        if not complete(await _deadline(table, routes)):
-            logging.getLogger(__name__).error("Native deadline completion rejected")
+        async def deliver() -> None:
+            result = await _deadline(table, routes)
+            try:
+                if not complete(result):
+                    logging.getLogger(__name__).error("Native deadline completion rejected")
+            except Exception as error:
+                logging.getLogger(__name__).error("Native deadline completion failed (%s)", type(error).__name__)
 
-    return _submit(session, deliver)
+        return _submit(session, deliver)
+    except Exception as error:
+        logging.getLogger(__name__).error("Native deadline start failed (%s)", type(error).__name__)
+        return 1
 
 
 async def _deadline(table: _ToolBindings, routes: FacetDestinations) -> int:
@@ -1332,15 +1386,26 @@ async def _deadline(table: _ToolBindings, routes: FacetDestinations) -> int:
 
 def start_control_generation(root: str, generation: int, wire: str,
                              complete: Callable[[str], bool]) -> int:
-    with _LOCK:
-        session = _SESSIONS[_canonical_root(root)]
-        table = session.bindings[generation]
+    try:
+        key = _canonical_root(root)
+        with _LOCK:
+            session = _SESSIONS.get(key)
+            table = session.bindings.get(generation) if session is not None else None
+        if session is None or table is None:
+            return 1
 
-    async def deliver() -> None:
-        if not complete(await _control(table, wire)):
-            logging.getLogger(__name__).error("Native control completion rejected")
+        async def deliver() -> None:
+            result = await _control(table, wire)
+            try:
+                if not complete(result):
+                    logging.getLogger(__name__).error("Native control completion rejected")
+            except Exception as error:
+                logging.getLogger(__name__).error("Native control completion failed (%s)", type(error).__name__)
 
-    return _submit(session, deliver)
+        return _submit(session, deliver)
+    except Exception as error:
+        logging.getLogger(__name__).error("Native control start failed (%s)", type(error).__name__)
+        return 1
 
 
 async def _control(table: _ToolBindings, wire: str) -> str:
@@ -1380,31 +1445,43 @@ _Decide = Callable[[bool, str, bool], str | None]
 def start_tool_invocation_v2(root: str, generation: int, admitted: tuple[ToolFacetRequest, _Decide],
                                    complete: Callable[[ToolFacetReply], bool]) -> int:
     """The resident supplies an immutable authorization rule for this exact generation."""
-    request, decide = admitted
-    if not callable(decide):
-        return 1
-    key = _canonical_root(root)
-    with _LOCK:
-        session = _SESSIONS.get(key)
-        if session is None or type(generation) is not int or generation not in session.bindings:
+    try:
+        request, decide = admitted
+        if not callable(decide):
             return 1
-        table = session.bindings[generation]
+        key = _canonical_root(root)
+        with _LOCK:
+            session = _SESSIONS.get(key)
+            if session is None or type(generation) is not int or generation not in session.bindings:
+                return 1
+            table = session.bindings[generation]
 
-    async def deliver() -> None:
-        try:
-            reply = await _invoke(session, table, generation, request, decide)
-        except (Exception, asyncio.CancelledError) as exc:
-            reply = (False, False, "error", "", "", "python.tool_facet",
-                     f"invocation failed ({type(exc).__name__})", False, False, None, None, None, (), None)
-        if not complete(reply):
-            logging.getLogger(__name__).error("Native tool completion rejected")
-            if len(reply) > 11 and reply[11]:
-                with _LOCK:
-                    delivery = session.deliveries.pop(reply[11], None)
-                if delivery is not None and delivery.abort is not None:
-                    await _resolved(delivery.abort())
+        async def deliver() -> None:
+            try:
+                reply = await _invoke(session, table, generation, request, decide)
+            except (Exception, asyncio.CancelledError) as exc:
+                reply = (False, False, "error", "", "", "python.tool_facet",
+                         f"invocation failed ({type(exc).__name__})", False, False, None, None, None, (), None)
+            try:
+                accepted = complete(reply)
+            except Exception as error:
+                logging.getLogger(__name__).error("Native tool completion failed (%s)", type(error).__name__)
+                accepted = False
+            if not accepted:
+                logging.getLogger(__name__).error("Native tool completion rejected")
+                if len(reply) > 11 and reply[11]:
+                    with _LOCK:
+                        delivery = session.deliveries.pop(reply[11], None)
+                    if delivery is not None and delivery.abort is not None:
+                        try:
+                            await _resolved(delivery.abort())
+                        except (Exception, asyncio.CancelledError) as error:
+                            logging.getLogger(__name__).error("Rejected delivery abort failed (%s)", type(error).__name__)
 
-    return _submit(session, deliver)
+        return _submit(session, deliver)
+    except Exception as error:
+        logging.getLogger(__name__).error("Native tool invocation start failed (%s)", type(error).__name__)
+        return 1
 
 
 async def _resolved(value: Any) -> Any:
@@ -1608,48 +1685,52 @@ def lifecycle_tool_facet(
     reply_target: str = "", control_scope: str = "",
     destinations: tuple[tuple[str, str, str, str], ...] = (),
 ) -> int:
-    key = _canonical_root(root)
-    with _LOCK:
-        session = _SESSIONS.get(key)
-        if session is None:
-            return 1
-        route = (endpoint, channel, reply_target, control_scope)
-        if any(route) and (kind != 1 or not session.delivery_reader or not all(route)):
-            return 1
-        if type(destinations) is not tuple or (destinations and (kind != 1 or not endpoint or not session.delivery_reader)):
-            return 1
-        if kind == 1:
-            if not turn_id or turn_id in session.active_turns:
+    try:
+        key = _canonical_root(root)
+        with _LOCK:
+            session = _SESSIONS.get(key)
+            if session is None:
                 return 1
-            defaults = {}
-            # A service may use a noninteractive endpoint for a scheduled
-            # output. A workflow control reader still needs a nonempty scope.
-            passive = any(service.turn_destinations for service in session.service_providers.values())
-            for row in destinations:
-                if (type(row) is not tuple or len(row) != 4 or any(type(s) is not str or "\x00" in s for s in row)
-                        or not all(row[:3]) or row[0] in defaults
-                        or (not row[3] and not passive and not session.consent_enabled)):
+            route = (endpoint, channel, reply_target, control_scope)
+            if any(route) and (kind != 1 or not session.delivery_reader or not all(route)):
+                return 1
+            if type(destinations) is not tuple or (destinations and (kind != 1 or not endpoint or not session.delivery_reader)):
+                return 1
+            if kind == 1:
+                if not turn_id or turn_id in session.active_turns:
                     return 1
-                # The native manifest supplies passive destinations too. Keep
-                # them out of control readers when only consent needs the origin.
-                if row[3] or passive:
-                    defaults[row[0]] = row
-            if defaults:
-                session.task_destinations[turn_id] = defaults
-            session.active_turns[turn_id] = route if endpoint and session.delivery_reader else None
-            if session.consent_enabled:
-                session.presenters[turn_id] = native_approval.pin(key, session.active_turns[turn_id])
-        elif kind in (3, 4):
-            session.presenters.pop(turn_id, None)
-            for (_, pending_turn, _), pending in session.approvals.items():
-                if pending_turn == turn_id:
-                    pending.close()
-            session.active_turns.pop(turn_id, None)
-            session.task_destinations.pop(turn_id, None)
-        elif kind != 2:
-            return 1
-        session.lifecycle_events.append((kind, turn_id))
-    return 0
+                defaults = {}
+                # A service may use a noninteractive endpoint for a scheduled
+                # output. A workflow control reader still needs a nonempty scope.
+                passive = any(service.turn_destinations for service in session.service_providers.values())
+                for row in destinations:
+                    if (type(row) is not tuple or len(row) != 4 or any(type(s) is not str or "\x00" in s for s in row)
+                            or not all(row[:3]) or row[0] in defaults
+                            or (not row[3] and not passive and not session.consent_enabled)):
+                        return 1
+                    # The native manifest supplies passive destinations too. Keep
+                    # them out of control readers when only consent needs the origin.
+                    if row[3] or passive:
+                        defaults[row[0]] = row
+                if defaults:
+                    session.task_destinations[turn_id] = defaults
+                session.active_turns[turn_id] = route if endpoint and session.delivery_reader else None
+                if session.consent_enabled:
+                    session.presenters[turn_id] = native_approval.pin(key, session.active_turns[turn_id])
+            elif kind in (3, 4):
+                session.presenters.pop(turn_id, None)
+                for (_, pending_turn, _), pending in session.approvals.items():
+                    if pending_turn == turn_id:
+                        pending.close()
+                session.active_turns.pop(turn_id, None)
+                session.task_destinations.pop(turn_id, None)
+            elif kind != 2:
+                return 1
+            session.lifecycle_events.append((kind, turn_id))
+        return 0
+    except Exception as error:
+        logging.getLogger(__name__).error("Native tool lifecycle failed (%s)", type(error).__name__)
+        return 1
 
 
 def turn_scope(root: str, turn_id: str | None) -> str | None:
@@ -1702,12 +1783,18 @@ def _facet_loop(session: _RootToolSession) -> asyncio.AbstractEventLoop:
 
 
 def task_event_binding(root: str, generation: int) -> tuple[int, str]:
-    """Resolve once per attachment. A missing generation is a broken binding."""
-    if type(generation) is not int:
-        raise ValueError("invalid event generation")
-    with _LOCK:
-        registration = _SESSIONS[_canonical_root(root)].bindings[generation].events
-        return (registration.port.descriptor, registration.token) if registration else (-1, "")
+    """Resolve once per attachment. Missing bindings fail closed without raising across Portal."""
+    try:
+        if type(generation) is not int:
+            return (-1, "")
+        with _LOCK:
+            session = _SESSIONS.get(_canonical_root(root))
+            table = session.bindings.get(generation) if session is not None else None
+            registration = table.events if table is not None else None
+            return (registration.port.descriptor, registration.token) if registration else (-1, "")
+    except Exception as error:
+        logging.getLogger(__name__).error("Task event binding resolution failed (%s)", type(error).__name__)
+        return (-1, "")
 
 
 def _task_events(root: str, token: str) -> FacetTaskEvents | None:
@@ -1723,103 +1810,126 @@ def _task_events(root: str, token: str) -> FacetTaskEvents | None:
 
 
 def take_task_event(root: str, token: str) -> int | TaskEventPacket:
-    events = _task_events(root, token)
-    return events.take() if events else 3
+    try:
+        events = _task_events(root, token)
+        return events.take() if events else 3
+    except Exception as error:
+        logging.getLogger(__name__).error("Task event take failed (%s)", type(error).__name__)
+        return 3
 
 
 def select_task_action(root: str, token: str, selection: TaskSelection) -> int:
-    events = _task_events(root, token)
-    return events.select(selection) if events and events.select else 2
+    try:
+        events = _task_events(root, token)
+        return events.select(selection) if events and events.select else 2
+    except Exception as error:
+        logging.getLogger(__name__).error("Task action selection failed (%s)", type(error).__name__)
+        return -1
 
 
 def settle_task_event(root: str, token: str, claim: str, disposition: int) -> int | TaskEventPacket:
-    events = _task_events(root, token)
-    return events.settle(claim, disposition) if events else 3
+    try:
+        events = _task_events(root, token)
+        return events.settle(claim, disposition) if events else 3
+    except Exception as error:
+        logging.getLogger(__name__).error("Task event settle failed (%s)", type(error).__name__)
+        return 3
 
 
 def start_tool_delivery(root: str, token: str, action: int, complete: Callable[[int], bool]) -> int:
     """Transfer one token to its original loop until the physical callback returns."""
-    if type(action) is not int or action not in (1, 2, 3):
-        return 1
-    key = _canonical_root(root)
-    with _LOCK:
-        session = _SESSIONS.get(key)
-        if session is None or token not in session.deliveries:
+    try:
+        if type(action) is not int or action not in (1, 2, 3):
             return 1
-        handle = session.deliveries.pop(token)
+        key = _canonical_root(root)
+        with _LOCK:
+            session = _SESSIONS.get(key)
+            if session is None or token not in session.deliveries:
+                return 1
+            handle = session.deliveries.pop(token)
 
-    async def deliver() -> None:
-        code = 1
-        try:
+        async def deliver() -> None:
+            code = 1
+            try:
+                if action == 1:
+                    code = 0 if handle.commit is None or await _resolved(handle.commit()) else 1
+                else:
+                    finish = handle.abort if action == 2 else handle.acknowledge
+                    if finish is not None:
+                        await _resolved(finish())
+                    code = 0
+            except (Exception, asyncio.CancelledError) as error:
+                logging.getLogger(__name__).error("Tool delivery failed (%s)", type(error).__name__)
             if action == 1:
-                code = 0 if handle.commit is None or await _resolved(handle.commit()) else 1
-            else:
-                finish = handle.abort if action == 2 else handle.acknowledge
-                if finish is not None:
-                    await _resolved(finish())
-                code = 0
-        except (Exception, asyncio.CancelledError) as error:
-            logging.getLogger(__name__).error("Tool delivery failed (%s)", type(error).__name__)
-        if action == 1:
-            # The resident must still ACK or abort even when commit refused.
+                # The resident must still ACK or abort even when commit refused.
+                with _LOCK:
+                    session.deliveries[token] = handle
+            try:
+                if not complete(code):
+                    logging.getLogger(__name__).error("Tool delivery completion rejected")
+            except Exception as error:
+                logging.getLogger(__name__).error("Tool delivery completion failed (%s)", type(error).__name__)
+
+        status = _submit(session, deliver)
+        if status:
             with _LOCK:
                 session.deliveries[token] = handle
-        if not complete(code):
-            logging.getLogger(__name__).error("Tool delivery completion rejected")
-
-    status = _submit(session, deliver)
-    if status:
-        with _LOCK:
-            session.deliveries[token] = handle
-    return status
+        return status
+    except Exception as error:
+        logging.getLogger(__name__).error("Tool delivery start failed (%s)", type(error).__name__)
+        return 1
 
 
 def close_tool_facet(root: str) -> int:
-    key = _canonical_root(root)
-    retiring: threading.Thread | None = None
-    with _LOCK:
-        retiring = _RETIRING_LOOPS.get(key)
-        if retiring is not None:
-            if retiring is threading.current_thread():
-                return 1
-        elif key in _ROOT_CLAIMS:
-            return 1
-        else:
-            session = _SESSIONS.get(key)
-            if session is None:
-                return 0
-            if session.loop_thread is threading.current_thread():
-                # A provider may retire itself before returning a result. Never join
-                # its own loop or stop it before unpublished delivery cleanup runs.
-                task = asyncio.current_task()
-                loop = session.loop
-                if (task is None or loop is None or session.deliveries or session.close_callbacks
-                        or session.pending_cleanup or session.approvals or session.tasks.difference({task})):
+    try:
+        key = _canonical_root(root)
+        retiring: threading.Thread | None = None
+        with _LOCK:
+            retiring = _RETIRING_LOOPS.get(key)
+            if retiring is not None:
+                if retiring is threading.current_thread():
                     return 1
+            elif key in _ROOT_CLAIMS:
+                return 1
+            else:
+                session = _SESSIONS.get(key)
+                if session is None:
+                    return 0
+                if session.loop_thread is threading.current_thread():
+                    # A provider may retire itself before returning a result. Never join
+                    # its own loop or stop it before unpublished delivery cleanup runs.
+                    task = asyncio.current_task()
+                    loop = session.loop
+                    if (task is None or loop is None or session.deliveries or session.close_callbacks
+                            or session.pending_cleanup or session.approvals or session.tasks.difference({task})):
+                        return 1
 
-                def stopped(_: asyncio.Task[Any]) -> None:
-                    loop.stop()
+                    def stopped(_: asyncio.Task[Any]) -> None:
+                        loop.stop()
 
-                session.retiring_key = key
+                    session.retiring_key = key
+                    _ROOT_CLAIMS.add(key)
+                    _RETIRING_LOOPS[key] = session.loop_thread
+                    del _SESSIONS[key]
+                    task.add_done_callback(stopped)
+                    return 0
                 _ROOT_CLAIMS.add(key)
-                _RETIRING_LOOPS[key] = session.loop_thread
                 del _SESSIONS[key]
-                task.add_done_callback(stopped)
-                return 0
-            _ROOT_CLAIMS.add(key)
-            del _SESSIONS[key]
-            approvals = tuple(session.approvals.values())
-    if retiring is not None:
-        retiring.join(timeout=_JOIN_TIMEOUT_SECONDS)
-        return 0 if not retiring.is_alive() else 1
-    failed = False
-    for pending in approvals:
-        try:
-            pending.close()
-        except (Exception, asyncio.CancelledError) as error:
-            logging.getLogger(__name__).error("Final approval withdrawal failed (%s)", type(error).__name__)
-            failed = True
-    return _join_facet(key, session) or int(failed)
+                approvals = tuple(session.approvals.values())
+        if retiring is not None:
+            retiring.join(timeout=_JOIN_TIMEOUT_SECONDS)
+            return 0 if not retiring.is_alive() else 1
+        failed = False
+        for pending in approvals:
+            try:
+                pending.close()
+            except (Exception, asyncio.CancelledError) as error:
+                logging.getLogger(__name__).error("Final approval withdrawal failed (%s)", type(error).__name__)
+                failed = True
+        return _join_facet(key, session) or int(failed)
+    except Exception as error:
+        logging.getLogger(__name__).error("Native tool facet close failed (%s)", type(error).__name__)
+        return 1
 
 
 def _join_facet(key: str, session: _RootToolSession) -> int:

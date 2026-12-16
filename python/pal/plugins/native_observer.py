@@ -1,25 +1,52 @@
-"""Event-only RAII bundles attached through the resident's plugin generation."""
+"""Process-isolated RAII observation bundles attached through the resident's plugin generation."""
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
-import inspect
+from dataclasses import dataclass
+from functools import partial
+import json
 import logging
 import os
 from pathlib import Path
+import select
+import selectors
+import socket
+import subprocess
+import sys
+import threading
+import time
 import tomllib
 from typing import Any
 
-from pal.core.core_events import CoreEventBus, RUNTIME_SNAPSHOT
-from pal.core.module_registry import ModuleHandle
-from pal.plugins.contracts import PluginBuildContext
-from pal.plugins.lifecycle import Cleanup, EventSubscriptions
-from pal.plugins.native_imports import observer_imports
+from pal.core.core_events import RUNTIME_SNAPSHOT
+from pal.foundation.sidecar import python_subprocess_env
 from pal.shared.native_observations import Subscription, subscribe_core_events
 
+_log = logging.getLogger(__name__)
+_PREPARE_TIMEOUT_SECONDS = 15.0
+_CLOSE_TIMEOUT_SECONDS = 10.0
+_EMOTION_LIST_TIMEOUT_SECONDS = 3.0
+_EMOTION_SEND_TIMEOUT_SECONDS = 5.0
+_EVENT_QUEUE_LIMIT = 256
 
-class ObservationScope(EventSubscriptions):
-    """A single private attachment. No model, execution or control authority."""
+
+@dataclass(frozen=True)
+class _RemoteEmotionReceiver:
+    name: str
+    emotions: frozenset[str]
+    send: Callable[[str], None]
+
+
+class ObservationScope:
+    """Process-isolated proxy for a single community raii.v1 observer bundle.
+
+    Community plugin code is never imported into the resident process. Each
+    observer runs in its own Python subprocess over an anonymous AF_UNIX
+    socketpair. If the worker blocks, raises, or crashes, the resident stays
+    unaffected.
+    """
 
     def __init__(self, root: Path, plugin_id: str, entrypoint: str, version: str, dependencies: tuple[str, ...]):
         self.runtime_root = root
@@ -27,38 +54,30 @@ class ObservationScope(EventSubscriptions):
         self.entrypoint = entrypoint
         self.version = version
         self.dependencies = dependencies
-        self.context = self.core_context = self
-        self.core_event_bus = self.turn_event_bus = CoreEventBus()
-        self.port_registry: dict[str, Any] = {}
-        self.handle: ModuleHandle | None = None
-        self._cleanups: list[Cleanup] = []
-        self._core_subscriptions: list[Any] = []
         self._link: Subscription | None = None
         self._ready = False
-        self._instance: Any = None
-        self.receivers: Callable | None = None
+        self.receivers: Callable[[], list[_RemoteEmotionReceiver]] | None = None
+        self.worker_pid: int | None = None
+        self._process: subprocess.Popen[bytes] | None = None
+        self._sock: socket.socket | None = None
+        self._wake_r: socket.socket | None = None
+        self._wake_w: socket.socket | None = None
+        self._io_thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._control_queue: deque[bytes] = deque()
+        self._event_queue: deque[bytes] = deque()
+        self._latest_snapshot_wire: bytes | None = None
+        self._latest_state: dict[str, Any] | None = None
+        self._alive = False
+        self._stopping = False
+        self._next_req_id = 1
+        self._pending_rpcs: dict[int, tuple[threading.Event, list[dict[str, Any]]]] = {}
 
     @property
     def published(self) -> bool:
         return self._ready
 
-    def register_module(self, handle: ModuleHandle) -> None:
-        if self.handle is not None and self.handle is not handle:
-            raise ValueError("observer already registered")
-        self.handle = handle
-
-    def register(self, scope, *, name, emotions, receivers) -> None:
-        if scope is not self or name != self.plugin_id or self.receivers is not None or not callable(receivers):
-            raise ValueError("invalid observer renderer")
-        self.receivers = receivers
-
-    def defer(self, cleanup: Cleanup) -> Cleanup:
-        if not callable(cleanup):
-            raise TypeError("observer cleanup must be callable")
-        self._cleanups.append(cleanup)
-        return cleanup
-
-    def prepare(self) -> None:
+    def _validate_manifest(self) -> list[str]:
         if "PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN" in os.environ:
             raise ValueError("observer requires the resident host")
         directory = self.runtime_root / "plugins" / "community" / self.plugin_id
@@ -75,67 +94,411 @@ class ObservationScope(EventSubscriptions):
                 or record.get("requires_plugins", []) != list(self.dependencies)
                 or ports not in ([], ["emotion:emotion"]) or (ports and "emotion" not in self.dependencies)):
             raise ValueError("observer declaration mismatch")
-        if ports:
-            self.port_registry["emotion:emotion"] = self
-        with observer_imports(directory, self.entrypoint) as module:
-            self._instance = module.build_plugin(context=PluginBuildContext(self.runtime_root, plugin_dir=directory))
-            if self._instance.plugin_id != self.plugin_id or self._instance.version != self.version:
-                raise ValueError("observer identity mismatch")
-            result = self._instance.start(self)
-            if inspect.iscoroutine(result):
-                result.close()
-                raise TypeError("observer start must complete registration synchronously")
-            if result is not None:
-                self.register_module(result)
-            if self.handle is not None and (not isinstance(self.handle, ModuleHandle)
-                                            or self.handle.module_id != self.plugin_id or not self.handle.detachable):
-                raise ValueError("invalid observer module")
-            if self.receivers is not None and not ports:
+        return list(ports)
+
+    def _read_handshake(self, sock: socket.socket, timeout: float) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        buf = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"observer {self.plugin_id} start timed out")
+            readable, _, _ = select.select([sock], [], [], remaining)
+            if not readable:
+                raise TimeoutError(f"observer {self.plugin_id} start timed out")
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise RuntimeError(f"observer {self.plugin_id} worker exited during start")
+            buf.extend(chunk)
+            newline = buf.find(b"\n")
+            if newline >= 0:
+                raw = bytes(buf[:newline])
+                return json.loads(raw.decode("utf-8"))
+
+    def prepare(self) -> None:
+        ports = self._validate_manifest()
+        parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            cmd = [
+                sys.executable,
+                "-m",
+                "pal.plugins.native_observer_worker",
+                "--fd",
+                str(child_sock.fileno()),
+                "--runtime-root",
+                str(self.runtime_root),
+                "--plugin-id",
+                self.plugin_id,
+                "--entrypoint",
+                self.entrypoint,
+                "--version",
+                self.version,
+                "--dependencies",
+                json.dumps(list(self.dependencies)),
+                "--emotion-port",
+                "1" if ports else "0",
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                pass_fds=(child_sock.fileno(),),
+                close_fds=True,
+                env=python_subprocess_env(),
+            )
+        except BaseException:
+            parent_sock.close()
+            child_sock.close()
+            raise
+        child_sock.close()
+        self._process = proc
+        self._sock = parent_sock
+        self.worker_pid = proc.pid
+
+        try:
+            reply = self._read_handshake(parent_sock, _PREPARE_TIMEOUT_SECONDS)
+        except BaseException:
+            self._terminate_immediately()
+            raise
+
+        if not isinstance(reply, dict) or reply.get("op") != "prepared":
+            self._terminate_immediately()
+            raise RuntimeError(f"observer {self.plugin_id} sent invalid handshake")
+
+        if isinstance(reply.get("pid"), int):
+            self.worker_pid = reply["pid"]
+
+        if not reply.get("ok"):
+            if reply.get("has_cleanup"):
+                # Keep worker alive so staged rollback cleanup executes on close().
+                self._start_io()
+            else:
+                self._terminate_immediately()
+            raise RuntimeError(str(reply.get("error") or f"observer {self.plugin_id} start failed"))
+
+        if reply.get("has_renderer"):
+            if not ports:
+                self._terminate_immediately()
                 raise ValueError("undeclared renderer")
+            self.receivers = self._remote_receivers
+
+        self._start_io()
+
+    def _start_io(self) -> None:
+        if self._sock is None or self._io_thread is not None:
+            return
+        self._sock.setblocking(False)
+        wake_r, wake_w = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        wake_r.setblocking(False)
+        wake_w.setblocking(False)
+        self._wake_r = wake_r
+        self._wake_w = wake_w
+        with self._lock:
+            self._alive = True
+            self._stopping = False
+        thread = threading.Thread(
+            target=self._io_loop,
+            name=f"observer-io-{self.plugin_id}",
+            daemon=True,
+        )
+        self._io_thread = thread
+        thread.start()
+
+    def _wake(self) -> None:
+        wake_w = self._wake_w
+        if wake_w is None:
+            return
+        try:
+            wake_w.send(b"\x01")
+        except OSError:
+            pass
+
+    def _enqueue_control(self, payload: dict[str, Any]) -> bool:
+        wire = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        with self._lock:
+            if not self._alive:
+                return False
+            self._control_queue.append(wire)
+        self._wake()
+        return True
+
+    def _enqueue_event(self, topic: str, event: dict[str, Any], state: dict[str, Any] | None) -> None:
+        wire = (json.dumps(
+            {"op": "event", "topic": topic, "event": event, "state": state},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ) + "\n").encode("utf-8")
+        with self._lock:
+            if not self._alive:
+                return
+            if topic == RUNTIME_SNAPSHOT:
+                self._latest_snapshot_wire = wire
+            if len(self._event_queue) >= _EVENT_QUEUE_LIMIT:
+                self._event_queue.clear()
+                if topic != RUNTIME_SNAPSHOT and self._latest_snapshot_wire is not None:
+                    self._event_queue.append(self._latest_snapshot_wire)
+            self._event_queue.append(wire)
+        self._wake()
+
+    def _pop_outbound(self) -> bytes | None:
+        with self._lock:
+            if self._control_queue:
+                return self._control_queue.popleft()
+            if self._event_queue:
+                return self._event_queue.popleft()
+            return None
+
+    def _has_outbound(self) -> bool:
+        with self._lock:
+            return bool(self._control_queue or self._event_queue)
+
+    def _fail_all_rpcs(self, reason: str) -> None:
+        with self._lock:
+            self._alive = False
+            pending = list(self._pending_rpcs.values())
+            self._pending_rpcs.clear()
+            self._control_queue.clear()
+            self._event_queue.clear()
+        for done, holder in pending:
+            holder.append({"ok": False, "error": reason})
+            done.set()
+
+    def _io_loop(self) -> None:
+        sock = self._sock
+        wake_r = self._wake_r
+        if sock is None or wake_r is None:
+            return
+        sel = selectors.DefaultSelector()
+        inbuf = bytearray()
+        outbuf = bytearray()
+        try:
+            sel.register(wake_r, selectors.EVENT_READ, "wake")
+            sel.register(sock, selectors.EVENT_READ, "sock")
+            current_events = selectors.EVENT_READ
+            while True:
+                if not outbuf:
+                    nxt = self._pop_outbound()
+                    if nxt is not None:
+                        outbuf.extend(nxt)
+                want_events = selectors.EVENT_READ | (selectors.EVENT_WRITE if outbuf else 0)
+                if want_events != current_events:
+                    sel.modify(sock, want_events, "sock")
+                    current_events = want_events
+                with self._lock:
+                    if self._stopping and not outbuf and not self._control_queue and not self._event_queue:
+                        break
+                events = sel.select(timeout=0.5)
+                for key, mask in events:
+                    if key.data == "wake":
+                        try:
+                            wake_r.recv(4096)
+                        except OSError:
+                            pass
+                        continue
+                    if mask & selectors.EVENT_WRITE:
+                        try:
+                            sent = sock.send(outbuf)
+                            if sent <= 0:
+                                raise ConnectionResetError("observer socket closed")
+                            del outbuf[:sent]
+                        except BlockingIOError:
+                            pass
+                        except OSError:
+                            self._fail_all_rpcs(f"observer {self.plugin_id} worker disconnected")
+                            return
+                    if mask & selectors.EVENT_READ:
+                        try:
+                            chunk = sock.recv(65536)
+                        except BlockingIOError:
+                            chunk = None
+                        except OSError:
+                            self._fail_all_rpcs(f"observer {self.plugin_id} worker disconnected")
+                            return
+                        if chunk == b"":
+                            self._fail_all_rpcs(f"observer {self.plugin_id} worker exited")
+                            return
+                        if chunk:
+                            inbuf.extend(chunk)
+                            while True:
+                                nl = inbuf.find(b"\n")
+                                if nl < 0:
+                                    break
+                                raw = bytes(inbuf[:nl])
+                                del inbuf[:nl + 1]
+                                self._dispatch_inbound(raw)
+        except Exception as error:
+            _log.error("Observer %s I/O loop failed (%s)", self.plugin_id, type(error).__name__)
+            self._fail_all_rpcs(f"observer {self.plugin_id} I/O failed")
+        finally:
+            try:
+                sel.close()
+            except Exception:
+                pass
+            self._fail_all_rpcs(f"observer {self.plugin_id} worker closed")
+            self._close_sockets()
+            self._reap_nonblocking()
+
+    def _dispatch_inbound(self, raw: bytes) -> None:
+        try:
+            frame = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(frame, dict) or frame.get("op") != "reply":
+            return
+        req_id = frame.get("id")
+        with self._lock:
+            waiter = self._pending_rpcs.pop(req_id, None)
+        if waiter is not None:
+            done, holder = waiter
+            holder.append(frame)
+            done.set()
+
+    def _rpc(self, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        done = threading.Event()
+        holder: list[dict[str, Any]] = []
+        with self._lock:
+            if not self._alive:
+                return {"ok": False, "error": f"observer {self.plugin_id} worker unavailable"}
+            req_id = self._next_req_id
+            self._next_req_id += 1
+            self._pending_rpcs[req_id] = (done, holder)
+            wire = (json.dumps({**payload, "id": req_id}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            self._control_queue.append(wire)
+        self._wake()
+        if not done.wait(timeout=timeout):
+            with self._lock:
+                self._pending_rpcs.pop(req_id, None)
+            return {"ok": False, "error": f"observer {self.plugin_id} RPC timed out"}
+        return holder[0] if holder else {"ok": False, "error": f"observer {self.plugin_id} empty reply"}
+
+    def _remote_receivers(self) -> list[_RemoteEmotionReceiver]:
+        if not self._ready:
+            return []
+        reply = self._rpc({"op": "emotion_list"}, timeout=_EMOTION_LIST_TIMEOUT_SECONDS)
+        if not reply.get("ok"):
+            raise RuntimeError(str(reply.get("error") or f"observer {self.plugin_id} renderer unavailable"))
+        rows = reply.get("receivers") or []
+        return [
+            _RemoteEmotionReceiver(
+                name=str(row["name"]),
+                emotions=frozenset(str(v) for v in row.get("emotions", ())),
+                send=partial(self._remote_send, str(row["name"])),
+            )
+            for row in rows
+        ]
+
+    def _remote_send(self, receiver_name: str, emotion: str) -> None:
+        reply = self._rpc(
+            {"op": "emotion_send", "receiver": receiver_name, "emotion": emotion},
+            timeout=_EMOTION_SEND_TIMEOUT_SECONDS,
+        )
+        if not reply.get("ok"):
+            raise RuntimeError(str(reply.get("error") or f"observer {self.plugin_id} emotion send failed"))
 
     def publish(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._ready = True
+        self._enqueue_control({"op": "publish"})
         if self._link is None:
             self._link = subscribe_core_events(
-                self.runtime_root, self._receive, loop=loop,
-                state_handler=self.core_event_bus.restore_snapshot,
+                self.runtime_root,
+                self._forward,
+                loop=loop,
+                state_handler=self._record_state,
             )
 
-    def _receive(self, topic: str, event: dict[str, Any]) -> None:
+    def _record_state(self, state: dict[str, Any]) -> None:
+        self._latest_state = state
+
+    def _forward(self, topic: str, event: dict[str, Any]) -> None:
         if not self._ready:
-            if topic == RUNTIME_SNAPSHOT:
-                # Direct listeners are already installed. Mailboxes get their
-                # initial snapshot separately during activation below.
-                self.core_event_bus.emit(topic, event)
-            self._ready = True
-            self.publish_core_subscriptions()
-            if topic == RUNTIME_SNAPSHOT:
-                return
-        if topic == RUNTIME_SNAPSHOT:
-            for mailbox in self._core_subscriptions:
-                mailbox.resync()
-        self.core_event_bus.emit(topic, event)
+            return
+        state = event if topic == RUNTIME_SNAPSHOT else self._latest_state
+        self._enqueue_event(topic, event, state)
+
+    def _close_sockets(self) -> None:
+        sock, self._sock = self._sock, None
+        wake_r, self._wake_r = self._wake_r, None
+        wake_w, self._wake_w = self._wake_w, None
+        for handle in (sock, wake_r, wake_w):
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+
+    def _reap_nonblocking(self) -> None:
+        proc = self._process
+        if proc is not None and proc.poll() is not None:
+            self._process = None
+
+    def _terminate_immediately(self) -> None:
+        self._close_sockets()
+        proc = self._process
+        self._process = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+    def _close_worker_sync(self) -> bool:
+        ok = True
+        with self._lock:
+            alive = self._alive
+        if alive:
+            reply = self._rpc({"op": "close"}, timeout=_CLOSE_TIMEOUT_SECONDS)
+            if not reply.get("ok"):
+                ok = False
+                _log.error("Observer %s worker cleanup failed (%s)", self.plugin_id, reply.get("error") or "unknown")
+        with self._lock:
+            self._stopping = True
+        self._wake()
+        thread = self._io_thread
+        self._io_thread = None
+        if thread is not None:
+            thread.join(timeout=2.0)
+        self._close_sockets()
+        proc = self._process
+        self._process = None
+        if proc is not None:
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.5)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        return ok
+
+    def close_sync(self) -> bool:
+        if self._link is not None:
+            self._link.close()
+            self._link = None
+        self._ready = False
+        return self._close_worker_sync()
 
     async def __call__(self) -> None:
         if self._link is not None:
             self._link.close()
             self._link = None
         self._ready = False
-        for mailbox in self._core_subscriptions:
-            mailbox.close()
-        failures = []
-        shutdown = None
-        if isinstance(self.handle, ModuleHandle):
-            shutdown = self.handle.shutdown_async or self.handle.shutdown_sync
-        for cleanup in [*reversed(self._cleanups), *([shutdown] if shutdown else [])]:
-            try:
-                value = cleanup()
-                if inspect.isawaitable(value):
-                    await value
-            except (Exception, asyncio.CancelledError) as error:
-                failures.append(cleanup)
-                logging.getLogger(__name__).error("Observer %s cleanup failed (%s)", self.plugin_id, type(error).__name__)
-        self._cleanups = list(reversed(failures))
-        self.handle = None
-        if failures:
+        ok = await asyncio.to_thread(self._close_worker_sync)
+        if not ok:
             raise RuntimeError("observer cleanup incomplete")
-        self._instance = None

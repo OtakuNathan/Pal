@@ -1,9 +1,11 @@
 """RAII subscriptions through the native generation and the physical Portal."""
 import json
+import os
 from pathlib import Path
-from queue import Empty
+import signal
 import tempfile
 import threading
+import time
 
 import pytest
 
@@ -77,6 +79,17 @@ def post(root, topic, event):
     assert post_core_observation(str(root), json.dumps({"topic": topic, "event": event})) == 1
 
 
+def _wait_lines(path: Path, expected: int, timeout: float = 5.0) -> list[str]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            lines = path.read_text().splitlines()
+            if len(lines) >= expected:
+                return lines
+        time.sleep(0.05)
+    return path.read_text().splitlines() if path.exists() else []
+
+
 def test_private_until_published_then_exact_withdrawal(tmp_path):
     root = str(tmp_path)
     (tmp_path / "config").mkdir()
@@ -85,41 +98,41 @@ def test_private_until_published_then_exact_withdrawal(tmp_path):
     post(root, "runtime.snapshot", snapshot)
     assert facet.open_installed_tool_facet(root, "", (CANDIDATE,)) == 0
     session = facet._SESSIONS[root]
+    audit = tmp_path / "audit"
 
     def stage(base, gen, attach):
         return json.loads(facet.stage_tool_generation(root, base, gen, ENTRY, attach))
 
     try:
         assert json.loads(facet.describe_tool_facet(root))["manageable"] == ["panel"]
-        box = session.close_callbacks[ENTRY]._instance.box
-        assert box.get(timeout=2) == ("runtime.snapshot", snapshot)
+        first_scope = session.close_callbacks[ENTRY]
+        assert first_scope.worker_pid is not None and first_scope.worker_pid != os.getpid()
         post(root, "panel.pulse", {"n": 1})
-        assert box.get(timeout=2) == ("panel.pulse", {"n": 1})
+        assert _wait_lines(audit, 2) == ["start", "callback panel.pulse"]
         assert stage(1, 2, False)["ok"]
         release(root, 1)
-        assert box.closed
+        assert _wait_lines(audit, 3) == ["start", "callback panel.pulse", "close"]
         assert stage(2, 3, True)["ok"]
-        unpublished = session.close_callbacks[ENTRY]._instance.box
+        unpublished_scope = session.close_callbacks[ENTRY]
+        assert unpublished_scope.worker_pid is not None and unpublished_scope.worker_pid != os.getpid()
+        assert not unpublished_scope.published
         post(root, "panel.pulse", {"n": 2})
         release(root, 3)
-        assert unpublished.closed
-        with pytest.raises(Empty):
-            unpublished.get(timeout=0)
+        assert _wait_lines(audit, 5) == ["start", "callback panel.pulse", "close", "start", "close"]
         (tmp_path / "refuse").touch()
         assert stage(2, 4, True)["rollback"]
         release(root, 4)
         (tmp_path / "refuse").unlink()
         assert stage(2, 5, True)["ok"]
-        box = session.close_callbacks[ENTRY]._instance.box
-        assert not box.active
+        reattached_scope = session.close_callbacks[ENTRY]
+        assert not reattached_scope.published
         release(root, 2)
-        assert box.get(timeout=2) == ("runtime.snapshot", snapshot)
+        assert reattached_scope.published
         post(root, "panel.pulse", {"n": 3})
-        assert box.get(timeout=2) == ("panel.pulse", {"n": 3})
+        assert _wait_lines(audit, 9)[-1] == "callback panel.pulse"
     finally:
         assert facet.close_tool_facet(root) == 0
-    assert box.closed
-    assert (tmp_path / "audit").read_text().splitlines() == [
+    assert audit.read_text().splitlines() == [
         "start", "callback panel.pulse", "close", "start", "close",
         "start", "close", "start", "callback panel.pulse", "close",
     ]
@@ -293,3 +306,175 @@ def test_resident_panel_observes_round_usage_and_each_tool():
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("crash_mode", ["exception", "os_exit"])
+def test_cold_start_observer_failure_and_crash_isolated(tmp_path, crash_mode):
+    mapping = install(tmp_path)
+    if crash_mode == "os_exit":
+        (tmp_path / "plugins/community/panel/panel_runtime.py").write_text(
+            "import os\n" + SOURCE.replace('raise RuntimeError("refused")', "os._exit(42)")
+        )
+    (tmp_path / "refuse").touch()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"observation_plugins": mapping}))
+    root = str(tmp_path)
+    # A failing or crashing community observer must never fail resident startup.
+    assert facet.open_installed_tool_facet(root, "", (CANDIDATE,)) == 0
+    try:
+        manifest = json.loads(facet.describe_tool_facet(root))
+        assert manifest["manageable"] == ["panel"]
+        assert ENTRY not in facet._SESSIONS[root].close_callbacks
+        # Once the observer recovers, hot-attach works without restarting the host.
+        (tmp_path / "refuse").unlink()
+        assert json.loads(facet.stage_tool_generation(root, 1, 2, ENTRY, True))["ok"]
+        release(root, 1)
+        audit = tmp_path / "audit"
+        before = len(audit.read_text().splitlines()) if audit.exists() else 0
+        post(root, "panel.pulse", {"n": 9})
+        lines = _wait_lines(audit, before + 1)
+        assert "callback panel.pulse" in lines
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+def test_runtime_observer_crash_does_not_affect_host(tmp_path):
+    mapping = install(tmp_path)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"observation_plugins": mapping}))
+    root = str(tmp_path)
+    assert facet.open_installed_tool_facet(root, "", (CANDIDATE,)) == 0
+    try:
+        scope = facet._SESSIONS[root].close_callbacks[ENTRY]
+        assert scope.worker_pid is not None and scope.worker_pid != os.getpid()
+        os.kill(scope.worker_pid, signal.SIGKILL)
+        deadline = time.monotonic() + 3.0
+        while scope._alive and time.monotonic() < deadline:
+            time.sleep(0.05)
+        post(root, "panel.pulse", {"n": 1})
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+def test_isolated_observer_emotion_renderer_cross_process(tmp_path):
+    import sqlite3
+    from pal.emotion.runtime import broadcast_emotion
+
+    with sqlite3.connect(tmp_path / "pal.sqlite3") as db:
+        db.execute("CREATE TABLE pal_runtime_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT)")
+
+    path = tmp_path / "plugins/community/panel"
+    path.mkdir(parents=True)
+    (path / "plugin.toml").write_text("""plugin_id = "panel"
+module_id = "panel"
+entrypoint = "panel_runtime"
+version = "1"
+lifecycle_protocol = "raii.v1"
+enabled_by_default = true
+requires_plugins = ["emotion"]
+requires_ports = ["emotion:emotion"]
+subscribed_events = []
+""")
+    (path / "panel_runtime.py").write_text("""
+from dataclasses import dataclass
+import os
+from pathlib import Path
+
+@dataclass(frozen=True)
+class Receiver:
+    name: str
+    emotions: frozenset
+    send: object
+
+class Panel:
+    plugin_id = "panel"
+    version = "1"
+
+    def start(self, scope):
+        root = Path(scope.runtime_root)
+        def send(emotion):
+            if emotion == "angry":
+                raise RuntimeError("panel refused angry")
+            with (root / "emotions").open("a") as f:
+                print(f"{os.getpid()}:{emotion}", file=f)
+        def receivers():
+            return [Receiver(name="panel_remote", emotions=frozenset({"happy", "angry"}), send=send)]
+        scope.context.port_registry["emotion:emotion"].register(
+            scope, name="panel", emotions=("happy", "angry"), receivers=receivers,
+        )
+
+def build_plugin(context):
+    return Panel()
+""")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({
+        "modules": ["pal.plugins_builtin.emotion.native_tools"],
+        "observation_plugins": {"panel": "panel_runtime"},
+    }))
+    root = str(tmp_path)
+    candidates = (("emotion", "0.1.0", True, (), False), ("panel", "1", True, ("emotion",), False, True))
+    assert facet.open_installed_tool_facet(root, "", candidates) == 0
+    try:
+        scope = facet._SESSIONS[root].close_callbacks[ENTRY]
+        assert scope.worker_pid is not None and scope.worker_pid != os.getpid()
+        pub = facet._SESSIONS[root].bindings[1].publications[ENTRY]
+        ok_res = broadcast_emotion("happy", (("panel", pub.receivers),))
+        assert ok_res.structured["outcome"] == "accepted"
+        assert ok_res.structured["accepted"] == ["panel_remote"]
+        recorded = (tmp_path / "emotions").read_text().strip()
+        assert recorded == f"{scope.worker_pid}:happy"
+        err_res = broadcast_emotion("angry", (("panel", pub.receivers),))
+        assert err_res.structured["outcome"] == "failed"
+        assert err_res.structured["failures"][0]["renderer"] == "panel_remote"
+        # Killing the worker must degrade emotion broadcast gracefully without raising.
+        os.kill(scope.worker_pid, signal.SIGKILL)
+        deadline = time.monotonic() + 3.0
+        while scope._alive and time.monotonic() < deadline:
+            time.sleep(0.05)
+        dead_res = broadcast_emotion("happy", (("panel", pub.receivers),))
+        assert dead_res.structured["outcome"] == "failed"
+        assert dead_res.structured["failures"][0]["renderer"] == "panel"
+    finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+def test_first_party_portal_boundaries_never_raise(tmp_path):
+    from pal.channel import native_installed_provider as channel_edge
+
+    root = str(tmp_path)
+    assert facet.start_service_deadline(root, 99, (), lambda _: True) == 1
+    assert facet.start_control_generation(root, 99, "{}", lambda _: True) == 1
+    assert facet.task_event_binding(root, 99) == (-1, "")
+    assert post_core_observation(root, "not-valid-json") == 0
+    assert channel_edge.take_input("missing-ticket") is None
+    assert channel_edge.take_receipt("missing-ticket") is None
+    assert channel_edge.submit("missing-ticket", None) == -1  # type: ignore[arg-type]
+    assert channel_edge.route_snapshot("missing-ticket", ("a", 1)) is None
+    assert channel_edge.close_queue("missing-ticket") == 0
+
+    # Inject a failing first-party task-event callback and verify exceptions stay inside Python.
+    class BoomEvents:
+        descriptor = 7
+
+        def take(self):
+            raise RuntimeError("take boom")
+
+        def settle(self, claim, disposition):
+            raise RuntimeError("settle boom")
+
+        def select(self, selection):
+            raise RuntimeError("select boom")
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": []}))
+    assert facet.open_installed_tool_facet(root, "", ()) == 0
+    try:
+        reg = facet._EventRegistration(BoomEvents())  # type: ignore[arg-type]
+        session = facet._SESSIONS[root]
+        session.bindings[1] = facet.replace(session.bindings[1], events=reg)
+        assert facet.task_event_binding(root, 1) == (7, reg.token)
+        assert facet.take_task_event(root, reg.token) == 3
+        assert facet.settle_task_event(root, reg.token, "c1", 1) == 3
+        assert facet.select_task_action(root, reg.token, ("card", "opt", None, "sock", "ep", "scope")) == -1
+    finally:
+        assert facet.close_tool_facet(root) == 0

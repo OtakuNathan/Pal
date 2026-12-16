@@ -116,16 +116,19 @@ def take_text_request(token: str) -> tuple[str, TextRequestWire]:
 
 
 def settle_text_request(token: str, ticket: str, result: TextResultWire) -> int:
-    run = _runs.get(token)
-    if run is None or run._pending is not None:
-        return 0
-    reply = run._claims.pop(ticket, None)
-    if reply is None:
-        return 0
+    try:
+        run = _runs.get(token)
+        if run is None or run._pending is not None:
+            return 0
+        reply = run._claims.pop(ticket, None)
+        if reply is None:
+            return 0
 
-    def deliver() -> None:
-        if not reply.done():
-            reply.set_result(result)
+        def deliver() -> None:
+            if not reply.done():
+                reply.set_result(result)
 
-    run._loop.call_soon_threadsafe(deliver)
-    return 1
+        run._loop.call_soon_threadsafe(deliver)
+        return 1
+    except Exception:
+        return 0
