@@ -3,13 +3,23 @@
 
 namespace pal::native_v1::channel {
 // Explicit wizard recovery configuration, separate from resident startup.
-enum class RecoveryConfigStage { root, clock, open, begin, inspect, identity, write, inventory, commit };
+enum class RecoveryConfigStage {
+    root,
+    clock,
+    open,
+    begin,
+    inspect,
+    identity,
+    write,
+    inventory,
+    commit
+};
 enum class RecoveryConfigExtent { not_applied, committed, unknown };
 struct RecoveryConfigFailure {
-  RecoveryConfigStage stage;
-  int sqlite_code{};
-  int cleanup_code{};
-  RecoveryConfigExtent extent = RecoveryConfigExtent::not_applied;
+    RecoveryConfigStage stage;
+    int sqlite_code{};
+    int cleanup_code{};
+    RecoveryConfigExtent extent = RecoveryConfigExtent::not_applied;
 };
 using RecoveryConfigResult = std::variant<LocalSocketDeclaration, RecoveryConfigFailure>;
 // The caller holds the exclusive runtime-root lease. The only permitted
