@@ -30,8 +30,8 @@ struct GenerationId {
 #include "portal/portal.h"
 #include "portal/backends/python.h"
 
-// The pinned backend has no bool converter. Gate decisions must be Python bools.
-// Keep native generation IDs at full width.
+// The pinned Portal backend supplies the strict bool converter. Gate decisions
+// must be Python bools. Keep native generation IDs at full width.
 namespace portal {
 template <> struct py_backend::converter<pal::native_v1::edge::SessionHandle> {
     static optional<pal::native_v1::edge::SessionHandle> from(context_t&, PyObject* value) {
@@ -39,11 +39,6 @@ template <> struct py_backend::converter<pal::native_v1::edge::SessionHandle> {
             return {};
         return optional<pal::native_v1::edge::SessionHandle>(
             pal::native_v1::edge::SessionHandle(Py_NewRef(value)));
-    }
-};
-template <> struct py_backend::converter<bool> {
-    static PyObject* to(context_t&, bool accepted) noexcept {
-        return PyBool_FromLong(accepted);
     }
 };
 template <> struct py_backend::converter<pal::native_v1::edge::GenerationId> {

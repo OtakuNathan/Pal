@@ -20,7 +20,7 @@ std::unique_ptr<Owner> open_portal_owner(OwnerConfig config) {
     (void)config;
     throw std::runtime_error(
         "pinned Portal in-process binding is unavailable: python_boundary_edge needs "
-        "the Portal local source override (commit 7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0) "
+        "the Portal local source override (commit 18a6752d07e89c9ef96e1b1076dff4e148371c1f) "
         "to build the embedded CPython session; python_edge.hpp forbids a surrogate "
         "interpreter ABI, so PythonEdge::open reports the missing dependency instead "
         "of opening a fallback session");

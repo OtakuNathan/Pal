@@ -228,8 +228,8 @@ int main() {
                               std::istreambuf_iterator<char>()};
     check(
         daily_content ==
-        "{\"date\":\"2001-01-01\",\"kind\":\"daily_dialogue\",\"recorded_at\":\"2001-01-02T00:00:00+00:00\",\"redaction\":\"recognizable_credentials\","
-        "\"schema_version\":2,\"timezone\":\"UTC\",\"type\":\"header\"}\n{\"text\":\"hello\"}\n");
+        "{\"type\":\"header\",\"schema_version\":2,\"kind\":\"daily_dialogue\",\"date\":\"2001-01-01\",\"timezone\":\"UTC\","
+        "\"recorded_at\":\"2001-01-02T00:00:00+00:00\",\"redaction\":\"recognizable_credentials\"}\n{\"text\":\"hello\"}\n");
     check(daily_owner.read_all().records.empty());
     Fixture calendar;
     Owner calendar_owner(calendar.root, std::vector<unsigned char>(32, 0));

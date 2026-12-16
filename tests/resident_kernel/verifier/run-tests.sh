@@ -25,7 +25,7 @@ ff=${PAL_NATIVE_FF_INCLUDE_DIR:-}
 if [ -z "$ff" ]; then
     printf '%s\n' \
         'input blocker: PAL_NATIVE_FF_INCLUDE_DIR is empty.' \
-        'The kernel reduces on the pinned Flux Foundry uv_executor (eedb15cf...); point this' \
+        'The kernel reduces on the pinned Flux Foundry uv_executor (fb44a2a...); point this' \
         'at that pinned tree. The corpus never substitutes another executor.' >&2
     exit 2
 fi
@@ -33,7 +33,7 @@ jj=${PAL_NATIVE_JACQUARD_INCLUDE_DIR:-}
 if [ -z "$jj" ]; then
     printf '%s\n' \
         'input blocker: PAL_NATIVE_JACQUARD_INCLUDE_DIR is empty.' \
-        'The phase relation is rendered from the Jacquard DSL (d5296bb...); point this at' \
+        'The phase relation is rendered from the Jacquard DSL (1a51764...); point this at' \
         'that pinned include tree. The corpus never substitutes a hand-written table.' >&2
     exit 2
 fi

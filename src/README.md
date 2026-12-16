@@ -29,10 +29,10 @@ then reads both evidence artifacts and compares them field for field.
 
 | Component | Revision | Role |
 | --- | --- | --- |
-| Flux Foundry | `eedb15cf081ad10570c7ae20da86d9d848deaf67` | bounded FF/libuv loop (not a second event loop) |
-| Jacquard | `d5296bb0dff255f929968d741efe7b69e44f3f0c` | generated production DSL (`smgen`) |
+| Flux Foundry | `fb44a2a4d2e7d9a298a176bc99e6938b40e276d3` | bounded FF/libuv loop (not a second event loop) |
+| Jacquard | `1a5176486bb1bb6396ec03733e823d937f370933` | generated production DSL (`smgen`) |
 | Lease | `f99738a73fdfef0fcd3684b6e63e746273283345` | resident access handles |
-| Portal | `7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0` + local Python binding extension | typed in-process Python calls and callbacks |
+| Portal | `18a6752d07e89c9ef96e1b1076dff4e148371c1f` | typed in-process Python calls and callbacks |
 | Pal Python environment | `8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00` | retained effect implementations, encrypted storage, differential oracle |
 
 Each pin is supplied as a *local source override* through an explicit CMake cache

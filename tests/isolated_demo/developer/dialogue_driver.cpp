@@ -3159,10 +3159,10 @@ void passive_snapshot_custody() {
                         {"logical_coroutine_id", "pal:resident"},
                         {"workflow_id", "pal:resident"},
                         {"stage_key", "reset"},
-                        {"sequence", 1},
                         {"producer_fencing_token", 1},
                         {"runtime_spec_hash", "private-test"},
-                        {"modules", modules}};
+                        {"modules", modules},
+                        {"sequence", 1}};
         p::Hash key{};
         p::Journal journal(directory, p::Key(key), false);
         auto packed_durable = p::encode_value(durable);
