@@ -1838,6 +1838,16 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
         target_link_libraries(pal_native_dialogue_presentation PUBLIC pal_native_human_session SQLite::SQLite3 OpenSSL::Crypto
             PRIVATE pal_native_model_compile_mode ${PAL_NATIVE_LIBUV_LIBRARY})
         target_include_directories(pal_native_dialogue_presentation PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        if(PAL_NATIVE_BUILD_TESTS)
+            add_executable(native_fault_presentation_test
+                ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/fault_presentation_test.cpp)
+            target_include_directories(native_fault_presentation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap
+                ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+                ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_FF_INCLUDE_DIR})
+            target_link_libraries(native_fault_presentation_test PRIVATE pal_native_dialogue_presentation pal_native_model_compile_mode)
+            target_compile_options(native_fault_presentation_test PRIVATE -UNDEBUG)
+            add_test(NAME native_fault_presentation_test COMMAND native_fault_presentation_test)
+        endif()
         if(TARGET pal_native_resident_owner)
             # The common Resident composition does not link the old CLI
             # consumer or instantiate a second turn loop during cold startup.

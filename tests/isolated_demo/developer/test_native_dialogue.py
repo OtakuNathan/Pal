@@ -2630,6 +2630,7 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                 assert first[2]["checkpoint"] == 1
                 assert first[3]["ready"] and not first[3]["installed"] and first[3]["checkpoint"] is None
                 assert "candidate_code" in first[3] and first[3]["extent"] == 2
+                assert isinstance(first[3].get("candidate_diagnostic"), str) and first[3]["candidate_diagnostic"]
                 assert first[4]["installed"] and first[4]["ready"] and first[4]["checkpoint"] == 2
                 usage = first[5]["usage"]
                 assert usage["scope"] == "joined_human_model_submissions"

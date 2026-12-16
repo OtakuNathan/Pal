@@ -1,14 +1,65 @@
 #include "dialogue_presentation.hpp"
+#include "fault_text.hpp"
 #include "memory_inspection_presentation.hpp"
 #include "../identity/snapshot_json.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdio>
+#include <string_view>
 #include <sqlite3.h>
 
 namespace pal::native_v1::bootstrap::presentation {
 namespace m = model;
 namespace p = persistence;
+static_assert(contiguous_codes(dialogue_code_text) && nonempty_text(dialogue_code_text) &&
+                  dialogue_code_text.size() == static_cast<std::size_t>(DialogueCode::usage) + 1 &&
+                  dialogue_code_text.back().code == static_cast<int>(DialogueCode::usage),
+              "every DialogueCode needs one human sentence");
+static_assert(contiguous_codes(table_code_text) && nonempty_text(table_code_text) &&
+                  table_code_text.size() == 13 &&
+                  table_code_text.back().code == static_cast<int>(history::TableCode::plan),
+              "every history TableCode needs one human sentence");
+static_assert(contiguous_codes(checkpoint_code_text) && nonempty_text(checkpoint_code_text) &&
+                  checkpoint_code_text.size() == 3 &&
+                  checkpoint_code_text.back().code ==
+                      static_cast<int>(history::checkpoint::Code::capture),
+              "every checkpoint Code needs one human sentence");
+static_assert(contiguous_codes(model_failure_kind_text) && nonempty_text(model_failure_kind_text) &&
+                  model_failure_kind_text.size() == 7 &&
+                  model_failure_kind_text.back().code == static_cast<int>(m::FailureKind::protocol),
+              "every model FailureKind needs one human sentence");
+static_assert(contiguous_codes(model_extent_text) && nonempty_text(model_extent_text) &&
+                  model_extent_text.size() == 3 &&
+                  model_extent_text.back().code == static_cast<int>(m::Extent::submitted),
+              "every model Extent needs one human sentence");
+namespace {
+// Diagnostic strings can carry model-authored field names. Keep the published
+// diagnostic bounded and valid UTF-8 before it enters a human event or a log.
+std::string bounded_diagnostic(std::string_view raw) {
+    constexpr std::size_t limit = 512;
+    std::string result;
+    result.reserve(std::min(raw.size(), limit));
+    for (std::size_t i = 0; i < raw.size() && result.size() < limit;) {
+        auto byte = static_cast<unsigned char>(raw[i]);
+        std::size_t length = byte < 0x80           ? 1
+                             : (byte >> 5) == 0x6  ? 2
+                             : (byte >> 4) == 0xe  ? 3
+                             : (byte >> 3) == 0x1e ? 4
+                                                   : 0;
+        if (!length || i + length > raw.size() || !ir::valid_utf8(raw.substr(i, length))) {
+            result += '?';
+            ++i;
+            continue;
+        }
+        if (result.size() + length > limit)
+            break;
+        result.append(raw.substr(i, length));
+        i += length;
+    }
+    return result;
+}
+}
 Json cleanup_json(p::snapshot_retirement::Settlement const& receipt) {
     Json result{{"requested", receipt.requested},
                 {"confirmed", receipt.confirmed},
@@ -436,6 +487,11 @@ channel::HumanFrame control_text(Json event) {
     std::string human;
     auto name = event.value("event", std::string{});
     auto diagnostic = event.dump();
+    // Owner-authored human text (for example from a plugin-owned event) takes
+    // precedence over kernel sentences and is never parsed from the diagnostic.
+    if (event.contains("human") && event["human"].is_string() &&
+        !event["human"].get_ref<std::string const&>().empty())
+        return channel::ControlText{event["human"].get<std::string>(), std::move(diagnostic)};
     if (name == "models") {
         human = "# Model\nActive: **" + status_literal(display_field(event, "selected")) + "**";
         if (event["entries"].empty())
@@ -588,8 +644,12 @@ channel::HumanFrame control_text(Json event) {
         }
     } else if (name == "status") {
         human = status_card(std::move(event));
-    } else
-        return channel::TextDelta{std::move(diagnostic)};
+    } else if (event.contains("message") && event["message"].is_string() &&
+               !event["message"].get_ref<std::string const&>().empty())
+        human = event["message"].get<std::string>();
+    else
+        human =
+            "Pal produced an internal control event that has no readable form yet. Check /status and the diagnostic log.";
     return channel::ControlText{std::move(human), std::move(diagnostic)};
 }
 // This consumer registers only the exact outstanding native receipt fd.
@@ -1167,8 +1227,10 @@ bool compact_result(EventSink const& output, DialogueCompactReport value) {
         event["cleanup"] = fault_json(value.cleanup);
         if (value.accounting_failure)
             event["accounting_code"] = static_cast<int>(*value.accounting_failure);
-        if (value.candidate_failure)
+        if (value.candidate_failure) {
             event["candidate_code"] = static_cast<int>(value.candidate_failure->code);
+            event["candidate_diagnostic"] = bounded_diagnostic(value.candidate_failure->diagnostic);
+        }
         if (value.stage && value.stage->storage) {
             event["archive_code"] = static_cast<int>(value.stage->storage->code);
             event["archive_extent"] = static_cast<int>(value.stage->storage->extent);
@@ -1210,8 +1272,11 @@ bool handoff_result(EventSink const& output, DialogueHandoffReport value) {
         result["compact_extent"] = static_cast<int>(value.compact->extent);
         result["compact_failure"] = fault_json(value.compact->failure);
         result["compact_cleanup"] = fault_json(value.compact->cleanup);
-        if (value.compact->candidate_failure)
+        if (value.compact->candidate_failure) {
             result["candidate_code"] = static_cast<int>(value.compact->candidate_failure->code);
+            result["candidate_diagnostic"] =
+                bounded_diagnostic(value.compact->candidate_failure->diagnostic);
+        }
     }
     if (value.reassessment && value.reassessment->assessment)
         result["still_requires_compact"] = value.reassessment->assessment->advice.compact_required;
@@ -1562,17 +1627,156 @@ DisplayResult present(EventSink const& output, HumanReply value) {
         std::move(value));
 }
 namespace {
-// Only project a single primary failure. Never obscure a cleanup, checkpoint
-// or accounting fault behind the model failure, or echo provider payloads.
-std::string model_error_display(Json const& events) {
-    if (events.size() != 1)
+void diagnostic_log(Json const& event) {
+    auto line = "pal-diag " + event.dump() + "\n";
+    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::fflush(stderr);
+}
+bool diagnostic_state_event(std::string const& name) {
+    return name == "compacted" || name == "reset" || name == "reset_cancelled" ||
+           name == "selected" || name == "effort" || name == "model_refreshed" ||
+           name == "log_state";
+}
+std::string append_sentence(std::string text, std::string_view sentence) {
+    if (sentence.empty())
+        return text;
+    if (!text.empty() && text.back() != ' ' && text.back() != '\n')
+        text += ' ';
+    text += sentence;
+    return text;
+}
+std::string with_diagnostic_note(std::string text) {
+    if (text.empty())
+        return text;
+    if (text.find("diagnostic log") == std::string::npos)
+        text = append_sentence(std::move(text), "Details are in the diagnostic log.");
+    return text;
+}
+std::string fault_human(Json const& fault) {
+    if (!fault.is_object())
         return {};
-    auto const& event = events.front();
-    if (event.value("event", "") == "reset_refused" && event.contains("fault") &&
-        event["fault"].is_object() &&
-        event["fault"].value("code", -1) == static_cast<int>(DialogueCode::stale))
-        return "The reset confirmation expired or the conversation changed. Open /reset again to review the current conversation.";
-    if (event.value("event", "") == "refused") {
+    if (fault.contains("model_kind") && fault.at("model_kind").is_number_integer()) {
+        auto kind = fault.at("model_kind").get<int>();
+        auto text = std::string(code_text(model_failure_kind_text, kind));
+        if (!text.empty() && kind == static_cast<int>(m::FailureKind::provider) &&
+            fault.contains("http_status") && fault.at("http_status").is_number_unsigned()) {
+            auto status = " (HTTP " + fault.at("http_status").dump() + ")";
+            text.insert(text.size() - 1, status);
+        }
+        if (!text.empty() && fault.contains("model_extent") &&
+            fault.at("model_extent").is_number_integer())
+            text = append_sentence(
+                std::move(text), code_text(model_extent_text, fault.at("model_extent").get<int>()));
+        if (!text.empty())
+            return text;
+    }
+    if (fault.contains("history_code") && fault.at("history_code").is_number_integer()) {
+        auto text = code_text(table_code_text, fault.at("history_code").get<int>());
+        if (!text.empty())
+            return std::string(text);
+    }
+    if (fault.contains("candidate_code") && fault.at("candidate_code").is_number_integer()) {
+        auto text = code_text(checkpoint_code_text, fault.at("candidate_code").get<int>());
+        if (!text.empty())
+            return std::string(text);
+    }
+    if (fault.contains("code") && fault.at("code").is_number_integer()) {
+        auto text = code_text(dialogue_code_text, fault.at("code").get<int>());
+        if (!text.empty())
+            return std::string(text);
+    }
+    return {};
+}
+std::string fault_reason(Json const& event, char const* name) {
+    auto found = event.find(name);
+    return found != event.end() ? fault_human(*found) : std::string{};
+}
+std::string compact_failure_human(Json const& event) {
+    auto text =
+        std::string(event.value("installed", false)
+                        ? "Context compaction did not finish cleanly."
+                        : "Context compaction did not complete. The conversation was not changed.");
+    auto reason = fault_reason(event, "failure");
+    if (reason.empty() && event.contains("candidate_code") &&
+        event.at("candidate_code").is_number_integer())
+        reason =
+            std::string(code_text(checkpoint_code_text, event.at("candidate_code").get<int>()));
+    if (!reason.empty())
+        text = append_sentence(std::move(text), reason);
+    if (event.contains("cleanup") && event.at("cleanup").is_object())
+        text = append_sentence(std::move(text),
+                               "Some snapshot cleanup is still pending and will be retried.");
+    return text;
+}
+// Kernel-owned failure events are translated here, at delivery time, from the
+// stable codes into plain English. The machine diagnostic is never shown as
+// user text; it stays in the protocol frame and is written to the diagnostic
+// log by human_frames(). Owner-authored human text wins over the tables.
+std::string event_failure_human(Json const& event) {
+    if (event.contains("human") && event.at("human").is_string() &&
+        !event.at("human").get_ref<std::string const&>().empty())
+        return event.at("human").get<std::string>();
+    auto name = event.value("event", std::string{});
+    if (name == "compact_failed")
+        return with_diagnostic_note(compact_failure_human(event));
+    if (name == "compact_refused") {
+        auto text = std::string("Pal cannot compact the conversation right now.");
+        auto reason = fault_reason(event, "fault");
+        if (!reason.empty())
+            text = append_sentence(std::move(text), reason);
+        return with_diagnostic_note(std::move(text));
+    }
+    if (name == "handoff_failed") {
+        auto text = std::string("Pal could not switch to the requested model.");
+        auto reason = fault_reason(event, "failure");
+        if (reason.empty())
+            reason = fault_reason(event, "compact_failure");
+        if (reason.empty() && event.contains("candidate_code") &&
+            event.at("candidate_code").is_number_integer())
+            reason =
+                std::string(code_text(checkpoint_code_text, event.at("candidate_code").get<int>()));
+        if (!reason.empty())
+            text = append_sentence(std::move(text), reason);
+        if (event.value("still_requires_compact", false))
+            text = append_sentence(std::move(text),
+                                   "The conversation still needs compaction before switching.");
+        return with_diagnostic_note(std::move(text));
+    }
+    if (name == "turn_failed" || name == "side_failed") {
+        auto text =
+            std::string(name == "turn_failed" ? "Pal could not complete this turn."
+                                              : "Pal could not complete the side question.");
+        if (event.value("cancelled", false))
+            text =
+                append_sentence(std::move(text), "The request was cancelled before it completed.");
+        auto reason = fault_reason(event, "failure");
+        if (!reason.empty())
+            text = append_sentence(std::move(text), reason);
+        if ((event.contains("cleanup") && event.at("cleanup").is_object()) ||
+            (event.contains("persistence") && event.at("persistence").is_object()) ||
+            (event.contains("accounting_code") && !event.at("accounting_code").is_null()))
+            text = append_sentence(std::move(text),
+                                   "Some cleanup or saved state could not be confirmed.");
+        return with_diagnostic_note(std::move(text));
+    }
+    if (name == "reset_refused") {
+        if (event.contains("fault") && event.at("fault").is_object() &&
+            event.at("fault").value("code", -1) == static_cast<int>(DialogueCode::stale))
+            return "The reset confirmation expired or the conversation changed. Open /reset again to review the current conversation.";
+        auto text = std::string("The working dialogue was not reset.");
+        auto reason = fault_reason(event, "fault");
+        if (!reason.empty())
+            text = append_sentence(std::move(text), reason);
+        return with_diagnostic_note(std::move(text));
+    }
+    if (name == "reset_failed") {
+        auto text = std::string("The working dialogue reset did not complete.");
+        auto reason = fault_reason(event, "fault");
+        if (!reason.empty())
+            text = append_sentence(std::move(text), reason);
+        return with_diagnostic_note(std::move(text));
+    }
+    if (name == "refused") {
         auto reason = event.value("reason", "");
         if (reason == "no_confirmation")
             return "This choice is no longer available. Open the command again for a fresh selection.";
@@ -1582,40 +1786,44 @@ std::string model_error_display(Json const& events) {
             return "This thinking level is unavailable. Open /think to see available levels.";
         if (reason == "unknown_command")
             return "Unknown command. Open /control to see available commands.";
-        if (event.contains("message"))
-            return display_field(event, "message");
+        if (reason == "identity_profile")
+            return "The saved profile is invalid, so this action cannot be used yet. Fix the profile settings and try again.";
+        if (reason == "switch_advice")
+            return "Pal cannot switch models from here. Open /model to review the available switches.";
+        if (event.contains("message") && event.at("message").is_string() &&
+            !event.at("message").get_ref<std::string const&>().empty())
+            return event.at("message").get<std::string>();
+        return "That action was refused.";
     }
-    if (!event.contains("event") || event.at("event") != "turn_failed" ||
-        !event.contains("failure") || !event.contains("checkpoint") ||
-        event.at("checkpoint").is_null())
-        return {};
-    for (auto name : {"cleanup", "persistence", "accounting_code"})
-        if (event.contains(name) && !event.at(name).is_null())
-            return {};
-    auto const& fault = event.at("failure");
-    if (!fault.contains("model_kind") || !fault.contains("model_extent"))
-        return {};
-    auto const& kind = fault.at("model_kind");
-    std::string text;
-    if (kind == static_cast<int>(m::FailureKind::transport))
-        text = "The connection to the model provider failed.";
-    else if (kind == static_cast<int>(m::FailureKind::protocol))
-        text = "Pal could not read a complete model response.";
-    else if (kind == static_cast<int>(m::FailureKind::provider)) {
-        text = "The model provider reported an error";
-        if (fault.contains("http_status") && fault.at("http_status").is_number_unsigned())
-            text += " (HTTP " + fault.at("http_status").dump() + ")";
-        text += ".";
-    } else
-        return {};
-    auto const& extent = fault.at("model_extent");
-    if (extent == static_cast<int>(m::Extent::submitted))
-        return text + " The request was submitted. Any partial reply is incomplete.";
-    if (extent == static_cast<int>(m::Extent::unknown))
-        return text + " Submission is unconfirmed. Check before retrying.";
-    if (extent == static_cast<int>(m::Extent::not_submitted))
-        return text + " The request was not submitted.";
+    if (name == "control_fault") {
+        auto text = std::string("The command did not complete.");
+        auto reason = fault_reason(event, "fault");
+        if (!reason.empty())
+            text = append_sentence(std::move(text), reason);
+        return with_diagnostic_note(std::move(text));
+    }
+    if (name == "error") {
+        if (event.value("stage", "") == "unsettled_log_request")
+            return "The previous debug-log request is still unsettled. Send /log again after it finishes.";
+        return with_diagnostic_note("Pal could not complete that command.");
+    }
+    if (name == "model_refresh_failed" || name == "model_refresh_refused")
+        return with_diagnostic_note(
+            "Pal could not refresh the model configuration. Check the endpoint settings and try again.");
+    if (name == "cache_policy_refused")
+        return with_diagnostic_note(
+            "Pal could not update the cache policy. Check the settings and try again.");
     return {};
+}
+std::string failure_display(Json const& events) {
+    if (!events.is_array() || events.empty())
+        return {};
+    auto text = event_failure_human(events.front());
+    if (text.empty())
+        return "Pal could not complete this request. Details are in the diagnostic log.";
+    if (events.size() > 1)
+        text = append_sentence(std::move(text), "More than one problem was reported.");
+    return text;
 }
 }
 // Adapt presentation only. Native receipts and admission stay exactly
@@ -1634,6 +1842,7 @@ channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResul
             if (!text.starts_with(prefix)) {
                 failed = true;
                 diagnostics.push_back({{"event", "presentation_prefix_mismatch"}});
+                diagnostic_log(diagnostics.back());
             } else if (text.size() > prefix.size()) {
                 text.erase(0, prefix.size());
                 frames.emplace_back(channel::TextDelta{std::move(text)});
@@ -1654,22 +1863,31 @@ channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResul
             frames.emplace_back(
                 channel::PresentationFailure{channel::FailureKind::generation, "interrupted"});
         } else if (kind == DisplayKind::failure) {
+            diagnostic_log(event);
             failed = true;
             diagnostics.push_back(std::move(event));
+        } else if (event.value("diagnostic_only", false)) {
+            diagnostic_log(event);
         } else {
+            if (diagnostic_state_event(event.value("event", std::string{})))
+                diagnostic_log(event);
             frames.emplace_back(control_text(std::move(event)));
         }
     }
     if (!prefix.empty() && !failed) {
         failed = true;
         diagnostics.push_back({{"event", "presentation_without_terminal"}});
+        diagnostic_log(diagnostics.back());
     }
-    if (failed)
+    if (failed) {
+        auto human = failure_display(diagnostics);
+        if (human.empty())
+            human = "Pal could not complete this request. Details are in the diagnostic log.";
         frames.emplace_back(channel::PresentationFailure{
             channel::FailureKind::terminal,
             diagnostics.empty() ? "Native human request failed." : diagnostics.dump(),
-            model_error_display(diagnostics)});
-    else
+            std::move(human)});
+    } else
         frames.emplace_back(channel::Completed{
             generated || interrupted ? channel::CompletionKind::generation
                                      : channel::CompletionKind::control,
