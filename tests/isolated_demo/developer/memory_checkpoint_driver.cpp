@@ -234,19 +234,23 @@ void multi_module_checkpoint() {
     };
     auto first = submit(parts(1));
     check(first.transport.ok() && first.reply.failure.ok() && first.reply.changed && first.reply.sequence == 1);
+    auto noop = submit(parts(1));
+    check(noop.transport.ok() && noop.reply.failure.ok() && !noop.reply.changed && noop.reply.sequence == 1);
+    // Module order is part of the durable snapshot bytes: a reordered contribution
+    // set is a real change, not a no-op.
     auto reordered = parts(1);
     std::swap(reordered.front(), reordered.back());
-    auto noop = submit(std::move(reordered));
-    check(noop.transport.ok() && noop.reply.failure.ok() && !noop.reply.changed && noop.reply.sequence == 1);
-    auto update = submit(parts(2)); // only another owner's body changes
-    check(update.transport.ok() && update.reply.failure.ok() && update.reply.changed && update.reply.sequence == 2);
+    auto reordered_save = submit(std::move(reordered));
+    check(reordered_save.transport.ok() && reordered_save.reply.failure.ok() && reordered_save.reply.changed && reordered_save.reply.sequence == 2);
+    auto update = submit(parts(2)); // order and another owner's body change
+    check(update.transport.ok() && update.reply.failure.ok() && update.reply.changed && update.reply.sequence == 3);
     auto malformed = parts(3);
     malformed.back().payload.bytes = {0xc0}; // MessagePack null, not a module object
     auto refusal = submit(std::move(malformed));
     check(refusal.transport.ok() && !refusal.reply.failure.ok() && refusal.reply.failure.extent == p::Extent::not_applied);
     check(!writer.view().sequence);
     auto restored = restore(writer);
-    check(restored.code == b::ColdRestoreCode::prepared && restored.sequence == 2 && restored.memory);
+    check(restored.code == b::ColdRestoreCode::prepared && restored.sequence == 3 && restored.memory);
     contains(restored, 2);
     auto shell = p::decode_value(restored.module_shell);
     check(shell.failure.ok());
@@ -258,7 +262,7 @@ void multi_module_checkpoint() {
     check(restored.memory->records->index().keys.size() == 1 && restored.memory->metadata->read().context_epoch == 9);
     e::OwnerCell<b::ColdMemory> recovered(std::move(*restored.memory));
     auto omitted = recovered.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); });
-    check(omitted.code == Code::manifest && !omitted.ticket && writer.view().sequence == 2);
+    check(omitted.code == Code::manifest && !omitted.ticket && writer.view().sequence == 3);
     recovered.write([](b::ColdMemory& state) {
       text_turn(state, "second");
       check(b::promote_closed_prefix(state).promoted);
@@ -268,7 +272,7 @@ void multi_module_checkpoint() {
     auto admitted = recovered.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint", parts(3)); });
     wait_ready(admitted);
     auto third = writer.take_save(admitted.ticket);
-    check(third.ready && third.transport.ok() && third.reply.failure.ok() && third.reply.changed && third.reply.sequence == 3);
+    check(third.ready && third.transport.ok() && third.reply.failure.ok() && third.reply.changed && third.reply.sequence == 4);
     // Compact must capture the complete passive module set before
     // publishing the new History, including the actual Checklist owner.
     auto source = recovered.read([](b::ColdMemory const& state) {
@@ -298,7 +302,7 @@ void multi_module_checkpoint() {
           [&](b::ColdMemory& state) { return writer.begin_install_compact_text(state, source, run, candidate, document, timestamp, std::move(offered)); });
     };
     auto validate_untouched = [&] {
-      check(writer.view().sequence == 3);
+      check(writer.view().sequence == 4);
       recovered.read([&](b::ColdMemory const& state) {
         auto observed = state.cut->read_run(run);
         check(observed.status == h::Status::ok && observed.run && observed.run->phase == h::RunPhase::ready);
@@ -322,7 +326,7 @@ void multi_module_checkpoint() {
     check(installed.installed && installed.history_published && installed.admission.code == Code::ok && installed.cut && installed.cut->whole == 1);
     wait_ready(installed.admission);
     auto fourth = writer.take_save(installed.admission.ticket);
-    check(fourth.ready && fourth.transport.ok() && fourth.reply.failure.ok() && fourth.reply.sequence == 4 && writer.view().sequence == 4);
+    check(fourth.ready && fourth.transport.ok() && fourth.reply.failure.ok() && fourth.reply.sequence == 5 && writer.view().sequence == 5);
     auto reconcile = recovered.write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); });
     wait_ready(reconcile);
     auto reconciled = writer.take_archive_reconcile(reconcile.ticket);
@@ -331,7 +335,7 @@ void multi_module_checkpoint() {
     check(writer.close().ok());
   }
   auto recovered = b::read_cold_restore(directory, deployment);
-  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 4 && recovered.memory);
+  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 5 && recovered.memory);
   contains(recovered, 4);
   check(recovered.memory->records->index().keys.size() == 1 && recovered.memory->records->index().keys.front().id == "compact-summary" &&
         recovered.memory->metadata->read().context_epoch == 11);
