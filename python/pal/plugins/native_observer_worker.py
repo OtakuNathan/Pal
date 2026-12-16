@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import ctypes
 import inspect
 import json
 import logging
@@ -17,7 +16,6 @@ import os
 from pathlib import Path
 import signal
 import socket
-import sys
 import tomllib
 from typing import Any
 
@@ -29,18 +27,6 @@ from pal.plugins.lifecycle import Cleanup, EventSubscriptions
 from pal.plugins.native_imports import observer_imports
 
 _log = logging.getLogger(__name__)
-_PR_SET_PDEATHSIG = 1
-
-
-def _arm_parent_death_signal() -> None:
-    """Ask Linux to SIGTERM this worker if its parent process dies abruptly."""
-    if sys.platform != "linux":
-        return
-    try:
-        libc = ctypes.CDLL("libc.so.6")
-        libc.prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
-    except Exception:
-        return
 
 
 class _WorkerScope(EventSubscriptions):
@@ -174,7 +160,6 @@ def _write_frame(writer: asyncio.StreamWriter, payload: dict[str, Any]) -> None:
 
 
 async def _run_worker(args: argparse.Namespace) -> int:
-    _arm_parent_death_signal()
     sock = socket.fromfd(args.fd, socket.AF_UNIX, socket.SOCK_STREAM)
     os.close(args.fd)
     sock.setblocking(False)
