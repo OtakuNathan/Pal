@@ -309,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dependencies", required=True)
     parser.add_argument("--emotion-port", type=int, default=0)
     args = parser.parse_args(argv)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         return asyncio.run(_run_worker(args))

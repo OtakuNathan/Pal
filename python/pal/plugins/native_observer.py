@@ -143,6 +143,7 @@ class ObservationScope:
                 stdin=subprocess.DEVNULL,
                 pass_fds=(child_sock.fileno(),),
                 close_fds=True,
+                start_new_session=True,
                 env=python_subprocess_env(),
             )
         except BaseException:
