@@ -500,6 +500,7 @@ class DialogueOwner::Impl {
     bool prompt_debug = false;
     std::uint64_t round = 0;
     std::string sealed_round_through;
+    ir::ActiveInput side_round_prefix;
     bool batch_round = false, finalization_only = false;
     std::uint64_t batch_id = 0;
     std::vector<ir::ToolCallLocator> expected_calls;
@@ -1958,20 +1959,24 @@ class DialogueOwner::Impl {
   DialogueStep opening_saved(MemorySaveJoin value) { return opening_point<E::OpeningSaveJoined>(persistence_point(std::move(value))); }
   template <E Event> DialogueStep round_point(DialoguePersistencePoint point) {
     if(pending_ || !turn_ || !turn_->accepted || turn_->completion || !available_ticket() || !phase_.dispatch<Event>()) return fault(DialogueCode::invariant);
-    if(turn_->batch_round && !turn_->input.transient && std::holds_alternative<DialogueCheckpoint>(point)) {
-      // Record the exact visible boundary before a later interjection
-      // can add the next round's authored input to the active record.
-      auto through = memory_->write([&](ColdMemory& memory) -> std::string {
+    if(!turn_->input.transient && std::holds_alternative<DialogueCheckpoint>(point)) {
+      // Pin the exact projection at seal, not a later view of the active
+      // record: the next interjection or tool batch belongs to R.
+      auto sealed = memory_->write([&](ColdMemory& memory) -> ir::ActiveInput {
         auto projected = memory.records->project_active(turn_->input.turn, turn_->active);
-        if(!projected.batch.outcome || !projected.active) return {};
-        std::string last;
-        for(auto const& slice : projected.active->slices()) {
-          auto messages = slice.messages();
-          if(!messages.empty()) last = messages[messages.size() - 1].message_id;
-        }
-        return last;
+        return projected.batch.outcome ? std::move(projected.active) : ir::ActiveInput{};
       });
-      if(!through.empty()) turn_->sealed_round_through = std::move(through);
+      if(sealed && sealed->count) {
+        if(turn_->batch_round) {
+          std::string_view through;
+          for(auto const& slice : sealed->slices()) {
+            auto messages = slice.messages();
+            if(!messages.empty()) through = messages[messages.size() - 1].message_id;
+          }
+          if(!through.empty()) turn_->sealed_round_through = through;
+        }
+        turn_->side_round_prefix = std::move(sealed);
+      }
     }
     DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
     turn_->completion = ticket;
@@ -2496,7 +2501,8 @@ public:
     auto captured = memory_->write([&](ColdMemory& state) {
       return pr::TransientProjection::capture(*state.records, *state.cut, std::move(input.epoch), std::move(input.contributions), std::move(input.message),
                                               std::move(input.text), std::move(input.policy), std::move(input.surface), input.limits,
-                                              std::move(input.frozen_tools));
+                                              std::move(input.frozen_tools),
+                                              turn_ && !turn_->report.memory_closed ? turn_->side_round_prefix : ir::ActiveInput{});
     });
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
     if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);

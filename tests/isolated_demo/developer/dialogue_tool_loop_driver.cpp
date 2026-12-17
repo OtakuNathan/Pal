@@ -15,6 +15,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <source_location>
+#include <sqlite3.h>
 #include <string>
 #include <sys/socket.h>
 #include <thread>
@@ -629,6 +630,156 @@ void test_background(std::string const& lib_dir) {
   check(std::get<ir::Text>(opening.parts.at(0)).text == "Background package result for demo");
   cleanup_dir(dir);
 }
+void test_side_sealed_round(std::string const& lib_dir) {
+  auto dir = make_temp_dir("side-round");
+  // Assert on actual provider wire, not only the semantic projection.
+  ir::Json first_main_prefix;
+  LoopbackModelServer server([&](std::string const& body) {
+    auto const has = [&](std::string_view value) { return body.find(value) != body.npos; };
+    if(has("side-before-seal")) {
+      check(!has("main-only-input") && !has("sealed-one"));
+      return completion_text_json("side-before", "before");
+    }
+    if(has("side-pinned-one") || has("side-fresh-two") || has("side-after-close") || has("side-final-seal")) {
+      check(has("main-only-input") && has("sealed-one") && !has("side-before-seal"));
+      const bool past_first = !has("side-pinned-one");
+      const bool terminal = has("side-after-close") || has("side-final-seal");
+      check(has("sealed-two") == past_first && has("main-followup-in-R") == past_first && has("main-terminal-answer") == terminal);
+      auto wire = ir::Json::parse(body);
+      if(!past_first) {
+        auto side_prefix = wire.at("messages");
+        side_prefix.erase(side_prefix.size() - 1);
+        check(side_prefix.dump() == first_main_prefix.dump());
+      }
+      int input = 0, one = 0, two = 0, final = 0;
+      for(auto const& msg : wire.at("messages")) {
+        auto bytes = msg.dump();
+        if(msg.at("role") == "user") input += bytes.find("main-only-input") != bytes.npos;
+        if(msg.at("role") == "tool") {
+          one += bytes.find("sealed-one") != bytes.npos;
+          two += bytes.find("sealed-two") != bytes.npos;
+        }
+        if(msg.at("role") == "assistant") final += bytes.find("main-terminal-answer") != bytes.npos;
+      }
+      check(input == 1 && one == 1 && two == int(past_first) && final == int(terminal));
+      return completion_text_json("side-answer", "snapshot OK");
+    }
+    check(has("main-only-input") && !has("side-pinned-one") && !has("side-fresh-two"));
+    if(has("sealed-two")) return completion_text_json("main-final", "main-terminal-answer");
+    if(has("sealed-one")) {
+      check(has("main-followup-in-R"));
+      first_main_prefix = ir::Json::parse(body).at("messages");
+      first_main_prefix.erase(first_main_prefix.size() - 1);
+      return completion_tools_json("main-two", "", {{"call_two", R"({"v":"second"})"}});
+    }
+    return completion_tools_json("main-one", "", {{"call_one", R"({"v":"first"})"}});
+  });
+
+  const auto db_path = dir + "/settings.sqlite";
+  sqlite3* db = nullptr;
+  check(sqlite3_open(db_path.c_str(), &db) == SQLITE_OK);
+  check(sqlite3_exec(db,
+                     "CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,"
+                     "setting_value TEXT NOT NULL,updated_at TEXT NOT NULL);"
+                     "INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','endpoint','initial');"
+                     "INSERT INTO pal_runtime_settings VALUES('think_level:endpoint','off','initial');",
+                     nullptr, nullptr, nullptr) == SQLITE_OK);
+  check(sqlite3_close(db) == SQLITE_OK);
+  auto key = p::runtime_key::resolve(dir, p::runtime_key::Policy::create_if_pristine);
+  check(key.failure.ok() && key.key);
+  b::DialogueOwner owner(dir, std::move(*key.key), descriptors(), 4);
+  auto await = [&](b::DialogueStep step) {
+    while(auto* wait = std::get_if<b::DialogueWait>(&step)) {
+      check(wait_fd(wait->fd) == 0);
+      step = owner.advance(wait->ticket);
+    }
+    if(auto* fault = std::get_if<b::DialogueFault>(&step)) std::cerr << "side round fixture dialogue fault " << static_cast<int>(fault->code) << '\n';
+    return step;
+  };
+  take<b::DialogueStarted>(await(owner.start()));
+  auto generation = configure_owner(owner, make_mount(lib_dir, server.url()));
+  auto setting = take<b::DialogueControlReceipt>(await(owner.control(m::settings::Configure{db_path})));
+  check(bool(take<m::settings::Reply>(std::move(setting.value))));
+  std::string stamp = "2026-12-17T00:00:00+00:00";
+  auto observed = take<b::DialogueControlReceipt>(await(owner.control(m::HostCatalogueSettingsQuery{generation, false, stamp})));
+  check(take<m::HostCatalogueSettingsReceipt>(std::move(observed.value)).code == m::HostCatalogCode::ok);
+
+  auto spec = [&](std::string id, std::string text, bool side) {
+    auto epoch = take<pr::EpochObservation>(side ? owner.side_epoch() : owner.epoch());
+    auto body = epoch.cold() ? std::optional<std::string>{"native tool prompt"} : std::nullopt;
+    std::vector<pr::EpochContribution> contrib{
+        {{"identity", "system", "", "", 0, 0, true, false, false}, {"private.identity", "", false, false}, std::move(body), {}}};
+    m::HostGenerationPolicyQuery policy{
+        "endpoint", kDigest, generation, {64, {}, {}, {}, ir::ThinkingSelection::lowest_supported, {m::policy::Configured::selected, {}}}, {}, false, ""};
+    ir::Policy surface;
+    surface.tool_choice = side ? "none" : "auto";
+    b::DialogueInput result{id,
+                            id + "-user",
+                            std::move(text),
+                            stamp,
+                            id + "-assistant",
+                            "private-continuity",
+                            std::move(epoch),
+                            std::move(contrib),
+                            pr::RuntimePlacement::history,
+                            std::move(policy),
+                            {std::move(surface), "", "pal:resident", "", ""},
+                            {0, 0, 0, 16, 0, 0, false, false, false, true},
+                            5000,
+                            false};
+    result.transient = side;
+    result.tools_enabled = !side;
+    if(!side) result.frozen_tools = make_echo_tools();
+    return result;
+  };
+  auto side = [&](std::string tag) { return owner.begin(spec(tag, tag, true)); };
+  auto check_side = [&](b::DialogueStep step, std::string_view text) {
+    auto result = take<b::DialogueTurn>(await(std::move(step)));
+    check(result.transient && result.joined && result.response && !result.failure && !result.memory_closed && !result.checkpoint);
+    check(std::get<ir::Text>(result.response->message.parts.front()).text == text);
+  };
+  auto response = [&](b::DialogueTicket ticket) {
+    auto prepared = take<b::DialoguePrepared>(await(owner.preflight(ticket)));
+    return take<b::DialogueDraft>(await(owner.submit(prepared.ticket)));
+  };
+  auto tool_result = [&](b::DialogueDraft draft, std::string call, std::string value) {
+    auto batch = take<b::DialogueAcceptedBatch>(owner.accept(draft.ticket));
+    ir::AuthoredToolResult result;
+    result.value.call_id = call;
+    result.value.name = "echo_tool";
+    result.value.content = std::move(value);
+    result.value.ok = true;
+    result.value.status = "ok";
+    auto point = take<b::DialogueToolRecorded>(owner.record_tool_result(batch.ticket, std::move(call), std::move(result), stamp));
+    check(point.remaining == 0);
+    return point.ticket;
+  };
+  auto seal = [&](b::DialogueTicket ticket) {
+    auto sealed = take<b::DialogueCloseReady>(await(owner.seal_round(ticket)));
+    check(sealed.round_point && std::holds_alternative<b::DialogueCheckpoint>(*sealed.round_point));
+    return sealed.ticket;
+  };
+  auto opened = take<b::DialogueOpened>(owner.begin(spec("main", "main-only-input", false)));
+  auto admitted = take<b::DialogueOpened>(await(owner.checkpoint_opening(opened.ticket)));
+  auto first_result = tool_result(response(admitted.ticket), "call_one", "sealed-one");
+  check_side(side("side-before-seal"), "before");
+  auto first = seal(first_result);
+  check(take<b::DialogueClarified>(owner.clarify(first, {{"main-followup", "main-followup-in-R", stamp}}, stamp)).changed);
+  auto pinned = side("side-pinned-one");
+  check(std::holds_alternative<b::DialogueWait>(pinned));
+  auto second = seal(tool_result(response(first), "call_two", "sealed-two"));
+  check_side(std::move(pinned), "snapshot OK");
+  check_side(side("side-fresh-two"), "snapshot OK");
+  auto accepted = take<b::DialogueCloseReady>(owner.accept(response(second).ticket));
+  auto final = seal(accepted.ticket);
+  check_side(side("side-final-seal"), "snapshot OK");
+  auto closed = take<b::DialogueTurn>(await(owner.close_turn(final)));
+  check(closed.memory_closed && closed.checkpoint && !closed.failure);
+  check_side(side("side-after-close"), "snapshot OK");
+  check(owner.close().closed);
+  cleanup_dir(dir);
+}
+
 void test_interject_between_rounds(std::string const& lib_dir) {
   auto dir = make_temp_dir("interject");
   int round = 0;
@@ -819,12 +970,13 @@ int main(int argc, char** argv) {
   test_background(lib_dir);
   test_multi_round_and_restore(lib_dir);
   test_interject_between_rounds(lib_dir);
+  test_side_sealed_round(lib_dir);
   test_stagnation_triggers_finalization_and_fallback(lib_dir);
   test_delivery_commit_rollback(lib_dir);
   test_post_commit_failure(lib_dir);
   test_invalid_result_encoding(lib_dir);
   test_interrupt_drains_accepted_batch(lib_dir);
   test_text_only_still_refuses_tool_calls(lib_dir);
-  std::cout << "native dialogue active tool loop passed (9/9)\n";
+  std::cout << "native dialogue active tool loop passed (10/10)\n";
   return 0;
 }

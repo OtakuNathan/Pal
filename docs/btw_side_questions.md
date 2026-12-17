@@ -6,9 +6,11 @@ the chat queue nor becomes an interjection. Multiline questions and quotes are
 preserved. An empty command returns usage; a second side question returns busy
 until the existing one ends.
 
-The side turn sees a fixed snapshot of the closed **L** prefix. It does not see
-the remaining **R** tail, including recent main-task input or results that have
-not crossed that boundary. An empty L still permits a standalone question.
+The side turn sees a fixed snapshot of **L** at admission: closed turns and all
+successfully sealed rounds of the current turn. It does not see the main turn's
+remaining **R**, including a newly authored interjection or unsealed tool results.
+Later rounds do not update an existing side snapshot. An empty L still permits
+a standalone question.
 Normal conversation and compaction can proceed while the snapshot is in use.
 Automatic live execution updates are not injected into the side question and
 remain available for delivery to the main conversation.

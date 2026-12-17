@@ -10,7 +10,9 @@ inline bool valid_measured_prefix(CountProjection const& layout, std::optional<L
 inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestRef source, CountProjection layout) {
   auto invalid = [](std::string_view reason) { return host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(reason)); };
   if(!source || !source->messages || source->has_prefix()) return invalid("invalid retained count input");
-  if(layout.detached && (layout.active || layout.active_input || layout.skip || !layout.leading.empty() || !layout.preamble.empty()))
+  // A detached L can carry a separately pinned active R. Inline prefixes
+  // and skip offsets still cannot be combined with an exact detached L.
+  if(layout.detached && (layout.active || layout.skip || !layout.leading.empty() || !layout.preamble.empty()))
     return invalid("conflicting retained count prefixes");
   if(layout.skip > source->messages->size() || ((layout.active || layout.active_input) && layout.skip) || (layout.active && layout.active_input))
     return invalid("invalid retained count offset");
