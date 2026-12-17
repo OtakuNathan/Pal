@@ -18,7 +18,9 @@ def app():
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build or not (Path(build) / "pal-native").is_file():
         pytest.skip("independent native bootstrap not built")
-    return Path(build) / "pal-native"
+    # Drivers hand the image and assembly paths to the model registry,
+    # which refuses relative paths.
+    return Path(build).resolve() / "pal-native"
 
 
 def invoke(root, *flags):
