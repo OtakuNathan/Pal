@@ -350,6 +350,9 @@ def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGenerat
     """Project a compiled declaration independently of its execution owner."""
     search = generation.search_records[record.alias]
     provider = generation.provider_specs.get(record.alias)
+    # The built-in and optional shell publish the same model definition.
+    # Optional session hints belong to discovery/results, not its cached definition.
+    description = record.surface_description if record.alias == "run_shell" else record.compiled_description
     tags: list[str] = []
     for key in _SEARCH_TAG_KEYS:
         value = search[key]
@@ -357,7 +360,7 @@ def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGenerat
     return FacetToolDescriptor(
         alias=record.alias,
         canonical=record.canonical_path,
-        description=record.compiled_description,
+        description=description,
         input_schema=dict(record.input_schema),
         output_schema=dict(record.output_schema),
         provider_schema=dict(provider["function"]["input_schema"]) if provider is not None else None,

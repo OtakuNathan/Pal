@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.native_tools import _NativeExecutionProvider
 from pal.execution.tool_presentation import compact_input_contract
 from pal.execution.tool_registry import compile_registry_generation
+from pal.plugins_builtin.native_tool_support import facet_descriptor
 
 
 def _blob(value) -> str:
@@ -25,6 +27,25 @@ def _generation(provider):
 
 def _record(generation, alias: str):
     return generation.direct_aliases.get(alias) or generation.indirect_aliases.get(alias)
+
+
+def _model_definition(record, generation) -> bytes:
+    descriptor = facet_descriptor(record, generation)
+    # These are the fields the native host includes in the tool signature.
+    return json.dumps(
+        {"name": descriptor.alias, "description": descriptor.description,
+         "input_schema": descriptor.provider_schema}, ensure_ascii=False, separators=(",", ":"),
+    ).encode()
+
+
+def test_run_shell_native_definition_excludes_optional_tool_hints():
+    generation = _generation(object.__new__(_NativeExecutionProvider))
+    shell = _record(generation, "run_shell")
+    with_hints = replace(shell, compiled_description=(
+        shell.surface_description + "\nPossible next tools:\n- `read_shell_session` (direct) — Inspect output."
+    ))
+    assert _model_definition(shell, generation) == _model_definition(with_hints, generation)
+    assert b"Possible next tools:" not in _model_definition(shell, generation)
 
 
 def test_builtin_file_and_shell_contracts_match_installed_shell_host():
@@ -53,10 +74,4 @@ def test_builtin_file_and_shell_contracts_match_installed_shell_host():
         assert core_record.guidance.do_not_use_when == host_record.guidance.do_not_use_when, alias
         assert core_record.guidance.failure_next_steps == host_record.guidance.failure_next_steps, alias
         assert core_record.canonical_path == host_record.canonical_path, alias
-        if alias != "run_shell":
-            assert core_record.compiled_description == host_record.compiled_description, alias
-    # The shell host appends its on-demand next-tool hints; the shared description prefix is identical.
-    core_shell = _record(core, "run_shell")
-    host_shell = _record(host, "run_shell")
-    assert host_shell.compiled_description.startswith(core_shell.compiled_description)
-    assert host_shell.compiled_description[len(core_shell.compiled_description):].startswith("\nPossible next tools:")
+        assert _model_definition(core_record, core) == _model_definition(host_record, host), alias
