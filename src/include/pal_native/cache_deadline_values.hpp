@@ -8,15 +8,15 @@ namespace pal::native_v1::model::reminder {
 // to submit a generation, renew a cache, or compact recorded history.
 enum class DeadlineRefusal { invalid, disabled, absent, expired, insufficient_context };
 struct DeadlineKey {
-  std::uint64_t catalogue;
-  std::string scope, binding, epoch, endpoint;
-  bool operator==(DeadlineKey const&) const = default;
+    std::uint64_t catalogue;
+    std::string scope, binding, epoch, endpoint;
+    bool operator==(DeadlineKey const&) const = default;
 };
 struct DeadlinePlan {
-  DeadlineKey key;
-  double notice_at, expires_at; // absolute monotonic instants
-  std::uint64_t context_tokens;
-  cache_configuration::Mode mode; // keep-alive still needs independent paid-action evidence
+    DeadlineKey key;
+    double notice_at, expires_at; // absolute monotonic instants
+    std::uint64_t context_tokens;
+    cache_configuration::Mode mode; // keep-alive still needs independent paid-action evidence
 };
 using DeadlineResult = std::variant<DeadlinePlan, DeadlineRefusal>;
 }

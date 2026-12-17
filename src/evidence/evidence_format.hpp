@@ -29,7 +29,8 @@ inline constexpr std::string_view kCountPrefix = "count";
 inline constexpr std::string_view kCutCountPrefix = "cut";
 
 // Declaration order of EvidenceLane; the reader yields incarnations lane by lane.
-inline constexpr std::array<std::string_view, 7> kLanes{"resident", "history", "provider", "tool", "outbox", "delivery", "closure"};
+inline constexpr std::array<std::string_view, 7> kLanes{"resident", "history",  "provider", "tool",
+                                                        "outbox",   "delivery", "closure"};
 
 std::string incarnation_directory(std::uint64_t incarnation);
 std::string lane_file(std::string_view lane);
