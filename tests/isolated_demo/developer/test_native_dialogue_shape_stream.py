@@ -325,3 +325,116 @@ def test_human_usage_overflow_keeps_snapshot_unavailable(tmp_path):
         server.shutdown()
         worker.join()
         server.server_close()
+
+
+def test_anthropic_restart_sends_byte_identical_warm_and_cold_request(tmp_path):
+    """The authenticated checkpoint must reproduce the exact warm request bytes.
+
+    The provider emits response blocks with non-canonical JSON key order. A
+    warm process and a process restored from the checkpoint then send the same
+    next turn; the raw HTTP bodies must be byte-for-byte identical, proving
+    both the provider response order and the rebuilt prefix were preserved.
+    """
+    import shutil
+
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build:
+        pytest.skip("native model build not supplied")
+    build = Path(build).resolve()
+    cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(build / "pal-native")))
+    if not cli.is_file():
+        pytest.skip("independent dialogue executable not built")
+    raw_bodies = []
+
+    def response(number: int) -> bytes:
+        return ("{\"role\":\"assistant\",\"content\":["
+                "{\"thinking\":\"think-%d\",\"type\":\"thinking\",\"signature\":\"sig-%d\"},"
+                "{\"text\":\"answer-%d \",\"type\":\"text\"}],"
+                "\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}"
+                % (number, number, number)).encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            raw_bodies.append(self.rfile.read(int(self.headers["Content-Length"])))
+            data = response(len(raw_bodies))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        root = tmp_path / "runtime"
+        root.mkdir()
+        root.chmod(0o700)
+        prepare(root, "anthropic_messages", f"http://127.0.0.1:{server.server_port}/v1", build)
+        with sqlite3.connect(root / "pal.sqlite3") as db:
+            db.execute("UPDATE llm_endpoints SET supports_streaming=0")
+        home = tmp_path / "home"
+        home.mkdir()
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": "/pal-fixture-no-python",
+               "PYTHONHOME": "/pal-fixture-no-python", "PAL_SYNTHETIC_HOST_KEY": "private-shape-fixture",
+               "LANG": "C.UTF-8"}
+
+        async def open_process(where):
+            proc = await asyncio.create_subprocess_exec(
+                str(cli), "dialogue-resident-socket", "--runtime-root", str(where),
+                "--deployment", str(where / "deployment.json"),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            reader, writer = await asyncio.open_unix_connection(where / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"fixture-{next(ids)}")
+            return proc, session, ready
+
+        async def send(session, line):
+            request = await session.send(line)
+            frames = [frame async for frame in session.stream_response(request)]
+            assert frames[-1]["type"] == "llm_done", frames
+
+        async def finish(proc, session):
+            request = await session.send("/quit")
+            await asyncio.wait_for(session.stream_response(request).__anext__(), 30)
+            await session.aclose()
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+
+        async def exercise():
+            proc, session, ready = await open_process(root)
+            assert not ready["restored"] and ready["checkpoint"] == 0
+            await send(session, "question-1")
+            await send(session, "question-2")
+            snapshot = tmp_path / "snapshot"
+
+            def ignore(path, names):
+                return [name for name in names
+                        if (Path(path) / name).is_socket() or (Path(path) / name).is_fifo()]
+
+            # The checkpoint is durable between turns; copy the idle runtime
+            # root to obtain the exact restored state for a second process.
+            shutil.copytree(root, snapshot, ignore=ignore)
+            await send(session, "question-3")
+            warm = raw_bodies[-1]
+            await finish(proc, session)
+            restored, restored_session, restored_ready = await open_process(snapshot)
+            assert restored_ready["restored"] and restored_ready["checkpoint"] > 0
+            await send(restored_session, "question-3")
+            cold = raw_bodies[-1]
+            await finish(restored, restored_session)
+            return warm, cold
+
+        warm, cold = asyncio.run(exercise())
+        assert len(raw_bodies) == 4
+        assert warm == cold, (warm[-200:], cold[-200:])
+        text = warm.decode()
+        assert "{\"thinking\":\"think-1\",\"type\":\"thinking\",\"signature\":\"sig-1\"}" in text
+        assert "{\"text\":\"answer-1 \",\"type\":\"text\"}" in text
+    finally:
+        server.shutdown()
+        worker.join(timeout=5)
+        server.server_close()
