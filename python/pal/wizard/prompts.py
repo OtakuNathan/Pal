@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from pal.wizard.resident_tools import ResidentTools, can_select_tools
+from pal.wizard.resident_tools import ResidentTools
 from pal.wizard.config_file import DEFAULT_MEMORY_EMBEDDING_MODEL
 
 
@@ -1015,14 +1015,6 @@ def run_interactive_wizard(
         active_endpoint_id=active_endpoint_id,
         memory_embedding=memory_embedding,
     )
-
-    if current is None and can_select_tools(runtime_root):
-        data.resident_tools = ResidentTools(
-            local_execution=ask_yes_no(
-                "  Allow Pal to read and edit files and run local commands as the service user?", False),
-            memory_writes=ask_yes_no(
-                "  Allow Pal to remember, update and forget memory entries?", False),
-        )
 
     if not prompt_review(data, runtime_root):
         print("\n  Setup cancelled.")

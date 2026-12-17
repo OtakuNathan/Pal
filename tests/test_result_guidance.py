@@ -85,24 +85,23 @@ def _echo_semantics() -> ToolExecutionSemantics:
 class TestDescriptorLayering:
     """A-group: static relations stay, failure handbooks leave descriptions."""
 
-    def test_failure_next_steps_is_optional_and_old_declarations_stay_valid(self):
-        empty = ToolGuidance(
-            purpose="p",
-            use_when="u",
-            do_not_use_when="n",
-            failure_next_steps="",
-        )
-        assert empty.failure_next_steps == ""
-        assert _guidance().failure_next_steps == "inspect the failing test"
-        for field_name in ("purpose", "use_when", "do_not_use_when"):
+    def test_failure_next_steps_is_required_and_non_empty(self):
+        for field_name in ("purpose", "use_when", "do_not_use_when", "failure_next_steps"):
             fields = {
                 "purpose": "p",
                 "use_when": "u",
                 "do_not_use_when": "n",
+                "failure_next_steps": "inspect the failing test",
                 field_name: " ",
             }
             with pytest.raises(ValueError, match=field_name):
                 ToolGuidance(**fields)
+        fields = {"purpose": "p", "use_when": "u", "do_not_use_when": "n"}
+        with pytest.raises(ValueError, match="failure_next_steps"):
+            ToolGuidance(**fields)
+        with pytest.raises(ValueError, match="failure_next_steps"):
+            ToolGuidance(**fields, failure_next_steps="")
+        assert _guidance().failure_next_steps == "inspect the failing test"
 
     def test_description_keeps_static_relations_and_drops_failure_handbook(self):
         description = compile_tool_description(
@@ -250,7 +249,8 @@ class TestFailurePickBest:
             raise RuntimeError("plain failure")
 
         runtime = self._runtime(
-            tmp_path, handler, guidance=_guidance(failure_next_steps="")
+            tmp_path, handler,
+            guidance=_guidance().model_copy(update={"failure_next_steps": ""}),
         )
         try:
             result = self._invoke(runtime)
@@ -634,7 +634,7 @@ class TestScopedRoleFiltering:
                     purpose="probe",
                     use_when="scoped filter tests",
                     do_not_use_when="outside scoped filter tests",
-                    failure_next_steps="",
+                    failure_next_steps="Inspect the failure before retrying.",
                     next_tool_hints=(
                         NextToolHint(name="diagnose_lsp_server", use_when="diagnosis is needed."),
                     ),

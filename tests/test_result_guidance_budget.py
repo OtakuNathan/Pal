@@ -74,7 +74,7 @@ def _mount_boom(runtime, *, handler, alias="boom", mode=InvocationMode.DIRECT) -
             purpose="Raise or return big payloads.",
             use_when="budget tests",
             do_not_use_when="outside budget tests",
-            failure_next_steps="",
+            failure_next_steps="Inspect the failure before retrying.",
         ),
     )
 

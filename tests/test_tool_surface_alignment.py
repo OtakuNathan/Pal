@@ -59,6 +59,7 @@ def test_recovery_resolves_the_current_alias_instead_of_an_old_canonical_path(co
     mount_test_capability(runtime, alias='inspect_browser_status', canonical_path='intro_test_browser_health',
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
         guidance=ToolGuidance(purpose='Inspect browser health', use_when='Browser diagnosis',
+                              failure_next_steps="Inspect the failure before retrying.",
                               do_not_use_when='Other tasks'))
     descriptors = select_failure_descriptors(core.context, SimpleNamespace(subsystem='web_fetch'))
     assert {item.name for item in descriptors} == {'man_tool', 'inspect_browser_status'}

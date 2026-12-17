@@ -23,11 +23,13 @@ async def main():
     try:
         context.publish_module_capabilities(register_with_core(context))
         record = runtime.registry_generation.record_for_alias('run_shell')
-        assert 'wait_ms' not in record.input_schema['properties']
-        assert {'target', 'stdin'} <= record.input_schema['properties'].keys()
+        assert {'target', 'stdin', 'tty', 'wait_ms', 'sudo'} <= record.input_schema['properties'].keys()
         assert 'manage_shell_session' not in runtime.registry_generation.indirect_aliases
         result = await runtime.execute_tool_async(new_tool_call(name='run_shell', args={'cmd': 'cat', 'target': 0, 'stdin': 'standalone'}), turn_id='test')
         assert result.ok and 'standalone' in result.text, result.text
+        for option in ('tty', 'sudo'):
+            refused = await runtime.execute_tool_async(new_tool_call(name='run_shell', args={'cmd': 'true', option: True}), turn_id='test')
+            assert not refused.ok and 'pal-shell-native' in refused.text, refused.text
         assert not any(k.startswith('pal_shell_native') for k in sys.modules)
     finally:
         runtime.shutdown()

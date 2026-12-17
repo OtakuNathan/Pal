@@ -32,51 +32,20 @@ from pal.shared import (
 )
 
 
-SHELL_EXEC_DESCRIPTION = "Run one shell command and return stdout, stderr, and exit status."
+SHELL_EXEC_DESCRIPTION = 'Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.'
 
 SHELL_EXEC_GUIDANCE = ToolGuidance(
-    search_domain="shell",
-    search_domain_description="Run shell commands.",
+    search_domain='shell',
+    search_domain_description='Run shell commands.',
     search_objects=('command', 'commands'),
     search_terms=('execute', 'exec', 'terminal', 'bash', 'script', 'scripts', 'test', 'tests',
                   'build', 'builds', 'directory', 'directories', 'folder', 'folders', 'listing',
                   'list', 'file', 'files', 'local', 'filesystem', 'repository', 'repo', 'code',
                   'search', 'find', 'tree', 'rg', 'grep', 'delete', 'remove', 'unlink'),
     purpose=SHELL_EXEC_DESCRIPTION,
-    use_when=(
-        "Use for tests, builds, scripts, package commands, process probes, bounded directory listings and authorized path deletion. "
-        "For shell-based repository discovery, prefer rg for text search and rg --files for file enumeration; "
-        "fall back to find, grep, or ls only when rg is unavailable or unsuitable. "
-        "Tool output snapshots are immutable captured results, not current source state. "
-        "Locate relevant lines with rg -n, check unknown sizes with wc -lc, and read bounded ranges with read_file "
-        "or bounded character/byte fragments with shell for oversized lines. "
-        "Query current state when needed; never repeat a side effect merely to refresh captured output. "
-        "Run long-lived tests and builds directly so their complete stdout and stderr remain available."
-        " target=0 selects this local host; other targets require the native shell backend. "
-        "Pass literal text through optional stdin instead of embedding a heredoc: "
-        "cmd='python -', stdin=\"print('hello')\\n\". Input is UTF-8, with no added newline, and ends at EOF."
-        " POSIX commands run through a shell with the command text in its arguments. "
-        "pkill -f and similar full-command-line matches may also terminate that outer shell; "
-        "manage processes using confirmed PIDs or an available shell-session termination tool."
-    ),
-    do_not_use_when=(
-        "Do not use for Pal runtime, module, capability, or Bunshin state when a Pal tool is available. "
-        "Never use shell to stop, restart, or kill your own hosting service or process from within an active turn; "
-        "prefer your subsystem lifecycle or hot-reload capabilities, or hand a genuinely required full restart off "
-        "to the user or an external supervisor. "
-        "To change your own state, configuration, or endpoints, use a dedicated capability or the official "
-        "`pal` CLI when it supports the change; never bypass it by hand-editing runtime storage, the database, "
-        "or config files. For unsupported changes, follow pal.self.maintenance and the mutation policy. "
-        "Use read_file for ordinary UTF-8 line/range reads, edit_file for focused edits, write_file for complete writes. Repository text search remains a run_shell task: use rg, as described above. "
-        "Do not pipe long-running tests or builds through head, tail, or grep merely to shorten their result; result "
-        "budgeting handles large output, while such pipelines hide the command that is stalled."
-    ),
-    failure_next_steps=(
-        "Read stdout, stderr, and exit status before changing the command. A non-zero exit is the command's "
-        "reported result, not necessarily a mistake: rg/grep exit 1 means no matches, diff exit 1 means "
-        "differences, and test runners can report failing tests. Retry only when the operation is safe to repeat. "
-        "Follow any returned recovery affordance."
-    ),
+    use_when='When the task already requires remote execution and the user has not specified a connection method, prefer run_shell(target=...) for configured targets. Use list_targets, when available, if the target mapping is unknown. The task determines the execution location; configured remotes do not change the local default. Honor an explicit request for SSH. If a newly reachable SSH host is not a configured remote target, offer to enroll it after obtaining the user\'s consent; use search_skills/inject_skill for pal.remote.setup. SSH success alone is neither remote enrollment nor permission to install a worker or edit target configuration. Execute commands, builds or tests. Prefer rg for repository text search and rg --files for file enumeration; use alternatives only when rg is unavailable or unsuitable. Search saved output snapshots with rg. Output snapshot paths are local to the Pal host, including copies of remote output; inspect them locally (target=0 where available). Read the saved file rather than rerunning its producer. Run tests and builds directly to preserve full output. wait_ms controls response waiting (default five minutes, one second for a PTY), not process lifetime; timeout_ms sets an optional hard deadline. Use tty=true for interactive terminal input. A session_id identifies retained execution; use status to distinguish running from terminal output. For finite literal input use stdin with tty=false, for example cmd=\'python -\', stdin="print(\'hello\')\\n". stdin is UTF-8 text followed by EOF, without adding a newline; omit it or use null for no supplied input.  Returning control while waiting does not complete the task. Continue independent work or yield until a relevant event. Completion is delivered separately while the session is watched. This shell is still running in the background. You may continue calling tools. Avoid changing its input files or writing to the same output locations with other operations: results may become inconsistent. If relevant inputs change, the result may need to be verified again. Command success requires status=exited and returncode=0. POSIX commands run through a shell with the command text in its arguments. pkill -f and similar full-command-line matches may also terminate that outer shell. For tracked tasks prefer terminate_shell_session with the returned session_id. kind=complete means a shell result was returned, not that the command succeeded. effect=applied means execution or control took effect; it does not confirm task success. Check status, returncode, signal and error before deciding what happened. Read stdout and stderr before changing or repeating the command: a non-zero exit is the command\'s reported result, not necessarily a mistake. rg/grep exit 1 means no matches, diff exit 1 means differences, and test runners can report failing tests. Earlier command steps may already have changed state; do not repeat them automatically. Use sudo=true and tty=false for one privileged command, with cmd containing the command itself without a sudo prefix. Each privileged request requires approval from the originating authenticated user and must be allowed by the target. Approval does not guarantee execution success. Ordinary execution never automatically retries with privilege. Inspect the returned status and list_targets for availability.',
+    do_not_use_when='A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task. For Pal self-maintenance follow pal.self.maintenance and the active runtime policy. Do not pipe long-running tests/builds through head, tail or grep to shorten output; result budgeting handles it. Do not rerun a command that returned a live session or repeatedly poll it just to wait for completion. read_file, edit_file and write_file accept the same target IDs and exact aliases. Use the target shell only when the worker lacks the corresponding file capability.',
+    failure_next_steps='Inspect status, returncode, stdout and stderr before deciding whether repetition is safe. Follow live-session affordances. If output is unavailable, inspect the reported execution state; never repeat a command to retrieve output. A missing session does not prove it never ran.',
 )
 
 DEFAULT_SHELL_TIMEOUT_MS = 120_000
@@ -362,13 +331,32 @@ class ShellExecTool:
     ) -> tuple[str, str | None, int, _ShellRequest] | CapabilityResult:
         target = args.get("target", 0)
         stdin = args.get("stdin")
+        tty = args.get("tty", False)
+        sudo = args.get("sudo", False)
+        wait_ms = args.get("wait_ms")
         error = ""
         code = "invalid_shell_input"
-        if type(target) is not int or target < 0:
-            error = "target must be a non-negative integer"
+        if isinstance(target, bool) or not isinstance(target, (int, str)):
+            error = "target must be a non-negative integer or a target name"
         elif target != 0:
-            error = "The built-in shell only supports target=0; use the native shell for remote execution."
+            error = ("The built-in shell only supports target=0; install the pal-shell-native "
+                     "extension package for remote execution.")
             code = "unsupported_target"
+        elif not isinstance(tty, bool):
+            error = "tty must be a boolean"
+        elif tty:
+            error = ("The built-in shell does not support tty=true; install the pal-shell-native "
+                     "extension package for PTY shell sessions.")
+            code = "shell_extension_required"
+        elif not isinstance(sudo, bool):
+            error = "sudo must be a boolean"
+        elif sudo:
+            error = ("The built-in shell does not support sudo=true; install the pal-shell-native "
+                     "extension package for privileged commands.")
+            code = "shell_extension_required"
+        elif wait_ms is not None and (isinstance(wait_ms, bool) or not isinstance(wait_ms, int)
+                                      or not 0 <= wait_ms <= 300000):
+            error = "wait_ms must be an integer between 0 and 300000"
         elif stdin is not None and not isinstance(stdin, str):
             error = "stdin must be UTF-8 text or null"
         stdin_bytes = None

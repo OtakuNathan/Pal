@@ -21,8 +21,8 @@ Selection does not depend on any presentation history; there is no cross-turn se
 
 ## Types and Fields
 
-- `ToolGuidance.failure_next_steps: str = ""` — optional host-side fallback declaration. No longer enters the
-  default model description (`compile_tool_description` does not project this field). Legacy non-empty declarations remain valid.
+- `ToolGuidance.failure_next_steps: str` — required non-empty host-side fallback declaration; every tool
+  declares it. No longer enters the default model description (`compile_tool_description` does not project this field).
 - `recovery_hint: str = ""` — short, this-occurrence repair guidance that cannot be represented as a full tool call. Runs through
   `CompleteResult/FailedResult/RejectedResult`, `ToolHandlerResult`,
   `ToolExecutionError/ToolRejectedError`, `CapabilityResult`.

@@ -937,32 +937,32 @@ class TestResidentProvisioning(unittest.TestCase):
                 self.assertEqual(path.read_text() if path.exists() else None, contents)
                 self.assertTrue((root / "memory/archive.sqlite3").is_file())
 
-    def test_interactive_tool_groups_are_independent_and_first_run_only(self):
+    def test_direct_builtin_tools_are_first_run_defaults(self):
         import json
         from pal.wizard import prompts
 
         fixture = _make_collected()
-        for local, memory in ((False, False), (True, False), (False, True), (True, True)):
-            with self.subTest(local=local, memory=memory), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                with (
-                    patch.object(prompts, "prompt_identity", return_value=fixture.identity),
-                    patch.object(prompts, "prompt_llm_endpoints_with_current",
-                                 return_value=(fixture.endpoints, fixture.active_endpoint_id)),
-                    patch.object(prompts, "prompt_channel", return_value=fixture.channel),
-                    patch.object(prompts, "prompt_memory_embedding", return_value=fixture.memory_embedding),
-                    patch.object(prompts, "prompt_review", return_value=True),
-                    patch.object(prompts, "ask_yes_no", side_effect=[local, memory]) as choices,
-                ):
-                    _, data = prompts.run_interactive_wizard(runtime_root=root)
-                    self.assertEqual([call.args[1] for call in choices.call_args_list], [False, False])
-                    WizardService().initialize_new_resident(root, tools=data.resident_tools)
-                    manifest = root / "config/native_tool_providers.json"
-                    modules = json.loads(manifest.read_text())["modules"]
-                    self.assertEqual("pal.execution.native_tools" in modules, local)
-                    self.assertEqual("pal.plugins_builtin.memory.native_mutations" in modules, memory)
-                    _, second = prompts.run_interactive_wizard(runtime_root=root)
-                    self.assertIsNone(second.resident_tools)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                patch.object(prompts, "prompt_identity", return_value=fixture.identity),
+                patch.object(prompts, "prompt_llm_endpoints_with_current",
+                             return_value=(fixture.endpoints, fixture.active_endpoint_id)),
+                patch.object(prompts, "prompt_channel", return_value=fixture.channel),
+                patch.object(prompts, "prompt_memory_embedding", return_value=fixture.memory_embedding),
+                patch.object(prompts, "prompt_review", return_value=True),
+                patch.object(prompts, "ask_yes_no", side_effect=AssertionError("no tool permission prompt")),
+            ):
+                _, data = prompts.run_interactive_wizard(runtime_root=root)
+                self.assertIsNone(data.resident_tools)
+                WizardService().initialize_new_resident(root, tools=data.resident_tools)
+                manifest = root / "config/native_tool_providers.json"
+                modules = json.loads(manifest.read_text())["modules"]
+                self.assertIn("pal.execution.native_tools", modules)
+                self.assertIn("pal.plugins_builtin.memory.native_mutations", modules)
+                self.assertEqual(len(modules), len(set(modules)))
+                _, second = prompts.run_interactive_wizard(runtime_root=root)
+                self.assertIsNone(second.resident_tools)
 
     def test_role_environment_cannot_inherit_first_run_choices(self):
         from pal.wizard.resident_tools import ResidentTools

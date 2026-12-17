@@ -75,6 +75,7 @@ def test_private_vocabulary_survives_worker_specs_but_not_model_surfaces(runtime
     mount_test_capability(runtime, alias='read_widget', canonical_path='op_test_read_widget',
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
         guidance=ToolGuidance(purpose='Read a widget', use_when='Requested',
+                              failure_next_steps="Inspect the failure before retrying.",
                               do_not_use_when='Other tasks', search_objects=('widget', 'widgets')))
     search = runtime.execute_tool(new_tool_call(name='search_tools', args={'query': 'read widgets'}))
     assert search.structured['hits'][0]['alias'] == 'read_widget'
@@ -94,7 +95,7 @@ def test_private_vocabulary_survives_worker_specs_but_not_model_surfaces(runtime
 @pytest.mark.parametrize('objects', [('files', 'files'), ('read file',), ('File',), ('',)])
 def test_object_contract_rejects_non_words_or_duplicates(objects):
     with pytest.raises(ValidationError, match='search_objects'):
-        ToolGuidance(purpose='Read a file', use_when='Requested', do_not_use_when='Other', search_objects=objects)
+        ToolGuidance(purpose='Read a file', use_when='Requested', do_not_use_when='Other', search_objects=objects, failure_next_steps="Inspect the failure before retrying.")
 
 
 def test_all_owned_guidance_declarations_explicitly_review_object_vocabulary():
@@ -110,7 +111,7 @@ def test_all_owned_guidance_declarations_explicitly_review_object_vocabulary():
             values = {k.arg: k.value for k in node.keywords}
             assert 'search_objects' in values, f'{path}:{node.lineno}'
             objects = ast.literal_eval(values['search_objects'])
-            ToolGuidance(purpose='Contract audit', use_when='Requested', do_not_use_when='Other', search_objects=objects)
+            ToolGuidance(purpose='Contract audit', use_when='Requested', do_not_use_when='Other', search_objects=objects, failure_next_steps="Inspect the failure before retrying.")
             parent = parents.get(node)
             owner = parents.get(parent)
             if isinstance(owner, ast.Call):
@@ -162,6 +163,7 @@ def test_dictionary_workflow_contracts_explicitly_declare_objects():
                       if isinstance(key, ast.Constant)}
             assert 'search_objects' in values, f'{path}:{node.lineno}'
             ToolGuidance(purpose='Audit', use_when='Requested', do_not_use_when='Other',
+                         failure_next_steps="Inspect the failure before retrying.",
                          search_objects=ast.literal_eval(values['search_objects']))
             found += 1
     assert found > 20

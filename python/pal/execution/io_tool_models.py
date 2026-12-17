@@ -3,10 +3,17 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field, create_model
+from pydantic import ConfigDict, Field, create_model, model_validator
 
 from pal.execution.targets import ExecutionTarget, TARGET_DESCRIPTION
 from pal.execution.tool_facade import StrictToolModel, StructuredToolOutput
+
+# Shared model-facing wording for the privileged command option; the built-in
+# local shell declares it for tool-surface parity and rejects sudo=true.
+PRIVILEGED_COMMAND_DESCRIPTION = (
+    "Request one privileged command with human approval; requires tty=false. "
+    "Put the command itself in cmd, without a sudo prefix. Approval does not guarantee execution success."
+)
 
 
 def _strict_model(name: str, fields: dict[str, tuple[Any, Any]]):
@@ -152,16 +159,35 @@ ExecutionFileCapabilitiesFileCapabilityMixinStateOutput = _strict_model(
     },
 )
 
-ExecutionShellExecShellExecCapabilityMixinShellInput = _strict_model(
-    'ExecutionShellExecShellExecCapabilityMixinShellInput',
-    {
-        'cmd': (str, Field(..., description='Shell command to execute as one string. Pipelines and shell operators are accepted.')),
-        'target': (ExecutionTarget, Field(0, description=TARGET_DESCRIPTION)),
-        'stdin': (str | None, Field(None, description='Optional literal UTF-8 standard input. No newline is added; EOF follows the text. Omit or use null for no supplied input.')),
-        'cwd': (str, Field(None, description='Optional working directory.')),
-        'timeout_ms': (int, Field(None, description='Optional timeout in milliseconds. Defaults to 120000 and cannot exceed 600000.', ge=1, le=600000)),
-    },
-)
+# Shell input contract matching the pal-shell-native run_shell declaration.
+class ExecutionShellExecShellExecCapabilityMixinShellInput(StrictToolModel):
+    model_config = ConfigDict(strict=True, extra="forbid", json_schema_extra={"allOf": [{
+        "if": {"required": ["stdin"], "properties": {"stdin": {"type": "string"}}},
+        "then": {"properties": {"tty": {"const": False}}},
+    }]})
+
+    cmd: str = Field(min_length=1)
+    stdin: str | None = Field(
+        default=None,
+        description="Optional literal UTF-8 standard input, followed by EOF. No newline is added. Omit or null means no supplied input. Requires tty=false; use this for scripts instead of a heredoc.",
+    )
+    cwd: str = Field(default="", description="Working directory on the execution target; ~ expands to that account’s home.")
+    tty: bool = False
+    wait_ms: int | None = Field(default=None, ge=0, le=300000)
+    timeout_ms: int | None = Field(default=None, ge=1, le=2147483647)
+    target: ExecutionTarget = Field(default=0, description=TARGET_DESCRIPTION)
+    sudo: bool = Field(default=False, description=PRIVILEGED_COMMAND_DESCRIPTION)
+
+    @model_validator(mode="after")
+    def validate_stdin(self):
+        if self.stdin is not None:
+            try:
+                self.stdin.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError("stdin must be valid UTF-8 text") from exc
+            if self.tty:
+                raise ValueError("stdin requires tty=false")
+        return self
 
 ExecutionShellExecShellExecCapabilityMixinShellOutput = _strict_model(
     'ExecutionShellExecShellExecCapabilityMixinShellOutput',

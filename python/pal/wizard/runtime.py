@@ -133,6 +133,11 @@ DEFAULT_WEB_SEARCH_PROVIDERS = (
 )
 
 DEFAULT_RESIDENT_TOOL_PROVIDERS = (
+    # Direct first-party tools are part of a normal resident: local file and
+    # shell execution plus the memory write tools. First-run setup no longer
+    # asks for separate permission to publish them.
+    "pal.execution.native_tools",
+    "pal.plugins_builtin.memory.native_mutations",
     *(f"pal.plugins_builtin.{name}.native_tools" for name in (
         "artifact", "bunshin", "checklist", "dreaming", "emotion", "lsp", "mcp",
         "proactive", "skill", "web_fetch", "web_search", "memory",
@@ -159,7 +164,7 @@ class WizardService(WizardServicePort):
         if not new_resident_root(runtime_root):
             return
         if can_select_tools(runtime_root):
-            modules = DEFAULT_RESIDENT_TOOL_PROVIDERS + (tools.modules() if tools else ())
+            modules = tuple(dict.fromkeys(DEFAULT_RESIDENT_TOOL_PROVIDERS + (tools.modules() if tools else ())))
             with TemporaryDirectory(dir=runtime_root) as stage:
                 staged = Path(stage) / "config"
                 staged.mkdir(mode=0o700)

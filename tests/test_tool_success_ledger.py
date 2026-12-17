@@ -102,6 +102,7 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store, mon
         mount_test_capability(runtime, alias="start_work", canonical_path="op_start_work",
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE,
             handler=lambda _: {}, guidance=ToolGuidance(purpose="Start", use_when="start", do_not_use_when="done",
+                failure_next_steps="Inspect the failure before retrying.",
                 next_tool_hints=(NextToolHint(name="continue_work", use_when="Continue after start"),)))
         assert "continue_work" not in runtime.registry_generation.provider_specs["start_work"]["function"]["description"]
         record = runtime.registry_generation.record_for_alias("start_work")

@@ -17,6 +17,7 @@ def mount(runtime, alias, *, domain, aliases=(), description="", module="executi
     return mount_test_capability(runtime, alias=alias, canonical_path="op_test_" + alias,
         module_id=module, InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
         guidance=ToolGuidance(purpose=purpose, use_when="The requested operation matches", do_not_use_when="Other tasks",
+            failure_next_steps="Inspect the failure before retrying.",
             search_domain=domain, search_domain_aliases=aliases, search_domain_description=description))
 
 
@@ -65,6 +66,7 @@ def test_conflicting_domain_alias_rejects_generation_and_preserves_previous(runt
 
 def test_registry_domain_metadata_changes_hash_and_roundtrips(runtime):
     data = ToolGuidance(purpose="Capture a photo", use_when="Physical input", do_not_use_when="Existing files",
+        failure_next_steps="Inspect the failure before retrying.",
         search_domain="eye", search_domain_aliases=("camera",), search_domain_description="Physical camera input.")
     assert ToolGuidance.model_validate_json(data.model_dump_json()) == data
     mount(runtime, "eye_observe", domain="eye", aliases=("camera",), description="Physical camera input.")
@@ -104,4 +106,5 @@ def test_legacy_domain_examples_are_bounded_and_stable():
                                   {"search_domain": "eye", "search_domain_aliases": ("bad alias!",)}])
 def test_invalid_domain_metadata_is_rejected(patch):
     with pytest.raises(ValueError):
-        ToolGuidance(purpose="Inspect", use_when="Requested", do_not_use_when="Other tasks", **patch)
+        ToolGuidance(purpose="Inspect", use_when="Requested", do_not_use_when="Other tasks",
+                     failure_next_steps="Inspect the failure before retrying.", **patch)

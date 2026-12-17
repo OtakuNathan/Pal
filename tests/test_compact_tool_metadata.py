@@ -89,7 +89,8 @@ def test_snapshot_hint_has_only_dynamic_facts_and_maintains_legacy_compatibility
     assert short == "Output snapshot: /example/output/abc123.txt\nCoverage: complete result text."
     old, new = snapshot_hint_variants(ref)
     assert new == short and old.startswith(short)
-    for phrase in ["immutable captured results", "rg -n", "wc -lc", "bounded ranges", "never repeat a side effect"]:
+    for phrase in ["Search saved output snapshots with rg", "Read the saved file rather than rerunning its producer",
+                   "wait_ms controls response waiting", "stdin is UTF-8 text followed by EOF"]:
         assert phrase in SHELL_EXEC_GUIDANCE.use_when
 
 

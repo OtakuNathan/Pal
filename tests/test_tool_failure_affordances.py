@@ -526,5 +526,5 @@ def test_rg_no_match_keeps_exit_status_and_explains_result(runtime, tmp_path):
     assert not result.ok
     assert result.invocation_result.details["returncode"] == 1
     assert metadata(result)["error_code"] == "command_failed"
-    assert "no matches" in metadata(result)["recovery"]
-    assert "before changing the command" in metadata(result)["recovery"]
+    assert "returncode" in metadata(result)["recovery"]
+    assert "deciding whether repetition is safe" in metadata(result)["recovery"]
