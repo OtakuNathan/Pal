@@ -7,103 +7,114 @@
 using namespace pal::native_v1;
 namespace h = pal::native_v1::http;
 void check(bool b) {
-  if(!b) std::abort();
+    if (!b)
+        std::abort();
 }
 struct Port final : EffectPort {
-  Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
-  void cancel_generation(Ticket const&) noexcept override {}
+    Enqueue submit(Effect) noexcept override {
+        return Enqueue::closed;
+    }
+    void cancel_generation(Ticket const&) noexcept override {}
 };
 struct TraceSink final : Observer {
-  void observe(Trace const&) noexcept override {}
+    void observe(Trace const&) noexcept override {}
 };
 int main(int argc, char** argv) {
-  check(argc == 3);
-  h::Bridge bridge(2, 2);
-  Port port;
-  TraceSink trace;
-  auto created = Resident::create({2, 8, 1}, port, trace, nullptr, &bridge);
-  check(std::holds_alternative<std::unique_ptr<Resident>>(created));
-  auto& resident = *std::get<std::unique_ptr<Resident>>(created);
-  check(bridge.await_ready());
-  auto pool = bridge.open_pool(h::ProxyPolicy::direct);
-  check(pool.has_value());
-  auto request = [&] { return h::Request{"POST", argv[1], {{"X-Arbitrary", "one"}, {"X-Arbitrary", "two"}}, std::string("\0\xff\x80", 3)}; };
-  auto a = bridge.submit(*pool, request());
-  check(std::holds_alternative<h::RequestId>(a));
-  auto id = std::get<h::RequestId>(a);
-  check(bridge.retire(*pool));
-  check(std::holds_alternative<h::Failure>(bridge.submit(*pool, request())));
-  auto mode = std::string_view(argv[2]);
-  if(mode == "shutdown") {
-    // A live lower receipt and a second never-submitted stage must both
-    // settle when the owner stops. No new admission after wake closure.
-    auto second_pool = bridge.open_pool(h::ProxyPolicy::direct);
-    check(second_pool.has_value());
-    auto staged = bridge.submit(*second_pool, request());
-    check(std::holds_alternative<h::RequestId>(staged));
-    std::optional<h::Observation> observed;
-    std::thread waiter([&] { observed.emplace(bridge.next(id)); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    check(resident.stop_and_join().clean);
-    waiter.join();
-    check(observed && std::holds_alternative<h::Cancelled>(*observed));
-    const auto staged_id = std::get<h::RequestId>(staged);
-    // Once the resident loop is gone only the immutable terminal handoff
-    // survives. Concurrent readers must claim the same receipt exactly once.
-    std::array<std::optional<h::Observation>, 2> terminal;
-    std::thread first([&] { terminal[0].emplace(bridge.next(staged_id)); });
-    std::thread second([&] { terminal[1].emplace(bridge.next(staged_id)); });
-    first.join();
-    second.join();
-    check(terminal[0] && terminal[1]);
-    check(std::holds_alternative<h::Cancelled>(*terminal[0]) != std::holds_alternative<h::Cancelled>(*terminal[1]));
-    check(std::holds_alternative<h::Failure>(*terminal[0]) != std::holds_alternative<h::Failure>(*terminal[1]));
-    check(bridge.close_request(staged_id));
-    check(!bridge.open_pool());
-  } else if(mode == "close_waiter") {
-    std::optional<h::Observation> observed;
-    std::thread waiter([&] { observed.emplace(bridge.next(id)); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    check(bridge.close_request(id));
-    waiter.join();
-    check(observed && std::holds_alternative<h::Cancelled>(*observed));
-    auto fresh = bridge.open_pool(h::ProxyPolicy::direct);
-    check(fresh.has_value());
-    auto second = bridge.submit(*fresh, request());
-    check(std::holds_alternative<h::RequestId>(second));
-    auto third = bridge.submit(*fresh, request());
-    check(std::holds_alternative<h::RequestId>(third));
-    check(std::holds_alternative<h::Failure>(bridge.submit(*fresh, request())));
-    check(bridge.close_request(std::get<h::RequestId>(second)));
-    check(bridge.close_request(std::get<h::RequestId>(third)));
-  } else if(mode == "cancel_unread") {
-    // After the caller takes a Head the bridge owns an active exchange
-    // without a lower continuation. Cancel drains without any caller.
-    check(std::holds_alternative<h::Head>(bridge.next(id)));
-    check(bridge.cancel(id));
-    check(std::holds_alternative<h::Cancelled>(bridge.next(id)));
-  } else if(mode == "pre_cancel") {
-    check(bridge.close_request(id));
-  } else if(mode == "cancel") {
-    std::thread cancel([&] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      check(bridge.cancel(id));
-    });
-    check(std::holds_alternative<h::Cancelled>(bridge.next(id)));
-    cancel.join();
-  } else {
-    auto head = bridge.next(id);
-    check(std::holds_alternative<h::Head>(head));
-    std::string bytes;
-    for(;;) {
-      auto o = bridge.next(id);
-      if(std::holds_alternative<h::End>(o)) break;
-      check(std::holds_alternative<h::Chunk>(o));
-      bytes += std::get<h::Chunk>(o).bytes;
+    check(argc == 3);
+    h::Bridge bridge(2, 2);
+    Port port;
+    TraceSink trace;
+    auto created = Resident::create({2, 8, 1}, port, trace, nullptr, &bridge);
+    check(std::holds_alternative<std::unique_ptr<Resident>>(created));
+    auto& resident = *std::get<std::unique_ptr<Resident>>(created);
+    check(bridge.await_ready());
+    auto pool = bridge.open_pool(h::ProxyPolicy::direct);
+    check(pool.has_value());
+    auto request = [&] {
+        return h::Request{"POST",
+                          argv[1],
+                          {{"X-Arbitrary", "one"}, {"X-Arbitrary", "two"}},
+                          std::string("\0\xff\x80", 3)};
+    };
+    auto a = bridge.submit(*pool, request());
+    check(std::holds_alternative<h::RequestId>(a));
+    auto id = std::get<h::RequestId>(a);
+    check(bridge.retire(*pool));
+    check(std::holds_alternative<h::Failure>(bridge.submit(*pool, request())));
+    auto mode = std::string_view(argv[2]);
+    if (mode == "shutdown") {
+        // A live lower receipt and a second never-submitted stage must both
+        // settle when the owner stops. No new admission after wake closure.
+        auto second_pool = bridge.open_pool(h::ProxyPolicy::direct);
+        check(second_pool.has_value());
+        auto staged = bridge.submit(*second_pool, request());
+        check(std::holds_alternative<h::RequestId>(staged));
+        std::optional<h::Observation> observed;
+        std::thread waiter([&] { observed.emplace(bridge.next(id)); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        check(resident.stop_and_join().clean);
+        waiter.join();
+        check(observed && std::holds_alternative<h::Cancelled>(*observed));
+        const auto staged_id = std::get<h::RequestId>(staged);
+        // Once the resident loop is gone only the immutable terminal handoff
+        // survives. Concurrent readers must claim the same receipt exactly once.
+        std::array<std::optional<h::Observation>, 2> terminal;
+        std::thread first([&] { terminal[0].emplace(bridge.next(staged_id)); });
+        std::thread second([&] { terminal[1].emplace(bridge.next(staged_id)); });
+        first.join();
+        second.join();
+        check(terminal[0] && terminal[1]);
+        check(std::holds_alternative<h::Cancelled>(*terminal[0]) !=
+              std::holds_alternative<h::Cancelled>(*terminal[1]));
+        check(std::holds_alternative<h::Failure>(*terminal[0]) !=
+              std::holds_alternative<h::Failure>(*terminal[1]));
+        check(bridge.close_request(staged_id));
+        check(!bridge.open_pool());
+    } else if (mode == "close_waiter") {
+        std::optional<h::Observation> observed;
+        std::thread waiter([&] { observed.emplace(bridge.next(id)); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        check(bridge.close_request(id));
+        waiter.join();
+        check(observed && std::holds_alternative<h::Cancelled>(*observed));
+        auto fresh = bridge.open_pool(h::ProxyPolicy::direct);
+        check(fresh.has_value());
+        auto second = bridge.submit(*fresh, request());
+        check(std::holds_alternative<h::RequestId>(second));
+        auto third = bridge.submit(*fresh, request());
+        check(std::holds_alternative<h::RequestId>(third));
+        check(std::holds_alternative<h::Failure>(bridge.submit(*fresh, request())));
+        check(bridge.close_request(std::get<h::RequestId>(second)));
+        check(bridge.close_request(std::get<h::RequestId>(third)));
+    } else if (mode == "cancel_unread") {
+        // After the caller takes a Head the bridge owns an active exchange
+        // without a lower continuation. Cancel drains without any caller.
+        check(std::holds_alternative<h::Head>(bridge.next(id)));
+        check(bridge.cancel(id));
+        check(std::holds_alternative<h::Cancelled>(bridge.next(id)));
+    } else if (mode == "pre_cancel") {
+        check(bridge.close_request(id));
+    } else if (mode == "cancel") {
+        std::thread cancel([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            check(bridge.cancel(id));
+        });
+        check(std::holds_alternative<h::Cancelled>(bridge.next(id)));
+        cancel.join();
+    } else {
+        auto head = bridge.next(id);
+        check(std::holds_alternative<h::Head>(head));
+        std::string bytes;
+        for (;;) {
+            auto o = bridge.next(id);
+            if (std::holds_alternative<h::End>(o))
+                break;
+            check(std::holds_alternative<h::Chunk>(o));
+            bytes += std::get<h::Chunk>(o).bytes;
+        }
+        check(bytes == std::string("\0\xff\x80", 3));
     }
-    check(bytes == std::string("\0\xff\x80", 3));
-  }
-  check(bridge.close_request(id));
-  check(resident.stop_and_join().clean);
-  std::cout << "passed\n";
+    check(bridge.close_request(id));
+    check(resident.stop_and_join().clean);
+    std::cout << "passed\n";
 }

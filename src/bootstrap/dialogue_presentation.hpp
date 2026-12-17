@@ -8,8 +8,8 @@ using Json = ir::Json;
 using DiagnosticSink = std::function<bool(Json)>;
 enum class DisplayKind { reply, control, reset_offer, model_advice, interrupted, failure };
 struct DisplayEvent {
-  DisplayKind kind;
-  Json body;
+    DisplayKind kind;
+    Json body;
 };
 using EventSink = std::function<bool(DisplayKind, Json)>;
 enum class DisplayResult { more, quit, failed };
@@ -18,6 +18,7 @@ enum class DisplayResult { more, quit, failed };
 [[nodiscard]] channel::HumanFrame control_text(Json event);
 [[nodiscard]] Json configuration_response(ConfigurationReply reply);
 [[nodiscard]] DisplayResult present(EventSink const& output, HumanReply value);
-[[nodiscard]] channel::HumanFrames human_frames(std::vector<DisplayEvent> events, DisplayResult result, std::string prefix);
+[[nodiscard]] channel::HumanFrames human_frames(std::vector<DisplayEvent> events,
+                                                DisplayResult result, std::string prefix);
 int startup_error(HumanStartupFailure failure, DiagnosticSink const& output);
 }
