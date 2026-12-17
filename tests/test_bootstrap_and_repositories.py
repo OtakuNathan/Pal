@@ -298,6 +298,10 @@ class PalV2BootstrapTests(unittest.TestCase):
                 for mentioned in set(tool_name.findall(prose)) - fields:
                     if mentioned == "inspect_channel_endpoint" and mentioned not in records:
                         self.assertIn("If endpoints exist", prose)
+                    elif mentioned == "list_targets" and mentioned not in records:
+                        # The built-in shell shares the optional shell host's contract verbatim;
+                        # target discovery is only available with that extension installed.
+                        self.assertIn("Use list_targets, when available", prose)
                     else:
                         self.assertIn(mentioned, records, f"{alias} refers to unavailable {mentioned}")
                 for hint in record.guidance.next_tool_hints:
