@@ -134,7 +134,8 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
         assert sum("Pal status" in item["text"] for item in sends[:2]) == 1
         response = next(item["text"] for item in sends[:2] if "Pal status" not in item["text"])
         if mode == "image-no-vision":
-            assert "does not support image input" in response
+            assert response.replace("\\", "") == "Pal could not complete this turn. Pal could not complete the model request. Details are in the diagnostic log."
+            assert "selected endpoint does not support image input" in result.stderr
         elif mode == "attachment-refused":
             assert "could not confirm acceptance" in response
         else:

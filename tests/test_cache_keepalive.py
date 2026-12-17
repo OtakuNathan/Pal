@@ -216,9 +216,9 @@ def test_cache_read_does_not_confirm_renewal_when_provider_removes_reasoning():
 
 
 def test_provider_and_mode_binding():
-    spec = SimpleNamespace(auth_kind="api_key_ref", transport="http", model_id="gpt-6.2-sol", base_url="https://api.openai.com/v1", wire_shape="openai_response")
+    spec = SimpleNamespace(auth_kind="api_key_ref", transport="http", model_id="gpt-6.2-sol", base_url="https://api.openai.com/v1", wire_shape="openai_response", capabilities_blob={})
     assert keepalive_profile(spec, ("30m",)) is not None
-    claude = SimpleNamespace(auth_kind="api_key_ref", transport="http", model_id="anthropic/claude-opus-5.5", base_url="https://openrouter.ai/api", wire_shape="anthropic_messages")
+    claude = SimpleNamespace(auth_kind="api_key_ref", transport="http", model_id="anthropic/claude-opus-5.5", base_url="https://openrouter.ai/api", wire_shape="anthropic_messages", capabilities_blob={})
     profile = keepalive_profile(claude, ("5m", "1h"))
     assert profile is not None and profile.read_multiplier == .05 and profile.input_price == 4. and profile.output_limit == 1
     spec.auth_kind = "oauth"

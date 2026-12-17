@@ -25,7 +25,7 @@ never a silent drop of whatever the facet happened to refuse.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import inspect
 from collections.abc import Awaitable
 from typing import Any
@@ -64,7 +64,7 @@ from pal.shared import RuntimeStatus
 from pal.shared.capability_forest import SINGLETON_TARGET
 from pal.shared.diagnostics import exception_report
 from pal.shared.result_rendering import render_structured_for_llm
-from pal.shared.tool_protocol import EffectOutcome, RetryDirective
+from pal.shared.tool_protocol import EffectOutcome, RetryDirective, ToolAffordance
 from pydantic import ValidationError
 
 
@@ -82,6 +82,52 @@ class _Settled:
     content: str
     structured: dict[str, Any] | None
     receipt: FacetReceipt
+    affordances: tuple[ToolAffordance, ...] = ()
+    model_metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def _edit_facts(fields: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: fields[key] for key in ("applied_edit_indices", "failed_edits") if key in fields}
+
+
+def _result_metadata(result: CapabilityResult, structured: dict[str, Any] | None, hint: str) -> dict[str, Any]:
+    fields = structured or {}
+    meta: dict[str, Any] = {}
+    if result.status != RuntimeStatus.OK:
+        raw_error = fields.get("error")
+        if isinstance(raw_error, dict):
+            raw_error = raw_error.get("message") or raw_error.get("reason")
+        code = fields.get("error_code")
+        if isinstance(code, str) and code:
+            meta["code"] = code
+        else:
+            reason_code = fields.get("reason")
+            if isinstance(reason_code, str) and reason_code.isascii() and reason_code.replace("_", "").isalnum():
+                meta["code"] = reason_code
+        reason = result.public_error or fields.get("cleanup_error") or raw_error
+        if not reason and fields.get("timed_out"):
+            reason = f"Command timed out after {fields['timeout_ms']} ms." if fields.get("timeout_ms") else "Command timed out."
+        if not reason and fields.get("cancelled"):
+            reason = "Command was cancelled."
+        if not reason:
+            reason = result.text
+        if isinstance(reason, str) and reason:
+            # A shell result may duplicate all of stdout/stderr in result.text.
+            # Keep the owner-authored summary separately, not that bulk output.
+            meta["error"] = (reason.split("\n", 1)[0]
+                             if reason == result.text == result.llm_text and not result.public_error
+                             else reason)
+        if result.public_returncode is not None:
+            meta["returncode"] = result.public_returncode
+        for key in ("timeout_ms", "termination_signal"):
+            if fields.get(key) and (fields.get("timed_out") or fields.get("cancelled")):
+                meta.setdefault("details", {})[key] = fields[key]
+    if hint:
+        meta["recovery"] = hint
+    if fields.get("failed_edits"):
+        # Partial edits are an applied effect, not a failed whole request.
+        meta.setdefault("details", {}).update(_edit_facts(fields))
+    return meta
 
 
 def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, result: CapabilityResult,
@@ -99,7 +145,7 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
     text = generation.project_llm_text(str(result.llm_text or ""))
     rules = generation.result_rules
     if result.status != RuntimeStatus.OK:
-        hint, _affordances = resolve_failure_guidance(
+        hint, affordances = resolve_failure_guidance(
             handler_recovery_hint=str(result.recovery_hint or ""), handler_affordances=tuple(result.affordances or ()),
             declared_failure_next_steps=record.guidance.failure_next_steps.strip(),
         )
@@ -116,15 +162,18 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
             text = f"{text}\n{hint}"
         rejected = plan.route is ResultRoute.REJECTED
         return _Settled(False, "rejected" if rejected else "error", text, structured,
-                        FacetReceipt("rejected" if rejected else "failed", plan.effect, plan.failure_retry))
+                        FacetReceipt("rejected" if rejected else "failed", plan.effect, plan.failure_retry),
+                        tuple(affordances), _result_metadata(result, structured, hint))
     plan = rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(ResultSource.RETURNED, receipt))
     failure = {"error": {"retry": plan.failure_retry.value, "effect": plan.effect.value}}
     if plan.route is ResultRoute.MISSING_RECEIPT:
+        message = f"Effect outcome is unknown for {record.alias}; the handler returned no effect receipt."
         return _Settled(False, "error", (
-            f"Effect outcome is unknown for {record.alias}; the handler returned no effect receipt. Reconcile before retrying.\n"
+            f"{message} Reconcile before retrying.\n"
             "Unvalidated tool result:\n" + render_structured_for_llm(unvalidated)
         ), {**failure, "error": {**failure["error"], "code": "missing_effect_receipt"}},
-            FacetReceipt("failed", plan.effect, plan.failure_retry))
+            FacetReceipt("failed", plan.effect, plan.failure_retry),
+            model_metadata={"code": "missing_effect_receipt", "error": message, "recovery": "Reconcile before retrying."})
     if plan.route is not ResultRoute.VALIDATE:
         raise RuntimeError("invalid handler return result plan")
     try:
@@ -138,13 +187,22 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
             output = dump_output(validate_output(record.output_model, unvalidated["output"]))
     except (ValidationError, TypeError) as exc:
         outcome = plan.validation_failure_effect
+        detail = ({"fields": [{"field": ".".join(map(str, row["loc"])), "error": row["msg"]}
+                             for row in exc.errors(include_url=False, include_context=False, include_input=False)]}
+                  if isinstance(exc, ValidationError) else {})
         return _Settled(False, "error", (
             f"Tool output contract error for {record.alias}; effect={outcome.value}.\nValidation error:\n{exception_report(exc)}\n"
             "This is a tool/provider output error, not a task argument error. Inspect the captured result and repair the tool/provider "
             "contract; do not repeat side effects to retrieve this output.\nUnvalidated tool result:\n" + render_structured_for_llm(unvalidated)
         ), {"error": {"code": "output_validation_failed", "retry": plan.failure_retry.value, "effect": outcome.value}},
-            FacetReceipt("failed", outcome, plan.failure_retry))
-    return _Settled(True, str(result.status), text, output, FacetReceipt("complete", plan.effect))
+            FacetReceipt("failed", outcome, plan.failure_retry), model_metadata={
+                "code": "output_validation_failed",
+                "error": f"{record.alias} returned invalid output." if detail else str(exc),
+                "recovery": "Do not repeat side effects to retrieve this output.",
+                "details": detail,
+            })
+    return _Settled(True, str(result.status), text, output, FacetReceipt("complete", plan.effect),
+                    tuple(result.affordances or ()), _result_metadata(result, structured, str(result.recovery_hint or "")))
 
 # Effects the facet settles itself, by the record's result rules. A read, local or external, holds nothing.
 # An effect without idempotency holds a delivery, whatever it touched: what to commit once its result is
@@ -187,6 +245,7 @@ def _facet_handler(
                 ok=False, status="error", content=error,
                 structured={"error": {"code": "invalid_arguments", "retry": "correct_input"}},
                 receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT),
+                model_metadata={"code": "invalid_arguments", "error": error},
             )
         meta: dict[str, Any] = {"turn_id": str(ctx.get("turn_id") or ""), "call_id": str(ctx.get("call_id") or "")}
         if "source_window" in ctx and record.module_id == "execution" and record.alias == "read_file":
@@ -219,7 +278,7 @@ def _facet_handler(
         return project(result)
 
     def failed(exc: ToolRejectedError | ToolExecutionError) -> FacetToolOutcome:
-        hint, _ = resolve_failure_guidance(
+        hint, affordances = resolve_failure_guidance(
             handler_recovery_hint=exc.recovery_hint,
             handler_affordances=list(exc.affordances),
             declared_failure_next_steps=record.guidance.failure_next_steps,
@@ -252,6 +311,10 @@ def _facet_handler(
         }
         return FacetToolOutcome(
             ok=False, status=status, content=text, structured=structured, provider_id=record.source, receipt=receipt,
+            affordances=tuple(affordances), model_metadata={
+                "code": exc.error_code, "error": exc.public_reason, "recovery": hint,
+                "details": _edit_facts(exc.details),
+            },
         )
 
     def project(result: CapabilityResult) -> FacetToolOutcome:
@@ -272,6 +335,7 @@ def _facet_handler(
         return FacetToolOutcome(
             ok=settled.ok, status=settled.status, content=settled.content,
             structured=settled.structured, provider_id=record.source, receipt=settled.receipt,
+            affordances=settled.affordances, model_metadata=settled.model_metadata,
             # Reference material the tool declared for the user's side: the kernel delivers it after the batch.
             contexts=tuple(FacetToolContext(
                 content=message.content, semantic_kind=message.semantic_kind, metadata=dict(message.metadata), artifact_ids=tuple(message.artifact_ids),

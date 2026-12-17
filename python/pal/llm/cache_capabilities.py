@@ -131,11 +131,28 @@ def supports_root_instructions(shape: WireShape | str, capabilities: Mapping[str
             and capabilities.get("request_instruction_mode", "auto") != "chronological")
 
 
-def supports_suffix_instructions(shape: WireShape | str, model_id: str, base_url: str) -> bool:
-    """Documented GPT-6.2 Responses suffix, not a generic compatible API."""
+def _strategy_flag(capabilities: Mapping[str, Any] | None, key: str) -> bool | None:
+    """Read one boolean from the endpoint's declared strategy options."""
+    if not isinstance(capabilities, Mapping):
+        return None
+    strategy = capabilities.get("strategy_options")
+    if not isinstance(strategy, Mapping):
+        return None
+    value = strategy.get(key)
+    return value if isinstance(value, bool) else None
+
+
+def supports_suffix_instructions(shape: WireShape | str, model_id: str, base_url: str,
+                                 capabilities: Mapping[str, Any] | None = None) -> bool:
+    """Documented GPT-6 Responses suffix, not a generic compatible API."""
+    url = base_url.rstrip("/")
+    if shape == WireShape.OPENAI_RESPONSE and url in {"https://api.openai.com/v1", "https://openrouter.ai/api/v1"}:
+        declared = _strategy_flag(capabilities, "instructions_are_suffix")
+        if declared is not None:
+            return declared
     return (shape == WireShape.OPENAI_RESPONSE
             and model_id.removeprefix("openai/") in {"gpt-6.2-astra", "gpt-6.2-sol"}
-            and base_url.rstrip("/") in {"https://api.openai.com/v1", "https://openrouter.ai/api/v1"})
+            and url in {"https://api.openai.com/v1", "https://openrouter.ai/api/v1"})
 
 
 def explicit_lookup_limit(context: ShapeContext) -> int:
@@ -190,6 +207,9 @@ def supports_effort_updates(shape: WireShape | str, model_id: str, base_url: str
     """Only documented native APIs and independently verified gateway routes."""
     if capabilities.get("access_profile"):
         return False
+    declared = _strategy_flag(capabilities, "effort_updates")
+    if declared is not None:
+        return declared
     url = base_url.rstrip("/")
     if shape == WireShape.OPENAI_RESPONSE:
         model = model_id.removeprefix("openai/")
@@ -229,6 +249,37 @@ class KeepaliveProfile:
     input_price: float  # USD per million ordinary input tokens
 
 
+_TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600}
+
+
+def _declared_keepalive(blob: Any, ttls: tuple[str, ...]) -> "KeepaliveProfile | None":
+    """Build the profile from the endpoint's declared prompt-cache terms."""
+    if len(ttls) != 1:
+        return None
+    label = ttls[0]
+    ttl_seconds = _TTL_SECONDS.get(str(label))
+    if ttl_seconds is None:
+        return None
+    if not isinstance(blob, Mapping):
+        return None
+    prompt_cache = blob.get("prompt_cache")
+    if not isinstance(prompt_cache, Mapping):
+        return None
+    terms = prompt_cache.get("paid_terms")
+    if not isinstance(terms, Mapping):
+        return None
+    row = terms.get(label)
+    if not isinstance(row, Mapping):
+        return None
+    try:
+        return KeepaliveProfile(
+            float(row["read"]), float(row["write"]), float(row["output"]),
+            ttl_seconds, int(row["output_limit"]), float(row["price"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def keepalive_profile(spec: Any, ttls: tuple[str, ...]) -> KeepaliveProfile | None:
     if spec.auth_kind != "api_key_ref" or spec.transport != "http" or not ttls:
         return None
@@ -236,6 +287,9 @@ def keepalive_profile(spec: Any, ttls: tuple[str, ...]) -> KeepaliveProfile | No
     shape = spec.wire_shape
     if shape == "openai_response" and (url == "https://api.openai.com/v1" or
             (url == "https://openrouter.ai/api/v1" and model.startswith("openai/"))):
+        declared = _declared_keepalive(spec.capabilities_blob, ttls)
+        if declared is not None:
+            return declared
         prices = {"gpt-6.2-sol": (2., .05), "gpt-6.2-astra": (8., .05),
                   "gpt-6.1-sol": (2., .05), "gpt-6.1-terra": (.5, .05),
                   "gpt-6-luna": (.05, .1), "gpt-6-astra": (10., .1)}

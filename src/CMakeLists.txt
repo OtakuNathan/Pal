@@ -2198,7 +2198,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
             add_executable(native_dialogue_tool_loop_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/dialogue_tool_loop_driver.cpp)
             target_include_directories(native_dialogue_tool_loop_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${PAL_NATIVE_FF_INCLUDE_DIR})
-            target_link_libraries(native_dialogue_tool_loop_driver PRIVATE pal_native_dialogue pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+            target_link_libraries(native_dialogue_tool_loop_driver PRIVATE SQLite::SQLite3 pal_native_dialogue pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
             add_dependencies(native_dialogue_tool_loop_driver pal_model_openai_completion pal_model_default_assembly pal_model_common_strategies)
             add_test(NAME native_dialogue_tool_loop_test COMMAND native_dialogue_tool_loop_driver $<TARGET_FILE_DIR:pal_model_openai_completion>)
             add_executable(native_tool_execution_driver

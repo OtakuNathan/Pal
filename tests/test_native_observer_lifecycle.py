@@ -488,6 +488,7 @@ def test_isolated_tool_module_runs_out_of_process_and_survives_crash(tmp_path, m
 import os
 from pathlib import Path
 from pal.execution import native_tool_facet as facet
+from pal.shared.tool_protocol import ToolAffordance
 
 PAL_TOOL_FACET_API = 2
 
@@ -508,6 +509,8 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             content=f"{os.getpid()}:{scope}",
             structured={"pid": os.getpid(), "scope": scope},
             provider_id="community:good",
+            affordances=(ToolAffordance(tool="good_probe", arguments={}, reason="Read again only after the scope changes."),
+                         ToolAffordance(tool="not_mounted", arguments={}, reason="Unavailable.")),
             delivery=facet.FacetDeliveryHandle(commit=commit, acknowledge=ack),
         )
 
@@ -561,6 +564,10 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         reply = invoke("good_probe", "good:probe", "call-1")
         assert reply[0] is True and reply[1] is True
         assert reply[3] == f"{provider.worker_pid}:{expected_scope}"
+        assert json.loads(reply[6][0])["affordances"] == [{
+            "tool": "call_tool", "arguments": {"name": "good_probe", "args": {}},
+            "reason": "Read again only after the scope changes.",
+        }]
         token = reply[11]
         assert token
         for action in (1, 3):

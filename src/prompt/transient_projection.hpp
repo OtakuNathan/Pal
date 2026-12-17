@@ -18,7 +18,8 @@ class TransientProjection {
     capture(history::TurnTable& table, history::CutAuthority const& cut, EpochObservation expected,
             std::vector<EpochContribution> authors, std::string message, std::string question,
             model::HostGenerationPolicyQuery policy, model::budget::Surface surface,
-            model::budget::Limits limits, ir::ToolBatch tools = {}) {
+            model::budget::Limits limits, ir::ToolBatch tools = {},
+            ir::ActiveInput sealed_round = {}) {
         auto observed = observe_epoch(table, cut);
         if (auto* error = std::get_if<EpochFailure>(&observed))
             return *error;
@@ -63,7 +64,8 @@ class TransientProjection {
             question});
         return assemble(std::move(user),
                         ir::StableBatchList(std::move(leading), std::move(closed.series)),
-                        std::move(policy), std::move(surface), limits, true, std::move(tools));
+                        std::move(policy), std::move(surface), limits, true, std::move(tools),
+                        std::move(sealed_round));
     }
     [[nodiscard]] static Result transform(std::string scope, std::string instruction,
                                           std::string source, std::uint64_t output_tokens,
@@ -122,7 +124,29 @@ class TransientProjection {
     static Result assemble(ir::Message user, ir::StableBatchList stable,
                            model::HostGenerationPolicyQuery policy, model::budget::Surface surface,
                            model::budget::Limits limits, bool require_active = true,
-                           ir::ToolBatch tools = {}) {
+                           ir::ToolBatch tools = {}, ir::ActiveInput sealed_round = {}) {
+        ir::FrozenInput prefix;
+        if (sealed_round) {
+            std::vector<ir::MessageSlice> ranges;
+            ranges.reserve(stable.size());
+            for (std::size_t i = 0; i < stable.size(); ++i) {
+                auto const& batch = stable[i];
+                auto range = ir::MessageSlice::select(batch, 0, batch->size());
+                if (auto* error = std::get_if<ir::Error>(&range))
+                    return history::TableOutcome{history::TableCode::schema, error->diagnostic};
+                if (!batch->empty())
+                    ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
+            }
+            auto closed = ir::NativeValues::seal_input(std::move(ranges));
+            if (auto* error = std::get_if<ir::Error>(&closed))
+                return history::TableOutcome{history::TableCode::schema, error->diagnostic};
+            auto combined =
+                ir::NativeValues::append_active(std::get<ir::FrozenInput>(closed), sealed_round);
+            if (auto* error = std::get_if<ir::Error>(&combined))
+                return history::TableOutcome{history::TableCode::schema, error->diagnostic};
+            prefix = std::get<ir::FrozenInput>(std::move(combined));
+            stable = {};
+        }
         auto sealed = ir::NativeValues::seal_messages({std::move(user)});
         if (auto* error = std::get_if<ir::Error>(&sealed))
             return history::TableOutcome{history::TableCode::schema,
@@ -145,9 +169,14 @@ class TransientProjection {
             stable,
             ""};
         budget.frozen_tools = std::move(tools);
+        budget.frozen_input = prefix;
         budget.active_input = right;
         budget.surface = std::move(surface);
         model::CountProjection layout{0, "[]", std::move(stable)};
+        if (prefix) {
+            layout.preamble.clear();
+            layout.detached = std::move(prefix);
+        }
         layout.active_input = right;
         model::HostCataloguePreparation preparation{
             std::move(policy), {std::move(budget), limits}, false, true, true, true};

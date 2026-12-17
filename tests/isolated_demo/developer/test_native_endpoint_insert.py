@@ -142,6 +142,7 @@ def test_native_insert_refusal_preserves_existing_configuration(tmp_path, case):
         data.update(endpoint_id="openai-gpt-6.2-sol", provider="openai", model_id="gpt-6.2-sol",
                     wire_shape="openai_response", base_url="https://api.openai.com/v1",
                     thinking_levels_blob=["off"], default_thinking_level="off")
+        data["capabilities_blob"]["strategy_options"] = {"effort_allowed_levels": ["low", "high"]}
     elif case == "bad_configuration":
         (tmp_path / "config.toml").write_text("[malformed")
     elif case in {"abort", "rollback", "ignore", "other_write", "rewrite"}:

@@ -790,7 +790,17 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
             rep.status = "ok";
             rep.content = "HEAD-" + std::string(400, 'X') + "-TAIL";
             rep.provider_id = "mock.facet";
-            if (req.call_id != "no-delivery")
+            if (req.call_id == "cf-fail") {
+                rep.ok = false;
+                rep.status = "error";
+                rep.receipt = b::InvocationReceipt{b::InvocationKind::failed, ir::Effect::unknown,
+                                                   ex::Retry::reconcile_first};
+                rep.model_metadata_json =
+                    R"({"code":"transport","error":"The response was lost.","details":{"field":"workspace_root"},"recovery":"Inspect the workspace before retrying."})";
+            } else if (req.call_id == "cf-hint") {
+                rep.model_metadata_json =
+                    R"({"affordances":[{"tool":"big_facet","arguments":{},"reason":"Read the next page."}]})";
+            } else if (req.call_id != "no-delivery")
                 rep.delivery_token = "tok-" + req.call_id;
             return rep;
         }
@@ -829,12 +839,22 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     };
 
     int round = 0;
-    bool saw_truncated = false, saw_unknown_err = false;
+    bool saw_truncated = false, saw_unknown_err = false, saw_metadata = false;
     LoopbackModelServer server([&](std::string const& body) {
         ++round;
         if (round == 1)
-            return completion_calls(
-                "f1", {{"cf1", "big_facet", R"({"msg":"中文"})"}, {"cf2", "ghost_tool", "{}"}});
+            return completion_calls("f1", {{"cf1", "big_facet", R"({"msg":"中文"})"},
+                                           {"cf2", "ghost_tool", "{}"},
+                                           {"cf-fail", "big_facet", "{}"},
+                                           {"cf-hint", "big_facet", "{\"page\":2}"}});
+        saw_metadata = body.find("workspace_root") != std::string::npos &&
+                       body.find("reconcile_first") != std::string::npos &&
+                       body.find("Inspect the workspace before retrying.") != std::string::npos &&
+                       body.find("Read the next page.") != std::string::npos;
+        auto first = body.find("Tool result metadata:");
+        auto second = body.find("Tool result metadata:", first + 1);
+        check(first != std::string::npos && second != std::string::npos &&
+              body.find("Tool result metadata:", second + 1) == std::string::npos);
         saw_truncated = body.find("HEAD-") != std::string::npos &&
                         body.find("-TAIL") != std::string::npos &&
                         body.find("[truncated by native execution]") != std::string::npos;
@@ -849,7 +869,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
         return opts;
     });
 
-    check(round == 2 && saw_truncated && saw_unknown_err);
+    check(round == 2 && saw_truncated && saw_unknown_err && saw_metadata);
     check(stats.ran_off_loop.load());
     check(stats.committed.load() == 1 && stats.acked.load() == 1);
     check(stats.began.load() == 1 && stats.sealed.load() == 1 && stats.ended.load() == 1);

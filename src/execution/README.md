@@ -275,6 +275,14 @@ Portal. Ordinary unbudgeted complete output does not send its body
 to native code. Snapshot matching also avoids encoding and hashing
 a body solely to compare an empty reference set.
 
+On the Native facet, owner-selected public error facts and result-specific
+suggestions travel separately from the business output and invocation receipt.
+The facet checks suggestions against the pinned tool table and input schemas,
+deduplicates them, and caps them at three actions within 2 KiB. After budgeting
+or spilling the body, the host renders the checked model metadata, attaching
+failure effect/retry from the receipt. Ordinary successful results receive no
+suffix. Suggestions do not grant authority or execute a tool.
+
 The physical snapshot store still owns atomic file capture, SHA-256
 receipts, history reference retention, restore and reclamation.
 This slice does not change file permissions, sidecar RPC or source

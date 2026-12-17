@@ -1308,7 +1308,7 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         )
         if host.supports_marker_evidence:
             from pal.llm.cache_capabilities import supports_suffix_instructions
-            options["instructions_are_suffix"] = supports_suffix_instructions(context.wire_shape, spec.model_id, spec.base_url)
+            options["instructions_are_suffix"] = supports_suffix_instructions(context.wire_shape, spec.model_id, spec.base_url, context.capabilities)
         if not host.supports_shape_policy:
             options["sampling_policy"] = _sampling_option(context.capabilities.get("sampling_policy"))
     else:

@@ -728,8 +728,22 @@ template <> struct CheckedPython::converter<b::ToolFacetInvokeReply> {
         auto content = string_value(ctx, PyTuple_GET_ITEM(row, 3));
         auto structured = string_value(ctx, PyTuple_GET_ITEM(row, 4));
         auto provider_id = string_value(ctx, PyTuple_GET_ITEM(row, 5));
-        auto diagnostic = string_value(ctx, PyTuple_GET_ITEM(row, 6));
-        if (!status || !content || !structured || !provider_id || !diagnostic)
+        auto* presentation = PyTuple_GET_ITEM(row, 6);
+        std::string diagnostic, model_metadata;
+        if (PyTuple_CheckExact(presentation)) {
+            if (t_ok != Py_True || PyTuple_GET_SIZE(presentation) != 1)
+                return {};
+            auto value = string_value(ctx, PyTuple_GET_ITEM(presentation, 0));
+            if (!value || value->empty() || value->size() > 16 * 1024 * 1024)
+                return {};
+            model_metadata = std::move(*value);
+        } else {
+            auto value = string_value(ctx, presentation);
+            if (!value)
+                return {};
+            diagnostic = std::move(*value);
+        }
+        if (!status || !content || !structured || !provider_id)
             return {};
         if (content->size() > 16 * 1024 * 1024 || structured->size() > 16 * 1024 * 1024)
             return {};
@@ -752,7 +766,8 @@ template <> struct CheckedPython::converter<b::ToolFacetInvokeReply> {
         out.content = std::move(*content);
         out.structured_json = std::move(*structured);
         out.provider_id = std::move(*provider_id);
-        out.diagnostic = std::move(*diagnostic);
+        out.diagnostic = std::move(diagnostic);
+        out.model_metadata_json = std::move(model_metadata);
         out.stop_after_batch = (stop_after == Py_True);
         out.finalization_required = (final_req == Py_True);
         out.stagnation_structured_json = std::move(*stag_struct);

@@ -18,8 +18,10 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     };
     if (!source || !source->messages || source->has_prefix())
         return invalid("invalid retained count input");
-    if (layout.detached && (layout.active || layout.active_input || layout.skip ||
-                            !layout.leading.empty() || !layout.preamble.empty()))
+    // A detached L can carry a separately pinned active R. Inline prefixes
+    // and skip offsets still cannot be combined with an exact detached L.
+    if (layout.detached &&
+        (layout.active || layout.skip || !layout.leading.empty() || !layout.preamble.empty()))
         return invalid("conflicting retained count prefixes");
     if (layout.skip > source->messages->size() ||
         ((layout.active || layout.active_input) && layout.skip) ||

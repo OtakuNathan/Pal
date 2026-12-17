@@ -43,11 +43,14 @@ if TYPE_CHECKING:
     from pal.execution.contracts import CapabilityResult
     from pal.foundation.artifact import StoredArtifact
     from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import ToolAffordance
 
 # Reply tuple matching portal::py_backend::converter<ToolFacetInvokeReply>:
 # (transport_ok, ok, status, content, structured_json, provider_id, diagnostic,
 #  stop_after_batch, finalization_required, stagnation_structured_json,
 #  stagnation_text, delivery_token, contexts, receipt[, captures])
+# On a transport success, diagnostic may instead be a one-element tuple
+# carrying independently budgeted model-result metadata JSON.
 # Each context is (content, semantic_kind, metadata_json, artifact_ids): what
 # the tool declared for the user's side of the conversation, in the order it
 # declared it.
@@ -57,7 +60,7 @@ FacetContextWire = FacetToolContextTuple | tuple[str, str, str, tuple[str, ...],
 FacetReceiptTuple = tuple[str, str, str | None]
 FacetCaptureWire = tuple[str, str, int, str]
 _BaseReply = tuple[
-    bool, bool, str, str, str, str, str, bool, bool, str | None, str | None, str | None, tuple[FacetContextWire, ...],
+    bool, bool, str, str, str, str, str | tuple[str], bool, bool, str | None, str | None, str | None, tuple[FacetContextWire, ...],
     FacetReceiptTuple | None,
 ]
 
@@ -164,6 +167,9 @@ class FacetToolOutcome:
     captures: tuple[ResultSnapshotRef, ...] = ()
     transform: tuple[str, str] | None = None
     refresh_projection: bool = False
+    # Optional model-facing suggestions. Not part of the output schema or receipt.
+    affordances: tuple[ToolAffordance, ...] = field(default=(), kw_only=True)
+    model_metadata: dict[str, Any] = field(default_factory=dict, kw_only=True)
 
 
 FacetCloser = Callable[[], None | Awaitable[None]]
@@ -667,6 +673,8 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                             delivery=delivery,
                             contexts=contexts,
                             receipt=receipt,
+                            affordances=tuple(raw_out.get("affordances") or ()),
+                            model_metadata=dict(raw_out.get("model_metadata") or {}),
                         )
 
                     register(descriptor, _invoke_remote)
@@ -1632,6 +1640,87 @@ async def _resolved(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+_AFFORDANCE_TAIL_BYTES = 2048
+
+
+def _model_affordances(table: _ToolBindings, candidates: tuple[ToolAffordance, ...]) -> list[dict[str, Any]]:
+    if not candidates:
+        return []
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+
+    from pal.execution.result_guidance import MAX_RESULT_AFFORDANCES, action_key, normalize_affordances
+
+    from pal.shared.diagnostics import diagnostic_text, diagnostic_value
+
+    entries: list[dict[str, Any]] = []
+    remaining = _AFFORDANCE_TAIL_BYTES
+    # Validate only local schemas, against the same published generation that
+    # admitted this call. A suggestion is not admission and never runs a tool.
+    schemas = Registry()
+    for candidate in normalize_affordances(candidates, limit=None):
+        key = action_key(candidate)
+        target = table.tools.get(key.alias)
+        if target is None or key.alias == "call_tool":
+            continue
+        try:
+            arguments = json.loads(key.arguments_json)
+            if (diagnostic_value(arguments) != arguments or not Draft202012Validator(
+                    target.descriptor.input_schema, registry=schemas).is_valid(arguments)):
+                continue
+            tool = key.alias
+            if target.descriptor.mode == "indirect":
+                # Native discovery exposes this wrapper for indirect tools.
+                tool, arguments = "call_tool", {"name": key.alias, "args": arguments}
+            elif target.descriptor.mode != "direct":
+                continue
+            entry = {"tool": tool, "arguments": arguments, "reason": diagnostic_text(candidate.reason, limit=None)}
+            size = len(json.dumps(entry, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")) + 1
+            if size > remaining:
+                continue
+            remaining -= size
+            entries.append(entry)
+        except Exception:
+            # Optional guidance cannot turn an otherwise valid result into a failure.
+            continue
+        if len(entries) >= MAX_RESULT_AFFORDANCES:
+            break
+    return entries
+
+
+def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome) -> str | tuple[str]:
+    if outcome.ok and not outcome.model_metadata and not outcome.affordances:
+        return ""
+    from pal.shared.diagnostics import diagnostic_text, diagnostic_value
+
+    authored = outcome.model_metadata
+    result: dict[str, Any] = {}
+    if not outcome.ok:
+        raw_error = (outcome.structured or {}).get("error")
+        for key in ("code", "error"):
+            value = authored.get(key)
+            if not value and isinstance(raw_error, dict):
+                value = raw_error.get("code" if key == "code" else "message")
+            if isinstance(value, str) and value:
+                result[key] = diagnostic_text(value, limit=None)
+    for key in ("recovery", "delivery_error"):
+        value = authored.get(key)
+        if isinstance(value, str) and value:
+            result[key] = diagnostic_text(value, limit=None)
+    returncode = authored.get("returncode")
+    if not outcome.ok and type(returncode) is int:
+        result["returncode"] = returncode
+    # Detail fields are explicitly selected by the producer. Never render
+    # arbitrary business output, private exception chains, or owner receipts.
+    detail = authored.get("details")
+    if isinstance(detail, dict) and detail:
+        result["details"] = diagnostic_value(detail)
+    actions = _model_affordances(table, outcome.affordances)
+    if actions:
+        result["affordances"] = actions
+    return (json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")),) if result else ""
+
+
 async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: int, request: ToolFacetRequest, decide: _Decide) -> ToolFacetReply:
     key = str(session.root)
     turn_id, call_id, alias, canonical, arguments_json, mode, round_index, call_index, batch_size = request[:9]
@@ -1750,6 +1839,7 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
         if outcome.transform is not None:
             if (registered.transform is None or resumed is not None or mode != "indirect" or delivery is not None
                     or outcome.receipt or outcome.contexts or outcome.captures or outcome.ok
+                    or outcome.affordances or outcome.model_metadata
                     or type(outcome.transform) is not tuple or len(outcome.transform) != 2
                     or not all(type(text) is str and text for text in outcome.transform)):
                 raise ValueError("invalid tool transformation request")
@@ -1769,7 +1859,8 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
         contexts = tuple(encoded)
         status = outcome.status or ("ok" if outcome.ok else "error")
         provider_id = outcome.provider_id or registered.descriptor.provider_id
-        for field_value in (status, outcome.content, structured_json, provider_id):
+        model_metadata = _model_metadata(table, outcome)
+        for field_value in (status, outcome.content, structured_json, provider_id, *model_metadata):
             field_value.encode("utf-8")
         for optional in (outcome.stagnation_structured_json, outcome.stagnation_text):
             if optional is not None:
@@ -1781,7 +1872,7 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
         receipt = outcome.receipt.as_tuple(outcome.ok) if outcome.receipt is not None else None
         token = f"deliv-{uuid.uuid4().hex}" if delivery is not None else None
         base: _BaseReply = (
-            True, bool(outcome.ok), status, outcome.content, structured_json, provider_id, "",
+            True, bool(outcome.ok), status, outcome.content, structured_json, provider_id, model_metadata,
             bool(outcome.stop_after_batch), bool(outcome.finalization_required),
             outcome.stagnation_structured_json, outcome.stagnation_text, token, contexts, receipt,
         )
