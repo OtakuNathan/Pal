@@ -637,6 +637,7 @@ def test_actual_physical_channel_owns_normalized_image_body(tmp_path, provider, 
             connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
     registry = _language_registry(tmp_path / "language.json")
     args = _native_image_args(build, root, registry)
+    stderrs: list[str] = []
 
     def run(selected, *, restored=False):
         env = _edge_environment(selected)
@@ -647,6 +648,7 @@ def test_actual_physical_channel_owns_normalized_image_body(tmp_path, provider, 
                        "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *args]
         result = subprocess.run(command, capture_output=True, text=True, env=env, timeout=90)
         assert result.returncode == 0, (result.stdout, result.stderr)
+        stderrs.append(result.stderr)
         records = [json.loads(line) for line in result.stdout.splitlines()]
         ready, *replies, closed = records
         assert ready["event"] == "ready" and ready["restored"] == restored
@@ -666,9 +668,8 @@ def test_actual_physical_channel_owns_normalized_image_body(tmp_path, provider, 
         return
     if mode == "image-no-vision":
         assert not seen
-        (refusal,) = json.loads(first_reply)
-        assert refusal["event"] == "turn_failed" and refusal["extent"] == 0
-        assert refusal["failure"]["diagnostic"] == "selected endpoint does not support image input"
+        assert first_reply == "Pal could not complete this turn. Pal could not complete the model request. Details are in the diagnostic log."
+        assert "selected endpoint does not support image input" in stderrs[-1]
         return
     assert len(seen) == 1 and first_reply == "answer 1"
     first = next(message["content"] for message in seen[0]["messages"] if message["role"] == "user")

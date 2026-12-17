@@ -96,6 +96,15 @@ def _entry_connection(front: ModelFront) -> http.client.HTTPConnection:
 JSON_HEADERS = {"Content-Type": "application/json"}
 
 
+def _diagnostics(stderr: str) -> list[dict[str, Any]]:
+    """Parse the diagnostic lines a failed resident writes to stderr."""
+    events = []
+    for line in stderr.splitlines():
+        assert line.startswith("pal-diag "), stderr
+        events.append(json.loads(line[len("pal-diag "):]))
+    return events
+
+
 def test_the_entry_admits_its_token_and_swaps_it_for_the_upstreams_own():
     upstream, url = _provider()
     answer = json.dumps(_text_reply("c-1", "upstream answer")).encode()
@@ -360,7 +369,9 @@ def test_a_resident_told_a_socket_that_cannot_be_dialed_refuses_the_model(tmp_pa
         role.start()
         frames = role.submit("say it anywhere", request_id="role-1")
         status, stderr = role.close()
-        assert (status, stderr) == (0, ""), (status, stderr)
+        assert status == 0, stderr
+        (diagnostic,) = _diagnostics(stderr)
+        assert diagnostic["event"] == "turn_failed" and diagnostic["failure"]["code"] == 6
     finally:
         front.close()
         upstream.shutdown()
@@ -428,7 +439,11 @@ def test_a_sandboxed_role_without_its_entry_cannot_reach_the_hosts_loopback(tmp_
         )
         role.start()
         frames = role.submit("to the host's loopback", request_id="role-1")
-        assert role.close() == (0, "")
+        status, stderr = role.close()
+        assert status == 0, stderr
+        (diagnostic,) = _diagnostics(stderr)
+        assert diagnostic["event"] == "turn_failed" and diagnostic["failure"]["code"] == 6
+        assert diagnostic["failure"]["model_kind"] == 4
     finally:
         loopback.close()
         upstream.shutdown()
@@ -528,7 +543,10 @@ def test_the_roles_resident_with_another_credential_never_reaches_the_upstream(t
         role = _role_on(front, tmp_path, credential="a-key-nobody-issued")
         frames = role.submit("say it through the entry", request_id="role-1")
         status, stderr = role.close()
-        assert (status, stderr) == (0, ""), (status, stderr)
+        assert status == 0, stderr
+        (diagnostic,) = _diagnostics(stderr)
+        assert diagnostic["event"] == "turn_failed" and diagnostic["failure"]["code"] == 6
+        assert diagnostic["failure"]["model_kind"] == 5 and diagnostic["failure"]["http_status"] == 401
     finally:
         front.close()
         upstream.shutdown()
