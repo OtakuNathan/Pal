@@ -135,7 +135,11 @@ def test_exact_receipt_replay_precedes_workspace_preparation(tmp_path, settled, 
     # Restart the orchestration, including its in-memory assignment index.
     stages = SemanticOrchestrator(BunshinWorkflowService(service.runtime_root)).components.attempt_execution
     with patch.object(stages.workspace_preparation, "execute", side_effect=AssertionError("receipt must not prepare a worker")):
-        terminal, selected, _ = asyncio.run(stages.run_profile_inner(**replace(command, fencing_token=2).__dict__))
+        replayed = replace(command, fencing_token=2)
+        terminal, selected, _ = asyncio.run(stages.run_profile_inner(**{
+            name: getattr(replayed, name) for name in (
+                "effect", "snapshot", "invocation_id", "lease_resource", "fencing_token", "profile",
+                "activation", "instruction", "reference_refs", "workspace_override", "prepare_workspace")}))
     assert selected == prompt_ref
     assert terminal["payload"]["durable_receipt_replay"]
     assert terminal["payload"]["submission_receipt"] == submission.to_dict()
