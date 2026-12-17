@@ -231,7 +231,7 @@ class HistoryProjection:
                     prepared.applied_cache_breakpoint_message_ids
                 ),
                 instructions_are_suffix=supports_suffix_instructions(
-                    binding.wire_shape, binding.model_id, binding.base_url),
+                    binding.wire_shape, binding.model_id, binding.base_url, plan.capabilities),
             )
         except Exception as exc:
             diagnostics = self.diagnostics

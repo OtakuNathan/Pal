@@ -1577,7 +1577,7 @@ class PromptCacheCoordinator:
             from pal.llm.cache_capabilities import supports_suffix_instructions
             suffix = (plan.native_markers.instructions_are_suffix if plan.native_markers is not None
                       else plan.prepared_encoded.instructions_are_suffix if plan.prepared_encoded is not None
-                      else context is not None and supports_suffix_instructions(context.wire_shape, context.model_id, context.base_url))
+                      else context is not None and supports_suffix_instructions(context.wire_shape, context.model_id, context.base_url, context.capabilities))
             if not suffix:
                 # An exceptional request may have a different leading system
                 # prompt. Stripping its instructions cannot reproduce that anchor.

@@ -54,7 +54,21 @@ def _openai_standard_model(endpoint) -> bool:
     return counting_shape(endpoint) == WireShape.OPENAI_RESPONSE and endpoint.model_id in OPENAI_STANDARD_MODELS
 
 
+def _declared_limit(endpoint, key: str) -> int | None:
+    """Read one positive token limit from the endpoint's declared strategy options."""
+    strategy = (endpoint.capabilities_blob or {}).get("strategy_options")
+    if not isinstance(strategy, Mapping):
+        return None
+    value = strategy.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
 def provider_input_maximum(endpoint) -> int | None:
+    declared = _declared_limit(endpoint, "max_input")
+    if declared is not None:
+        return declared
     if (_openrouter_standard_model(endpoint) or
             (counting_shape(endpoint) == WireShape.OPENAI_RESPONSE
              and endpoint.model_id in {"gpt-6.2-sol", "gpt-6.2-astra"})):
@@ -65,6 +79,9 @@ def provider_input_maximum(endpoint) -> int | None:
 def standard_input_limit(endpoint: LLMEndpointSpec) -> int | None:
     if (endpoint.capabilities_blob or {}).get("allow_long_context_pricing"):
         return None
+    declared = _declared_limit(endpoint, "standard_input")
+    if declared is not None:
+        return declared
     if _openrouter_standard_model(endpoint) or _openai_standard_model(endpoint):
         return 272_000
     shape = counting_shape(endpoint)

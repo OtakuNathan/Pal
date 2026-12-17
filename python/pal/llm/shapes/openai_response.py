@@ -226,7 +226,7 @@ class OpenAIResponseCodec(ShapeCodecBase):
                 if item.get("type") == "function_call":
                     item["namespace"] = "pal"
         return finalize_cache_spans(EncodedRequest(payload, tuple(spans),
-            instructions_are_suffix=supports_suffix_instructions(context.wire_shape, context.model_id, context.base_url)))
+            instructions_are_suffix=supports_suffix_instructions(context.wire_shape, context.model_id, context.base_url, context.capabilities)))
 
     def _new_decoder(self, context: ShapeContext) -> "OpenAIResponseDecoder":
         return OpenAIResponseDecoder(context, subscription=self.subscription)

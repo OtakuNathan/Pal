@@ -66,7 +66,8 @@ class BoundModelAdapter:
 
 
 def supports_native_compaction(spec: LLMEndpointSpec) -> bool:
-    return ((spec.model_id in NATIVE_MODELS or spec.capabilities_blob.get("compaction_strategy") == "openai_responses")
+    return ((spec.model_id in NATIVE_MODELS or spec.capabilities_blob.get("compaction_strategy") == "openai_responses"
+             or bool(spec.capabilities_blob.get("native_model")))
             and spec.wire_shape == "openai_response"
             and spec.transport == "http"
             and spec.base_url.rstrip("/") == "https://api.openai.com/v1"
