@@ -46,7 +46,7 @@ class Lane {
   // Bounded FIFO of intermediate round checkpoints. The producer admits and
   // joins; all save/sequence/failure mutation happens inside lane tasks.
   struct RoundQueueState {
-    static constexpr unsigned capacity = 16;
+    static constexpr unsigned capacity = 64;
     std::atomic<unsigned> queued{0};
     std::atomic<bool> active{false}, failed{false};
     std::uint64_t sequence{};
@@ -69,7 +69,7 @@ class Lane {
       ready_.release();
       return;
     }
-    executor_.emplace(std::nothrow, &loop_, 32, 16);
+    executor_.emplace(std::nothrow, &loop_, 128, 16);
     if(executor_->error() != 0) {
       init_.system = executor_->error();
       executor_.reset();
