@@ -1782,5 +1782,13 @@
   "python/pal/wizard/runtime.py:WizardService.load_existing_wizard_data:getattr(preferences, 'timezone', '')": {
     "count": 1,
     "reason": "Existing access; migrate with the owning domain before tightening its boundary."
+  },
+  "python/pal/plugins/native_observer_worker.py:_run_tool_worker:getattr(mod, 'PAL_TOOL_FACET_API', None)": {
+    "count": 1,
+    "reason": "Community tool provider module boundary: the provider declares PAL_TOOL_FACET_API before registration."
+  },
+  "python/pal/plugins/native_observer_worker.py:_run_tool_worker:getattr(mod, 'register_native_tools', None)": {
+    "count": 1,
+    "reason": "Community tool provider module boundary: the provider declares register_native_tools before registration."
   }
 }

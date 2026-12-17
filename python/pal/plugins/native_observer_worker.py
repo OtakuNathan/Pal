@@ -199,11 +199,8 @@ def _serialize_outcome(outcome: Any, deliveries: dict[str, Any]) -> dict[str, An
     if outcome.receipt is not None:
         receipt = {
             "kind": outcome.receipt.kind,
-            "effect": outcome.receipt.effect.value if hasattr(outcome.receipt.effect, "value") else str(outcome.receipt.effect),
-            "retry": (
-                None if outcome.receipt.retry is None
-                else (outcome.receipt.retry.value if hasattr(outcome.receipt.retry, "value") else str(outcome.receipt.retry))
-            ),
+            "effect": outcome.receipt.effect.value,
+            "retry": None if outcome.receipt.retry is None else outcome.receipt.retry.value,
         }
     contexts = [
         {
