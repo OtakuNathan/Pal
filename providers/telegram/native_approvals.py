@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from pal.execution.native_approval import Card, Decision
 
-from .endpoint import _safe_int
+from .endpoint import _safe_int, _deliver_interaction_segment, _telegram_text_segments
 
 if TYPE_CHECKING:
     from .native_physical import NativeTelegramEndpoint
@@ -75,19 +75,25 @@ class ApprovalCards:
         kwargs = {"chat_id": chat, "reply_to_message_id": message}
         if thread is not None:
             kwargs["message_thread_id"] = thread
-        # Preserve literal commands. Never parse model-supplied Markdown or split a grant.
+        # The server-generated approval text carries a shell code block; render it
+        # like the interaction approval cards. No model-supplied Markdown is parsed.
         text = card.text
-        if len(text.encode("utf-16-le")) > 8000:
-            with io.BytesIO(text.encode()) as document:
-                details = await bot.send_document(**kwargs, document=document, filename="approval.txt")
-            kwargs["reply_to_message_id"] = details.message_id
-            text = "Review the complete attached operation before approving it once."
         keyboard = InlineKeyboardMarkup([[
             InlineKeyboardButton(text=label, callback_data=PREFIX + card.identity + ":" + value)
             for label, value in (("Approve once", "allow"), ("Reject", "deny"))
         ]])
-        sent = await bot.send_message(**kwargs, text=text, parse_mode=None, reply_markup=keyboard,
-                                      disable_web_page_preview=True)
+        sent = None
+        if len(text.encode("utf-16-le")) <= 8000:
+            segments = _telegram_text_segments(text, limit=4096)
+            if len(segments) == 1:
+                sent = await _deliver_interaction_segment(bot.send_message, segments[0], {
+                    **kwargs, "reply_markup": keyboard, "disable_web_page_preview": True})
+        if sent is None:
+            with io.BytesIO(text.encode()) as document:
+                details = await bot.send_document(**kwargs, document=document, filename="approval.txt")
+            sent = await bot.send_message(**{**kwargs, "reply_to_message_id": details.message_id},
+                text="Review the complete attached operation before approving it once.",
+                parse_mode=None, reply_markup=keyboard, disable_web_page_preview=True)
         answer = asyncio.get_running_loop().create_future()
         try:
             if self.closed or time.time() >= card.expires_at:
