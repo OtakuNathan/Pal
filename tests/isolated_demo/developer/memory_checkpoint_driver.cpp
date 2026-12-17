@@ -719,7 +719,125 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
   std::filesystem::remove_all(directory, error);
   check(!error);
 }
+void round_fifo() {
+  std::error_code error;
+  auto path = std::filesystem::temp_directory_path(error) / "pal-native-round-fifo-XXXXXX";
+  check(!error);
+  auto directory = path.string();
+  check(::mkdtemp(directory.data()) != nullptr);
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::MemoryCheckpoint writer(directory, std::move(*key.key), descriptors());
+    auto absent = restore(writer);
+    check(absent.code == b::ColdRestoreCode::absent);
+    e::OwnerCell<b::ColdMemory> memory(fresh());
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "sync-one");
+      return true;
+    });
+    auto initial = save(writer, memory);
+    check(initial.reply.failure.ok() && initial.reply.sequence == 1);
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "queued-two");
+      return true;
+    });
+    auto q1 = memory.write([&](b::ColdMemory& state) { return writer.begin_round_save_queued(state, "round", {}); });
+    check(q1.code == Code::ok && q1.queued && !q1.ticket && q1.fd < 0 && writer.round_queue_active() && writer.view().sequence == 1);
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "queued-three");
+      return true;
+    });
+    auto q2 = memory.write([&](b::ColdMemory& state) { return writer.begin_round_save_queued(state, "round", {}); });
+    check(q2.code == Code::ok && q2.queued && writer.view().sequence == 1);
+    // Other physical save commands are fenced while the FIFO owns writes.
+    check(memory.write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); }).code == Code::busy);
+    auto flush = writer.begin_round_flush();
+    check(flush.code == Code::ok && flush.ticket && flush.fd >= 0);
+    wait_ready(flush);
+    auto flushed = writer.take_round_flush(flush.ticket);
+    check(flushed.ready && flushed.transport.ok() && flushed.reply.failure.ok());
+    check(flushed.reply.sequence == 3 && !flushed.reply.changed && !writer.round_queue_active() && writer.view().sequence == 3);
+    check(writer.view().cursor.keys.size() == 3 && writer.take_round_flush(flush.ticket).transport.code == p::Code::stale);
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "queued-four");
+      return true;
+    });
+    check(memory.write([&](b::ColdMemory& state) { return writer.begin_round_save_queued(state, "round", {}); }).queued);
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "final-close");
+      return true;
+    });
+    auto barrier = memory.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); });
+    check(barrier.code == Code::ok && barrier.ticket && barrier.fd >= 0);
+    wait_ready(barrier);
+    auto closed = writer.take_save(barrier.ticket);
+    check(closed.ready && closed.transport.ok() && closed.reply.failure.ok());
+    check(closed.reply.sequence == 5 && closed.reply.changed && !writer.round_queue_active() && writer.view().sequence == 5);
+    check(writer.close().ok());
+  }
+  auto final = b::read_cold_restore(directory, descriptors());
+  check(final.code == b::ColdRestoreCode::prepared && final.sequence == 5 && final.memory && final.memory->records->index().keys.size() == 5);
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
+void round_fifo_failure() {
+  std::error_code error;
+  auto path = std::filesystem::temp_directory_path(error) / "pal-native-round-fifo-failure-XXXXXX";
+  check(!error);
+  auto directory = path.string();
+  check(::mkdtemp(directory.data()) != nullptr);
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::MemoryCheckpoint writer(directory, std::move(*key.key), descriptors());
+    check(restore(writer).code == b::ColdRestoreCode::absent);
+    e::OwnerCell<b::ColdMemory> memory(fresh());
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "first");
+      return true;
+    });
+    check(save(writer, memory).reply.sequence == 1);
+    auto other_key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(other_key.failure.ok() && other_key.key);
+    b::MemoryCheckpoint other(directory, std::move(*other_key.key), descriptors());
+    auto other_restored = restore(other);
+    check(other_restored.code == b::ColdRestoreCode::prepared && other_restored.memory);
+    e::OwnerCell<b::ColdMemory> other_memory(std::move(*other_restored.memory));
+    other_memory.write([](b::ColdMemory& state) {
+      text_turn(state, "other-writer");
+      return true;
+    });
+    check(save(other, other_memory).reply.sequence == 2);
+    memory.write([](b::ColdMemory& state) {
+      text_turn(state, "stale-queued");
+      return true;
+    });
+    check(memory.write([&](b::ColdMemory& state) { return writer.begin_round_save_queued(state, "round", {}); }).queued);
+    // The queued write observes the stale head; a flush reports the sticky
+    // failure and invalidates this writer without resubmitting anything.
+    auto flush = writer.begin_round_flush();
+    check(flush.code == Code::ok && flush.ticket && flush.fd >= 0);
+    wait_ready(flush);
+    auto flushed = writer.take_round_flush(flush.ticket);
+    check(flushed.ready && flushed.transport.ok() && flushed.reply.failure.code == p::Code::stale);
+    check(!writer.round_queue_active() && !writer.view().sequence && writer.view().code == Code::ok);
+    check(memory.write([&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); }).code == Code::unobserved);
+    check(other.close().ok());
+    check(writer.close().ok());
+  }
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--round-fifo") {
+    round_fifo();
+    return 0;
+  }
+  if(argc == 2 && std::string_view(argv[1]) == "--round-fifo-failure") {
+    round_fifo_failure();
+    return 0;
+  }
   if(argc == 3 && std::string_view(argv[1]) == "--seed-active-tail-compact") {
     active_tail_compact(std::string(argv[2]));
     return 0;

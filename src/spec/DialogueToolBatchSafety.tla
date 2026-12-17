@@ -67,6 +67,10 @@ SealBatchSave ==
   /\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ recorded=expected /\ Next /\ event'="SaveRound"
   /\ last'="seal-batch"
   /\ UNCHANGED <<round,expected,recorded,batchRound,finalizing,acceptedAnswer,toolsEnabled>>
+SealBatchQueue ==
+  /\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ recorded=expected /\ Next /\ event'="QueueRound"
+  /\ last'="seal-batch-queued"
+  /\ UNCHANGED <<round,expected,recorded,batchRound,finalizing,acceptedAnswer,toolsEnabled>>
 SealBatchRefused ==
   /\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ recorded=expected /\ Next /\ event'="RoundSaveRefused"
   /\ last'="seal-batch-refused"
@@ -83,6 +87,10 @@ AdvanceRound ==
   /\ state="RoundSettled" /\ batchRound /\ round < MaxRounds /\ Next /\ event'="NextRound"
   /\ round'=round+1 /\ expected'=0 /\ recorded'=0 /\ batchRound'=FALSE /\ last'="next-round"
   /\ UNCHANGED <<finalizing,acceptedAnswer,toolsEnabled>>
+AdvanceQueuedRound ==
+  /\ state="RoundQueued" /\ batchRound /\ round < MaxRounds /\ Next /\ event'="NextRound"
+  /\ round'=round+1 /\ expected'=0 /\ recorded'=0 /\ batchRound'=FALSE /\ last'="next-round"
+  /\ UNCHANGED <<finalizing,acceptedAnswer,toolsEnabled>>
 
 AbortBatch ==
   /\ state="ToolBatch" /\ Next /\ event'="CloseRecord"
@@ -90,7 +98,7 @@ AbortBatch ==
   /\ UNCHANGED <<round,expected,recorded,finalizing,acceptedAnswer,toolsEnabled>>
 
 SaveTurn ==
-  /\ state \in {"ClosingRecord","RoundSettled"} /\ Next /\ event'="Save" /\ last'="save-turn"
+  /\ state \in {"ClosingRecord","RoundSettled","RoundQueued"} /\ Next /\ event'="Save" /\ last'="save-turn"
   /\ UNCHANGED <<round,expected,recorded,batchRound,finalizing,acceptedAnswer,toolsEnabled>>
 FinishTurn ==
   /\ state="Saving" /\ Next /\ event'="Finish"
@@ -104,14 +112,14 @@ ToolNext ==
   \/ BootRestore \/ BootReady \/ StartTurn \/ RecordOpened \/ Preflight \/ Prepared
   \/ OpenStream \/ JoinStream \/ DraftReady
   \/ AcceptAnswer \/ AcceptBatch \/ RecordToolOk \/ RecordToolRollback
-  \/ SealBatchSave \/ SealBatchRefused \/ SealAnswerSave \/ SealJoined
-  \/ AdvanceRound \/ AbortBatch \/ SaveTurn \/ FinishTurn \/ CloseOwner
+  \/ SealBatchSave \/ SealBatchQueue \/ SealBatchRefused \/ SealAnswerSave \/ SealJoined
+  \/ AdvanceRound \/ AdvanceQueuedRound \/ AbortBatch \/ SaveTurn \/ FinishTurn \/ CloseOwner
 
 ToolSpec == ToolInit /\ [][ToolNext]_vars
 
 BatchNeedsTools == (state="ToolBatch" \/ last="accept-batch") => toolsEnabled
 NoBatchInFinalization == last="accept-batch" => ~finalizing
 SequentialBound == recorded <= expected /\ (state="ToolBatch" => expected > 0)
-SealNeedsCompleteBatch == (last \in {"seal-batch","seal-batch-refused"}) => (batchRound /\ expected > 0 /\ recorded=expected)
+SealNeedsCompleteBatch == (last \in {"seal-batch","seal-batch-queued","seal-batch-refused"}) => (batchRound /\ expected > 0 /\ recorded=expected)
 NextRoundNeedsSettledBatch == (last="next-round") => (round > 0 /\ ~acceptedAnswer)
 ====

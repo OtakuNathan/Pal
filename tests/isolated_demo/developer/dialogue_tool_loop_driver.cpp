@@ -754,9 +754,12 @@ void test_side_sealed_round(std::string const& lib_dir) {
     check(point.remaining == 0);
     return point.ticket;
   };
+  bool last_queued = false;
   auto seal = [&](b::DialogueTicket ticket) {
     auto sealed = take<b::DialogueCloseReady>(await(owner.seal_round(ticket)));
-    check(sealed.round_point && std::holds_alternative<b::DialogueCheckpoint>(*sealed.round_point));
+    check(sealed.round_point &&
+          (std::holds_alternative<b::DialogueCheckpoint>(*sealed.round_point) || std::holds_alternative<b::DialogueRoundQueued>(*sealed.round_point)));
+    last_queued = std::holds_alternative<b::DialogueRoundQueued>(*sealed.round_point);
     return sealed.ticket;
   };
   auto opened = take<b::DialogueOpened>(owner.begin(spec("main", "main-only-input", false)));
@@ -764,6 +767,7 @@ void test_side_sealed_round(std::string const& lib_dir) {
   auto first_result = tool_result(response(admitted.ticket), "call_one", "sealed-one");
   check_side(side("side-before-seal"), "before");
   auto first = seal(first_result);
+  check(last_queued);
   check(take<b::DialogueClarified>(owner.clarify(first, {{"main-followup", "main-followup-in-R", stamp}}, stamp)).changed);
   auto pinned = side("side-pinned-one");
   check(std::holds_alternative<b::DialogueWait>(pinned));
@@ -772,6 +776,7 @@ void test_side_sealed_round(std::string const& lib_dir) {
   check_side(side("side-fresh-two"), "snapshot OK");
   auto accepted = take<b::DialogueCloseReady>(owner.accept(response(second).ticket));
   auto final = seal(accepted.ticket);
+  check(!last_queued);
   check_side(side("side-final-seal"), "snapshot OK");
   auto closed = take<b::DialogueTurn>(await(owner.close_turn(final)));
   check(closed.memory_closed && closed.checkpoint && !closed.failure);

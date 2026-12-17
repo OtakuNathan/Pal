@@ -84,6 +84,7 @@ enum class DialogueOperation {
   preflight,
   save_opening,
   save_round,
+  round_flush,
   restore_save,
   auto_compact,
   count_open,
@@ -106,7 +107,8 @@ struct DialogueCheckpoint {
   std::uint64_t sequence;
   bool changed;
 };
-using DialoguePersistencePoint = std::variant<DialogueCheckpoint, DialogueFault>;
+struct DialogueRoundQueued {};
+using DialoguePersistencePoint = std::variant<DialogueCheckpoint, DialogueRoundQueued, DialogueFault>;
 using DialogueOpeningPoint = DialoguePersistencePoint;
 // The actual opening record has been published, but no preparation or
 // generation was submitted. The same owner consumes this exact receipt.
